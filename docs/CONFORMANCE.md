@@ -60,3 +60,4 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | H3 graceful shutdown + single daemon per db | done | SIGTERM drain + WAL checkpoint + <db>.lock; tests/h3_shutdown.rs, 4 real-process tests (b7e83ae) |
 | B7 concurrency stress | done | tests/b7_concurrency.rs; fixed nested_transaction race in sqlite transact() and per-request decide keys (e586497) |
 | H1 crash safety | done | failpoints feature + 9 failpoints; tests/h1_crash.rs crash_matrix + sigkill_at_random_times; h1_nofailpoints.rs proves the default binary has no failpoint path; docs/CRASH_MATRIX.md |
+| H4 seeded invariant test I1-I9 | done | tests/invariants.rs; 200 seeds in 12.8s, 2000 seeds in 127s (run once), all held; found and fixed: request_approval kept a lease owner while awaiting_approval (I2) |

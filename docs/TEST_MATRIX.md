@@ -76,3 +76,4 @@
 | sweeper_idempotent | crates/hboard/tests/b6_clock.rs | pass |
 | cron_missed_fires_collapse | crates/hboard/tests/b6_clock.rs | pass |
 | cron_month_end_and_leap_day | crates/hboard/tests/b6_clock.rs | pass |
+| seeded_invariants | crates/hboard/tests/invariants.rs (HBOARD_SEEDS=200 default, HBOARD_SEED=k, 2000-seed run done once) | pass |

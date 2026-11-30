@@ -1717,6 +1717,10 @@ impl Engine {
         store.create_approval(&approval)?;
         crate::failpoint!("request_approval_mid");
         step.state = "awaiting_approval".into();
+        // I2: a lease owner exists only while leased (gate steps are created
+        // the same way). The approval now waits on the person.
+        step.lease_owner = None;
+        step.lease_expires_at = None;
         store.update_step(&step)?;
         let result = serde_json::json!({ "approval_id": approval.id, "step_id": step.id, "state": "awaiting_approval" });
         self.log_event(
