@@ -21,6 +21,13 @@ pub struct DaemonConfig {
     /// H3: seconds to wait for in-flight requests on SIGTERM/SIGINT (default 10).
     #[serde(default = "default_shutdown_grace_seconds")]
     pub shutdown_grace_seconds: i64,
+    /// H1: sweeper interval in seconds (default 60). Tests set it to 1.
+    #[serde(default = "default_sweep_interval_secs")]
+    pub sweep_interval_secs: u64,
+}
+
+fn default_sweep_interval_secs() -> u64 {
+    60
 }
 
 fn default_shutdown_grace_seconds() -> i64 {
@@ -40,6 +47,7 @@ impl Default for DaemonConfig {
             token_store: "~/.hboard/tokens.db".into(),
             limits: LimitsConfig::default(),
             shutdown_grace_seconds: default_shutdown_grace_seconds(),
+            sweep_interval_secs: default_sweep_interval_secs(),
         }
     }
 }

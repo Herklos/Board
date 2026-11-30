@@ -360,3 +360,119 @@ pub fn run_transaction_conformance<S: Store>(store: &S) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// H1/H4 board invariants, checked against any Store after a crash or a
+/// random sequence of calls. Returns one string per violated invariant.
+pub fn check_invariants<S: Store>(store: &S, project: &str) -> Vec<String> {
+    let mut violations = Vec::new();
+    let states = [
+        "queued",
+        "leased",
+        "awaiting_approval",
+        "accepted",
+        "rejected",
+        "needs_check",
+        "held",
+        "done",
+        "blocked",
+        "failed",
+    ];
+    let mut steps: Vec<Step> = Vec::new();
+    for st in states {
+        match store.list_steps_by_state(project, st) {
+            Ok(mut v) => steps.append(&mut v),
+            Err(e) => violations.push(format!("list_steps_by_state({st}): {e}")),
+        }
+    }
+    let records: Vec<Record> = match store.list_records(&RecordFilter::default()) {
+        Ok(r) => r.into_iter().filter(|r| r.project == project).collect(),
+        Err(e) => {
+            violations.push(format!("list_records: {e}"));
+            return violations;
+        }
+    };
+    // I1: one holder per step — a leased step always has exactly one owner
+    // and an expiry (lease_owner is a single Option by construction).
+    for s in &steps {
+        if s.state == "leased" {
+            if s.lease_owner.is_none() {
+                violations.push(format!("I1: step {} leased without owner", s.id));
+            }
+            if s.lease_expires_at.is_none() {
+                violations.push(format!("I1: step {} leased without expiry", s.id));
+            }
+        }
+    }
+    // I2: no accepted step without an independent accepting verdict.
+    for s in &steps {
+        if s.state == "accepted" {
+            let verdicts = match store.list_verdicts_for_record(&s.record_id) {
+                Ok(v) => v,
+                Err(e) => {
+                    violations.push(format!("list_verdicts: {e}"));
+                    continue;
+                }
+            };
+            let accepting = verdicts
+                .iter()
+                .any(|v| v.step_id == s.id && v.decision == "accept");
+            if !accepting {
+                violations.push(format!(
+                    "I2: step {} accepted without an accepting verdict",
+                    s.id
+                ));
+            }
+        }
+    }
+    // I3: no verdict on a stale commit — a verdict's digest must match the
+    // record's frozen digest when one is frozen.
+    for rec in &records {
+        if let Some(frozen) = &rec.frozen_digest {
+            let verdicts = match store.list_verdicts_for_record(&rec.id) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            for v in verdicts {
+                if v.digest != *frozen {
+                    violations.push(format!(
+                        "I3: verdict {} on stale digest for {} (want {frozen})",
+                        v.id, rec.id
+                    ));
+                }
+            }
+        }
+    }
+    // I4: event count equals the number of distinct idempotency keys.
+    let mut events: Vec<Event> = Vec::new();
+    let mut since = 0i64;
+    loop {
+        match store.list_events_since(project, since) {
+            Ok(batch) => {
+                if batch.is_empty() {
+                    break;
+                }
+                since = batch.last().map(|e| e.seq).unwrap_or(since) + 1;
+                events.extend(batch);
+            }
+            Err(e) => {
+                violations.push(format!("list_events_since: {e}"));
+                break;
+            }
+        }
+    }
+    let mut keys: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut keyed = 0i64;
+    for e in &events {
+        if let Some(k) = &e.idempotency_key {
+            keyed += 1;
+            keys.insert(k.as_str());
+        }
+    }
+    if keyed != keys.len() as i64 {
+        violations.push(format!(
+            "I4: {keyed} events carry keys but only {} distinct keys",
+            keys.len()
+        ));
+    }
+    violations
+}

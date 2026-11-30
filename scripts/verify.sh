@@ -27,6 +27,18 @@ failed=$(grep -E '^test result' "$LOG" | awk '{s+=$6} END {print s+0}')
 [ "$failed" -eq 0 ] || fail "$failed tests failed (see $LOG)"
 echo "   tests: $passed passed, $failed failed"
 
+step "H1 failpoint pass: cargo test -p hboard --features failpoints"
+# The crash tests only compile with the failpoints feature; the spawned
+# daemon binary is rebuilt with it for this pass (HBOARD_FAILPOINT is unset
+# everywhere else, so no other test can abort).
+FPLOG="$(mktemp /tmp/hboard-verify-fp-XXXXXX.log)"
+timeout 900 cargo test -p hboard --features failpoints >"$FPLOG" 2>&1 || { tail -30 "$FPLOG"; fail "failpoint tests"; }
+fp_passed=$(grep -E '^test result' "$FPLOG" | awk '{s+=$4} END {print s+0}')
+fp_failed=$(grep -E '^test result' "$FPLOG" | awk '{s+=$6} END {print s+0}')
+rm -f "$FPLOG"
+[ "$fp_failed" -eq 0 ] || fail "$fp_failed failpoint tests failed"
+echo "   failpoint pass: $fp_passed passed, $fp_failed failed"
+
 step "cargo fmt --check"
 cargo fmt --check || fail "cargo fmt --check"
 
@@ -102,4 +114,4 @@ step "no leftover hboard daemon from this run"
 leftover="$(pgrep -f "$BIN daemon" || true)"
 [ -z "$leftover" ] || fail "leftover hboard daemon pids: $leftover"
 
-echo "VERIFY OK $passed tests"
+echo "VERIFY OK $((passed + fp_passed)) tests (default $passed + failpoint $fp_passed)"

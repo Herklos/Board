@@ -65,3 +65,9 @@
 | post_records_refuses_foreign_origin | crates/hboard/tests/c11_web.rs | pass |
 | real_daemon_port_zero_and_full_coding_task_over_http (now CLI-only setup: hboard token create + hboard file) | crates/hboard/tests/daemon_process.rs | pass |
 | codex_mcp_config_is_toml_not_json | crates/hboard/tests/f2_grants.rs | pass |
+| crash_matrix | crates/hboard/tests/h1_crash.rs (feature failpoints) | pass |
+| sigkill_at_random_times | crates/hboard/tests/h1_crash.rs (feature failpoints, HBOARD_SEED) | pass |
+| production_binary_has_no_failpoint_code_path | crates/hboard/tests/h1_nofailpoints.rs | pass |
+| claim_exactly_once_under_contention | crates/hboard/tests/b7_concurrency.rs | pass |
+| double_approve_one_winner | crates/hboard/tests/b7_concurrency.rs | pass |
+| no_busy_errors_reach_clients | crates/hboard/tests/b7_concurrency.rs | pass |

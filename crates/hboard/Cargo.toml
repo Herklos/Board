@@ -8,6 +8,10 @@ license = "MIT"
 [lints]
 workspace = true
 
+[features]
+# H1: crash-test hooks; off in production builds (see docs/CRASH_MATRIX.md).
+failpoints = ["hboard-core/failpoints"]
+
 [lib]
 name = "hboard"
 path = "src/lib.rs"
@@ -30,3 +34,7 @@ sha2 = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
 reqwest = { workspace = true }
+
+[dev-dependencies]
+# H1/H4: the shared invariant checker lives behind hboard-core's testing feature.
+hboard-core = { path = "../hboard-core", features = ["testing"] }

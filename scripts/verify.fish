@@ -31,6 +31,17 @@ test "$failed" -eq 0
 or fail "$failed tests failed"
 echo "   tests: $passed passed, $failed failed"
 
+echo "== H1 failpoint pass: cargo test -p hboard --features failpoints"
+set -l FPLOG (mktemp /tmp/hboard-verify-fp-XXXXXX.log)
+timeout 900 cargo test -p hboard --features failpoints >$FPLOG 2>&1
+or begin; tail -30 $FPLOG; fail "failpoint tests"; end
+set -l fp_passed (grep -E '^test result' $FPLOG | awk '{s+=$4} END {print s+0}')
+set -l fp_failed (grep -E '^test result' $FPLOG | awk '{s+=$6} END {print s+0}')
+rm -f $FPLOG
+test "$fp_failed" -eq 0
+or fail "$fp_failed failpoint tests failed"
+echo "   failpoint pass: $fp_passed passed, $fp_failed failed"
+
 echo "== cargo fmt --check"
 cargo fmt --check
 or fail "cargo fmt --check"
@@ -107,4 +118,4 @@ if test -n "$leftover"
     fail "leftover hboard daemon pids: $leftover"
 end
 
-echo "VERIFY OK $passed tests"
+echo "VERIFY OK (math $passed + $fp_passed) tests (default $passed + failpoint $fp_passed)"

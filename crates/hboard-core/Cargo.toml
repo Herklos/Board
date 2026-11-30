@@ -18,4 +18,7 @@ hex = { workspace = true }
 
 [features]
 testing = []
+# H1: compiled in only for crash tests. Without it failpoint! expands to
+# nothing and the HBOARD_FAILPOINT string never reaches a production binary.
+failpoints = []
 

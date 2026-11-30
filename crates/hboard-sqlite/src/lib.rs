@@ -319,6 +319,16 @@ impl SqliteStore {
             .lock()
             .map_err(|_| StoreError::Conflict("mutex poisoned".into()))
     }
+
+    /// H1: PRAGMA integrity_check (fast_check on big databases is not needed
+    /// here; test databases are small). Inherent, not on the Store trait, so
+    /// other adapters are not forced to expose raw SQL.
+    pub fn integrity_check(&self) -> Result<String, StoreError> {
+        let guard = self.lock()?;
+        guard
+            .query_row("PRAGMA integrity_check;", [], |r| r.get::<_, String>(0))
+            .map_err(sql_err)
+    }
 }
 
 impl Store for SqliteStore {

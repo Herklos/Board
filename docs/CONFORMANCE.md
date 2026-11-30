@@ -50,3 +50,13 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | C9 web UI shows the new states | done | tests/c9_web.rs (a0fcb7e) |
 | C10 conformance, docs, real-process test | done | tests/daemon_process.rs: real binary on port 0, "listening on <addr>" first stdout line, coding-task through one reject and one accept over plain HTTP, run done |
 | C11 filing: POST /v1/records (UI cookie only), New item form, hboard file, codex mcp-config as TOML | done | tests/c11_web.rs, tests/daemon_process.rs (CLI-only setup), codex_mcp_config_is_toml_not_json in tests/f2_grants.rs |
+
+## Phase H additions (overnight order; prompt 3 content)
+
+| Step | Status | Evidence |
+|---|---|---|
+| H2 limits + rate control | done | [limits] in daemon.yaml; engine + HTTP 413/429; tests/h2_limits.rs, 11 tests (693c810) |
+| H5 JSON-lines logging, no secrets | done | crates/hboard/src/log.rs (tracing removed); tests/h5_logging.rs logs_never_contain_secrets (7bd1893) |
+| H3 graceful shutdown + single daemon per db | done | SIGTERM drain + WAL checkpoint + <db>.lock; tests/h3_shutdown.rs, 4 real-process tests (b7e83ae) |
+| B7 concurrency stress | done | tests/b7_concurrency.rs; fixed nested_transaction race in sqlite transact() and per-request decide keys (e586497) |
+| H1 crash safety | done | failpoints feature + 9 failpoints; tests/h1_crash.rs crash_matrix + sigkill_at_random_times; h1_nofailpoints.rs proves the default binary has no failpoint path; docs/CRASH_MATRIX.md |

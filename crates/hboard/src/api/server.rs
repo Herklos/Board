@@ -262,6 +262,8 @@ async fn call_tool(
 
     let started = std::time::Instant::now();
     let result = dispatch(&engine, &tool, token, &body, &idem);
+    // H1: the move is committed in the store; the HTTP response is not written yet.
+    hboard_core::failpoint!("http_after_commit");
     // H5: one info line per tool call — ids and codes only, never bodies or tokens.
     let (code, ok) = match &result {
         Ok(_) => ("ok".to_string(), true),
@@ -729,7 +731,13 @@ async fn create_record(
         .collect();
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
     let project = engine.config.project.clone();
-    let key = format!("ui-file:{}", rand::random::<u64>());
+    // H1: a client-supplied Idempotency-Key makes a retried file a replay;
+    // browser forms send none and get a fresh key per post.
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("ui-file:{}", rand::random::<u64>()));
     match engine.file_record(
         &kind,
         &get("workflow"),

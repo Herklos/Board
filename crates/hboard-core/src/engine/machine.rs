@@ -649,6 +649,7 @@ impl Engine {
             step.lease_expires_at = Some(self.clock.plus_seconds(secs));
             step.last_activity_at = Some(self.now());
             store.update_step(&step)?;
+            crate::failpoint!("claim_next_mid");
             let result = serde_json::json!({
                 "step_id": step.id,
                 "record_id": step.record_id,
@@ -1376,6 +1377,7 @@ impl Engine {
         }
         step.payload_json = Some(payload.to_string());
         store.update_step(&step)?;
+        crate::failpoint!("submit_mid");
         let result =
             serde_json::json!({ "step_id": step.id, "state": new_state, "commit": commit });
         self.log_event(
@@ -1547,6 +1549,7 @@ impl Engine {
             created_at: now.clone(),
         };
         store.create_verdict(&verdict)?;
+        crate::failpoint!("verify_mid");
 
         let new_state: String = match decision.as_str() {
             "accept" => {
@@ -1712,6 +1715,7 @@ impl Engine {
             note: None,
         };
         store.create_approval(&approval)?;
+        crate::failpoint!("request_approval_mid");
         step.state = "awaiting_approval".into();
         store.update_step(&step)?;
         let result = serde_json::json!({ "approval_id": approval.id, "step_id": step.id, "state": "awaiting_approval" });
@@ -1789,6 +1793,7 @@ impl Engine {
         appr.decided_at = Some(now);
         appr.note = note.map(|s| s.to_string());
         store.update_approval(&appr)?;
+        crate::failpoint!("decide_mid");
         if step.name.starts_with("gate:") {
             if decision == "approve" {
                 step.state = "accepted".into();
@@ -2307,6 +2312,7 @@ impl Engine {
             updated_at: now,
         };
         store.create_record(&rec)?;
+        crate::failpoint!("file_mid");
         // C4: choose the workflow when not given — the only workflow of the
         // source record's team whose applies_to equals the kind and whose
         // trigger is "created". Zero or several is ambiguous_workflow.
@@ -2486,6 +2492,7 @@ impl Engine {
             payload_json: None,
         };
         store.create_step(&step)?;
+        crate::failpoint!("start_run_mid");
         rec.run_id = Some(run_id.clone());
         rec.team = Some(team);
         rec.workflow = Some(wf.name.clone());
@@ -2866,6 +2873,7 @@ impl Engine {
                         st.lease_owner = None;
                         st.lease_expires_at = None;
                         tx.update_step(&st)?;
+                        crate::failpoint!("tick_mid");
                         self.log_event(
                             tx,
                             &project,
