@@ -63,10 +63,17 @@ const MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (ve
 
 /// Ordered migrations. Version 1 is the ece3691 baseline. Never edit an applied
 /// migration; append new ones.
-pub const MIGRATIONS: &[(i64, &str, &str)] = &[(1, "v1 baseline", V1_SCHEMA)];
+pub const MIGRATIONS: &[(i64, &str, &str)] = &[
+    (1, "v1 baseline", V1_SCHEMA),
+    (
+        2,
+        "steps.name",
+        "ALTER TABLE steps ADD COLUMN name TEXT NOT NULL DEFAULT '';",
+    ),
+];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// The v1 schema SQL, exposed for migration tests.
 pub fn debug_v1_schema() -> &'static str {
@@ -274,6 +281,7 @@ fn row_to_step(r: &rusqlite::Row) -> rusqlite::Result<Step> {
         run_id: r.get(1)?,
         record_id: r.get(2)?,
         flow_index: r.get(3)?,
+        name: r.get(15)?,
         role: r.get(4)?,
         team: r.get(5)?,
         state: r.get(6)?,
@@ -628,9 +636,9 @@ pub(crate) fn update_run_state(c: &Connection, id: &str, state: &str) -> Result<
 
 pub(crate) fn create_step(c: &Connection, s: &Step) -> Result<(), StoreError> {
     c.execute(
-            "INSERT INTO steps (id, run_id, record_id, flow_index, role, team, state, attempt, max_attempts, lease_owner, lease_expires_at, last_activity_at, next_run_at, commit_sha, payload_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-            params![s.id, s.run_id, s.record_id, s.flow_index, s.role, s.team, s.state, s.attempt, s.max_attempts, s.lease_owner, s.lease_expires_at, s.last_activity_at, s.next_run_at, s.commit_sha, s.payload_json],
+            "INSERT INTO steps (id, run_id, record_id, flow_index, name, role, team, state, attempt, max_attempts, lease_owner, lease_expires_at, last_activity_at, next_run_at, commit_sha, payload_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            params![s.id, s.run_id, s.record_id, s.flow_index, s.name, s.role, s.team, s.state, s.attempt, s.max_attempts, s.lease_owner, s.lease_expires_at, s.last_activity_at, s.next_run_at, s.commit_sha, s.payload_json],
         ).map_err(sql_err)?;
     Ok(())
 }
@@ -645,8 +653,8 @@ pub(crate) fn get_step(c: &Connection, id: &str) -> Result<Step, StoreError> {
 
 pub(crate) fn update_step(c: &Connection, s: &Step) -> Result<(), StoreError> {
     c.execute(
-            "UPDATE steps SET run_id=?2, record_id=?3, flow_index=?4, role=?5, team=?6, state=?7, attempt=?8, max_attempts=?9, lease_owner=?10, lease_expires_at=?11, last_activity_at=?12, next_run_at=?13, commit_sha=?14, payload_json=?15 WHERE id=?1",
-            params![s.id, s.run_id, s.record_id, s.flow_index, s.role, s.team, s.state, s.attempt, s.max_attempts, s.lease_owner, s.lease_expires_at, s.last_activity_at, s.next_run_at, s.commit_sha, s.payload_json],
+            "UPDATE steps SET run_id=?2, record_id=?3, flow_index=?4, name=?5, role=?6, team=?7, state=?8, attempt=?9, max_attempts=?10, lease_owner=?11, lease_expires_at=?12, last_activity_at=?13, next_run_at=?14, commit_sha=?15, payload_json=?16 WHERE id=?1",
+            params![s.id, s.run_id, s.record_id, s.flow_index, s.name, s.role, s.team, s.state, s.attempt, s.max_attempts, s.lease_owner, s.lease_expires_at, s.last_activity_at, s.next_run_at, s.commit_sha, s.payload_json],
         ).map_err(sql_err)?;
     Ok(())
 }

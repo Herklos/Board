@@ -337,6 +337,11 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // C4: create schedule rows for schedule-triggered workflows at start.
+    if let Ok(r) = engine.ensure_schedules() {
+        tracing::info!("ensure_schedules: {}", r);
+    }
+
     // Sweeper task: tick every minute.
     let sweeper_engine = engine.clone();
     tokio::spawn(async move {

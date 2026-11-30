@@ -41,6 +41,9 @@ pub struct Step {
     pub run_id: String,
     pub record_id: String,
     pub flow_index: i64,
+    /// The flow entry's name (e.g. builder.implement); empty for legacy rows.
+    #[serde(default)]
+    pub name: String,
     pub role: String,
     pub team: String,
     pub state: String,

@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! M4 acceptance tests (section 19): teams, handoffs, landing.
 
+use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
 use hboard_core::store::{Agent, Store};
@@ -17,7 +18,17 @@ fn hash_token(token: &str) -> String {
 fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let engine = Engine::new(store.clone(), clock.clone(), EngineConfig::default());
+    let board = BoardConfig::load(
+        &std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("examples/hboard"),
+    )
+    .unwrap();
+    let cfg = EngineConfig {
+        board,
+        project: "default".into(),
+        ..EngineConfig::default()
+    };
+    let engine = Engine::new(store.clone(), clock.clone(), cfg);
     for (id, role, token) in [
         ("b-lap", "builder", "b-tok"),
         ("r-lap", "reviewer", "r-tok"),

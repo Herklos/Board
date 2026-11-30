@@ -29,18 +29,50 @@ fn cron_next_fire_is_correct() {
 #[test]
 fn catch_up_skip_does_not_replay() {
     // A schedule whose next_fire_at is far in the past fires once and moves forward.
+    // C4: a fire starts a run on an open record of the workflow's kind, so the
+    // schedule must name a real workflow and a matching record must exist.
+    use hboard_core::config::workflows::BoardConfig;
     use hboard_core::engine::clock::{Clock, FakeClock};
     use hboard_core::engine::machine::{Engine, EngineConfig};
-    use hboard_core::store::{Schedule, Store};
+    use hboard_core::store::{Record, Schedule, Store};
     use hboard_sqlite::SqliteStore;
     use std::sync::Arc;
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(MON_2026_11_30));
-    let engine = Engine::new(store.clone(), clock.clone(), EngineConfig::default());
+    let board = BoardConfig::load(
+        &std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("examples/hboard"),
+    )
+    .unwrap();
+    let cfg = EngineConfig {
+        board,
+        project: "default".into(),
+        ..EngineConfig::default()
+    };
+    let engine = Engine::new(store.clone(), clock.clone(), cfg);
+    store
+        .create_record(&Record {
+            id: "phase#1".into(),
+            project: "default".into(),
+            kind: "roadmap_phase".into(),
+            status: "open".into(),
+            fields_json: serde_json::json!({"title": "t", "criterion": "[test] x", "cited": []})
+                .to_string(),
+            links_json: "[]".into(),
+            team: Some("product".into()),
+            workflow: None,
+            run_id: None,
+            frozen_digest: None,
+            hold_json: None,
+            version: 1,
+            created_at: "2026-11-30T00:00:00Z".into(),
+            updated_at: "2026-11-30T00:00:00Z".into(),
+        })
+        .unwrap();
     store
         .create_schedule(&Schedule {
             id: "s".into(),
-            workflow: "w".into(),
+            workflow: "roadmap-review".into(),
             cron: "0 9 * * *".into(),
             next_fire_at: clock.now_string(),
             catch_up: "skip".into(),

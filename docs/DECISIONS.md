@@ -110,3 +110,9 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 
 - **D1**: config is loaded once at daemon start from `<repo_path>/.hboard/` (optional `config_dir` override in the project entry); any parse/validation problem prints every `file:line: message` and exits 2 before binding (`hboard daemon --check` does the same and exits 0 with `ok`). A config change takes effect after a restart.
 - **build_engine** (hboard crate) fills EngineConfig from roles.yaml: families in file order (defaults only when the file has none), independent_roles from every role with independent_of, role_tools from board_tools_for for every role. `run_daemon` no longer uses EngineConfig::default; the Default impl stays for unit tests.
+
+## C4 runs pinned to workflow snapshots (2026-11-30)
+
+- **D2**: every run stores a canonical-JSON snapshot of the workflow file plus its SHA-256 (`runs.yaml_snapshot`, `runs.yaml_hash`); migration 2 adds `steps.name`. **Reason**: the engine must run what the YAML said at run start, not what it says now.
+- **D3**: `Engine::start_run(record, workflow, key)` creates the run and step 0 from the flow's first entry (role from the entry name, max_attempts from max_loops, team from teams.yaml) in one transaction; `file_record` routes through it, choosing the workflow when `into` is empty (ambiguous_workflow when zero or several created-trigger workflows match the source team and kind).
+- **Schedules**: `ensure_schedules` runs at daemon start and creates one `schedules` row per `schedule: <cron>` workflow (idempotent by id, far-future bound on list_due_schedules lists all). A due schedule in `tick` starts a run on the most recently updated open record of the workflow's kind, or logs `schedule_skipped` when none exists; the fire event key is `sched:<id>:<now>` and the run event key is `<key>:run` so a replay cannot collide.

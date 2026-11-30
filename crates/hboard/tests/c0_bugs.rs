@@ -47,6 +47,7 @@ fn make_step(id: &str, record_id: &str, role: &str) -> Step {
         run_id: "run-1".into(),
         record_id: record_id.into(),
         flow_index: 0,
+        name: String::new(),
         role: role.into(),
         team: "implementation".into(),
         state: "queued".into(),

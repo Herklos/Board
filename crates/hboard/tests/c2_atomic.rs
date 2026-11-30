@@ -3,6 +3,7 @@
 //! write; after the error the store must equal its snapshot from before the
 //! call, and a retry with the same idempotency key must succeed exactly once.
 
+use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
 use hboard_core::store::*;
@@ -576,6 +577,7 @@ fn make_step(id: &str, record_id: &str, role: &str) -> Step {
         run_id: "run-1".into(),
         record_id: record_id.into(),
         flow_index: 0,
+        name: String::new(),
         role: role.into(),
         team: "implementation".into(),
         state: "queued".into(),
@@ -605,7 +607,17 @@ fn ctx() -> Ctx {
         fail_at: AtomicUsize::new(usize::MAX),
     });
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let engine = Engine::new(failing.clone(), clock.clone(), EngineConfig::default());
+    let board = BoardConfig::load(
+        &std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("examples/hboard"),
+    )
+    .unwrap();
+    let cfg = EngineConfig {
+        board,
+        project: "default".into(),
+        ..EngineConfig::default()
+    };
+    let engine = Engine::new(failing.clone(), clock.clone(), cfg);
     for (id, token, role) in [
         ("builder-laptop", "builder-token", "builder"),
         ("reviewer-laptop", "reviewer-token", "reviewer"),
@@ -848,6 +860,16 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
         }),
         Box::new(|c| c.engine.tick()),
     );
+    add(
+        "start_run",
+        no_prep.clone(),
+        Box::new(|c| c.engine.start_run("default#1", "coding-task", "k")),
+    );
+    add(
+        "ensure_schedules",
+        no_prep.clone(),
+        Box::new(|c| c.engine.ensure_schedules()),
+    );
     v
 }
 
@@ -921,7 +943,9 @@ fn failed_call_leaves_store_unchanged_and_retry_succeeds_once() {
             assert!(r1.is_ok(), "method {} retry failed: {:?}", name, r1.err());
             let r2 = call(&c2);
             assert!(r2.is_ok(), "method {} idempotent replay failed", name);
-            if name == "tick" {
+            if name == "tick" || name == "ensure_schedules" {
+                // keyless by design: tick sweeps, ensure_schedules is
+                // idempotent by schedule name, not by call key
                 assert!(r1.is_ok() && r2.is_ok());
             } else {
                 assert_eq!(r1.unwrap(), r2.unwrap(), "method {} replay differs", name);
@@ -940,7 +964,11 @@ fn failed_call_leaves_store_unchanged_and_retry_succeeds_once() {
                                 .unwrap_or(false))
                 })
                 .count();
-            assert_eq!(events, 1, "method {} consumed key more than once", name);
+            if name == "ensure_schedules" {
+                assert_eq!(events, 0, "method {} wrote an event", name);
+            } else {
+                assert_eq!(events, 1, "method {} consumed key more than once", name);
+            }
         }
     }
 }

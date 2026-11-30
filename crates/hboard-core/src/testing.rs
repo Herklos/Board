@@ -40,6 +40,7 @@ fn sample_step() -> Step {
         run_id: "default#1:run".into(),
         record_id: "default#1".into(),
         flow_index: 0,
+        name: String::new(),
         role: "builder".into(),
         team: "implementation".into(),
         state: "queued".into(),

@@ -56,6 +56,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
             run_id: "run-s".into(),
             record_id: "default#spec1".into(),
             flow_index: 0,
+            name: String::new(),
             role: "planner".into(),
             team: "product".into(),
             state: "queued".into(),

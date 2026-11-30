@@ -1319,28 +1319,177 @@ impl Engine {
             updated_at: now,
         };
         store.create_record(&rec)?;
-        // Enqueue first step of the target workflow: role = first flow step role, team = workflow's team (look up from config if loaded; default "implementation").
-        let team = "implementation".to_string();
+        // C4: choose the workflow when not given — the only workflow of the
+        // source record's team whose applies_to equals the kind and whose
+        // trigger is "created". Zero or several is ambiguous_workflow.
+        let workflow_name = if into.is_empty() {
+            let src_team = store.get_record(source_record).ok().and_then(|r| r.team);
+            let candidates: Vec<&crate::config::workflows::WorkflowFile> = self
+                .config
+                .board
+                .workflows
+                .iter()
+                .filter(|w| {
+                    w.applies_to == kind
+                        && w.trigger == "created"
+                        && src_team
+                            .as_ref()
+                            .map(|t| {
+                                self.config
+                                    .board
+                                    .teams
+                                    .teams
+                                    .get(t)
+                                    .map(|tm| tm.workflows.contains(&w.name))
+                                    .unwrap_or(true)
+                            })
+                            .unwrap_or(true)
+                })
+                .collect();
+            match candidates.len() {
+                1 => candidates[0].name.clone(),
+                _ => {
+                    let names: Vec<&str> = candidates.iter().map(|w| w.name.as_str()).collect();
+                    return Err(err(
+                        "ambiguous_workflow",
+                        &format!(
+                            "No unique created-trigger workflow for kind '{}' (candidates: {})",
+                            kind,
+                            names.join(", ")
+                        ),
+                        "Pass the workflow name explicitly.",
+                    ));
+                }
+            }
+        } else {
+            into.to_string()
+        };
+        // All runs go through start_run (pinned snapshot + first step).
+        let result = self.start_run_inner(store, &id, &workflow_name, key)?;
+        self.log_event(
+            store,
+            &self.config.project,
+            Some(&id),
+            None,
+            None,
+            "file",
+            Some(&format!("file:{}", key)),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// start_run: pin a run to its workflow snapshot (D2) and create the step
+    /// for flow index 0 (D3), all in the caller's transaction.
+    pub fn start_run(
+        &self,
+        record_id: &str,
+        workflow_name: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        self.run_tx(|store| self.start_run_inner(store, record_id, workflow_name, key))
+    }
+
+    fn start_run_inner(
+        &self,
+        store: &dyn Store,
+        record_id: &str,
+        workflow_name: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
+            return Ok(r);
+        }
+        let wf = self
+            .config
+            .board
+            .workflows
+            .iter()
+            .find(|w| w.name == workflow_name)
+            .ok_or_else(|| {
+                err(
+                    "unknown_workflow",
+                    &format!(
+                        "No workflow named '{}' in .hboard/workflows/.",
+                        workflow_name
+                    ),
+                    "Check the workflow name.",
+                )
+            })?;
+        let mut rec = store
+            .get_record(record_id)
+            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+        if wf.applies_to != rec.kind {
+            return Err(err(
+                "workflow_kind_mismatch",
+                &format!(
+                    "Workflow '{}' applies to '{}', record is '{}'.",
+                    wf.name, wf.applies_to, rec.kind
+                ),
+                "Pick a workflow whose applies_to matches the record kind.",
+            ));
+        }
+        // Team: the team listing this workflow.
+        let team = self
+            .config
+            .board
+            .teams
+            .teams
+            .iter()
+            .find(|(_, t)| t.workflows.contains(&wf.name))
+            .map(|(n, _)| n.clone())
+            .or_else(|| rec.team.clone())
+            .unwrap_or_else(|| "implementation".into());
+        // D2: canonical JSON snapshot (serde_json maps are sorted by key) + SHA-256.
+        let snap_value =
+            serde_json::to_value(wf).map_err(|e| EngineError::Store(StoreError::Json(e)))?;
+        let snapshot = serde_json::to_string(&snap_value)
+            .map_err(|e| EngineError::Store(StoreError::Json(e)))?;
+        let hash = {
+            use sha2::Digest;
+            let mut h = sha2::Sha256::new();
+            h.update(snapshot.as_bytes());
+            hex::encode(h.finalize())
+        };
         let run_id = self.uid("run");
         store.create_run(&crate::store::Run {
             id: run_id.clone(),
-            record_id: id.clone(),
-            workflow: into.to_string(),
-            yaml_snapshot: String::new(),
-            yaml_hash: String::new(),
-            state: "queued".into(),
+            record_id: rec.id.clone(),
+            workflow: wf.name.clone(),
+            yaml_snapshot: snapshot,
+            yaml_hash: hash,
+            state: "running".into(),
             created_at: self.now(),
         })?;
+        let first = wf.flow.first().ok_or_else(|| {
+            err(
+                "empty_flow",
+                &format!("Workflow '{}' has an empty flow.", wf.name),
+                "Add a step entry.",
+            )
+        })?;
+        let step_entry = match first {
+            crate::config::workflows::FlowEntry::Step(s) => s,
+            _ => {
+                return Err(err(
+                    "flow_must_start_with_step",
+                    &format!("Workflow '{}' must start with a step entry.", wf.name),
+                    "Reorder the flow.",
+                ))
+            }
+        };
+        let role = step_entry.step.split('.').next().unwrap_or("").to_string();
         let step = Step {
             id: self.uid("step"),
             run_id: run_id.clone(),
-            record_id: id.clone(),
+            record_id: rec.id.clone(),
             flow_index: 0,
-            role: "builder".into(),
+            name: step_entry.step.clone(),
+            role,
             team: team.clone(),
             state: "queued".into(),
             attempt: 0,
-            max_attempts: 3,
+            max_attempts: step_entry.max_loops,
             lease_owner: None,
             lease_expires_at: None,
             last_activity_at: None,
@@ -1349,22 +1498,55 @@ impl Engine {
             payload_json: None,
         };
         store.create_step(&step)?;
-        let mut rec2 = store.get_record(&id)?;
-        rec2.run_id = Some(run_id.clone());
-        rec2.team = Some(team);
-        store.update_record(&rec2)?;
-        let result = serde_json::json!({ "record_id": id, "workflow": into, "step_id": step.id });
+        rec.run_id = Some(run_id.clone());
+        rec.team = Some(team);
+        rec.workflow = Some(wf.name.clone());
+        rec.updated_at = self.now();
+        store.update_record(&rec)?;
+        let result = serde_json::json!({
+            "record_id": rec.id, "workflow": wf.name, "run_id": run_id, "step_id": step.id,
+        });
         self.log_event(
             store,
             &self.config.project,
-            Some(&id),
+            Some(&rec.id),
             Some(&step.id),
             None,
-            "file",
+            "run_started",
             Some(key),
             Some(&result.to_string()),
         )?;
         Ok(result)
+    }
+
+    /// ensure_schedules: at daemon start, create a Schedule row for every
+    /// workflow whose trigger is `schedule: <cron>` (idempotent by name).
+    pub fn ensure_schedules(&self) -> Result<CallResult, EngineError> {
+        self.run_tx(|store| {
+            let mut created = 0i64;
+            for wf in &self.config.board.workflows {
+                if let Some(cron) = wf.trigger.strip_prefix("schedule: ") {
+                    let id = format!("wf:{}", wf.name);
+                    // list_due_schedules filters next_fire_at <= now, so a
+                    // far-future bound lists every schedule.
+                    let all = store.list_due_schedules("9999-12-31T00:00:00Z")?;
+                    if !all.into_iter().any(|s| s.id == id) {
+                        let next = cron_next(cron, self.clock.now_epoch())
+                            .map(fmt_epoch_pub)
+                            .unwrap_or_else(|| self.clock.plus_seconds(86400));
+                        store.create_schedule(&crate::store::Schedule {
+                            id: id.clone(),
+                            workflow: wf.name.clone(),
+                            cron: cron.to_string(),
+                            next_fire_at: next,
+                            catch_up: "skip".into(),
+                        })?;
+                        created += 1;
+                    }
+                }
+            }
+            Ok(serde_json::json!({ "schedules_created": created }))
+        })
     }
 
     /// landing_acquire: take the per-trunk landing lease for one accepted record.
@@ -1714,38 +1896,67 @@ impl Engine {
         for sched in store.list_due_schedules(&now)? {
             let key = format!("sched:{}:{}", sched.id, now);
             if store.get_event_by_key(&key)?.is_none() {
-                // Enqueue a run + first step (scheduled workflows only enqueue).
-                // One transaction per fired schedule.
+                // One transaction per fired schedule. C4: the fire starts a run
+                // on the most recently updated open record of the workflow's
+                // kind; with none, log schedule_skipped and advance.
                 let sched_id = sched.id.clone();
-                let workflow = sched.workflow.clone();
+                let workflow_name = sched.workflow.clone();
                 let cron = sched.cron.clone();
                 let project = self.config.project.clone();
                 self.run_tx(|tx| {
-                    let run_id = self.uid("run");
-                    let run = crate::store::Run {
-                        id: run_id.clone(),
-                        record_id: format!("{}#sched-{}", project, sched_id),
-                        workflow: workflow.clone(),
-                        yaml_snapshot: String::new(),
-                        yaml_hash: String::new(),
-                        state: "queued".into(),
-                        created_at: now.clone(),
-                    };
-                    let _ = tx.create_run(&run);
                     let next = cron_next(&cron, now_ep)
                         .map(fmt_epoch_pub)
                         .unwrap_or_else(|| self.clock.plus_seconds(86400));
                     tx.update_schedule_fire(&sched_id, &next)?;
-                    self.log_event(
-                        tx,
-                        &project,
-                        None,
-                        None,
-                        None,
-                        "schedule_fire",
-                        Some(&key),
-                        None,
-                    )?;
+                    let wf = self
+                        .config
+                        .board
+                        .workflows
+                        .iter()
+                        .find(|w| w.name == workflow_name);
+                    let target = wf.and_then(|w| {
+                        let mut recs = tx
+                            .list_records(&RecordFilter {
+                                kind: Some(w.applies_to.clone()),
+                                status: Some("open".into()),
+                                team: None,
+                                limit: None,
+                            })
+                            .ok()?;
+                        recs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                        recs.into_iter().next()
+                    });
+                    match target {
+                        Some(rec) => {
+                            let r = self
+                                .start_run_inner(tx, &rec.id, &workflow_name, &format!("{}:run", key))?;
+                            self.log_event(
+                                tx,
+                                &project,
+                                Some(&rec.id),
+                                None,
+                                None,
+                                "schedule_fire",
+                                Some(&key),
+                                Some(&r.to_string()),
+                            )?;
+                        }
+                        None => {
+                            self.log_event(
+                                tx,
+                                &project,
+                                None,
+                                None,
+                                None,
+                                "schedule_skipped",
+                                Some(&key),
+                                Some(
+                                    &serde_json::json!({"reason": "no open record of the workflow kind"})
+                                        .to_string(),
+                                ),
+                            )?;
+                        }
+                    }
                     Ok(serde_json::json!({"fired": sched_id}))
                 })?;
                 fired += 1;

@@ -138,6 +138,7 @@ fn planner_session_can_claim_next() {
             run_id: "run-1".into(),
             record_id: "default#1".into(),
             flow_index: 0,
+            name: String::new(),
             role: "planner".into(),
             team: "product".into(),
             state: "queued".into(),

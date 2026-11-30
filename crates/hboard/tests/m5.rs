@@ -60,6 +60,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>) {
             run_id: "run-1".into(),
             record_id: "default#1".into(),
             flow_index: 0,
+            name: String::new(),
             role: "builder".into(),
             team: "implementation".into(),
             state: "queued".into(),
