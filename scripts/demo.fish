@@ -34,12 +34,10 @@ hboard mcp-config --harness claude-code > $work/.mcp.json
 hboard mcp-config --harness codex > $work/codex-mcp.toml
 echo "Wrote $work/builder.settings.json, $work/reviewer.toml, $work/.mcp.json, $work/codex-mcp.toml"
 
-# File one example task through the API with the builder token.
-curl -s -X POST http://127.0.0.1:7878/v1/call/file \
-    -H "Authorization: Bearer $builder_token" \
-    -H 'Content-Type: application/json' \
-    -d '{"session_id":"demo-builder","title":"Demo: ping endpoint","criterion":"[test] GET /ping returns 200","workflow":"coding-task","team":"implementation"}'
-echo
+# File one example task in the web UI (there is no API tool for filing):
+echo "File one example task in the web UI after logging in:"
+echo "  title 'Demo: ping endpoint', criterion '[test] GET /ping returns 200',"
+echo "  workflow coding-task, team implementation"
 
 echo ""
 echo "Launch a builder session (Claude Code) on computer A:"
