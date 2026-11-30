@@ -15,6 +15,9 @@ pub struct DaemonConfig {
     pub max_leased_per_harness: i64,
     pub approval_reminder_hours: i64,
     pub token_store: String,
+    /// H2: limits and rate control.
+    #[serde(default)]
+    pub limits: LimitsConfig,
 }
 
 impl Default for DaemonConfig {
@@ -28,6 +31,47 @@ impl Default for DaemonConfig {
             max_leased_per_harness: 2,
             approval_reminder_hours: 24,
             token_store: "~/.hboard/tokens.db".into(),
+            limits: LimitsConfig::default(),
+        }
+    }
+}
+
+/// H2: limits and rate control. All fields have the documented defaults.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LimitsConfig {
+    /// Max HTTP request body in bytes (1 MiB).
+    pub max_body_bytes: usize,
+    /// Max bytes for summary, evidence and note (16 KiB).
+    pub max_text_bytes: usize,
+    /// Max bytes for criterion and fact/learning text (8 KiB).
+    pub max_criterion_bytes: usize,
+    /// Max characters for a title (200).
+    pub max_title_chars: usize,
+    /// Max items one list_items call returns (200).
+    pub max_list_items: i64,
+    /// Max open sessions per agent (8).
+    pub max_sessions_per_agent: i64,
+    /// Max pending approvals per project (200).
+    pub max_pending_approvals: i64,
+    /// Per-token sustained rate (requests per second).
+    pub rate_limit_rps: f64,
+    /// Per-token burst capacity.
+    pub rate_limit_burst: f64,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        LimitsConfig {
+            max_body_bytes: 1024 * 1024,
+            max_text_bytes: 16 * 1024,
+            max_criterion_bytes: 8 * 1024,
+            max_title_chars: 200,
+            max_list_items: 200,
+            max_sessions_per_agent: 8,
+            max_pending_approvals: 200,
+            rate_limit_rps: 50.0,
+            rate_limit_burst: 100.0,
         }
     }
 }

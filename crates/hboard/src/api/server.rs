@@ -22,6 +22,8 @@ pub struct ApiState {
     pub engines: Vec<Arc<Engine>>,
     pub clock: SharedClock,
     pub ui_secret: String,
+    /// H2: per-token rate buckets (token hash -> (last epoch second, tokens)).
+    pub rate: std::sync::Mutex<HashMap<String, (i64, f64)>>,
 }
 
 impl ApiState {
@@ -31,6 +33,7 @@ impl ApiState {
             engine,
             clock,
             ui_secret,
+            rate: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -175,9 +178,31 @@ async fn call_tool(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     Path(tool): Path<String>,
-    body: Option<Json<Value>>,
+    body: axum::body::Bytes,
 ) -> Response {
-    let body = body.map(|b| b.0).unwrap_or(json!({}));
+    // H2: request body size limit -> 413 with a JSON tool error.
+    let max_body = state.engine.config.limits.max_body_bytes;
+    if body.len() > max_body {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "ok": false, "error": { "code": "too_large", "rule": format!("Request body is over the {} byte limit.", max_body), "next": "Shrink the call and retry." } })),
+        )
+            .into_response();
+    }
+    let body: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "error": { "code": "bad_json", "rule": "Body must be a JSON object.", "next": "Send application/json." } })),
+                )
+                    .into_response()
+            }
+        }
+    };
     // A UI cookie here is the wrong credential.
     if ui_authed(&state, &headers, None) {
         return wrong_credential();
@@ -189,6 +214,31 @@ async fn call_tool(
         .unwrap_or("");
     if token.is_empty() {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": { "code": "no_token", "rule": "A role token is required.", "next": "Set Authorization: Bearer <HBOARD_TOKEN>." } }))).into_response();
+    }
+    // H2: per-token rate limit (token bucket on the daemon's clock).
+    {
+        let mut h = Sha256::new();
+        h.update(token.as_bytes());
+        let th = hex::encode(h.finalize());
+        let lim = &state.engine.config.limits;
+        let now = state.clock.now_epoch();
+        let mut rate = match state.rate.lock() {
+            Ok(g) => g,
+            Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":{"code":"store","rule":"rate lock poisoned","next":"Retry."}}))).into_response(),
+        };
+        let entry = rate.entry(th).or_insert((now, lim.rate_limit_burst));
+        let elapsed = (now - entry.0).max(0) as f64;
+        entry.1 = (entry.1 + elapsed * lim.rate_limit_rps).min(lim.rate_limit_burst);
+        entry.0 = now;
+        if entry.1 < 1.0 {
+            let retry_after_ms = ((1.0 - entry.1) / lim.rate_limit_rps * 1000.0).ceil() as u64;
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "ok": false, "error": { "code": "rate_limited", "rule": format!("Over {} requests/second for this token (burst {}).", lim.rate_limit_rps, lim.rate_limit_burst as u64), "next": "Slow down.", "retry_after_ms": retry_after_ms } })),
+            )
+                .into_response();
+        }
+        entry.1 -= 1.0;
     }
     let idem = headers
         .get("idempotency-key")
@@ -208,7 +258,15 @@ async fn call_tool(
     let result = dispatch(&engine, &tool, token, &body, &idem);
     match result {
         Ok(v) => (StatusCode::OK, Json(json!({ "ok": true, "result": v }))).into_response(),
-        Err(EngineError::Tool(e)) => (StatusCode::OK, Json(json!({ "ok": false, "error": e }))).into_response(),
+        Err(EngineError::Tool(e)) => {
+            // H2: limit errors get their HTTP status, not a 200.
+            let status = match e.code.as_str() {
+                "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
+                "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
+                _ => StatusCode::OK,
+            };
+            (status, Json(json!({ "ok": false, "error": e }))).into_response()
+        }
         Err(EngineError::Store(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": { "code": "store", "rule": e.to_string(), "next": "Check daemon logs." } }))).into_response(),
     }
 }

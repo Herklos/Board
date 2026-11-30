@@ -165,3 +165,10 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 - **mcp-config**: `--harness codex` now prints a TOML `[mcp_servers.hboard]` block (`command`, `args`, `env_vars`) instead of JSON; `--harness claude-code` stays JSON (`.mcp.json`). Test `codex_mcp_config_is_toml_not_json`.
 - **daemon_process.rs** now sets up entirely through the binary's own subcommands (`hboard token create`, `hboard file`) — no direct database seeding in the test.
 - **Correction**: the C0 commit message says "5 regression tests fail on ece3691"; the verified number is **4 of 5** (running tests/c0_bugs.rs against ece3691: `claim_skips_blocked_step_and_claims_next`, `verify_corrected_retry_after_invalid_applies`, `verify_reject_without_clause_leaves_no_verdict`, `verify_unknown_decision_leaves_no_verdict` fail; `claim_reports_unapproved_spec_when_nothing_else_claimable` passes). The commit message is left as pushed (no history rewrite); this entry is the correction of record.
+
+## H2 limits and rate control (overnight, 2026-11-30)
+
+- `[limits]` in daemon.yaml with the prompt 3 defaults (body 1 MiB; summary/evidence/note 16 KiB; criterion/fact/learning 8 KiB; title 200 chars; list_items page 200; 8 sessions/agent; 200 pending approvals/project; 50 rps burst 100). Applied to every hosted engine at daemon start.
+- `too_large` maps to HTTP 413, `rate_limited` to 429 with `retry_after_ms`; both are JSON `{"ok":false,"error":{...}}`, which the shim already turns into MCP `isError` tool results (tested). DN-1: the rate limiter is a token bucket on the daemon's injected clock (second granularity), held in memory per token hash; the sustained rps and burst are both enforced as bucket capacity/refill.
+- DN-2: sanitizing (NUL/control except \n \t, ANSI CSI/OSC stripped) happens after the byte-limit check, on the raw input, before storing; limits are checked on the raw input.
+- Session cap counts all sessions of the agent (no end-of-session concept exists yet), so the cap is on total joins.

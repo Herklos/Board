@@ -123,6 +123,8 @@ pub struct EngineConfig {
     pub independent_roles: Vec<String>,
     /// The loaded .hboard/ config the engine runs (D1: loaded once at start).
     pub board: crate::config::workflows::BoardConfig,
+    /// H2: limits enforced by the engine.
+    pub limits: crate::config::LimitsConfig,
 }
 
 impl Default for EngineConfig {
@@ -161,6 +163,106 @@ impl Default for EngineConfig {
             role_tools,
             independent_roles: vec!["reviewer".into()],
             board: crate::config::workflows::BoardConfig::default(),
+            limits: crate::config::LimitsConfig::default(),
+        }
+    }
+}
+
+/// H2: strip NUL and control characters (except newline and tab) and ANSI
+/// escape sequences from agent-supplied text before it is stored.
+pub fn sanitize_text(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == 0x1b && i + 1 < b.len() {
+            match b[i + 1] {
+                // CSI: ESC [ params... final-byte (0x40..=0x7e)
+                b'[' => {
+                    i += 2;
+                    while i < b.len() && !(0x40..=0x7e).contains(&b[i]) {
+                        i += 1;
+                    }
+                    i += 1;
+                    continue;
+                }
+                // OSC: ESC ] ... terminated by BEL or ST (ESC \)
+                b']' => {
+                    i += 2;
+                    while i < b.len() {
+                        if b[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if b[i] == 0x1b && i + 1 < b.len() && b[i + 1] == b'\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                // other two-byte escape
+                _ => {
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        let c = b[i];
+        if c == 0 || (c < 0x20 && c != b'\n' && c != b'\t') || c == 0x7f {
+            i += 1;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+impl Engine {
+    /// H2: byte limit for a text field.
+    fn limit_bytes(&self, s: &str, max: usize, field: &str) -> Result<(), EngineError> {
+        if s.len() > max {
+            Err(err(
+                "too_large",
+                &format!("{} is over the {} byte limit.", field, max),
+                "Shorten the text and retry.",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// H2: title length limit, in characters.
+    fn limit_title(&self, s: &str) -> Result<(), EngineError> {
+        let max = self.config.limits.max_title_chars;
+        if s.chars().count() > max {
+            Err(err(
+                "too_large",
+                &format!("title is over the {} character limit.", max),
+                "Shorten the title and retry.",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// H2: pending-approval limit per project.
+    fn check_approval_limit(&self, store: &dyn Store) -> Result<(), EngineError> {
+        let max = self.config.limits.max_pending_approvals;
+        let n = store
+            .list_pending_approvals(&self.config.project)
+            .map(|v| v.len() as i64)
+            .unwrap_or(0);
+        if n >= max {
+            Err(err(
+                "too_many_approvals",
+                &format!("This project already has {} pending approvals.", max),
+                "Decide the pending approvals first.",
+            ))
+        } else {
+            Ok(())
         }
     }
 }
@@ -320,6 +422,21 @@ impl Engine {
                     agent.project, self.config.project
                 ),
                 "Set HBOARD_PROJECT to the token's project, or create a token for this project.",
+            ));
+        }
+        // H2: at most max_sessions_per_agent open sessions per agent.
+        let open = store
+            .list_sessions()
+            .map(|v| v.iter().filter(|s| s.agent_id == agent.id).count() as i64)
+            .unwrap_or(0);
+        if open >= self.config.limits.max_sessions_per_agent {
+            return Err(err(
+                "too_many_sessions",
+                &format!(
+                    "This agent already has {} open sessions (limit {}).",
+                    open, self.config.limits.max_sessions_per_agent
+                ),
+                "End a session before opening a new one.",
             ));
         }
         if agent.role != role {
@@ -877,6 +994,7 @@ impl Engine {
                     // D10: reaching a gate creates a human step in
                     // awaiting_approval plus an Approval row with an auto-written
                     // summary. Gate steps are never offered by claim_next.
+                    self.check_approval_limit(store)?;
                     let gate_step = Step {
                         id: self.uid("step"),
                         run_id: run.id.clone(),
@@ -1128,6 +1246,9 @@ impl Engine {
         if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
+        // H2: evidence size limit; sanitize before storing.
+        self.limit_bytes(evidence, self.config.limits.max_text_bytes, "evidence")?;
+        let evidence = sanitize_text(evidence);
         let _sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let mut step = store
@@ -1169,7 +1290,7 @@ impl Engine {
                 flow.flow.get((step.flow_index + 1) as usize),
                 Some(crate::config::workflows::FlowEntry::File(_))
             ) {
-                let ok = serde_json::from_str::<serde_json::Value>(evidence)
+                let ok = serde_json::from_str::<serde_json::Value>(&evidence)
                     .ok()
                     .and_then(|v| v.get("items").and_then(|i| i.as_array()).cloned())
                     .map(|items| {
@@ -1199,7 +1320,7 @@ impl Engine {
             for g in &se.requires {
                 let gctx = super::guards::GuardCtx {
                     record: Some(&rec),
-                    evidence: Some(evidence),
+                    evidence: Some(&evidence),
                     role_check: role_check.as_deref(),
                     step: Some(&step),
                     ..super::guards::GuardCtx::empty(store, &self.config.project)
@@ -1314,6 +1435,11 @@ impl Engine {
         if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
+        // H2: note size limit; sanitize before storing.
+        if let Some(n) = note {
+            self.limit_bytes(n, self.config.limits.max_text_bytes, "note")?;
+        }
+        let note = note.map(sanitize_text);
         let sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let mut step = store
@@ -1556,6 +1682,10 @@ impl Engine {
         if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
+        // H2: summary size limit, sanitize, and the pending-approval cap.
+        self.limit_bytes(summary, self.config.limits.max_text_bytes, "summary")?;
+        self.check_approval_limit(store)?;
+        let summary = sanitize_text(summary);
         let _sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let mut step = store
@@ -1768,6 +1898,13 @@ impl Engine {
         if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
+        // H2: learning text limit; sanitize before storing.
+        self.limit_bytes(
+            text,
+            self.config.limits.max_criterion_bytes,
+            "learning text",
+        )?;
+        let text = sanitize_text(text);
         let _sess = self.session(store, session_id)?;
         let now = self.now();
         let id = format!("{}#L{}", self.config.project, self.uid(""));
@@ -1829,6 +1966,11 @@ impl Engine {
         let store: &dyn Store = &*self.store;
         let _sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
+        // H2: a list_items page never exceeds the configured maximum.
+        let limit = match limit {
+            Some(l) => Some(l.min(self.config.limits.max_list_items)),
+            None => Some(self.config.limits.max_list_items),
+        };
         let filter = RecordFilter {
             kind: kind.map(|s| s.to_string()),
             status: status.map(|s| s.to_string()),
@@ -2134,6 +2276,15 @@ impl Engine {
         if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
+        // H2: title and criterion limits; sanitize before storing.
+        self.limit_title(title)?;
+        self.limit_bytes(
+            criterion,
+            self.config.limits.max_criterion_bytes,
+            "criterion",
+        )?;
+        let title = sanitize_text(title);
+        let criterion = sanitize_text(criterion);
         let now = self.now();
         let id = format!("{}#{}", self.config.project, self.uid("rec"));
         let rec = Record {
@@ -2549,6 +2700,9 @@ impl Engine {
         if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
+        // H2: fact text limit; sanitize before storing.
+        self.limit_bytes(text, self.config.limits.max_criterion_bytes, "fact text")?;
+        let text = sanitize_text(text);
         let _sess = self.session(store, session_id)?;
         let valid_kinds = ["attempt", "decision", "rejection", "root_cause", "note"];
         if !valid_kinds.contains(&kind) {

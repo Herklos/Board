@@ -427,7 +427,11 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
         }
         let store = Arc::new(SqliteStore::open(&project_cfg.db_path)?);
         let engine = match hboard::build_engine(project_cfg, store, clock.clone(), lease.clone()) {
-            Ok(e) => Arc::new(e),
+            Ok(mut e) => {
+                // H2: the daemon config's [limits] apply to every engine.
+                e.config.limits = cfg.limits.clone();
+                Arc::new(e)
+            }
             Err(e) => {
                 eprint!("{}", e);
                 std::process::exit(2);
@@ -461,6 +465,7 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
         engines,
         clock,
         ui_secret,
+        rate: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
     let app = api::server::router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;

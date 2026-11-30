@@ -98,6 +98,7 @@ async fn start_two_projects() -> Daemon {
         engines: engines.clone(),
         clock,
         ui_secret: ui_secret.clone(),
+        rate: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
     let app = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
