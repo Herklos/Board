@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! F1.2: grants generated from roles.yaml.
 
-use hboard::config::workflows::BoardConfig;
+use hboard_core::config::workflows::BoardConfig;
 use std::collections::HashMap;
 
 // Reimplement the generator logic check via the binary output is brittle in unit

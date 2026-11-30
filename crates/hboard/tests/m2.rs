@@ -2,13 +2,13 @@
 //! M2 acceptance tests (section 19).
 
 use hboard::api::server::summary_hash;
-use hboard::config::validator;
-use hboard::config::workflows::BoardConfig;
-use hboard::engine::clock::FakeClock;
-use hboard::engine::machine::{Engine, EngineConfig};
-use hboard::store::sqlite::SqliteStore;
-use hboard::store::{Agent, Record, Step, Store};
 use hboard::web::escape_html;
+use hboard_core::config::validator;
+use hboard_core::config::workflows::BoardConfig;
+use hboard_core::engine::clock::FakeClock;
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::{Agent, Record, Step, Store};
+use hboard_sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -131,7 +131,7 @@ fn validator_rejects_unknown_role() {
     let mut cfg = BoardConfig::default();
     cfg.roles.roles.insert(
         "builder".into(),
-        hboard::config::workflows::Role {
+        hboard_core::config::workflows::Role {
             skill: "build".into(),
             tools: vec![],
             reads: vec![],
@@ -144,22 +144,23 @@ fn validator_rejects_unknown_role() {
             worktree_glob: None,
         },
     );
-    cfg.workflows.push(hboard::config::workflows::WorkflowFile {
-        name: "w".into(),
-        applies_to: "task".into(),
-        trigger: "created".into(),
-        flow: vec![hboard::config::workflows::FlowEntry::Step(
-            hboard::config::workflows::StepEntry {
-                step: "ghost.do".into(),
-                requires: vec![],
-                on_reject: None,
-                max_loops: 3,
-                on_exhausted: None,
-                timeout: None,
-                uses: None,
-            },
-        )],
-    });
+    cfg.workflows
+        .push(hboard_core::config::workflows::WorkflowFile {
+            name: "w".into(),
+            applies_to: "task".into(),
+            trigger: "created".into(),
+            flow: vec![hboard_core::config::workflows::FlowEntry::Step(
+                hboard_core::config::workflows::StepEntry {
+                    step: "ghost.do".into(),
+                    requires: vec![],
+                    on_reject: None,
+                    max_loops: 3,
+                    on_exhausted: None,
+                    timeout: None,
+                    uses: None,
+                },
+            )],
+        });
     let problems = validator::validate(&cfg);
     assert!(problems.iter().any(|p| p.message.contains("unknown role")));
 }
@@ -169,7 +170,7 @@ fn validator_rejects_unknown_guard() {
     let mut cfg = BoardConfig::default();
     cfg.roles.roles.insert(
         "builder".into(),
-        hboard::config::workflows::Role {
+        hboard_core::config::workflows::Role {
             skill: "build".into(),
             tools: vec![],
             reads: vec![],
@@ -182,22 +183,23 @@ fn validator_rejects_unknown_guard() {
             worktree_glob: None,
         },
     );
-    cfg.workflows.push(hboard::config::workflows::WorkflowFile {
-        name: "w".into(),
-        applies_to: "task".into(),
-        trigger: "created".into(),
-        flow: vec![hboard::config::workflows::FlowEntry::Step(
-            hboard::config::workflows::StepEntry {
-                step: "builder.do".into(),
-                requires: vec!["magic_guard".into()],
-                on_reject: None,
-                max_loops: 3,
-                on_exhausted: None,
-                timeout: None,
-                uses: None,
-            },
-        )],
-    });
+    cfg.workflows
+        .push(hboard_core::config::workflows::WorkflowFile {
+            name: "w".into(),
+            applies_to: "task".into(),
+            trigger: "created".into(),
+            flow: vec![hboard_core::config::workflows::FlowEntry::Step(
+                hboard_core::config::workflows::StepEntry {
+                    step: "builder.do".into(),
+                    requires: vec!["magic_guard".into()],
+                    on_reject: None,
+                    max_loops: 3,
+                    on_exhausted: None,
+                    timeout: None,
+                    uses: None,
+                },
+            )],
+        });
     let problems = validator::validate(&cfg);
     assert!(problems.iter().any(|p| p.message.contains("unknown guard")));
 }
@@ -207,7 +209,7 @@ fn validator_rejects_unbounded_loop() {
     let mut cfg = BoardConfig::default();
     cfg.roles.roles.insert(
         "builder".into(),
-        hboard::config::workflows::Role {
+        hboard_core::config::workflows::Role {
             skill: "build".into(),
             tools: vec![],
             reads: vec![],
@@ -220,31 +222,36 @@ fn validator_rejects_unbounded_loop() {
             worktree_glob: None,
         },
     );
-    cfg.workflows.push(hboard::config::workflows::WorkflowFile {
-        name: "w".into(),
-        applies_to: "task".into(),
-        trigger: "created".into(),
-        flow: vec![
-            hboard::config::workflows::FlowEntry::Step(hboard::config::workflows::StepEntry {
-                step: "builder.a".into(),
-                requires: vec![],
-                on_reject: Some("builder.b".into()),
-                max_loops: 3,
-                on_exhausted: None,
-                timeout: None,
-                uses: None,
-            }),
-            hboard::config::workflows::FlowEntry::Step(hboard::config::workflows::StepEntry {
-                step: "builder.b".into(),
-                requires: vec![],
-                on_reject: None,
-                max_loops: 3,
-                on_exhausted: None,
-                timeout: None,
-                uses: None,
-            }),
-        ],
-    });
+    cfg.workflows
+        .push(hboard_core::config::workflows::WorkflowFile {
+            name: "w".into(),
+            applies_to: "task".into(),
+            trigger: "created".into(),
+            flow: vec![
+                hboard_core::config::workflows::FlowEntry::Step(
+                    hboard_core::config::workflows::StepEntry {
+                        step: "builder.a".into(),
+                        requires: vec![],
+                        on_reject: Some("builder.b".into()),
+                        max_loops: 3,
+                        on_exhausted: None,
+                        timeout: None,
+                        uses: None,
+                    },
+                ),
+                hboard_core::config::workflows::FlowEntry::Step(
+                    hboard_core::config::workflows::StepEntry {
+                        step: "builder.b".into(),
+                        requires: vec![],
+                        on_reject: None,
+                        max_loops: 3,
+                        on_exhausted: None,
+                        timeout: None,
+                        uses: None,
+                    },
+                ),
+            ],
+        });
     let problems = validator::validate(&cfg);
     assert!(problems
         .iter()

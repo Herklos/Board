@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! M5 acceptance tests (section 19): typed thread, rules, sentinels.
 
-use hboard::engine::clock::FakeClock;
-use hboard::engine::machine::{Engine, EngineConfig};
-use hboard::store::sqlite::SqliteStore;
-use hboard::store::{Agent, Record, Step, Store};
+use hboard_core::engine::clock::FakeClock;
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::{Agent, Record, Step, Store};
+use hboard_sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -127,7 +127,7 @@ fn failing_sentinel_files_exactly_one_open_record() {
     assert_eq!(r2["attached"], true);
     assert_eq!(r2["record_id"], id1);
     let open = store
-        .list_records(&hboard::store::RecordFilter {
+        .list_records(&hboard_core::store::RecordFilter {
             kind: Some("task".into()),
             status: Some("open".into()),
             team: None,

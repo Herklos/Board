@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::engine::clock::SharedClock;
-use crate::engine::machine::{Engine, EngineError};
+use hboard_core::engine::clock::SharedClock;
+use hboard_core::engine::machine::{Engine, EngineError};
 
 /// Shared API state.
 pub struct ApiState {
@@ -228,7 +228,7 @@ fn dispatch(
                 .unwrap_or(""),
             key,
         ),
-        _ => Err(EngineError::Tool(crate::engine::machine::ToolError {
+        _ => Err(EngineError::Tool(hboard_core::engine::machine::ToolError {
             code: "unknown_tool".into(),
             rule: format!("No tool named '{}'.", tool),
             next: "Call join to see the tools your role is granted.".into(),
@@ -254,7 +254,7 @@ async fn board(State(state): State<Arc<ApiState>>) -> Response {
     let records = state
         .engine
         .store
-        .list_records(&crate::store::RecordFilter::default())
+        .list_records(&hboard_core::store::RecordFilter::default())
         .unwrap_or_default();
     Json(json!({ "records": records })).into_response()
 }
@@ -438,7 +438,7 @@ async fn index(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Respon
     let records = state
         .engine
         .store
-        .list_records(&crate::store::RecordFilter::default())
+        .list_records(&hboard_core::store::RecordFilter::default())
         .unwrap_or_default();
     let html = crate::web::render_index(&approvals, &needs_check, &records);
     with_csp(Html(html).into_response())

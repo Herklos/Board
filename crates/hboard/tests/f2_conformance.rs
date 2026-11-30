@@ -1,11 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! F2.1: every section-19 test name from the original prompt, exact names.
 
-use hboard::config::validator;
-use hboard::engine::clock::{Clock, FakeClock};
-use hboard::engine::machine::{Engine, EngineConfig};
-use hboard::store::sqlite::SqliteStore;
-use hboard::store::{Agent, Record, Step, Store};
+use hboard_core::config::validator;
+use hboard_core::engine::clock::{Clock, FakeClock};
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::{Agent, Record, Step, Store};
+use hboard_sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -183,7 +183,7 @@ fn summary_hash_checked() {
 
 #[test]
 fn validator_rejects_bad_config() {
-    use hboard::config::workflows::*;
+    use hboard_core::config::workflows::*;
     let base_role = || Role {
         skill: "s".into(),
         tools: vec![],
@@ -417,7 +417,7 @@ fn refreeze_makes_verdicts_stale() {
 fn scheduled_run_only_enqueues() {
     let (engine, store, clock) = fixture();
     store
-        .create_schedule(&hboard::store::Schedule {
+        .create_schedule(&hboard_core::store::Schedule {
             id: "sched-1".into(),
             workflow: "roadmap-review".into(),
             cron: "0 9 * * MON".into(),

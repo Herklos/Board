@@ -2,9 +2,9 @@
 //! F1.3: UI login page tests.
 
 use hboard::api::server::{router, ApiState};
-use hboard::engine::clock::FakeClock;
-use hboard::engine::machine::{Engine, EngineConfig};
-use hboard::store::sqlite::SqliteStore;
+use hboard_core::engine::clock::FakeClock;
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_sqlite::SqliteStore;
 use std::sync::Arc;
 
 async fn start() -> (String, String) {

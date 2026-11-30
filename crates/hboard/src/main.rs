@@ -1,13 +1,15 @@
 //! hboard: the HBoard v0 binary. Subcommands: daemon, mcp, init, validate, token, grants, status.
 
-use hboard::{api, config, engine, store};
+use hboard::api;
+use hboard::store;
+use hboard_core::{config, engine};
 
 use clap::{Parser, Subcommand};
 use engine::clock::real_clock;
 use engine::lease::LeaseConfig;
 use engine::machine::{Engine, EngineConfig};
+use hboard_sqlite::SqliteStore;
 use std::sync::Arc;
-use store::sqlite::SqliteStore;
 use store::Store;
 
 #[derive(Parser)]

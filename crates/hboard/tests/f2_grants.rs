@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! F2.7: grants fully derived from roles.yaml, with golden files.
 
-use hboard::config::workflows::BoardConfig;
+use hboard_core::config::workflows::BoardConfig;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);

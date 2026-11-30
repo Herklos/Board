@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! F2.3: real cron parsing tests.
 
-use hboard::engine::machine::cron_next;
+use hboard_core::engine::machine::cron_next;
 
 // 2026-11-30T00:00:00Z = 1780272000. It was a Monday.
 const MON_2026_11_30: i64 = 1_780_272_000;
@@ -29,10 +29,10 @@ fn cron_next_fire_is_correct() {
 #[test]
 fn catch_up_skip_does_not_replay() {
     // A schedule whose next_fire_at is far in the past fires once and moves forward.
-    use hboard::engine::clock::{Clock, FakeClock};
-    use hboard::engine::machine::{Engine, EngineConfig};
-    use hboard::store::sqlite::SqliteStore;
-    use hboard::store::{Schedule, Store};
+    use hboard_core::engine::clock::{Clock, FakeClock};
+    use hboard_core::engine::machine::{Engine, EngineConfig};
+    use hboard_core::store::{Schedule, Store};
+    use hboard_sqlite::SqliteStore;
     use std::sync::Arc;
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(MON_2026_11_30));

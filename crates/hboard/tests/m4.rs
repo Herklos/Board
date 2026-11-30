@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! M4 acceptance tests (section 19): teams, handoffs, landing.
 
-use hboard::engine::clock::FakeClock;
-use hboard::engine::machine::{Engine, EngineConfig};
-use hboard::store::sqlite::SqliteStore;
-use hboard::store::{Agent, Store};
+use hboard_core::engine::clock::FakeClock;
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::{Agent, Store};
+use hboard_sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -99,7 +99,7 @@ fn landing_lease_serializes_second_landing() {
     assert!(r.is_err());
     // First records the landing, releasing the lease.
     // Need a record to land.
-    let rec = hboard::store::Record {
+    let rec = hboard_core::store::Record {
         id: "default#1".into(),
         project: "default".into(),
         kind: "task".into(),

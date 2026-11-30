@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! M3 acceptance tests (section 19).
 
-use hboard::engine::clock::{Clock, FakeClock};
-use hboard::engine::machine::{Engine, EngineConfig};
-use hboard::store::sqlite::SqliteStore;
-use hboard::store::{Agent, Record, Step, Store};
+use hboard_core::engine::clock::{Clock, FakeClock};
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::{Agent, Record, Step, Store};
+use hboard_sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 

@@ -1,6 +1,6 @@
 //! Server-rendered pages. All untrusted text is escaped.
 
-use crate::store::{Approval, Record, Step};
+use hboard_core::store::{Approval, Record, Step};
 
 /// HTML-escape untrusted text.
 pub fn escape_html(s: &str) -> String {

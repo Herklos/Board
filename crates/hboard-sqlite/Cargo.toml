@@ -1,0 +1,15 @@
+[package]
+name = "hboard-sqlite"
+version = "0.1.0"
+edition = "2021"
+description = "HBoard SQLite storage adapter (the only crate using rusqlite)"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[dependencies]
+hboard-core = { path = "../hboard-core" }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

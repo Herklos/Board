@@ -1,8 +1,5 @@
-//! HBoard v0 library crate (the binary in main.rs is a thin CLI over this).
+//! hboard: the daemon binary crate. Thin glue over hboard-core, hboard-sqlite, hboard-mcp.
 
 pub mod api;
-pub mod config;
-pub mod engine;
-
 pub mod store;
 pub mod web;

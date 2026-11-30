@@ -523,11 +523,12 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "clap",
+ "hboard-core",
  "hboard-mcp",
+ "hboard-sqlite",
  "hex",
  "rand",
  "reqwest",
- "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -538,14 +539,35 @@ dependencies = [
 ]
 
 [[package]]
-name = "hboard-mcp"
+name = "hboard-core"
 version = "0.1.0"
 dependencies = [
  "hex",
  "rand",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+]
+
+[[package]]
+name = "hboard-mcp"
+version = "0.1.0"
+dependencies = [
+ "rand",
  "reqwest",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "hboard-sqlite"
+version = "0.1.0"
+dependencies = [
+ "hboard-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
