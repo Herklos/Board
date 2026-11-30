@@ -38,6 +38,31 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
 
     for wf in &cfg.workflows {
         let file = format!("workflows/{}.yaml", wf.name);
+        // Trigger: created, or schedule: <cron> the in-tree parser accepts.
+        if wf.trigger != "created" {
+            match wf.trigger.strip_prefix("schedule: ") {
+                Some(expr) => {
+                    if crate::engine::machine::cron_next(expr, 0).is_none() {
+                        problems.push(Problem {
+                            file: file.clone(),
+                            line: 3,
+                            message: format!(
+                                "trigger '{}' is not 'created' and its cron expression is invalid",
+                                wf.trigger
+                            ),
+                        });
+                    }
+                }
+                None => problems.push(Problem {
+                    file: file.clone(),
+                    line: 3,
+                    message: format!(
+                        "trigger '{}' must be 'created' or 'schedule: <cron>'",
+                        wf.trigger
+                    ),
+                }),
+            }
+        }
         // Flow must not be empty and must end.
         if wf.flow.is_empty() {
             problems.push(Problem {
@@ -61,6 +86,27 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             message: format!("step references unknown role '{}'", role),
                         });
                     }
+                    // max_loops is at least 1.
+                    if s.max_loops < 1 {
+                        problems.push(Problem {
+                            file: file.clone(),
+                            line,
+                            message: format!("max_loops must be at least 1, got {}", s.max_loops),
+                        });
+                    }
+                    // on_exhausted is human or fail.
+                    if let Some(oe) = &s.on_exhausted {
+                        if oe != "human" && oe != "fail" {
+                            problems.push(Problem {
+                                file: file.clone(),
+                                line,
+                                message: format!(
+                                    "on_exhausted must be 'human' or 'fail', got '{}'",
+                                    oe
+                                ),
+                            });
+                        }
+                    }
                     // Guards must be known.
                     for g in &s.requires {
                         if !guards::is_known(g) {
@@ -68,6 +114,41 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                                 file: file.clone(),
                                 line,
                                 message: format!("unknown guard '{}'", g),
+                            });
+                        }
+                    }
+                    // human.approve / verifier.accept in requires need a matching
+                    // earlier gate or verification stage in the same flow.
+                    for g in &s.requires {
+                        if g == guards::HUMAN_APPROVE
+                            && !wf.flow[..i]
+                                .iter()
+                                .any(|e| matches!(e, FlowEntry::Gate(x) if x.gate == guards::HUMAN_APPROVE))
+                        {
+                            problems.push(Problem {
+                                file: file.clone(),
+                                line,
+                                message: format!(
+                                    "requires '{}' but no earlier human.approve gate in this flow",
+                                    g
+                                ),
+                            });
+                        }
+                        if g == guards::VERIFIER_ACCEPT
+                            && !wf.flow[..i].iter().enumerate().any(|(j, e)| {
+                                j > 0
+                                    && matches!((e, &wf.flow[j - 1]), (FlowEntry::Step(se), FlowEntry::Step(_))
+                                        if cfg.roles.roles.get(se.step.split('.').next().unwrap_or(""))
+                                            .and_then(|r| r.independent_of.as_ref()).is_some())
+                            })
+                        {
+                            problems.push(Problem {
+                                file: file.clone(),
+                                line,
+                                message: format!(
+                                    "requires '{}' but no verification stage precedes this entry",
+                                    g
+                                ),
                             });
                         }
                     }
@@ -86,6 +167,19 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                                     t
                                 ),
                             });
+                        } else {
+                            // C6: on_reject names the step entry immediately before.
+                            match wf.flow.get(i.wrapping_sub(1)) {
+                                Some(FlowEntry::Step(prev)) if &prev.step == t => {}
+                                _ => problems.push(Problem {
+                                    file: file.clone(),
+                                    line,
+                                    message: format!(
+                                        "on_reject '{}' must name the step entry immediately before this entry",
+                                        t
+                                    ),
+                                }),
+                            }
                         }
                         // Bounded loop: max_loops + on_exhausted required when on_reject present.
                         if s.on_exhausted.is_none() {
@@ -95,6 +189,26 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                                 message: "on_reject without on_exhausted makes an unbounded loop"
                                     .into(),
                             });
+                        }
+                    }
+                    // A step whose role has independent_of must follow a step entry.
+                    if cfg
+                        .roles
+                        .roles
+                        .get(role)
+                        .and_then(|r| r.independent_of.as_ref())
+                        .is_some()
+                    {
+                        match wf.flow.get(i.wrapping_sub(1)) {
+                            Some(FlowEntry::Step(_)) => {}
+                            _ => problems.push(Problem {
+                                file: file.clone(),
+                                line,
+                                message: format!(
+                                    "step '{}' has a role with independent_of but does not follow a step entry",
+                                    s.step
+                                ),
+                            }),
                         }
                     }
                     // uses is rejected in v0.
@@ -114,13 +228,72 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             message: format!("unknown gate '{}'", g.gate),
                         });
                     }
+                    if let Some(then) = &g.then {
+                        if then.status.is_empty() {
+                            problems.push(Problem {
+                                file: file.clone(),
+                                line,
+                                message: "gate then.status must not be empty".into(),
+                            });
+                        }
+                    }
                     has_terminal = true;
                 }
-                FlowEntry::File(_) => {
-                    // M4 entry: validator accepts, engine skips until M4.
+                FlowEntry::File(f) => {
+                    // A file entry follows a step entry.
+                    match wf.flow.get(i.wrapping_sub(1)) {
+                        Some(FlowEntry::Step(_)) => {}
+                        _ => problems.push(Problem {
+                            file: file.clone(),
+                            line,
+                            message: "a file entry must follow a step entry".into(),
+                        }),
+                    }
+                    // Its into names an existing workflow whose applies_to equals
+                    // the entry's kind, and that workflow belongs to a team.
+                    match cfg.workflows.iter().find(|w| w.name == f.file.into) {
+                        Some(target) => {
+                            if target.applies_to != f.file.kind {
+                                problems.push(Problem {
+                                    file: file.clone(),
+                                    line,
+                                    message: format!(
+                                        "file into workflow '{}' applies to '{}', not '{}'",
+                                        target.name, target.applies_to, f.file.kind
+                                    ),
+                                });
+                            }
+                            if !cfg
+                                .teams
+                                .teams
+                                .values()
+                                .any(|t| t.workflows.contains(&target.name))
+                            {
+                                problems.push(Problem {
+                                    file: file.clone(),
+                                    line,
+                                    message: format!(
+                                        "file into workflow '{}' belongs to no team in teams.yaml",
+                                        target.name
+                                    ),
+                                });
+                            }
+                        }
+                        None => problems.push(Problem {
+                            file: file.clone(),
+                            line,
+                            message: format!("file into unknown workflow '{}'", f.file.into),
+                        }),
+                    }
                 }
-                FlowEntry::Land(_) => {
-                    // M4 entry.
+                FlowEntry::Land(l) => {
+                    if !role_names.contains(&l.land.by.as_str()) {
+                        problems.push(Problem {
+                            file: file.clone(),
+                            line,
+                            message: format!("land by unknown role '{}'", l.land.by),
+                        });
+                    }
                 }
             }
         }

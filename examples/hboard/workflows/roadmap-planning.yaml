@@ -4,5 +4,5 @@ flow:
   - step: planner.draft_phase
   - gate: human.approve
   - step: planner.decompose
+  - file: { kind: task, into: coding-task }  # follows the decompose step (C6)
   - gate: human.approve
-  - file: { kind: task, into: coding-task }  # M4
