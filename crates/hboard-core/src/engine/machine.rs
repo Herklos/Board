@@ -366,6 +366,9 @@ impl Engine {
         let queued = self
             .store
             .list_queued_steps(&self.config.project, &sess.role, &sess.team)?;
+        // Bug B2: a candidate blocked by spec_rows_approved must not abort the
+        // whole search; remember the first such error and keep looking.
+        let mut blocked_err: Option<EngineError> = None;
         for mut step in queued {
             if let Some(rid) = record_id {
                 if step.record_id != rid {
@@ -384,6 +387,8 @@ impl Engine {
                 continue;
             }
             // Guard: spec_rows_approved — cited rows must be approved.
+            // A blocked candidate is skipped, not fatal (bug B2).
+            let mut blocked = false;
             {
                 let rec = self.store.get_record(&step.record_id)?;
                 let fields: serde_json::Value =
@@ -393,16 +398,22 @@ impl Engine {
                         if let Some(cid) = c.as_str() {
                             if let Ok(crow) = self.store.get_record(cid) {
                                 if crow.status != "approved" {
-                                    return Err(err(
-                                        "unapproved_spec_row",
-                                        &format!("Cited spec row '{}' has status '{}'; the person must approve it in the web UI.", cid, crow.status),
-                                        "Approve the spec row in the web UI, then claim again.",
-                                    ));
+                                    if blocked_err.is_none() {
+                                        blocked_err = Some(err(
+                                            "unapproved_spec_row",
+                                            &format!("Cited spec row '{}' has status '{}'; the person must approve it in the web UI.", cid, crow.status),
+                                            "Approve the spec row in the web UI, then claim again.",
+                                        ));
+                                    }
+                                    blocked = true;
                                 }
                             }
                         }
                     }
                 }
+            }
+            if blocked {
+                continue;
             }
             // Independence: verifier must not be same family as builder (checked at claim for reviewer steps).
             if self.config.independent_roles.contains(&sess.role) {
@@ -461,6 +472,10 @@ impl Engine {
                 Some(&result.to_string()),
             )?;
             return Ok(result);
+        }
+        // Nothing was claimable: surface the first blocking error, if any.
+        if let Some(e) = blocked_err {
+            return Err(e);
         }
         Ok(serde_json::json!({ "step_id": null }))
     }
@@ -647,14 +662,30 @@ impl Engine {
                 "The builder must submit first.",
             ));
         }
-        // Duplicate verdict with different decision -> return stored.
-        if let Some(v) = self.store.find_verdict(&step.id, &commit, decision)? {
+        // Validate before any write: normalise the decision, reject unknown
+        // decisions, require failing_clause for a reject (bug B1).
+        let decision = decision.to_lowercase();
+        if !["accept", "reject", "blocked"].contains(&decision.as_str()) {
+            return Err(err(
+                "bad_decision",
+                "Decision must be accept, reject or blocked.",
+                "Use one of those three.",
+            ));
+        }
+        if decision == "reject" && failing_clause.is_none() {
+            return Err(err(
+                "no_failing_clause",
+                "A REJECT must name the failing clause.",
+                "Quote the exact criterion line.",
+            ));
+        }
+        // Duplicate verdict with the same decision -> return stored.
+        if let Some(v) = self.store.find_verdict(&step.id, &commit, &decision)? {
             return Ok(
                 serde_json::json!({ "step_id": step.id, "state": step.state, "verdict_id": v.id, "note": "stored verdict returned" }),
             );
         }
 
-        let decision = decision.to_lowercase();
         let now = self.now();
         let verdict = Verdict {
             id: self.uid("verd"),
@@ -677,13 +708,6 @@ impl Engine {
                 step.state.clone()
             }
             "reject" => {
-                if failing_clause.is_none() {
-                    return Err(err(
-                        "no_failing_clause",
-                        "A REJECT must name the failing clause.",
-                        "Quote the exact criterion line.",
-                    ));
-                }
                 step.attempt += 1;
                 // Two rejects of the same failing clause hold the record.
                 let clause = failing_clause.unwrap_or("");
@@ -717,13 +741,7 @@ impl Engine {
                 step.lease_owner = None;
                 step.state.clone()
             }
-            _ => {
-                return Err(err(
-                    "bad_decision",
-                    "Decision must be accept, reject or blocked.",
-                    "Use one of those three.",
-                ))
-            }
+            _ => unreachable!("decision validated above"),
         };
         self.store.update_step(&step)?;
         let result = serde_json::json!({
