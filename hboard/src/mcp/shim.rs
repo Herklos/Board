@@ -12,12 +12,29 @@ pub async fn run_shim() -> Result<(), String> {
     let mut out = stdout.lock();
 
     for line in stdin.lock().lines() {
-        let line = line.map_err(|e| e.to_string())?;
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break, // stdin closed or error: exit cleanly
+        };
         if line.trim().is_empty() {
             continue;
         }
-        let req: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-        let resp = handle(&req, &token, &url).await;
+        let parsed: Result<Value, _> = serde_json::from_str(&line);
+        let is_notification = match &parsed {
+            Ok(v) => v.get("id").is_none(),
+            Err(_) => false, // malformed input gets an error reply
+        };
+        let resp = match &parsed {
+            Ok(v) => handle(v, &token, &url).await,
+            Err(_) => json!({
+                "jsonrpc": "2.0", "id": Value::Null,
+                "error": { "code": -32700, "message": "parse error: malformed JSON" }
+            }),
+        };
+        // Never answer a notification (no id).
+        if is_notification {
+            continue;
+        }
         let _ = writeln!(
             out,
             "{}",
@@ -40,9 +57,7 @@ async fn handle(req: &Value, token: &str, url: &str) -> Value {
                 "serverInfo": { "name": "hboard", "version": "0.1.0" }
             }
         }),
-        "notifications/initialized" => {
-            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
-        }
+        "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
         "tools/list" => json!({
             "jsonrpc": "2.0", "id": id,
             "result": { "tools": tool_definitions() }
