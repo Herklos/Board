@@ -1,0 +1,259 @@
+//! hboard: the HBoard v0 binary. Subcommands: daemon, mcp, init, validate, token, grants, status.
+
+use hboard::{api, config, engine, mcp, store};
+
+use clap::{Parser, Subcommand};
+use engine::clock::real_clock;
+use engine::lease::LeaseConfig;
+use engine::machine::{Engine, EngineConfig};
+use std::sync::Arc;
+use store::sqlite::SqliteStore;
+use store::Store;
+
+#[derive(Parser)]
+#[command(
+    name = "hboard",
+    version,
+    about = "HBoard v0: a self-hosted work board for AI agents"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Run the owner daemon.
+    Daemon,
+    /// Run the stdio MCP shim (started by a harness).
+    Mcp,
+    /// Create .hboard/ in the current repo with examples.
+    Init,
+    /// Validate .hboard/ configuration.
+    Validate,
+    /// Manage role tokens.
+    Token {
+        #[command(subcommand)]
+        action: TokenAction,
+    },
+    /// Write per-role harness settings.
+    Grants {
+        role: String,
+        #[arg(long, default_value = "claude-code")]
+        harness: String,
+    },
+    /// Print the needs-you list and queue depths.
+    Status,
+}
+
+#[derive(Subcommand)]
+enum TokenAction {
+    Create {
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        machine: String,
+    },
+    Revoke {
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        machine: String,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Daemon => run_daemon().await?,
+        Commands::Mcp => mcp::run_shim().await?,
+        Commands::Init => cmd_init()?,
+        Commands::Validate => cmd_validate()?,
+        Commands::Token { action } => cmd_token(action)?,
+        Commands::Grants { role, harness } => cmd_grants(&role, &harness)?,
+        Commands::Status => cmd_status().await?,
+    }
+    Ok(())
+}
+
+fn hboard_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(".hboard")
+}
+
+fn home_dir() -> std::path::PathBuf {
+    std::env::var("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+
+fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = hboard_dir();
+    if !dir.exists() {
+        std::fs::create_dir_all(dir.join("workflows"))?;
+        std::fs::create_dir_all(dir.join("skills"))?;
+        println!("Created .hboard/ (examples arrive with M2)");
+    }
+    let daemon_yaml = home_dir().join(".hboard/daemon.yaml");
+    if !daemon_yaml.exists() {
+        std::fs::create_dir_all(daemon_yaml.parent().unwrap())?;
+        std::fs::write(
+            &daemon_yaml,
+            serde_yaml::to_string(&config::DaemonConfig::default())?,
+        )?;
+        println!("Created {}", daemon_yaml.display());
+    }
+    Ok(())
+}
+
+fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
+    let problems = config::validator::validate_dir(&hboard_dir())?;
+    if problems.is_empty() {
+        println!("OK");
+    } else {
+        for p in problems {
+            eprintln!("{}:{}: {}", p.file, p.line, p.message);
+        }
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn cmd_token(action: TokenAction) -> Result<(), Box<dyn std::error::Error>> {
+    let token_db = home_dir().join(".hboard/tokens.db");
+    std::fs::create_dir_all(token_db.parent().unwrap())?;
+    let store = SqliteStore::open(token_db.to_str().unwrap())?;
+    use sha2::{Digest, Sha256};
+    match action {
+        TokenAction::Create { role, machine } => {
+            let token = format!("hb-{}-{}", role, hex::encode(rand::random::<[u8; 16]>()));
+            let mut h = Sha256::new();
+            h.update(token.as_bytes());
+            let agent = store::Agent {
+                id: format!("{}-{}", role, machine),
+                role: role.clone(),
+                machine: machine.clone(),
+                token_hash: hex::encode(h.finalize()),
+                last_seen_at: None,
+            };
+            store.create_agent(&agent)?;
+            println!("{}", token);
+        }
+        TokenAction::Revoke { role, machine } => {
+            store.delete_agent(&role, &machine)?;
+            println!("revoked {}/{}", role, machine);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_grants(role: &str, harness: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if harness != "claude-code" {
+        eprintln!("Only claude-code is supported in v0.");
+        std::process::exit(1);
+    }
+    // M3 fills in the real generator; M1 prints the template.
+    let json = serde_json::json!({
+        "permissions": {
+            "deny": if role == "reviewer" { vec!["Edit".to_string()] } else { Vec::<String>::new() },
+            "allow": []
+        }
+    });
+    println!("{}", serde_json::to_string_pretty(&json)?);
+    Ok(())
+}
+
+async fn cmd_status() -> Result<(), Box<dyn std::error::Error>> {
+    let url = std::env::var("HBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:7878".into());
+    let client = reqwest::Client::new();
+    let v: serde_json::Value = client
+        .get(format!("{}/v1/needs-you", url))
+        .send()
+        .await?
+        .json()
+        .await?;
+    println!("{}", serde_json::to_string_pretty(&v)?);
+    Ok(())
+}
+
+async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
+    let project = cfg
+        .projects
+        .first()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "default".into());
+    let db_path = cfg
+        .projects
+        .first()
+        .map(|p| p.db_path.clone())
+        .unwrap_or_else(|| format!("{}/.hboard/{}/board.db", home_dir().display(), project));
+    if let Some(parent) = std::path::Path::new(&db_path).parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let store = Arc::new(SqliteStore::open(&db_path)?);
+    let clock = real_clock();
+    let engine_cfg = EngineConfig {
+        project: project.clone(),
+        lease: LeaseConfig {
+            lease_build_secs: cfg.lease_build_minutes * 60,
+            lease_review_secs: cfg.lease_review_minutes * 60,
+            inactivity_secs: cfg.inactivity_minutes * 60,
+            max_leased_per_harness: cfg.max_leased_per_harness,
+            approval_reminder_hours: cfg.approval_reminder_hours,
+        },
+        ..Default::default()
+    };
+    let engine = Arc::new(Engine::new(store, clock.clone(), engine_cfg));
+
+    // Sweeper task: tick every minute.
+    let sweeper_engine = engine.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            if let Ok(r) = sweeper_engine.tick() {
+                tracing::info!("sweeper: {}", r);
+            }
+        }
+    });
+
+    let ui_secret = load_or_create_ui_secret()?;
+    let state = Arc::new(api::ApiState {
+        engine,
+        clock,
+        ui_secret,
+    });
+    let app = api::server::router(state);
+    let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
+    tracing::info!(
+        "hboard daemon listening on {} (project {})",
+        cfg.listen,
+        project
+    );
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+fn load_or_create_ui_secret() -> Result<String, Box<dyn std::error::Error>> {
+    let path = home_dir().join(".hboard/ui-secret");
+    if path.exists() {
+        Ok(std::fs::read_to_string(&path)?.trim().to_string())
+    } else {
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let secret = hex::encode(rand::random::<[u8; 32]>());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&path, format!("{}\n", secret))?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        #[cfg(not(unix))]
+        std::fs::write(&path, format!("{}\n", secret))?;
+        Ok(secret)
+    }
+}

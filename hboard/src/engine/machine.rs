@@ -1,0 +1,960 @@
+//! The engine: dispatch / complete / tick over the store.
+
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::clock::SharedClock;
+use super::lease::LeaseConfig;
+use crate::store::{Record, RecordFilter, Session, Store, StoreError, Verdict};
+
+/// A structured refusal: code, rule, next.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ToolError {
+    pub code: String,
+    pub rule: String,
+    pub next: String,
+}
+
+/// Engine error wraps tool errors and store errors.
+#[derive(Debug)]
+pub enum EngineError {
+    Tool(ToolError),
+    Store(StoreError),
+}
+
+impl From<StoreError> for EngineError {
+    fn from(e: StoreError) -> Self {
+        EngineError::Store(e)
+    }
+}
+
+impl From<ToolError> for EngineError {
+    fn from(e: ToolError) -> Self {
+        EngineError::Tool(e)
+    }
+}
+
+/// Result of a successful tool call.
+pub type CallResult = serde_json::Value;
+
+fn err(code: &str, rule: &str, next: &str) -> EngineError {
+    EngineError::Tool(ToolError {
+        code: code.to_string(),
+        rule: rule.to_string(),
+        next: next.to_string(),
+    })
+}
+
+/// Model family mapping: fragments -> family.
+#[derive(Debug, Clone)]
+pub struct FamilyMap {
+    pub entries: Vec<(String, String)>,
+}
+
+impl Default for FamilyMap {
+    fn default() -> Self {
+        FamilyMap {
+            entries: vec![
+                ("claude".into(), "anthropic".into()),
+                ("gpt".into(), "openai".into()),
+                ("codex".into(), "openai".into()),
+                ("gemini".into(), "google".into()),
+                ("qwen".into(), "qwen".into()),
+                ("llama".into(), "llama".into()),
+                ("mistral".into(), "mistral".into()),
+            ],
+        }
+    }
+}
+
+impl FamilyMap {
+    pub fn family_for(&self, model: &str) -> Option<String> {
+        let m = model.to_lowercase();
+        for (frag, fam) in &self.entries {
+            if m.contains(frag) {
+                return Some(fam.clone());
+            }
+        }
+        None
+    }
+}
+
+/// The fixed builder/reviewer flow for M1: build then review.
+pub const M1_FLOW: &[(&str, &str)] = &[("builder", "implement"), ("reviewer", "verify")];
+
+/// Engine configuration.
+pub struct EngineConfig {
+    pub project: String,
+    pub lease: LeaseConfig,
+    pub families: FamilyMap,
+    /// Role -> granted board tools.
+    pub role_tools: HashMap<String, Vec<String>>,
+    /// Roles that require an independent verifier family.
+    pub independent_roles: Vec<String>,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        let mut role_tools = HashMap::new();
+        role_tools.insert(
+            "builder".to_string(),
+            vec![
+                "join".into(),
+                "claim_next".into(),
+                "heartbeat".into(),
+                "submit".into(),
+                "read_item".into(),
+                "list_items".into(),
+                "request_approval".into(),
+                "record_learning".into(),
+            ],
+        );
+        role_tools.insert(
+            "reviewer".to_string(),
+            vec![
+                "join".into(),
+                "claim_next".into(),
+                "heartbeat".into(),
+                "verify".into(),
+                "read_item".into(),
+                "list_items".into(),
+                "request_approval".into(),
+                "record_learning".into(),
+            ],
+        );
+        EngineConfig {
+            project: "default".into(),
+            lease: LeaseConfig::default(),
+            families: FamilyMap::default(),
+            role_tools,
+            independent_roles: vec!["reviewer".into()],
+        }
+    }
+}
+
+/// The engine.
+#[allow(clippy::too_many_arguments)]
+pub struct Engine {
+    pub store: Arc<dyn Store>,
+    pub clock: SharedClock,
+    pub config: EngineConfig,
+}
+
+impl Engine {
+    pub fn new(store: Arc<dyn Store>, clock: SharedClock, config: EngineConfig) -> Self {
+        Engine {
+            store,
+            clock,
+            config,
+        }
+    }
+
+    fn now(&self) -> String {
+        self.clock.now_string()
+    }
+
+    fn uid(&self, prefix: &str) -> String {
+        let mut h = Sha256::new();
+        h.update(self.now().as_bytes());
+        h.update(rand::random::<u64>().to_string().as_bytes());
+        format!("{}-{}", prefix, hex::encode(&h.finalize()[..8]))
+    }
+
+    fn hash_token(token: &str) -> String {
+        let mut h = Sha256::new();
+        h.update(token.as_bytes());
+        hex::encode(h.finalize())
+    }
+
+    /// Append an event row.
+    #[allow(clippy::too_many_arguments)]
+    fn log_event(
+        &self,
+        project: &str,
+        record_id: Option<&str>,
+        step_id: Option<&str>,
+        session_id: Option<&str>,
+        kind: &str,
+        key: Option<&str>,
+        result: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let ev = crate::store::Event {
+            seq: 0,
+            at: self.now(),
+            project: project.to_string(),
+            record_id: record_id.map(|s| s.to_string()),
+            step_id: step_id.map(|s| s.to_string()),
+            session_id: session_id.map(|s| s.to_string()),
+            kind: kind.to_string(),
+            idempotency_key: key.map(|s| s.to_string()),
+            result_json: result.map(|s| s.to_string()),
+        };
+        self.store.append_event(&ev)?;
+        Ok(())
+    }
+
+    /// Idempotency check: if the key was used, return the stored result.
+    fn check_idem(&self, key: &str) -> Result<Option<CallResult>, EngineError> {
+        if let Some(ev) = self.store.get_event_by_key(key)? {
+            if let Some(r) = ev.result_json {
+                return Ok(Some(
+                    serde_json::from_str(&r).unwrap_or(serde_json::Value::Null),
+                ));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Resolve a role token to an agent.
+    pub fn authenticate(&self, token: &str) -> Result<crate::store::Agent, EngineError> {
+        let hash = Self::hash_token(token);
+        match self.store.get_agent_by_token_hash(&hash)? {
+            Some(a) => Ok(a),
+            None => Err(err(
+                "bad_token",
+                "The role token is not recognized.",
+                "Create a token with `hboard token create`.",
+            )),
+        }
+    }
+
+    /// join: create a session.
+    #[allow(clippy::too_many_arguments)]
+    pub fn join(
+        &self,
+        token: &str,
+        harness: &str,
+        model: &str,
+        model_family: Option<&str>,
+        team: &str,
+        role: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let agent = self.authenticate(token)?;
+        if agent.role != role {
+            return Err(err(
+                "role_mismatch",
+                &format!("Token is for role '{}', not '{}'.", agent.role, role),
+                "Use the token created for this role.",
+            ));
+        }
+        let family = match model_family {
+            Some(f) => f.to_string(),
+            None => self.config.families.family_for(model).ok_or_else(|| {
+                err(
+                    "unknown_model",
+                    &format!(
+                        "Model '{}' is not in the families list; supply model_family.",
+                        model
+                    ),
+                    "Pass model_family explicitly at join.",
+                )
+            })?,
+        };
+        let now = self.now();
+        let session = Session {
+            id: self.uid("sess"),
+            agent_id: agent.id.clone(),
+            role: role.to_string(),
+            team: team.to_string(),
+            harness: harness.to_string(),
+            model: model.to_string(),
+            model_family: family,
+            machine: agent.machine.clone(),
+            joined_at: now.clone(),
+            last_call_at: now.clone(),
+        };
+        self.store.create_session(&session)?;
+        self.store.update_agent_seen(&agent.id, &now)?;
+        let tools = self
+            .config
+            .role_tools
+            .get(role)
+            .cloned()
+            .unwrap_or_default();
+        let result = serde_json::json!({
+            "session_id": session.id,
+            "granted_tools": tools,
+            "lease": {
+                "lease_build_secs": self.config.lease.lease_build_secs,
+                "lease_review_secs": self.config.lease.lease_review_secs,
+                "inactivity_secs": self.config.lease.inactivity_secs,
+            }
+        });
+        self.log_event(
+            &self.config.project,
+            None,
+            None,
+            Some(&session.id),
+            "join",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// Get a session and renew its activity.
+    fn session(&self, session_id: &str) -> Result<Session, EngineError> {
+        let s = self.store.get_session(session_id).map_err(|_| {
+            err(
+                "no_session",
+                "No session with that id. Join first.",
+                "Call join first and keep the session id.",
+            )
+        })?;
+        let now = self.now();
+        self.store.update_session_activity(session_id, &now)?;
+        Ok(s)
+    }
+
+    /// Renew the lease of any step leased to this session (any call from the holder renews).
+    fn renew_leases(&self, session_id: &str) -> Result<(), EngineError> {
+        let leased = self
+            .store
+            .list_steps_by_state(&self.config.project, "leased")?;
+        for mut st in leased {
+            if st.lease_owner.as_deref() == Some(session_id) {
+                let secs = if st.role == "builder" {
+                    self.config.lease.lease_build_secs
+                } else {
+                    self.config.lease.lease_review_secs
+                };
+                st.lease_expires_at = Some(self.clock.plus_seconds(secs));
+                st.last_activity_at = Some(self.now());
+                self.store.update_step(&st)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// claim_next: pick the oldest queued step for the session's role/team.
+    pub fn claim_next(
+        &self,
+        session_id: &str,
+        record_id: Option<&str>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let sess = self.session(session_id)?;
+        self.renew_leases(session_id)?;
+
+        // Per-harness cap.
+        let leased = self
+            .store
+            .list_steps_by_state(&self.config.project, "leased")?;
+        let held = leased
+            .iter()
+            .filter(|s| s.lease_owner.as_deref() == Some(session_id))
+            .count() as i64;
+        if held >= self.config.lease.max_leased_per_harness {
+            return Err(err(
+                "harness_limit",
+                &format!(
+                    "This harness already holds {} leased steps (limit {}).",
+                    held, self.config.lease.max_leased_per_harness
+                ),
+                "Submit or let a lease lapse before claiming more.",
+            ));
+        }
+
+        let queued = self
+            .store
+            .list_queued_steps(&self.config.project, &sess.role, &sess.team)?;
+        for mut step in queued {
+            if let Some(rid) = record_id {
+                if step.record_id != rid {
+                    continue;
+                }
+            }
+            // Hold check.
+            if self.store.get_hold(&step.record_id)?.is_some() {
+                continue;
+            }
+            if self
+                .store
+                .get_hold(&format!("team:{}", step.team))?
+                .is_some()
+            {
+                continue;
+            }
+            // Independence: verifier must not be same family as builder (checked at claim for reviewer steps).
+            if self.config.independent_roles.contains(&sess.role) {
+                if let Some(prev) = self.builder_family_of(&step.record_id)? {
+                    if prev == sess.model_family {
+                        return Err(err(
+                            "same_family",
+                            &format!("Verifier family '{}' equals builder family; independence required.", sess.model_family),
+                            "Wait for a verifier from a different model family.",
+                        ));
+                    }
+                }
+            }
+            // Freeze the bar at first claim.
+            let mut rec = self.store.get_record(&step.record_id)?;
+            if rec.frozen_digest.is_none() {
+                let digest = compute_bar_digest(&rec);
+                rec.frozen_digest = Some(digest.clone());
+                rec.version += 1;
+                rec.updated_at = self.now();
+                self.store.update_record(&rec)?;
+                self.log_event(
+                    &self.config.project,
+                    Some(&rec.id),
+                    Some(&step.id),
+                    Some(session_id),
+                    "freeze",
+                    None,
+                    Some(&serde_json::json!({"digest": digest}).to_string()),
+                )?;
+            }
+            let secs = if step.role == "builder" {
+                self.config.lease.lease_build_secs
+            } else {
+                self.config.lease.lease_review_secs
+            };
+            step.state = "leased".into();
+            step.lease_owner = Some(session_id.to_string());
+            step.lease_expires_at = Some(self.clock.plus_seconds(secs));
+            step.last_activity_at = Some(self.now());
+            self.store.update_step(&step)?;
+            let result = serde_json::json!({
+                "step_id": step.id,
+                "record_id": step.record_id,
+                "role": step.role,
+                "flow_index": step.flow_index,
+                "lease_expires_at": step.lease_expires_at,
+            });
+            self.log_event(
+                &self.config.project,
+                Some(&step.record_id),
+                Some(&step.id),
+                Some(session_id),
+                "claim",
+                Some(key),
+                Some(&result.to_string()),
+            )?;
+            return Ok(result);
+        }
+        Ok(serde_json::json!({ "step_id": null }))
+    }
+
+    /// Find the model family of the builder of a record (from verdicts or step history).
+    fn builder_family_of(&self, record_id: &str) -> Result<Option<String>, EngineError> {
+        let verdicts = self.store.list_verdicts_for_record(record_id)?;
+        for v in verdicts {
+            if let Ok(s) = self.store.get_session(&v.verifier_session) {
+                // The verifier session's counterpart builder: look for the step's builder session.
+                let _ = s;
+            }
+        }
+        // Look at steps: find a leased/verifying/accepted step whose role is builder and get its owner session family.
+        for state in ["leased", "verifying", "accepted"] {
+            for st in self
+                .store
+                .list_steps_by_state(&self.config.project, state)?
+            {
+                if st.record_id == record_id && st.role == "builder" {
+                    if let Some(owner) = &st.lease_owner {
+                        if let Ok(s) = self.store.get_session(owner) {
+                            return Ok(Some(s.model_family));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// heartbeat: renew the lease.
+    pub fn heartbeat(
+        &self,
+        session_id: &str,
+        step_id: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let _sess = self.session(session_id)?;
+        self.renew_leases(session_id)?;
+        let mut step = self
+            .store
+            .get_step(step_id)
+            .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
+        if step.lease_owner.as_deref() != Some(session_id) {
+            return Err(err(
+                "not_holder",
+                "Only the lease holder can heartbeat.",
+                "Claim the step first.",
+            ));
+        }
+        let secs = if step.role == "builder" {
+            self.config.lease.lease_build_secs
+        } else {
+            self.config.lease.lease_review_secs
+        };
+        step.lease_expires_at = Some(self.clock.plus_seconds(secs));
+        step.last_activity_at = Some(self.now());
+        self.store.update_step(&step)?;
+        let result = serde_json::json!({ "lease_expires_at": step.lease_expires_at });
+        self.log_event(
+            &self.config.project,
+            Some(&step.record_id),
+            Some(&step.id),
+            Some(session_id),
+            "heartbeat",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// submit: move leased -> verifying, record commit. Refused if bar changed.
+    pub fn submit(
+        &self,
+        session_id: &str,
+        step_id: &str,
+        commit: &str,
+        evidence: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let _sess = self.session(session_id)?;
+        self.renew_leases(session_id)?;
+        let mut step = self
+            .store
+            .get_step(step_id)
+            .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
+        if step.state != "leased" || step.lease_owner.as_deref() != Some(session_id) {
+            return Err(err(
+                "not_holder",
+                "Only the lease holder can submit.",
+                "Claim the step first.",
+            ));
+        }
+        let rec = self.store.get_record(&step.record_id)?;
+        if let Some(d) = &rec.frozen_digest {
+            let current = compute_bar_digest(&rec);
+            if &current != d {
+                return Err(err(
+                    "bar_changed",
+                    "The frozen bar changed since claim.",
+                    "The record was refrozen; claim again.",
+                ));
+            }
+        }
+        step.state = "verifying".into();
+        step.commit_sha = Some(commit.to_string());
+        step.payload_json = Some(serde_json::json!({ "evidence": evidence }).to_string());
+        self.store.update_step(&step)?;
+        let result =
+            serde_json::json!({ "step_id": step.id, "state": "verifying", "commit": commit });
+        self.log_event(
+            &self.config.project,
+            Some(&step.record_id),
+            Some(&step.id),
+            Some(session_id),
+            "submit",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// verify: verifier decision on a verifying (or needs_check) step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify(
+        &self,
+        session_id: &str,
+        step_id: &str,
+        decision: &str,
+        note: Option<&str>,
+        reason_code: Option<&str>,
+        failing_clause: Option<&str>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let sess = self.session(session_id)?;
+        self.renew_leases(session_id)?;
+        let mut step = self
+            .store
+            .get_step(step_id)
+            .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
+        if step.state != "verifying" && step.state != "needs_check" {
+            return Err(err(
+                "wrong_state",
+                &format!("Step is '{}', not verifying or needs_check.", step.state),
+                "Submit first.",
+            ));
+        }
+        let rec = self.store.get_record(&step.record_id)?;
+        let commit = step.commit_sha.clone().unwrap_or_default();
+        let digest = rec.frozen_digest.clone().unwrap_or_default();
+
+        // Independence checks.
+        if step.lease_owner.as_deref() == Some(session_id) {
+            return Err(err(
+                "self_verify",
+                "The holder cannot verify its own step.",
+                "A different session must verify.",
+            ));
+        }
+        if let Some(bf) = self.builder_family_of(&step.record_id)? {
+            if bf == sess.model_family && self.config.independent_roles.contains(&sess.role) {
+                return Err(err(
+                    "same_family",
+                    "Verifier is in the builder's model family.",
+                    "A different model family must verify.",
+                ));
+            }
+        }
+        // Stale commit check.
+        if commit.is_empty() {
+            return Err(err(
+                "no_commit",
+                "No commit was submitted.",
+                "The builder must submit first.",
+            ));
+        }
+        // Duplicate verdict with different decision -> return stored.
+        if let Some(v) = self.store.find_verdict(&step.id, &commit, decision)? {
+            return Ok(
+                serde_json::json!({ "step_id": step.id, "state": step.state, "verdict_id": v.id, "note": "stored verdict returned" }),
+            );
+        }
+
+        let decision = decision.to_lowercase();
+        let now = self.now();
+        let verdict = Verdict {
+            id: self.uid("verd"),
+            step_id: step.id.clone(),
+            record_id: step.record_id.clone(),
+            decision: decision.clone(),
+            reason_code: reason_code.map(|s| s.to_string()),
+            failing_clause: failing_clause.map(|s| s.to_string()),
+            note: note.map(|s| s.to_string()),
+            commit_sha: commit.clone(),
+            digest: digest.clone(),
+            verifier_session: session_id.to_string(),
+            created_at: now.clone(),
+        };
+        self.store.create_verdict(&verdict)?;
+
+        let new_state: String = match decision.as_str() {
+            "accept" => {
+                step.state = "accepted".into();
+                step.state.clone()
+            }
+            "reject" => {
+                if failing_clause.is_none() {
+                    return Err(err(
+                        "no_failing_clause",
+                        "A REJECT must name the failing clause.",
+                        "Quote the exact criterion line.",
+                    ));
+                }
+                step.attempt += 1;
+                if step.attempt >= step.max_attempts {
+                    step.state = "failed".into();
+                } else {
+                    step.state = "queued".into();
+                    step.lease_owner = None;
+                    step.lease_expires_at = None;
+                }
+                step.state.clone()
+            }
+            "blocked" => {
+                step.state = "needs_check".into();
+                step.lease_owner = None;
+                step.state.clone()
+            }
+            _ => {
+                return Err(err(
+                    "bad_decision",
+                    "Decision must be accept, reject or blocked.",
+                    "Use one of those three.",
+                ))
+            }
+        };
+        self.store.update_step(&step)?;
+        let result = serde_json::json!({
+            "step_id": step.id, "state": new_state, "verdict_id": verdict.id, "decision": decision,
+        });
+        self.log_event(
+            &self.config.project,
+            Some(&step.record_id),
+            Some(&step.id),
+            Some(session_id),
+            "verify",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// request_approval: leased -> awaiting_approval.
+    pub fn request_approval(
+        &self,
+        session_id: &str,
+        step_id: &str,
+        summary: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let _sess = self.session(session_id)?;
+        self.renew_leases(session_id)?;
+        let mut step = self
+            .store
+            .get_step(step_id)
+            .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
+        if step.state != "leased" || step.lease_owner.as_deref() != Some(session_id) {
+            return Err(err(
+                "not_holder",
+                "Only the lease holder can request approval.",
+                "Claim the step first.",
+            ));
+        }
+        let mut h = Sha256::new();
+        h.update(summary.as_bytes());
+        let hash = hex::encode(h.finalize());
+        let approval = crate::store::Approval {
+            id: self.uid("appr"),
+            step_id: step.id.clone(),
+            summary: summary.to_string(),
+            summary_hash: hash,
+            state: "pending".into(),
+            decided_by: None,
+            decided_at: None,
+            note: None,
+        };
+        self.store.create_approval(&approval)?;
+        step.state = "awaiting_approval".into();
+        self.store.update_step(&step)?;
+        let result = serde_json::json!({ "approval_id": approval.id, "step_id": step.id, "state": "awaiting_approval" });
+        self.log_event(
+            &self.config.project,
+            Some(&step.record_id),
+            Some(&step.id),
+            Some(session_id),
+            "request_approval",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// record_learning: store a learning record.
+    pub fn record_learning(
+        &self,
+        session_id: &str,
+        text: &str,
+        record_id: Option<&str>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let _sess = self.session(session_id)?;
+        let now = self.now();
+        let id = format!("{}#L{}", self.config.project, self.uid(""));
+        let rec = Record {
+            id: id.clone(),
+            project: self.config.project.clone(),
+            kind: "learning".into(),
+            status: "open".into(),
+            fields_json: serde_json::json!({ "text": text, "linked": record_id }).to_string(),
+            links_json: "[]".into(),
+            team: None,
+            workflow: None,
+            run_id: None,
+            frozen_digest: None,
+            hold_json: None,
+            version: 1,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.store.create_record(&rec)?;
+        let result = serde_json::json!({ "learning_id": id });
+        self.log_event(
+            &self.config.project,
+            Some(&id),
+            None,
+            Some(session_id),
+            "record_learning",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// read_item: read a record.
+    pub fn read_item(&self, session_id: &str, record_id: &str) -> Result<CallResult, EngineError> {
+        let _sess = self.session(session_id)?;
+        self.renew_leases(session_id)?;
+        let rec = self
+            .store
+            .get_record(record_id)
+            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+        let verdicts = self.store.list_verdicts_for_record(record_id)?;
+        Ok(serde_json::json!({
+            "record": rec,
+            "verdicts": verdicts,
+        }))
+    }
+
+    /// list_items: list records by filter.
+    pub fn list_items(
+        &self,
+        session_id: &str,
+        kind: Option<&str>,
+        status: Option<&str>,
+        team: Option<&str>,
+        limit: Option<i64>,
+    ) -> Result<CallResult, EngineError> {
+        let _sess = self.session(session_id)?;
+        self.renew_leases(session_id)?;
+        let filter = RecordFilter {
+            kind: kind.map(|s| s.to_string()),
+            status: status.map(|s| s.to_string()),
+            team: team.map(|s| s.to_string()),
+            limit,
+        };
+        let recs = self.store.list_records(&filter)?;
+        Ok(serde_json::json!({ "records": recs }))
+    }
+
+    /// tick: the sweeper pass. Moves expired/inactive leases to needs_check, fires schedules.
+    pub fn tick(&self) -> Result<serde_json::Value, EngineError> {
+        let now = self.now();
+        let now_ep = self.clock.now_epoch();
+        let mut moved = 0i64;
+        let leased = self
+            .store
+            .list_steps_by_state(&self.config.project, "leased")?;
+        for mut step in leased {
+            let expired = step
+                .lease_expires_at
+                .as_deref()
+                .map(|e| e <= now.as_str())
+                .unwrap_or(false);
+            let inactive = step
+                .last_activity_at
+                .as_deref()
+                .map(|a| {
+                    // Compare via string is fine for our ISO format, but use epoch for safety:
+                    parse_epoch(a)
+                        .map(|t| now_ep - t >= self.config.lease.inactivity_secs)
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if expired || inactive {
+                let key = format!("sweep:{}:{}:needs_check", step.id, step.attempt);
+                if self.store.get_event_by_key(&key)?.is_none() {
+                    step.state = "needs_check".into();
+                    step.lease_owner = None;
+                    step.lease_expires_at = None;
+                    self.store.update_step(&step)?;
+                    self.log_event(
+                        &self.config.project,
+                        Some(&step.record_id),
+                        Some(&step.id),
+                        None,
+                        "sweep",
+                        Some(&key),
+                        None,
+                    )?;
+                    moved += 1;
+                }
+            }
+        }
+        // Fire due schedules.
+        let mut fired = 0i64;
+        for sched in self.store.list_due_schedules(&now)? {
+            let key = format!("sched:{}:{}", sched.id, now);
+            if self.store.get_event_by_key(&key)?.is_none() {
+                // Enqueue a run + first step (scheduled workflows only enqueue).
+                let run_id = self.uid("run");
+                let run = crate::store::Run {
+                    id: run_id.clone(),
+                    record_id: format!("{}#sched-{}", self.config.project, sched.id),
+                    workflow: sched.workflow.clone(),
+                    yaml_snapshot: String::new(),
+                    yaml_hash: String::new(),
+                    state: "queued".into(),
+                    created_at: now.clone(),
+                };
+                let _ = self.store.create_run(&run);
+                // Compute next fire time (simplified: advance by 1 day for daily crons; full cron parsing in M2+).
+                let next = self.clock.plus_seconds(86400);
+                self.store.update_schedule_fire(&sched.id, &next)?;
+                self.log_event(
+                    &self.config.project,
+                    None,
+                    None,
+                    None,
+                    "schedule_fire",
+                    Some(&key),
+                    None,
+                )?;
+                fired += 1;
+            }
+        }
+        Ok(serde_json::json!({ "moved_to_needs_check": moved, "schedules_fired": fired }))
+    }
+}
+
+/// Compute the frozen bar digest over title, criterion, cited rows.
+pub fn compute_bar_digest(rec: &Record) -> String {
+    let fields: serde_json::Value =
+        serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::Value::Null);
+    let title = fields.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    let criterion = fields
+        .get("criterion")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let cited = fields
+        .get("cited")
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let mut h = Sha256::new();
+    h.update(title.as_bytes());
+    h.update(b"\0");
+    h.update(criterion.as_bytes());
+    h.update(b"\0");
+    h.update(cited.as_bytes());
+    hex::encode(h.finalize())
+}
+
+/// Parse our ISO-ish timestamp back to epoch seconds (approximate, for comparisons).
+fn parse_epoch(s: &str) -> Option<i64> {
+    // Expects "YYYY-MM-DDTHH:MM:SSZ".
+    let s = s.strip_suffix('Z')?;
+    let mut parts = s.split(['-', 'T', ':']);
+    let y: i64 = parts.next()?.parse().ok()?;
+    let mo: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    let h: i64 = parts.next()?.parse().ok()?;
+    let mi: i64 = parts.next()?.parse().ok()?;
+    let sec: i64 = parts.next()?.parse().ok()?;
+    // Days-from-civil (Hinnant).
+    let y_adj = if mo <= 2 { y - 1 } else { y };
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj - era * 400;
+    let mp = if mo > 2 { mo - 3 } else { mo + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + h * 3600 + mi * 60 + sec)
+}

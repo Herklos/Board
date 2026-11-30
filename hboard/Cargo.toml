@@ -1,0 +1,29 @@
+[package]
+name = "hboard"
+version = "0.1.0"
+edition = "2021"
+description = "HBoard v0: a self-hosted work board for AI agent sessions"
+license = "MIT"
+
+[lib]
+name = "hboard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hboard"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["macros"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+clap = { version = "4", features = ["derive"] }
+sha2 = "0.10"
+rand = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+hex = "0.4"
+reqwest = { version = "0.12", features = ["json"] }
