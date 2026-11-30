@@ -178,3 +178,9 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 - tracing/tracing-subscriber removed (prompt 3 H5: no tracing crate; only 3 call sites existed). New in-tree JSON-lines logger `crates/hboard/src/log.rs`: level from HBOARD_LOG (default info), one JSON object per line (ts/level/msg + structured fields), stderr by default or appended to HBOARD_LOG_FILE created/tightened to mode 0600. DN-3: a poisoned log lock is swallowed, never fatal.
 - One info line per tool call in call_tool with tool/project/code/ok/duration_ms — never the token or body. Test logs_never_contain_secrets drives join/login/submit/request_approval with canary token, secret, evidence and summary and asserts none appears, lines are JSON, and the file is 0600.
 - verify scripts now redirect the throwaway daemon's stderr separately so stdout's first line stays "listening on <addr>".
+
+## H3 graceful shutdown + lock file (overnight, 2026-11-30)
+
+- `shutdown_grace_seconds` (default 10) added to daemon.yaml. On SIGTERM/SIGINT: axum graceful shutdown stops accepting and finishes in-flight requests, the daemon waits (up to the grace) for the current sweep to finish, runs PRAGMA wal_checkpoint(TRUNCATE) on every project database, drops the lock files and exits 0. DN-4: WAL + busy_timeout were already enabled at SqliteStore::open, so the checkpoint test applies directly.
+- Lock: `<db>.lock` per project database, `File::try_lock` (rustc 1.100), pid written inside; a second daemon on the same db prints the holder pid + path and exits 3. flock is released by the OS on SIGKILL, so a killed daemon's lock is taken over automatically (tested).
+- Tests (real binary, temp HOME, port 0): sigterm_exits_zero_and_checkpoints_wal, second_daemon_on_same_db_exits_3_naming_holder, sigkill_lock_is_taken_over, sigterm_during_requests_completes_and_exits_zero (20 in-flight calls, >=10 well-formed responses, exit 0). Ran 3x each.

@@ -418,13 +418,44 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let clock = real_clock();
-    // C8: one store + one engine per project.
+    // C8: one store + one engine per project. H3: one lock file per database,
+    // held for the daemon's lifetime; a second daemon on the same database
+    // exits 3 naming the holder.
     let mut engines: Vec<Arc<Engine>> = vec![];
+    let mut stores: Vec<Arc<SqliteStore>> = vec![];
+    let mut locks: Vec<std::fs::File> = vec![];
     for project_cfg in &projects {
         if let Some(parent) = std::path::Path::new(&project_cfg.db_path).parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let lock_path = format!("{}.lock", project_cfg.db_path);
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)?;
+        match lock_file.try_lock() {
+            Ok(()) => {
+                use std::io::Write as _;
+                let mut f = lock_file;
+                f.set_len(0)?;
+                writeln!(f, "{}", std::process::id())?;
+                f.sync_all()?;
+                locks.push(f);
+            }
+            Err(_) => {
+                let holder = std::fs::read_to_string(&lock_path).unwrap_or_default();
+                let holder = holder.trim();
+                eprintln!(
+                    "database {} is locked by pid {} ({}); refusing to start a second daemon",
+                    project_cfg.db_path, holder, lock_path
+                );
+                std::process::exit(3);
+            }
+        }
         let store = Arc::new(SqliteStore::open(&project_cfg.db_path)?);
+        stores.push(store.clone());
         let engine = match hboard::build_engine(project_cfg, store, clock.clone(), lease.clone()) {
             Ok(mut e) => {
                 // H2: the daemon config's [limits] apply to every engine.
@@ -447,12 +478,16 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
         engines.push(engine);
     }
 
-    // Sweeper task: tick every engine every minute.
+    // Sweeper task: tick every engine every minute. H3: the shutdown path
+    // waits until no sweep is in progress.
+    let sweeping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let sweeper_engines = engines.clone();
+    let sweeper_flag = sweeping.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
+            sweeper_flag.store(true, std::sync::atomic::Ordering::SeqCst);
             for e in &sweeper_engines {
                 if let Ok(r) = e.tick() {
                     hlog!(
@@ -462,6 +497,7 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             }
+            sweeper_flag.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     });
 
@@ -487,7 +523,47 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
         "listening",
         serde_json::json!({ "addr": addr.to_string(), "projects": names.join(", ") })
     );
-    axum::serve(listener, app).await?;
+    // H3: graceful shutdown on SIGTERM/SIGINT — stop accepting, finish
+    // in-flight requests, let the current sweep finish, checkpoint every
+    // database, release the locks, exit 0.
+    async fn wait_shutdown_signal() {
+        let term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+        match term {
+            Ok(mut t) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = t.recv() => {}
+                }
+            }
+            // No SIGTERM handler available: SIGINT/Ctrl-C only.
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    axum::serve(listener, app)
+        .with_graceful_shutdown(wait_shutdown_signal())
+        .await?;
+    hlog!(
+        Info,
+        "shutdown",
+        serde_json::json!({ "msg": "signal received, draining" })
+    );
+    let grace = std::time::Duration::from_secs(cfg.shutdown_grace_seconds.max(0) as u64);
+    let deadline = std::time::Instant::now() + grace;
+    while sweeping.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    for s in &stores {
+        let _ = s.checkpoint_truncate();
+    }
+    drop(locks);
+    hlog!(
+        Info,
+        "shutdown",
+        serde_json::json!({ "msg": "checkpointed, locks released, exiting 0" })
+    );
     Ok(())
 }
 

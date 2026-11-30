@@ -237,6 +237,17 @@ impl SqliteStore {
         })
     }
 
+    /// H3: checkpoint the WAL and truncate it (used on graceful shutdown).
+    pub fn checkpoint_truncate(&self) -> Result<(), StoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| StoreError::Backend("lock poisoned".into()))?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
     /// Current schema version of the open database.
     pub fn debug_schema_version(&self) -> Result<i64, StoreError> {
         let c = self.lock()?;
