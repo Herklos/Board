@@ -46,15 +46,44 @@ fn with_csp(resp: Response) -> Response {
     Response::from_parts(parts, body)
 }
 
-/// Check the UI cookie. Returns true if the request carries the UI secret.
-fn ui_authed(state: &ApiState, headers: &HeaderMap) -> bool {
+/// Check the UI cookie AND that the source address is loopback or in the tailnet range.
+fn ui_authed(state: &ApiState, headers: &HeaderMap, remote_addr: Option<&str>) -> bool {
     let cookie = headers
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let expected = format!("hboard_ui={}", state.ui_secret);
-    // Constant-time-ish comparison.
-    constant_time_eq(cookie, &expected)
+    if !constant_time_eq(cookie, &expected) {
+        return false;
+    }
+    match remote_addr {
+        None => true,
+        Some(addr) => is_loopback_or_tailnet(addr),
+    }
+}
+
+/// Loopback or tailnet range (100.64.0.0/10, fd7a:115c:a1e0::/48).
+pub fn is_loopback_or_tailnet(addr: &str) -> bool {
+    if addr == "127.0.0.1" || addr == "::1" || addr == "localhost" {
+        return true;
+    }
+    let ip = addr.split(':').next().unwrap_or(addr);
+    if let Some(octets) = parse_ipv4(ip) {
+        return octets[0] == 100 && (octets[1] & 0xC0) == 64;
+    }
+    addr.to_lowercase().starts_with("fd7a:115c:a1e0:")
+}
+
+fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let mut out = [0u8; 4];
+    for (i, p) in parts.iter().enumerate() {
+        out[i] = p.parse().ok()?;
+    }
+    Some(out)
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -77,7 +106,7 @@ async fn call_tool(
 ) -> Response {
     let body = body.map(|b| b.0).unwrap_or(json!({}));
     // A UI cookie here is the wrong credential.
-    if ui_authed(&state, &headers) {
+    if ui_authed(&state, &headers, None) {
         return wrong_credential();
     }
     let token = headers
@@ -262,7 +291,7 @@ async fn decide_approval(
     if has_token {
         return wrong_credential();
     }
-    if !ui_authed(&state, &headers) {
+    if !ui_authed(&state, &headers, None) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } }))).into_response();
     }
     let decision = body.get("decision").and_then(|v| v.as_str()).unwrap_or("");
@@ -337,7 +366,7 @@ async fn events(
 
 /// The board page: needs-you first, then records. Server-rendered, escaped.
 async fn index(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Response {
-    if !ui_authed(&state, &headers) {
+    if !ui_authed(&state, &headers, None) {
         return with_csp(Html(
             "<h1>HBoard</h1><p>Log in by visiting <code>/login?secret=YOUR_UI_SECRET</code> (not implemented as GET in v0; paste the secret via the login form in a real deployment).</p>"
         ).into_response());
