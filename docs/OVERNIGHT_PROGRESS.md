@@ -1,0 +1,17 @@
+# OVERNIGHT PROGRESS — HBoard work order night run
+
+- Start UTC: 2026-11-30T21:14:18Z
+- Target end UTC: 2026-12-01T07:14:18Z (start + 10 h)
+- Baseline HEAD: 6e963557b528f6f5c186b205c451bcc8ead6da2f (6e96355, descendant confirmed)
+- Baseline: cargo test --workspace = 151 passed / 0 failed; compiler warnings 0; cargo fmt --check clean; cargo clippy --workspace --all-targets clean (0 warnings). All four are gates.
+- Disk at start: 68 GB free. origin/main was at 6e96355 (owner commit on top of C11 7effc18).
+- Documents: docs/WORK_ORDER.md (verbatim), docs/PROMPT3.md (verbatim copy of the forwarded prompt 3).
+
+| UTC | ID | Commit | Minutes | Tests | Note |
+|---|---|---|---|---|---|
+
+## Decisions (DN-n)
+
+## Blocked
+
+## Surprises
