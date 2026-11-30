@@ -1,0 +1,32 @@
+[package]
+name = "hboard"
+version = "0.1.0"
+edition = "2021"
+description = "HBoard v0: a self-hosted work board for AI agent sessions"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[lib]
+name = "hboard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hboard"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true }
+axum = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+clap = { workspace = true }
+sha2 = { workspace = true }
+rand = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+hex = { workspace = true }
+reqwest = { workspace = true }
