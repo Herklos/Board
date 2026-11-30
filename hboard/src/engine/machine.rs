@@ -1187,6 +1187,133 @@ impl Engine {
         Ok(result)
     }
 
+    // ---- M5: facts, rules, sentinels ----
+
+    /// add_fact: append a typed fact to a record's thread.
+    pub fn add_fact(
+        &self,
+        session_id: &str,
+        record_id: &str,
+        kind: &str,
+        text: &str,
+        supersedes: Option<&str>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let _sess = self.session(session_id)?;
+        let valid_kinds = ["attempt", "decision", "rejection", "root_cause", "note"];
+        if !valid_kinds.contains(&kind) {
+            return Err(err(
+                "bad_fact_kind",
+                &format!("Fact kind must be one of {:?}.", valid_kinds),
+                "Use a valid fact kind.",
+            ));
+        }
+        let fact = crate::store::Fact {
+            id: self.uid("fact"),
+            record_id: record_id.to_string(),
+            kind: kind.to_string(),
+            author_session: session_id.to_string(),
+            text: text.to_string(),
+            supersedes: supersedes.map(|s| s.to_string()),
+            created_at: self.now(),
+        };
+        self.store.create_fact(&fact)?;
+        let result = serde_json::json!({ "fact_id": fact.id, "kind": kind });
+        self.log_event(
+            &self.config.project,
+            Some(record_id),
+            None,
+            Some(session_id),
+            "add_fact",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// file_sentinel_failure: a failing sentinel files exactly one open record, or attaches to the existing open one.
+    pub fn file_sentinel_failure(
+        &self,
+        workflow: &str,
+        measurement: &str,
+        limit: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        // Look for an existing open sentinel record for this workflow.
+        let existing = self.store.list_records(&RecordFilter {
+            kind: Some("task".into()),
+            status: Some("open".into()),
+            team: None,
+            limit: None,
+        })?;
+        let open = existing.iter().find(|r| {
+            serde_json::from_str::<serde_json::Value>(&r.fields_json)
+                .ok()
+                .and_then(|f| {
+                    f.get("sentinel_for")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s == workflow)
+                })
+                .unwrap_or(false)
+        });
+        if let Some(rec) = open {
+            // Attach to the open record: append a fact, do not file a second one.
+            let fact = crate::store::Fact {
+                id: self.uid("fact"),
+                record_id: rec.id.clone(),
+                kind: "attempt".into(),
+                author_session: "sentinel".into(),
+                text: format!("repeat failure: {} (limit {})", measurement, limit),
+                supersedes: None,
+                created_at: self.now(),
+            };
+            self.store.create_fact(&fact)?;
+            return Ok(serde_json::json!({ "record_id": rec.id, "attached": true }));
+        }
+        let now = self.now();
+        let id = format!("{}#{}", self.config.project, self.uid("rec"));
+        let rec = Record {
+            id: id.clone(),
+            project: self.config.project.clone(),
+            kind: "task".into(),
+            status: "open".into(),
+            fields_json: serde_json::json!({
+                "title": format!("Sentinel failure in {}", workflow),
+                "criterion": format!("[measurement] {} within {}", measurement, limit),
+                "cited": [],
+                "sentinel_for": workflow,
+            })
+            .to_string(),
+            links_json: "[]".into(),
+            team: None,
+            workflow: Some(workflow.to_string()),
+            run_id: None,
+            frozen_digest: None,
+            hold_json: None,
+            version: 1,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.store.create_record(&rec)?;
+        let result = serde_json::json!({ "record_id": id, "attached": false });
+        self.log_event(
+            &self.config.project,
+            Some(&id),
+            None,
+            None,
+            "sentinel_file",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
     /// tick: the sweeper pass. Moves expired/inactive leases to needs_check, fires schedules.
     pub fn tick(&self) -> Result<serde_json::Value, EngineError> {
         let now = self.now();

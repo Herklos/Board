@@ -161,6 +161,14 @@ fn dispatch(
             body.get("record_id").and_then(|v| v.as_str()),
             key,
         ),
+        "add_fact" => engine.add_fact(
+            sid,
+            body.get("record_id").and_then(|v| v.as_str()).unwrap_or(""),
+            body.get("kind").and_then(|v| v.as_str()).unwrap_or(""),
+            body.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+            body.get("supersedes").and_then(|v| v.as_str()),
+            key,
+        ),
         "read_item" => engine.read_item(
             sid,
             body.get("record_id").and_then(|v| v.as_str()).unwrap_or(""),
