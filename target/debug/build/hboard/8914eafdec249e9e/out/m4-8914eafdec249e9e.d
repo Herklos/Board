@@ -1,9 +1,0 @@
-/Users/user/Documents/dev/Perso/Board/target/debug/build/hboard/8914eafdec249e9e/out/m4-8914eafdec249e9e.d: crates/hboard/tests/m4.rs Cargo.toml
-
-/Users/user/Documents/dev/Perso/Board/target/debug/build/hboard/8914eafdec249e9e/out/libm4-8914eafdec249e9e.rmeta: crates/hboard/tests/m4.rs Cargo.toml
-
-crates/hboard/tests/m4.rs:
-Cargo.toml:
-
-# env-dep:CLIPPY_ARGS=-D__CLIPPY_HACKERY__warnings__CLIPPY_HACKERY__
-# env-dep:CLIPPY_CONF_DIR

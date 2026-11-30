@@ -1,1 +1,0 @@
-{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":["axum","clap","hboard","hboard_mcp","hex","rand","reqwest","rusqlite","serde","serde_yaml","sha2","tokio","tracing","tracing_subscriber"]}
