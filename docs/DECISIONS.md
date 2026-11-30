@@ -184,3 +184,8 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 - `shutdown_grace_seconds` (default 10) added to daemon.yaml. On SIGTERM/SIGINT: axum graceful shutdown stops accepting and finishes in-flight requests, the daemon waits (up to the grace) for the current sweep to finish, runs PRAGMA wal_checkpoint(TRUNCATE) on every project database, drops the lock files and exits 0. DN-4: WAL + busy_timeout were already enabled at SqliteStore::open, so the checkpoint test applies directly.
 - Lock: `<db>.lock` per project database, `File::try_lock` (rustc 1.100), pid written inside; a second daemon on the same db prints the holder pid + path and exits 3. flock is released by the OS on SIGKILL, so a killed daemon's lock is taken over automatically (tested).
 - Tests (real binary, temp HOME, port 0): sigterm_exits_zero_and_checkpoints_wal, second_daemon_on_same_db_exits_3_naming_holder, sigkill_lock_is_taken_over, sigterm_during_requests_completes_and_exits_zero (20 in-flight calls, >=10 well-formed responses, exit 0). Ran 3x each.
+
+## B6 clock robustness (overnight, 2026-11-30)
+
+- DN-8 (B6 boundary pinned): `lease_expires_at <= now` means expired, i.e. `expires_at == now` IS expired (string comparison, UTC seconds). Pinned by lease_boundary_pinned.
+- DN-7: cron has no time-zone field and is evaluated in UTC only, so no DST shift applies; pinned by cron_month_end_and_leap_day. Missed slots collapse to one fire per tick (catch_up=skip semantics; the fire key includes `now`), pinned by cron_missed_fires_collapse.

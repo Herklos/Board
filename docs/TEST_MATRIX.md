@@ -71,3 +71,8 @@
 | claim_exactly_once_under_contention | crates/hboard/tests/b7_concurrency.rs | pass |
 | double_approve_one_winner | crates/hboard/tests/b7_concurrency.rs | pass |
 | no_busy_errors_reach_clients | crates/hboard/tests/b7_concurrency.rs | pass |
+| lease_boundary_pinned | crates/hboard/tests/b6_clock.rs | pass |
+| clock_backwards_no_panic | crates/hboard/tests/b6_clock.rs | pass |
+| sweeper_idempotent | crates/hboard/tests/b6_clock.rs | pass |
+| cron_missed_fires_collapse | crates/hboard/tests/b6_clock.rs | pass |
+| cron_month_end_and_leap_day | crates/hboard/tests/b6_clock.rs | pass |
