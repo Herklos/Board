@@ -40,9 +40,11 @@ const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'";
 
 fn with_csp(resp: Response) -> Response {
     let (mut parts, body) = resp.into_parts();
-    parts
-        .headers
-        .insert(header::CONTENT_SECURITY_POLICY, CSP.parse().unwrap());
+    parts.headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        CSP.parse()
+            .unwrap_or(header::HeaderValue::from_static("default-src 'none'")),
+    );
     Response::from_parts(parts, body)
 }
 

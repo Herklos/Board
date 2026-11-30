@@ -62,21 +62,27 @@ impl FakeClock {
         }
     }
     pub fn advance(&self, seconds: i64) {
-        let mut e = self.epoch.lock().unwrap();
+        let mut e = match self.epoch.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
         *e += seconds;
     }
     pub fn set(&self, epoch: i64) {
-        let mut e = self.epoch.lock().unwrap();
+        let mut e = match self.epoch.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
         *e = epoch;
     }
 }
 
 impl Clock for FakeClock {
     fn now_string(&self) -> String {
-        fmt_epoch(*self.epoch.lock().unwrap())
+        fmt_epoch(self.now_epoch())
     }
     fn now_epoch(&self) -> i64 {
-        *self.epoch.lock().unwrap()
+        self.epoch.lock().map(|g| *g).unwrap_or(0)
     }
     fn plus_seconds(&self, seconds: i64) -> String {
         fmt_epoch(self.now_epoch() + seconds)

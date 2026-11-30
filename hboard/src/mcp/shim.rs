@@ -18,7 +18,11 @@ pub async fn run_shim() -> Result<(), String> {
         }
         let req: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         let resp = handle(&req, &token, &url).await;
-        let _ = writeln!(out, "{}", serde_json::to_string(&resp).unwrap());
+        let _ = writeln!(
+            out,
+            "{}",
+            serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string())
+        );
         let _ = out.flush();
     }
     Ok(())
@@ -57,13 +61,13 @@ async fn handle(req: &Value, token: &str, url: &str) -> Value {
             match resp {
                 Ok(v) if v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false) => json!({
                     "jsonrpc": "2.0", "id": id,
-                    "result": { "content": [{ "type": "text", "text": serde_json::to_string_pretty(v.get("result").unwrap_or(&Value::Null)).unwrap() }] }
+                    "result": { "content": [{ "type": "text", "text": serde_json::to_string_pretty(v.get("result").unwrap_or(&Value::Null)).unwrap_or_default() }] }
                 }),
                 Ok(v) => {
                     let e = v.get("error").cloned().unwrap_or(json!({}));
                     json!({
                         "jsonrpc": "2.0", "id": id,
-                        "result": { "isError": true, "content": [{ "type": "text", "text": serde_json::to_string_pretty(&e).unwrap() }] }
+                        "result": { "isError": true, "content": [{ "type": "text", "text": serde_json::to_string_pretty(&e).unwrap_or_default() }] }
                     })
                 }
                 Err(e) => json!({

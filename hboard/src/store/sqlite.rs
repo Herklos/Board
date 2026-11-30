@@ -119,9 +119,18 @@ fn row_to_step(r: &rusqlite::Row) -> rusqlite::Result<Step> {
     })
 }
 
+impl SqliteStore {
+    /// Lock the connection, turning a poisoned mutex into a StoreError.
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, StoreError> {
+        self.conn
+            .lock()
+            .map_err(|_| StoreError::Conflict("mutex poisoned".into()))
+    }
+}
+
 impl Store for SqliteStore {
     fn create_record(&self, rec: &Record) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO records (id, project, kind, status, fields_json, links_json, team, workflow, run_id, frozen_digest, hold_json, version, created_at, updated_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
@@ -131,7 +140,7 @@ impl Store for SqliteStore {
     }
 
     fn get_record(&self, id: &str) -> Result<Record, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.query_row(
             "SELECT * FROM records WHERE id=?1",
             params![id],
@@ -144,7 +153,7 @@ impl Store for SqliteStore {
     }
 
     fn update_record(&self, rec: &Record) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "UPDATE records SET project=?2, kind=?3, status=?4, fields_json=?5, links_json=?6, team=?7, workflow=?8, run_id=?9, frozen_digest=?10, hold_json=?11, version=?12, created_at=?13, updated_at=?14 WHERE id=?1",
             params![rec.id, rec.project, rec.kind, rec.status, rec.fields_json, rec.links_json, rec.team, rec.workflow, rec.run_id, rec.frozen_digest, rec.hold_json, rec.version, rec.created_at, rec.updated_at],
@@ -153,7 +162,7 @@ impl Store for SqliteStore {
     }
 
     fn list_records(&self, f: &RecordFilter) -> Result<Vec<Record>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         let mut sql = String::from("SELECT * FROM records WHERE 1=1");
         let mut args: Vec<Box<dyn rusqlite::types::ToSql>> = vec![];
         if let Some(k) = &f.kind {
@@ -183,7 +192,7 @@ impl Store for SqliteStore {
     }
 
     fn create_run(&self, run: &Run) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO runs (id, record_id, workflow, yaml_snapshot, yaml_hash, state, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![run.id, run.record_id, run.workflow, run.yaml_snapshot, run.yaml_hash, run.state, run.created_at],
@@ -192,20 +201,20 @@ impl Store for SqliteStore {
     }
 
     fn get_run(&self, id: &str) -> Result<Run, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.query_row("SELECT id, record_id, workflow, yaml_snapshot, yaml_hash, state, created_at FROM runs WHERE id=?1", params![id],
             |r| Ok(Run { id: r.get(0)?, record_id: r.get(1)?, workflow: r.get(2)?, yaml_snapshot: r.get(3)?, yaml_hash: r.get(4)?, state: r.get(5)?, created_at: r.get(6)? }))
             .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("run {}", id)), _ => StoreError::Sql(e) })
     }
 
     fn update_run_state(&self, id: &str, state: &str) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute("UPDATE runs SET state=?2 WHERE id=?1", params![id, state])?;
         Ok(())
     }
 
     fn create_step(&self, s: &Step) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO steps (id, run_id, record_id, flow_index, role, team, state, attempt, max_attempts, lease_owner, lease_expires_at, last_activity_at, next_run_at, commit_sha, payload_json)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
@@ -215,7 +224,7 @@ impl Store for SqliteStore {
     }
 
     fn get_step(&self, id: &str) -> Result<Step, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.query_row("SELECT * FROM steps WHERE id=?1", params![id], row_to_step)
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => {
@@ -226,7 +235,7 @@ impl Store for SqliteStore {
     }
 
     fn update_step(&self, s: &Step) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "UPDATE steps SET run_id=?2, record_id=?3, flow_index=?4, role=?5, team=?6, state=?7, attempt=?8, max_attempts=?9, lease_owner=?10, lease_expires_at=?11, last_activity_at=?12, next_run_at=?13, commit_sha=?14, payload_json=?15 WHERE id=?1",
             params![s.id, s.run_id, s.record_id, s.flow_index, s.role, s.team, s.state, s.attempt, s.max_attempts, s.lease_owner, s.lease_expires_at, s.last_activity_at, s.next_run_at, s.commit_sha, s.payload_json],
@@ -235,7 +244,7 @@ impl Store for SqliteStore {
     }
 
     fn list_steps_by_state(&self, _project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         let mut stmt = c.prepare("SELECT * FROM steps WHERE state=?1 ORDER BY rowid ASC")?;
         let rows = stmt.query_map(params![state], row_to_step)?;
         let mut out = vec![];
@@ -251,7 +260,7 @@ impl Store for SqliteStore {
         role: &str,
         team: &str,
     ) -> Result<Vec<Step>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         let mut stmt = c.prepare(
             "SELECT * FROM steps WHERE state='queued' AND role=?1 AND team=?2 ORDER BY rowid ASC",
         )?;
@@ -264,7 +273,7 @@ impl Store for SqliteStore {
     }
 
     fn create_verdict(&self, v: &Verdict) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO verdicts (id, step_id, record_id, decision, reason_code, failing_clause, note, commit_sha, digest, verifier_session, created_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
@@ -274,7 +283,7 @@ impl Store for SqliteStore {
     }
 
     fn list_verdicts_for_record(&self, record_id: &str) -> Result<Vec<Verdict>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         let mut stmt = c.prepare("SELECT id, step_id, record_id, decision, reason_code, failing_clause, note, commit_sha, digest, verifier_session, created_at FROM verdicts WHERE record_id=?1 ORDER BY created_at ASC")?;
         let rows = stmt.query_map(params![record_id], |r| {
             Ok(Verdict {
@@ -304,7 +313,7 @@ impl Store for SqliteStore {
         commit: &str,
         decision: &str,
     ) -> Result<Option<Verdict>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.query_row(
             "SELECT id, step_id, record_id, decision, reason_code, failing_clause, note, commit_sha, digest, verifier_session, created_at FROM verdicts WHERE step_id=?1 AND commit_sha=?2 AND decision=?3",
             params![step_id, commit, decision],
@@ -317,7 +326,7 @@ impl Store for SqliteStore {
     }
 
     fn append_event(&self, ev: &Event) -> Result<i64, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO events (at, project, record_id, step_id, session_id, kind, idempotency_key, result_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![ev.at, ev.project, ev.record_id, ev.step_id, ev.session_id, ev.kind, ev.idempotency_key, ev.result_json],
@@ -326,7 +335,7 @@ impl Store for SqliteStore {
     }
 
     fn get_event_by_key(&self, key: &str) -> Result<Option<Event>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.query_row(
             "SELECT seq, at, project, record_id, step_id, session_id, kind, idempotency_key, result_json FROM events WHERE idempotency_key=?1",
             params![key],
@@ -339,7 +348,7 @@ impl Store for SqliteStore {
     }
 
     fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         let mut stmt = c.prepare("SELECT seq, at, project, record_id, step_id, session_id, kind, idempotency_key, result_json FROM events WHERE project=?1 AND seq>?2 ORDER BY seq ASC")?;
         let rows = stmt.query_map(params![project, since], |r| {
             Ok(Event {
@@ -362,7 +371,7 @@ impl Store for SqliteStore {
     }
 
     fn create_approval(&self, a: &Approval) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO approvals (id, step_id, summary, summary_hash, state, decided_by, decided_at, note) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![a.id, a.step_id, a.summary, a.summary_hash, a.state, a.decided_by, a.decided_at, a.note],
@@ -371,14 +380,14 @@ impl Store for SqliteStore {
     }
 
     fn get_approval(&self, id: &str) -> Result<Approval, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.query_row("SELECT id, step_id, summary, summary_hash, state, decided_by, decided_at, note FROM approvals WHERE id=?1", params![id],
             |r| Ok(Approval { id: r.get(0)?, step_id: r.get(1)?, summary: r.get(2)?, summary_hash: r.get(3)?, state: r.get(4)?, decided_by: r.get(5)?, decided_at: r.get(6)?, note: r.get(7)? }))
             .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("approval {}", id)), _ => StoreError::Sql(e) })
     }
 
     fn update_approval(&self, a: &Approval) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "UPDATE approvals SET step_id=?2, summary=?3, summary_hash=?4, state=?5, decided_by=?6, decided_at=?7, note=?8 WHERE id=?1",
             params![a.id, a.step_id, a.summary, a.summary_hash, a.state, a.decided_by, a.decided_at, a.note],
@@ -387,7 +396,7 @@ impl Store for SqliteStore {
     }
 
     fn list_pending_approvals(&self, _project: &str) -> Result<Vec<Approval>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         let mut stmt = c.prepare("SELECT id, step_id, summary, summary_hash, state, decided_by, decided_at, note FROM approvals WHERE state='pending' ORDER BY id ASC")?;
         let rows = stmt.query_map([], |r| {
             Ok(Approval {
@@ -409,7 +418,7 @@ impl Store for SqliteStore {
     }
 
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO agents (id, role, machine, token_hash, last_seen_at) VALUES (?1,?2,?3,?4,?5)",
             params![a.id, a.role, a.machine, a.token_hash, a.last_seen_at],
@@ -418,7 +427,7 @@ impl Store for SqliteStore {
     }
 
     fn get_agent_by_token_hash(&self, hash: &str) -> Result<Option<Agent>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.query_row(
             "SELECT id, role, machine, token_hash, last_seen_at FROM agents WHERE token_hash=?1",
             params![hash],
@@ -437,7 +446,7 @@ impl Store for SqliteStore {
     }
 
     fn delete_agent(&self, role: &str, machine: &str) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "DELETE FROM agents WHERE role=?1 AND machine=?2",
             params![role, machine],
@@ -446,7 +455,7 @@ impl Store for SqliteStore {
     }
 
     fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "UPDATE agents SET last_seen_at=?2 WHERE id=?1",
             params![id, at],
@@ -455,7 +464,7 @@ impl Store for SqliteStore {
     }
 
     fn create_session(&self, s: &Session) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO sessions (id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![s.id, s.agent_id, s.role, s.team, s.harness, s.model, s.model_family, s.machine, s.joined_at, s.last_call_at],
@@ -464,14 +473,14 @@ impl Store for SqliteStore {
     }
 
     fn get_session(&self, id: &str) -> Result<Session, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.query_row("SELECT id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at FROM sessions WHERE id=?1", params![id],
             |r| Ok(Session { id: r.get(0)?, agent_id: r.get(1)?, role: r.get(2)?, team: r.get(3)?, harness: r.get(4)?, model: r.get(5)?, model_family: r.get(6)?, machine: r.get(7)?, joined_at: r.get(8)?, last_call_at: r.get(9)? }))
             .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("session {}", id)), _ => StoreError::Sql(e) })
     }
 
     fn update_session_activity(&self, id: &str, at: &str) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "UPDATE sessions SET last_call_at=?2 WHERE id=?1",
             params![id, at],
@@ -480,7 +489,7 @@ impl Store for SqliteStore {
     }
 
     fn list_sessions(&self) -> Result<Vec<Session>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         let mut stmt = c.prepare("SELECT id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at FROM sessions ORDER BY joined_at ASC")?;
         let rows = stmt.query_map([], |r| {
             Ok(Session {
@@ -504,7 +513,7 @@ impl Store for SqliteStore {
     }
 
     fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO schedules (id, workflow, cron, next_fire_at, catch_up) VALUES (?1,?2,?3,?4,?5)",
             params![s.id, s.workflow, s.cron, s.next_fire_at, s.catch_up],
@@ -513,7 +522,7 @@ impl Store for SqliteStore {
     }
 
     fn list_due_schedules(&self, now: &str) -> Result<Vec<Schedule>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         let mut stmt = c.prepare("SELECT id, workflow, cron, next_fire_at, catch_up FROM schedules WHERE next_fire_at<=?1")?;
         let rows = stmt.query_map(params![now], |r| {
             Ok(Schedule {
@@ -532,7 +541,7 @@ impl Store for SqliteStore {
     }
 
     fn update_schedule_fire(&self, id: &str, next: &str) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "UPDATE schedules SET next_fire_at=?2 WHERE id=?1",
             params![id, next],
@@ -541,7 +550,7 @@ impl Store for SqliteStore {
     }
 
     fn set_hold(&self, h: &Hold) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO holds (target, reason, who, since) VALUES (?1,?2,?3,?4) ON CONFLICT(target) DO UPDATE SET reason=?2, who=?3, since=?4",
             params![h.target, h.reason, h.who, h.since],
@@ -550,7 +559,7 @@ impl Store for SqliteStore {
     }
 
     fn get_hold(&self, target: &str) -> Result<Option<Hold>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.query_row(
             "SELECT target, reason, who, since FROM holds WHERE target=?1",
             params![target],
@@ -568,13 +577,13 @@ impl Store for SqliteStore {
     }
 
     fn remove_hold(&self, target: &str) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute("DELETE FROM holds WHERE target=?1", params![target])?;
         Ok(())
     }
 
     fn create_fact(&self, f: &Fact) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO facts (id, record_id, kind, author_session, text, supersedes, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![f.id, f.record_id, f.kind, f.author_session, f.text, f.supersedes, f.created_at],
@@ -583,7 +592,7 @@ impl Store for SqliteStore {
     }
 
     fn list_facts_for_record(&self, record_id: &str) -> Result<Vec<Fact>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         let mut stmt = c.prepare("SELECT id, record_id, kind, author_session, text, supersedes, created_at FROM facts WHERE record_id=?1 ORDER BY created_at ASC")?;
         let rows = stmt.query_map(params![record_id], |r| {
             Ok(Fact {
@@ -608,14 +617,14 @@ impl Store for SqliteStore {
         project: &str,
         trunk: &str,
     ) -> Result<Option<LandingLease>, StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.query_row("SELECT project, trunk, holder_session, lease_expires_at FROM landing_leases WHERE project=?1 AND trunk=?2", params![project, trunk],
             |r| Ok(LandingLease { project: r.get(0)?, trunk: r.get(1)?, holder_session: r.get(2)?, lease_expires_at: r.get(3)? }))
             .optional().map_err(StoreError::Sql)
     }
 
     fn set_landing_lease(&self, l: &LandingLease) -> Result<(), StoreError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.lock()?;
         c.execute(
             "INSERT INTO landing_leases (project, trunk, holder_session, lease_expires_at) VALUES (?1,?2,?3,?4) ON CONFLICT(project, trunk) DO UPDATE SET holder_session=?3, lease_expires_at=?4",
             params![l.project, l.trunk, l.holder_session, l.lease_expires_at],

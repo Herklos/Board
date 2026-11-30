@@ -1,3 +1,5 @@
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+
 //! hboard: the HBoard v0 binary. Subcommands: daemon, mcp, init, validate, token, grants, status.
 
 use hboard::{api, config, engine, mcp, store};
@@ -100,7 +102,7 @@ fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
     }
     let daemon_yaml = home_dir().join(".hboard/daemon.yaml");
     if !daemon_yaml.exists() {
-        std::fs::create_dir_all(daemon_yaml.parent().unwrap())?;
+        std::fs::create_dir_all(daemon_yaml.parent().ok_or("no parent dir")?)?;
         std::fs::write(
             &daemon_yaml,
             serde_yaml::to_string(&config::DaemonConfig::default())?,
@@ -143,8 +145,8 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
 
 fn cmd_token(action: TokenAction) -> Result<(), Box<dyn std::error::Error>> {
     let token_db = home_dir().join(".hboard/tokens.db");
-    std::fs::create_dir_all(token_db.parent().unwrap())?;
-    let store = SqliteStore::open(token_db.to_str().unwrap())?;
+    std::fs::create_dir_all(token_db.parent().ok_or("no parent dir")?)?;
+    let store = SqliteStore::open(token_db.to_str().ok_or("non-utf8 path")?)?;
     use sha2::{Digest, Sha256};
     match action {
         TokenAction::Create { role, machine } => {
@@ -279,7 +281,7 @@ fn load_or_create_ui_secret() -> Result<String, Box<dyn std::error::Error>> {
     if path.exists() {
         Ok(std::fs::read_to_string(&path)?.trim().to_string())
     } else {
-        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::create_dir_all(path.parent().ok_or("no parent dir")?)?;
         let secret = hex::encode(rand::random::<[u8; 32]>());
         #[cfg(unix)]
         {
