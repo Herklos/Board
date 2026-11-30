@@ -43,6 +43,13 @@ enum Commands {
         role: String,
         #[arg(long, default_value = "claude-code")]
         harness: String,
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// Print the MCP server config that starts hboard mcp.
+    McpConfig {
+        #[arg(long, default_value = "claude-code")]
+        harness: String,
     },
     /// Print the needs-you list and queue depths.
     Status,
@@ -77,7 +84,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Init => cmd_init()?,
         Commands::Validate => cmd_validate()?,
         Commands::Token { action } => cmd_token(action)?,
-        Commands::Grants { role, harness } => cmd_grants(&role, &harness)?,
+        Commands::Grants { role, harness, out } => cmd_grants(&role, &harness, out.as_deref())?,
+        Commands::McpConfig { harness } => cmd_mcp_config(&harness)?,
         Commands::Status => cmd_status().await?,
     }
     Ok(())
@@ -171,35 +179,114 @@ fn cmd_token(action: TokenAction) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn cmd_grants(role: &str, harness: &str) -> Result<(), Box<dyn std::error::Error>> {
-    if harness != "claude-code" {
-        eprintln!("Only claude-code is supported in v0.");
-        std::process::exit(1);
+fn cmd_grants(
+    role: &str,
+    harness: &str,
+    out: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let roles = config::workflows::BoardConfig::load(&hboard_dir())?.roles;
+    let r = roles
+        .roles
+        .get(role)
+        .ok_or_else(|| format!("unknown role '{}' in .hboard/roles.yaml", role))?;
+    let json = match harness {
+        "claude-code" => grants_claude_code(r),
+        "codex" => grants_codex(r),
+        other => return Err(format!("unsupported harness '{}'", other).into()),
+    };
+    let text = serde_json::to_string_pretty(&json)?;
+    match out {
+        Some(path) => std::fs::write(path, &text)?,
+        None => println!("{}", text),
     }
-    // Generated per-role Claude Code settings: deny Edit for roles with no write tool.
-    let deny_edit = role == "reviewer" || role == "planner";
+    Ok(())
+}
+
+/// Generate Claude Code settings for a role, driven by roles.yaml.
+fn grants_claude_code(role: &config::workflows::Role) -> serde_json::Value {
+    let mut allow: Vec<String> = vec!["Read".into()];
     let mut deny: Vec<String> = vec![];
-    if deny_edit {
-        deny.push("Edit".to_string());
+    let has_write = role.tools.iter().any(|t| t == "write");
+    let has_shell = role.tools.iter().any(|t| t == "shell");
+    if has_write {
+        // Worktree-scoped Edit only.
+        allow.push("Edit(.hboard/worktrees/**)".into());
+    } else {
+        deny.push("Edit".into());
     }
-    let mut allow: Vec<String> = vec![
-        "Read".to_string(),
-        "mcp__hboard__join".to_string(),
-        "mcp__hboard__claim_next".to_string(),
+    if has_shell {
+        // Scoped Bash only; never a bare Bash.
+        allow.push("Bash(cargo test)".into());
+    }
+    let board_tools = [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "submit",
+        "verify",
+        "request_approval",
+        "record_learning",
+        "read_item",
+        "list_items",
+        "add_fact",
     ];
-    if role == "builder" {
-        allow.push("Bash".to_string());
-        allow.push("mcp__hboard__submit".to_string());
-    }
-    if role == "reviewer" {
-        allow.push("mcp__hboard__verify".to_string());
-    }
-    let json = serde_json::json!({
-        "permissions": {
-            "deny": deny,
-            "allow": allow,
+    for tool in board_tools {
+        if role
+            .tools
+            .iter()
+            .any(|t| t == "write" || t == "test" || t == "spec")
+            || ["join", "claim_next", "read_item", "list_items"].contains(&tool)
+        {
+            allow.push(format!("mcp__hboard__{}", tool));
         }
-    });
+    }
+    serde_json::json!({
+        "permissions": { "deny": deny, "allow": allow },
+        "_comment": "Guardrail, not a security boundary: use the harness sandbox for real isolation."
+    })
+}
+
+/// Generate Codex CLI config fragment for a role.
+fn grants_codex(role: &config::workflows::Role) -> serde_json::Value {
+    let enabled: Vec<String> = ["join", "claim_next", "heartbeat", "read_item", "list_items"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    serde_json::json!({
+        "mcp_servers": {
+            "hboard": {
+                "command": "hboard",
+                "args": ["mcp"],
+                "env_vars": ["HBOARD_TOKEN", "HBOARD_URL"]
+            }
+        },
+        "enabled_tools": enabled,
+        "_comment": format!("Guardrail for role '{}', not a security boundary.", role.skill)
+    })
+}
+
+fn cmd_mcp_config(harness: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let json = match harness {
+        "claude-code" => serde_json::json!({
+            "mcpServers": {
+                "hboard": {
+                    "command": "hboard",
+                    "args": ["mcp"],
+                    "env": { "HBOARD_TOKEN": "${HBOARD_TOKEN}", "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}" }
+                }
+            }
+        }),
+        "codex" => serde_json::json!({
+            "mcp_servers": {
+                "hboard": {
+                    "command": "hboard",
+                    "args": ["mcp"],
+                    "env_vars": ["HBOARD_TOKEN", "HBOARD_URL"]
+                }
+            }
+        }),
+        other => return Err(format!("unsupported harness '{}'", other).into()),
+    };
     println!("{}", serde_json::to_string_pretty(&json)?);
     Ok(())
 }
