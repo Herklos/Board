@@ -9,13 +9,24 @@
 
 | UTC | ID | Commit | Minutes | Tests | Note |
 |---|---|---|---|---|---|
-
-## Decisions (DN-n)
-
-## Blocked
-
-## Surprises
 | 2026-11-30T21:35Z | Q0 | e366abb | 20 | 151 | verify gate green (VERIFY OK 151 tests); broken-tree proof rc=1 no VERIFY OK |
 | 2026-11-30T22:05Z | C12 | 1c2a665 | 30 | 157 | UiBody extractor, 303 on form posts, 6 tests; 415 bug fixed |
 | 2026-11-30T22:05Z | B1 | 49e0b68 | 15 | 159 | readme_commands_parse + docs_paths_exist; negative proof done |
 | 2026-11-30T22:25Z | H2 | 693c810 | 25 | 170 | limits + rate control; 11 tests; DN-1 token bucket, DN-2 sanitize-after-limit |
+| 2026-11-30T22:50Z | H5 | 7bd1893 | 25 | 173 | tracing removed; in-tree JSON-lines log.rs; logs_never_contain_secrets; DN-3 poisoned log lock, DN-4 WAL already on |
+| 2026-11-30T23:20Z | H3 | b7e83ae | 30 | 175 | SIGTERM graceful shutdown + WAL checkpoint + .lock file; 4 real-process tests run 3x |
+| 2026-12-01T00:05Z | B7 | e586497 | 45 | 178 | 2 real concurrency bugs found+fixed (nested_transaction race in sqlite transact; decide idempotency key replay); b7 binary 10x green |
+
+## Decisions (DN-n)
+
+- DN-1: per-token rate limit is a token bucket on the daemon clock (rps + burst from [limits]).
+- DN-2: sanitize_text runs after the length limit, so a rejected oversized payload is never mutated before rejection.
+- DN-3: a poisoned log lock is swallowed (logging must never take the daemon down).
+- DN-4: WAL was already enabled at SqliteStore::open; busy_timeout 5000 kept.
+- DN-5: B7 — UI decide idempotency key is per-request (ui-decide:<id>:<seq>); engine-level decide_approval keeps a caller-supplied key for shim/CLI replay. Two concurrent decides on one approval: one winner, one 409 already_decided.
+- DN-6: B7 — sqlite transact() serializes on the connection mutex before checking in_tx; the flag now only trips on same-thread reentrancy.
+
+## Blocked
+
+## Surprises
+- B7 stress tests immediately exposed the nested_transaction race and the double-approve replay; both fixed in the same commit with failing output in the body.
