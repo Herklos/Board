@@ -192,6 +192,8 @@ fn validator_rejects_bad_config() {
         independent_of: None,
         harness: None,
         machine: None,
+        check: None,
+        worktree_glob: None,
     };
     let mk = |flow: Vec<FlowEntry>| WorkflowFile {
         name: "w".into(),

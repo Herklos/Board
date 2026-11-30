@@ -99,17 +99,14 @@ fn unknown_role_is_an_error() {
 
 #[test]
 fn codex_config_has_mcp_block() {
-    let json: serde_json::Value = serde_json::from_str(&run_grants(
+    let toml = run_grants(
         "builder",
         "codex",
         &example_dir("codex_config_has_mcp_block"),
-    ))
-    .unwrap();
-    assert!(json["mcp_servers"]["hboard"]["command"] == "hboard");
-    let env_vars = json["mcp_servers"]["hboard"]["env_vars"]
-        .as_array()
-        .unwrap();
-    assert!(env_vars.iter().any(|e| e == "HBOARD_TOKEN"));
+    );
+    assert!(toml.contains("[mcp_servers.hboard]"));
+    assert!(toml.contains("command = \"hboard\""));
+    assert!(toml.contains("env_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\"]"));
 }
 
 #[test]

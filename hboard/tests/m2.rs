@@ -138,6 +138,8 @@ fn validator_rejects_unknown_role() {
             independent_of: None,
             harness: None,
             machine: None,
+            check: None,
+            worktree_glob: None,
         },
     );
     cfg.workflows.push(hboard::config::workflows::WorkflowFile {
@@ -174,6 +176,8 @@ fn validator_rejects_unknown_guard() {
             independent_of: None,
             harness: None,
             machine: None,
+            check: None,
+            worktree_glob: None,
         },
     );
     cfg.workflows.push(hboard::config::workflows::WorkflowFile {
@@ -210,6 +214,8 @@ fn validator_rejects_unbounded_loop() {
             independent_of: None,
             harness: None,
             machine: None,
+            check: None,
+            worktree_glob: None,
         },
     );
     cfg.workflows.push(hboard::config::workflows::WorkflowFile {

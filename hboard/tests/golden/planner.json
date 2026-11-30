@@ -1,0 +1,20 @@
+{
+  "_comment": "Guardrail, not a security boundary: use the harness sandbox for real isolation.",
+  "permissions": {
+    "allow": [
+      "Read",
+      "Bash(hboard validate)",
+      "mcp__hboard__join",
+      "mcp__hboard__claim_next",
+      "mcp__hboard__heartbeat",
+      "mcp__hboard__request_approval",
+      "mcp__hboard__record_learning",
+      "mcp__hboard__read_item",
+      "mcp__hboard__list_items",
+      "mcp__hboard__add_fact"
+    ],
+    "deny": [
+      "Edit"
+    ]
+  }
+}

@@ -27,6 +27,10 @@ pub struct Role {
     pub independent_of: Option<String>,
     pub harness: Option<String>,
     pub machine: Option<String>,
+    /// The check command this role runs (used for Bash(<check>) grants).
+    pub check: Option<String>,
+    /// The worktree glob Edit is scoped to for roles that write.
+    pub worktree_glob: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

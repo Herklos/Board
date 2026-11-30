@@ -189,12 +189,11 @@ fn cmd_grants(
         .roles
         .get(role)
         .ok_or_else(|| format!("unknown role '{}' in .hboard/roles.yaml", role))?;
-    let json = match harness {
-        "claude-code" => grants_claude_code(r),
+    let text = match harness {
+        "claude-code" => serde_json::to_string_pretty(&grants_claude_code(r))?,
         "codex" => grants_codex(r),
         other => return Err(format!("unsupported harness '{}'", other).into()),
     };
-    let text = serde_json::to_string_pretty(&json)?;
     match out {
         Some(path) => std::fs::write(path, &text)?,
         None => println!("{}", text),
@@ -202,43 +201,51 @@ fn cmd_grants(
     Ok(())
 }
 
-/// Generate Claude Code settings for a role, driven by roles.yaml.
-fn grants_claude_code(role: &config::workflows::Role) -> serde_json::Value {
-    let mut allow: Vec<String> = vec!["Read".into()];
-    let mut deny: Vec<String> = vec![];
-    let has_write = role.tools.iter().any(|t| t == "write");
-    let has_shell = role.tools.iter().any(|t| t == "shell");
-    if has_write {
-        // Worktree-scoped Edit only.
-        allow.push("Edit(.hboard/worktrees/**)".into());
-    } else {
-        deny.push("Edit".into());
-    }
-    if has_shell {
-        // Scoped Bash only; never a bare Bash.
-        allow.push("Bash(cargo test)".into());
-    }
-    let board_tools = [
+/// Documented mapping from a role's tool grants to board tools:
+/// - `write` tool -> submit (builder); `test` tool -> verify (reviewer);
+///   neither -> neither (planner). Every role gets the read-only board tools.
+fn board_tools_for(role: &config::workflows::Role) -> Vec<String> {
+    let mut tools: Vec<String> = [
         "join",
         "claim_next",
         "heartbeat",
-        "submit",
-        "verify",
         "request_approval",
         "record_learning",
         "read_item",
         "list_items",
         "add_fact",
-    ];
-    for tool in board_tools {
-        if role
-            .tools
-            .iter()
-            .any(|t| t == "write" || t == "test" || t == "spec")
-            || ["join", "claim_next", "read_item", "list_items"].contains(&tool)
-        {
-            allow.push(format!("mcp__hboard__{}", tool));
-        }
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    if role.tools.iter().any(|t| t == "write") {
+        tools.push("submit".into());
+    }
+    if role.tools.iter().any(|t| t == "test") {
+        tools.push("verify".into());
+    }
+    tools
+}
+
+/// Generate Claude Code settings for a role, driven entirely by roles.yaml.
+fn grants_claude_code(role: &config::workflows::Role) -> serde_json::Value {
+    let mut allow: Vec<String> = vec!["Read".into()];
+    let mut deny: Vec<String> = vec![];
+    let has_write = role.tools.iter().any(|t| t == "write");
+    if has_write {
+        let glob = role
+            .worktree_glob
+            .clone()
+            .unwrap_or_else(|| ".hboard/worktrees/**".into());
+        allow.push(format!("Edit({})", glob));
+    } else {
+        deny.push("Edit".into());
+    }
+    if let Some(check) = &role.check {
+        allow.push(format!("Bash({})", check));
+    }
+    for tool in board_tools_for(role) {
+        allow.push(format!("mcp__hboard__{}", tool));
     }
     serde_json::json!({
         "permissions": { "deny": deny, "allow": allow },
@@ -246,23 +253,18 @@ fn grants_claude_code(role: &config::workflows::Role) -> serde_json::Value {
     })
 }
 
-/// Generate Codex CLI config fragment for a role.
-fn grants_codex(role: &config::workflows::Role) -> serde_json::Value {
-    let enabled: Vec<String> = ["join", "claim_next", "heartbeat", "read_item", "list_items"]
+/// Generate Codex CLI TOML for a role: [mcp_servers.hboard] with enabled_tools inside.
+fn grants_codex(role: &config::workflows::Role) -> String {
+    let tools = board_tools_for(role);
+    let tools_list = tools
         .iter()
-        .map(|s| s.to_string())
-        .collect();
-    serde_json::json!({
-        "mcp_servers": {
-            "hboard": {
-                "command": "hboard",
-                "args": ["mcp"],
-                "env_vars": ["HBOARD_TOKEN", "HBOARD_URL"]
-            }
-        },
-        "enabled_tools": enabled,
-        "_comment": format!("Guardrail for role '{}', not a security boundary.", role.skill)
-    })
+        .map(|t| format!("\"{}\"", t))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "# Guardrail for role '{}', not a security boundary.\n[mcp_servers.hboard]\ncommand = \"hboard\"\nargs = [\"mcp\"]\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\"]\nenabled_tools = [{}]\n",
+        role.skill, tools_list
+    )
 }
 
 fn cmd_mcp_config(harness: &str) -> Result<(), Box<dyn std::error::Error>> {
