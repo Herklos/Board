@@ -1414,8 +1414,10 @@ impl Engine {
                     created_at: now.clone(),
                 };
                 let _ = self.store.create_run(&run);
-                // Compute next fire time (simplified: advance by 1 day for daily crons; full cron parsing in M2+).
-                let next = self.clock.plus_seconds(86400);
+                // Compute next fire time from the cron expression.
+                let next = cron_next(&sched.cron, now_ep)
+                    .map(|t| fmt_epoch_pub(t))
+                    .unwrap_or_else(|| self.clock.plus_seconds(86400));
                 self.store.update_schedule_fire(&sched.id, &next)?;
                 self.log_event(
                     &self.config.project,
@@ -1475,4 +1477,117 @@ fn parse_epoch(s: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
     Some(days * 86400 + h * 3600 + mi * 60 + sec)
+}
+
+/// Compute the next fire time (epoch seconds) for a five-field cron expression
+/// (minute hour day-of-month month day-of-week), starting after `from_epoch`.
+/// Supports `*`, `*/n`, `a`, `a-b`, and comma lists. Day-of-week 0/7 = Sunday.
+pub fn cron_next(expr: &str, from_epoch: i64) -> Option<i64> {
+    let fields: Vec<&str> = expr.split_whitespace().collect();
+    if fields.len() != 5 {
+        return None;
+    }
+    let parse_field = |f: &str, min: u32, max: u32, names: &[(&str, u32)]| -> Option<Vec<bool>> {
+        let mut out = vec![false; (max + 1) as usize];
+        let resolve = |s: &str| -> Option<u32> {
+            let low = s.to_lowercase();
+            for (n, v) in names {
+                if low == *n {
+                    return Some(*v);
+                }
+            }
+            s.parse().ok()
+        };
+        for part in f.split(',') {
+            let (range, step) = match part.split_once('/') {
+                Some((r, s)) => (r, s.parse::<u32>().ok()?),
+                None => (part, 1),
+            };
+            if step == 0 {
+                return None;
+            }
+            let (lo, hi) = if range == "*" {
+                (min, max)
+            } else if let Some((a, b)) = range.split_once('-') {
+                (resolve(a)?, resolve(b)?)
+            } else {
+                let v = resolve(range)?;
+                (v, v)
+            };
+            if lo < min || hi > max || lo > hi {
+                return None;
+            }
+            let mut v = lo;
+            while v <= hi {
+                out[v as usize] = true;
+                v += step;
+            }
+        }
+        Some(out)
+    };
+    let dow_names = [
+        ("sun", 0),
+        ("mon", 1),
+        ("tue", 2),
+        ("wed", 3),
+        ("thu", 4),
+        ("fri", 5),
+        ("sat", 6),
+    ];
+    let month_names = [
+        ("jan", 1),
+        ("feb", 2),
+        ("mar", 3),
+        ("apr", 4),
+        ("may", 5),
+        ("jun", 6),
+        ("jul", 7),
+        ("aug", 8),
+        ("sep", 9),
+        ("oct", 10),
+        ("nov", 11),
+        ("dec", 12),
+    ];
+    let minutes = parse_field(fields[0], 0, 59, &[])?;
+    let hours = parse_field(fields[1], 0, 23, &[])?;
+    let doms = parse_field(fields[2], 1, 31, &[])?;
+    let months = parse_field(fields[3], 1, 12, &month_names)?;
+    let dows = parse_field(fields[4], 0, 7, &dow_names)?;
+
+    // Scan forward minute by minute from from_epoch+60, up to ~5 years.
+    let mut t = from_epoch + 60 - (from_epoch + 60).rem_euclid(60);
+    let limit = from_epoch + 5 * 366 * 86400;
+    while t < limit {
+        let days = t.div_euclid(86400);
+        let secs = t.rem_euclid(86400);
+        let (h, m) = (secs / 3600, (secs % 3600) / 60);
+        // civil from days
+        let z = days + 719468;
+        let era = z.div_euclid(146097);
+        let doe = z.rem_euclid(146097);
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+        let yr = if mo <= 2 { y + 1 } else { y };
+        let dow = (days + 4).rem_euclid(7); // 1970-01-01 was Thursday
+        if minutes[m as usize]
+            && hours[h as usize]
+            && months[mo as usize]
+            && doms[d as usize]
+            && (dows[dow as usize] || (dow == 0 && dows[7]))
+        {
+            let _ = yr;
+            return Some(t);
+        }
+        t += 60;
+    }
+    None
+}
+
+/// Format epoch seconds as ISO 8601 UTC (public wrapper).
+pub fn fmt_epoch_pub(epoch: i64) -> String {
+    crate::engine::clock::format_epoch(epoch)
 }

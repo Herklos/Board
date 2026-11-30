@@ -9,7 +9,7 @@
 | 5 | ~40 unwrap() in store and more elsewhere | closed | 70ef4b3 |
 | 6 | 11+ section-19 test names missing | closed | F2.1 |
 | 7 | Skills not shipped | closed | F2.2 |
-| 8 | Schedules advance flat 24h, no cron parsing | open | F2.3 |
+| 8 | Schedules advance flat 24h, no cron parsing | closed | F2.3 |
 | 9 | Web UI HTML lives in src/api/server.rs | open | F2.4 |
 | 10 | Root README one line; no harness wiring docs | open | F2.5 |
 | 11 | M5/M6 built beyond scope; report lacked Decisions/Deviations | open (logged) | F0.3 |

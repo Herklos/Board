@@ -13,7 +13,7 @@ pub trait Clock: Send + Sync {
     fn plus_seconds(&self, seconds: i64) -> String;
 }
 
-fn fmt_epoch(epoch: i64) -> String {
+pub fn format_epoch(epoch: i64) -> String {
     // Format as ISO 8601 UTC without external crates.
     let days = epoch.div_euclid(86400);
     let secs = epoch.rem_euclid(86400);
@@ -37,7 +37,7 @@ pub struct RealClock;
 
 impl Clock for RealClock {
     fn now_string(&self) -> String {
-        fmt_epoch(self.now_epoch())
+        format_epoch(self.now_epoch())
     }
     fn now_epoch(&self) -> i64 {
         SystemTime::now()
@@ -46,7 +46,7 @@ impl Clock for RealClock {
             .unwrap_or(0)
     }
     fn plus_seconds(&self, seconds: i64) -> String {
-        fmt_epoch(self.now_epoch() + seconds)
+        format_epoch(self.now_epoch() + seconds)
     }
 }
 
@@ -79,13 +79,13 @@ impl FakeClock {
 
 impl Clock for FakeClock {
     fn now_string(&self) -> String {
-        fmt_epoch(self.now_epoch())
+        format_epoch(self.now_epoch())
     }
     fn now_epoch(&self) -> i64 {
         self.epoch.lock().map(|g| *g).unwrap_or(0)
     }
     fn plus_seconds(&self, seconds: i64) -> String {
-        fmt_epoch(self.now_epoch() + seconds)
+        format_epoch(self.now_epoch() + seconds)
     }
 }
 
