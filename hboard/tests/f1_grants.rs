@@ -6,7 +6,7 @@ use std::collections::HashMap;
 // Reimplement the generator logic check via the binary output is brittle in unit
 // tests; instead test through the library function by calling the binary.
 fn run_grants(role_name: &str, harness: &str, hboard_dir: &std::path::Path) -> String {
-    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/hboard");
+    let bin = env!("CARGO_BIN_EXE_hboard");
     let out = std::process::Command::new(bin)
         .args(["grants", role_name, "--harness", harness])
         .current_dir(hboard_dir)
@@ -15,9 +15,11 @@ fn run_grants(role_name: &str, harness: &str, hboard_dir: &std::path::Path) -> S
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 
-fn example_dir() -> std::path::PathBuf {
-    // Stage examples/hboard as .hboard/ in a temp dir.
-    let tmp = std::env::temp_dir().join(format!("hboard-grants-test-{}", std::process::id()));
+fn example_dir(test_name: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let tmp = std::env::temp_dir().join(format!("hboard-grants-{}-{}", test_name, n));
     let dst = tmp.join(".hboard");
     if dst.exists() {
         let _ = std::fs::remove_dir_all(&tmp);
@@ -45,8 +47,12 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) {
 
 #[test]
 fn generated_reviewer_cannot_write() {
-    let json: serde_json::Value =
-        serde_json::from_str(&run_grants("reviewer", "claude-code", &example_dir())).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&run_grants(
+        "reviewer",
+        "claude-code",
+        &example_dir("generated_reviewer_cannot_write"),
+    ))
+    .unwrap();
     let deny = json["permissions"]["deny"].as_array().unwrap();
     let allow = json["permissions"]["allow"].as_array().unwrap();
     assert!(deny.iter().any(|d| d == "Edit"), "reviewer must deny Edit");
@@ -60,8 +66,12 @@ fn generated_reviewer_cannot_write() {
 
 #[test]
 fn builder_has_no_bare_bash() {
-    let json: serde_json::Value =
-        serde_json::from_str(&run_grants("builder", "claude-code", &example_dir())).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&run_grants(
+        "builder",
+        "claude-code",
+        &example_dir("builder_has_no_bare_bash"),
+    ))
+    .unwrap();
     let allow = json["permissions"]["allow"].as_array().unwrap();
     assert!(!allow.iter().any(|a| a == "Bash"), "no bare Bash");
     assert!(
@@ -78,10 +88,10 @@ fn builder_has_no_bare_bash() {
 
 #[test]
 fn unknown_role_is_an_error() {
-    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/hboard");
+    let bin = env!("CARGO_BIN_EXE_hboard");
     let out = std::process::Command::new(bin)
         .args(["grants", "ghost", "--harness", "claude-code"])
-        .current_dir(example_dir())
+        .current_dir(example_dir("unknown_role_is_an_error"))
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -89,8 +99,12 @@ fn unknown_role_is_an_error() {
 
 #[test]
 fn codex_config_has_mcp_block() {
-    let json: serde_json::Value =
-        serde_json::from_str(&run_grants("builder", "codex", &example_dir())).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&run_grants(
+        "builder",
+        "codex",
+        &example_dir("codex_config_has_mcp_block"),
+    ))
+    .unwrap();
     assert!(json["mcp_servers"]["hboard"]["command"] == "hboard");
     let env_vars = json["mcp_servers"]["hboard"]["env_vars"]
         .as_array()
@@ -100,9 +114,13 @@ fn codex_config_has_mcp_block() {
 
 #[test]
 fn examples_roles_all_generate() {
-    let cfg = BoardConfig::load(&example_dir()).unwrap();
+    let cfg = BoardConfig::load(&example_dir("examples_roles_all_generate")).unwrap();
     for name in cfg.roles.roles.keys() {
-        let out = run_grants(name, "claude-code", &example_dir());
+        let out = run_grants(
+            name,
+            "claude-code",
+            &example_dir("examples_roles_all_generate"),
+        );
         assert!(
             serde_json::from_str::<serde_json::Value>(&out).is_ok(),
             "role {} must generate valid JSON",

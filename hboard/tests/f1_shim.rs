@@ -4,7 +4,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn spawn_shim(token: Option<&str>, url: &str) -> std::process::Child {
-    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/hboard");
+    let bin = env!("CARGO_BIN_EXE_hboard");
     let mut cmd = Command::new(bin);
     cmd.args(["mcp"])
         .env("HBOARD_URL", url)
@@ -73,7 +73,7 @@ fn malformed_line_keeps_running() {
         &[serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})],
     );
     // Send a malformed line followed by a valid one: use raw strings.
-    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/hboard");
+    let bin = env!("CARGO_BIN_EXE_hboard");
     let mut child = Command::new(bin)
         .args(["mcp"])
         .env("HBOARD_TOKEN", "t")
@@ -136,7 +136,7 @@ fn stdin_close_exits_zero() {
 
 #[test]
 fn token_missing_exits_with_a_message() {
-    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/hboard");
+    let bin = env!("CARGO_BIN_EXE_hboard");
     let out = Command::new(bin)
         .args(["mcp"])
         .env_remove("HBOARD_TOKEN")

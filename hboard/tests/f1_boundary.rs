@@ -244,7 +244,7 @@ async fn spec_change_needs_ui_button() {
 #[tokio::test]
 async fn no_person_only_tool_names() {
     // Spawn the built shim, initialize, list tools.
-    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/hboard");
+    let bin = env!("CARGO_BIN_EXE_hboard");
     let mut child = std::process::Command::new(bin)
         .args(["mcp"])
         .env("HBOARD_TOKEN", "dummy")
@@ -314,7 +314,7 @@ async fn ui_refuses_outside_tailnet() {
 #[tokio::test]
 async fn shim_refuses_person_only_call() {
     let d = start_daemon().await;
-    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/hboard");
+    let bin = env!("CARGO_BIN_EXE_hboard");
     let mut child = std::process::Command::new(bin)
         .args(["mcp"])
         .env("HBOARD_TOKEN", "b-tok")
