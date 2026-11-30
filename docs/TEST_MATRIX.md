@@ -77,3 +77,5 @@
 | cron_missed_fires_collapse | crates/hboard/tests/b6_clock.rs | pass |
 | cron_month_end_and_leap_day | crates/hboard/tests/b6_clock.rs | pass |
 | seeded_invariants | crates/hboard/tests/invariants.rs (HBOARD_SEEDS=200 default, HBOARD_SEED=k, 2000-seed run done once) | pass |
+| validator_never_panics_seeded | crates/hboard-core/tests/b2_validator.rs (500 mutations, HBOARD_SEED) | pass |
+| validator_errors_name_file_and_path | crates/hboard-core/tests/b2_validator.rs | pass |

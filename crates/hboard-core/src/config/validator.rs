@@ -24,6 +24,16 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
     let role_names: Vec<&str> = cfg.roles.roles.keys().map(|s| s.as_str()).collect();
     let wf_names: Vec<&str> = cfg.workflows.iter().map(|w| w.name.as_str()).collect();
 
+    // An empty roles file is itself a problem (otherwise every workflow step
+    // is reported as referencing an unknown role, hiding the real cause).
+    if cfg.roles.roles.is_empty() {
+        problems.push(Problem {
+            file: "roles.yaml".into(),
+            line: 1,
+            message: "no roles defined".into(),
+        });
+    }
+
     // Two workflows with the same name.
     let mut seen = std::collections::HashSet::new();
     for w in &cfg.workflows {
@@ -73,8 +83,21 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
             continue;
         }
         let mut has_terminal = false;
+        let mut seen_entries: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (i, entry) in wf.flow.iter().enumerate() {
             let line = i + 2;
+            // B2: duplicate step names inside one flow are an error. Gates may
+            // legitimately repeat (e.g. human.approve at several points), so
+            // only Step entries take part in the duplicate check.
+            if let FlowEntry::Step(s) = entry {
+                if !seen_entries.insert(s.step.clone()) {
+                    problems.push(Problem {
+                        file: file.clone(),
+                        line,
+                        message: format!("duplicate step name '{}' in flow", s.step),
+                    });
+                }
+            }
             match entry {
                 FlowEntry::Step(s) => {
                     // Step role must exist.
