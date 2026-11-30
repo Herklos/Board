@@ -92,3 +92,8 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 
 - **Question**: the shim's tools/list was a static list of 9 tools and had drifted from the grants (add_fact missing). **Choice**: one table `hboard_core::tools::TOOLS` (name, gate, description) is the single source for both `tools/list` (`board_tool_definitions`) and the generated grant files (`board_tools_for`). **Reason**: the two can no longer drift; test w9_tools fails on any divergence. The shim lists all tools and does no per-role filtering.
 - **Rule change**: hboard-mcp now depends on hboard-core, overriding the W-phase rule "hboard-mcp depends on no other HBoard crate". hboard-core has no tokio/axum/reqwest/rusqlite, so `cargo tree -p hboard-mcp` still shows neither axum nor rusqlite. Landing tools (M4) are listed but granted to no role, keeping golden grant files byte-identical.
+
+## W10 tool table location (2026-11-30)
+
+- **Question**: W9 put the shared TOOLS table in hboard-core, making hboard-mcp depend on it. **Choice**: the table (name, gate, description, experimental flag, order) now lives in hboard-mcp (`hboard_mcp::tools::TOOLS`); hboard-mcp depends on no other HBoard crate again, and the hboard crate imports the table while keeping the role-gate mapping (`hboard::board_tools_for`). **Reason**: restores the W dependency rule; `cargo tree -p hboard-mcp` shows no hboard-core/axum/rusqlite.
+- **Experimental tools**: landing_acquire/landing_record are marked `experimental: true` and tools/list omits them unless HBOARD_EXPERIMENTAL=1. They are still granted to no role, so golden files are unchanged.

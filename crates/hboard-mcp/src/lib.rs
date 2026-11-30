@@ -2,5 +2,6 @@
 //! forwards tool calls to the owner daemon over HTTP. No daemon dependencies.
 
 pub mod shim;
+pub mod tools;
 
 pub use shim::run_shim;

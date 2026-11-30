@@ -1,9 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! W9: the shim's tools/list and the generated grants share one source
-//! (hboard_core::tools::TOOLS). This test fails if a board_tools_for tool is
+//! (hboard_mcp::tools::TOOLS). This test fails if a board_tools_for tool is
 //! missing from tools/list, or a tools/list tool is missing from the table.
 
-use hboard_core::tools::{board_tools_for, tool_names};
+use hboard::board_tools_for;
+use hboard_mcp::tools::{listed_tool_names, tool_names};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -46,15 +47,20 @@ fn shim_tool_names() -> Vec<String> {
 
 #[test]
 fn tools_list_matches_the_shared_table() {
+    // Default run (no HBOARD_EXPERIMENTAL): exactly the non-experimental tools.
     let listed = shim_tool_names();
-    let table = tool_names();
+    let table = listed_tool_names();
     assert_eq!(
         listed, table,
-        "tools/list must be exactly hboard_core::tools::TOOLS"
+        "tools/list must be exactly the non-experimental hboard_mcp::tools::TOOLS"
     );
     assert!(
         listed.iter().any(|n| n == "add_fact"),
         "add_fact must be in tools/list"
+    );
+    assert!(
+        !listed.iter().any(|n| n.starts_with("landing_")),
+        "experimental landing tools must be hidden without HBOARD_EXPERIMENTAL=1"
     );
 }
 
@@ -82,7 +88,7 @@ fn every_granted_tool_is_in_tools_list() {
     for name in &listed {
         assert!(
             tool_names().contains(&name.as_str()),
-            "tools/list has {} which is not in hboard_core::tools::TOOLS",
+            "tools/list has {} which is not in hboard_mcp::tools::TOOLS",
             name
         );
     }

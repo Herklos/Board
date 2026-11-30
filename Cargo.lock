@@ -554,7 +554,6 @@ dependencies = [
 name = "hboard-mcp"
 version = "0.1.0"
 dependencies = [
- "hboard-core",
  "rand",
  "reqwest",
  "serde_json",

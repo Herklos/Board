@@ -255,7 +255,9 @@ async fn handle_inner(req: &Value, token: &str, url: &str, id: Value, method: &s
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
         "tools/list" => json!({
             "jsonrpc": "2.0", "id": id,
-            "result": { "tools": hboard_core::tools::board_tool_definitions() }
+            "result": {
+                "tools": crate::tools::board_tool_definitions(crate::tools::experimental_enabled())
+            }
         }),
         "tools/call" => {
             let name = req

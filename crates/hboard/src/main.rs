@@ -202,10 +202,7 @@ fn cmd_grants(
     Ok(())
 }
 
-/// Documented mapping from a role's tool grants to board tools lives in
-/// hboard-core (`hboard_core::tools::board_tools_for`) so the shim's
-/// tools/list and the generated grants share one source.
-use hboard_core::tools::board_tools_for;
+use hboard::board_tools_for;
 
 /// Generate Claude Code settings for a role, driven entirely by roles.yaml.
 fn grants_claude_code(role: &config::workflows::Role) -> serde_json::Value {

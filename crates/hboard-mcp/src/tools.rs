@@ -1,0 +1,197 @@
+//! The single source of truth for HBoard's board tools.
+//!
+//! The MCP shim's `tools/list` is derived from `TOOLS` here, and the hboard
+//! binary imports this table to generate the per-role harness grant files
+//! (the role-gate mapping itself lives in the hboard crate), so the two can
+//! never drift apart. The shim does no per-role filtering.
+
+use serde_json::{json, Value};
+
+/// Which role-tool category grants a board tool in generated harness files.
+/// Interpreted by the hboard crate, not by the shim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolGate {
+    /// Every role gets it.
+    All,
+    /// Roles with `write` (builder) get it.
+    Write,
+    /// Roles with `test` (reviewer) get it.
+    Test,
+    /// Landing tools (M4, experimental): not granted to any role today.
+    Landing,
+}
+
+/// One board tool: name, role gate, description, and whether it is
+/// experimental (listed only when HBOARD_EXPERIMENTAL=1).
+#[derive(Debug, Clone, Copy)]
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub gate: ToolGate,
+    pub description: &'static str,
+    pub experimental: bool,
+}
+
+/// Order is the tools/list order.
+pub const TOOLS: &[ToolSpec] = &[
+    ToolSpec {
+        name: "join",
+        gate: ToolGate::All,
+        description: "Join the board. Call this first; keep the session id.",
+        experimental: false,
+    },
+    ToolSpec {
+        name: "claim_next",
+        gate: ToolGate::All,
+        description: "Claim the next queued step for your role and team.",
+        experimental: false,
+    },
+    ToolSpec {
+        name: "heartbeat",
+        gate: ToolGate::All,
+        description: "Renew the lease of a step you hold.",
+        experimental: false,
+    },
+    ToolSpec {
+        name: "request_approval",
+        gate: ToolGate::All,
+        description: "Ask a person to approve. Never approve yourself.",
+        experimental: false,
+    },
+    ToolSpec {
+        name: "record_learning",
+        gate: ToolGate::All,
+        description: "Record a learning.",
+        experimental: false,
+    },
+    ToolSpec {
+        name: "read_item",
+        gate: ToolGate::All,
+        description: "Read one record with its verdicts.",
+        experimental: false,
+    },
+    ToolSpec {
+        name: "list_items",
+        gate: ToolGate::All,
+        description: "List records by kind, status or team.",
+        experimental: false,
+    },
+    ToolSpec {
+        name: "add_fact",
+        gate: ToolGate::All,
+        description: "Record a typed judgement fact on a record.",
+        experimental: false,
+    },
+    ToolSpec {
+        name: "submit",
+        gate: ToolGate::Write,
+        description: "Submit a commit for a step you hold.",
+        experimental: false,
+    },
+    ToolSpec {
+        name: "verify",
+        gate: ToolGate::Test,
+        description: "Verify a submitted step: accept, reject or blocked.",
+        experimental: false,
+    },
+    ToolSpec {
+        name: "landing_acquire",
+        gate: ToolGate::Landing,
+        description: "Take the per-trunk landing lease for one accepted record.",
+        experimental: true,
+    },
+    ToolSpec {
+        name: "landing_record",
+        gate: ToolGate::Landing,
+        description: "Record the landing of one accepted record on a trunk.",
+        experimental: true,
+    },
+];
+
+/// Names of every board tool, in table order.
+pub fn tool_names() -> Vec<&'static str> {
+    TOOLS.iter().map(|t| t.name).collect()
+}
+
+/// Names of the tools the shim lists by default (experimental tools excluded).
+pub fn listed_tool_names() -> Vec<&'static str> {
+    TOOLS
+        .iter()
+        .filter(|t| !t.experimental)
+        .map(|t| t.name)
+        .collect()
+}
+
+/// Whether experimental tools are listed (HBOARD_EXPERIMENTAL=1).
+pub fn experimental_enabled() -> bool {
+    std::env::var("HBOARD_EXPERIMENTAL")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
+fn props(p: Value) -> Value {
+    json!({ "type": "object", "properties": p })
+}
+
+/// Full MCP tool definitions for `tools/list`, built from `TOOLS`.
+/// Experimental tools are included only when `include_experimental` is set
+/// (the shim sets it from HBOARD_EXPERIMENTAL=1).
+pub fn board_tool_definitions(include_experimental: bool) -> Vec<Value> {
+    let schema = |name: &str| -> Value {
+        match name {
+            "join" => props(json!({
+                "harness": {"type":"string"}, "model": {"type":"string"}, "model_family": {"type":"string"},
+                "team": {"type":"string"}, "role": {"type":"string"}
+            })),
+            "claim_next" => props(json!({
+                "session_id": {"type":"string"}, "record_id": {"type":"string"}
+            })),
+            "heartbeat" => props(json!({
+                "session_id": {"type":"string"}, "step_id": {"type":"string"}
+            })),
+            "submit" => props(json!({
+                "session_id": {"type":"string"}, "step_id": {"type":"string"},
+                "commit": {"type":"string"}, "evidence": {"type":"string"}
+            })),
+            "verify" => props(json!({
+                "session_id": {"type":"string"}, "step_id": {"type":"string"}, "decision": {"type":"string"},
+                "note": {"type":"string"}, "reason_code": {"type":"string"}, "failing_clause": {"type":"string"}
+            })),
+            "request_approval" => props(json!({
+                "session_id": {"type":"string"}, "step_id": {"type":"string"}, "summary": {"type":"string"}
+            })),
+            "record_learning" => props(json!({
+                "session_id": {"type":"string"}, "text": {"type":"string"}, "record_id": {"type":"string"}
+            })),
+            "add_fact" => props(json!({
+                "session_id": {"type":"string"}, "record_id": {"type":"string"},
+                "kind": {"type":"string"}, "text": {"type":"string"}, "supersedes": {"type":"string"}
+            })),
+            "read_item" => props(json!({
+                "session_id": {"type":"string"}, "record_id": {"type":"string"}
+            })),
+            "list_items" => props(json!({
+                "session_id": {"type":"string"}, "kind": {"type":"string"}, "status": {"type":"string"},
+                "team": {"type":"string"}, "limit": {"type":"number"}
+            })),
+            "landing_acquire" => props(json!({
+                "session_id": {"type":"string"}, "record_id": {"type":"string"}, "trunk": {"type":"string"}
+            })),
+            "landing_record" => props(json!({
+                "session_id": {"type":"string"}, "record_id": {"type":"string"},
+                "trunk": {"type":"string"}, "landed_commit": {"type":"string"}
+            })),
+            other => props(json!({ "session_id": {"type":"string"}, "_unknown": other })),
+        }
+    };
+    TOOLS
+        .iter()
+        .filter(|t| include_experimental || !t.experimental)
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "inputSchema": schema(t.name),
+            })
+        })
+        .collect()
+}
