@@ -13,3 +13,6 @@ hboard-core = { path = "../hboard-core" }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+hboard-core = { path = "../hboard-core", features = ["testing"] }

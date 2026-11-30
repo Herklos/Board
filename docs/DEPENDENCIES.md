@@ -10,4 +10,4 @@
 - hex — encoding
 - tracing / tracing-subscriber — structured logs
 - reqwest — shim -> daemon HTTP calls
-- Hand-written five-field cron parser (cron_next in src/engine/machine.rs) instead of croner, because croner 5.x requires chrono; the parser supports *, lists, ranges, steps and MON/JAN names.
+- Hand-written five-field cron parser (cron_next in crates/hboard-core/src/engine/machine.rs) instead of croner, because croner 5.x requires chrono; the parser supports *, lists, ranges, steps and MON/JAN names.

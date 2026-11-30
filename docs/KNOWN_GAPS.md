@@ -10,7 +10,7 @@
 | 6 | 11+ section-19 test names missing | closed | 74013c7 |
 | 7 | Skills not shipped | closed | 7cd2f6d |
 | 8 | Schedules advance flat 24h, no cron parsing | closed | 5879cb5 |
-| 9 | Web UI HTML lives in src/api/server.rs | closed | a7761df |
+| 9 | Web UI HTML lives in crates/hboard/src/api/server.rs | closed | a7761df |
 | 10 | Root README one line; no harness wiring docs | closed | 08596e0 |
 | 11 | M5/M6 built beyond scope; report lacked Decisions/Deviations | open (logged) | 53c678a |
 | 12 | Pushed to main, prompt said master | open (logged) | 53c678a |

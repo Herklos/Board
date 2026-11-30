@@ -4,7 +4,7 @@ Choices made where the spec was silent:
 
 1. **Timestamps without chrono**: hand-rolled civil-date conversion for ISO 8601 strings to avoid an extra dependency. Only second precision is used.
 2. **No ORM / no transactions trait method**: the `Store` trait is dyn-compatible (no generics); each engine move is a sequence of store calls. SQLite is still the single writer.
-3. **`hboard grants` output**: claude-code emits JSON, codex emits TOML; `--out <path>` writes a file, otherwise stdout. Everything (tool mapping, worktree glob, check command) is derived from `.hboard/roles.yaml` — mapping documented in `src/main.rs` (`board_tools_for`).
+3. **`hboard grants` output**: claude-code emits JSON, codex emits TOML; `--out <path>` writes a file, otherwise stdout. Everything (tool mapping, worktree glob, check command) is derived from `.hboard/roles.yaml` — mapping documented in `crates/hboard/src/main.rs` (`board_tools_for`).
 4. **Scheduled runs**: a due schedule enqueues a synthetic run; next fire time is computed by a hand-written five-field cron parser (`cron_next`), not a flat 24h and not croner (croner 5.x requires chrono). `catch_up: skip` does not replay missed fires.
 5. **UI login**: GET/POST `/login` compares the secret in constant time and sets an HttpOnly, SameSite=Strict cookie; `/logout` clears it. CSP is `default-src 'none'; style-src 'self'; form-action 'self'`.
 
@@ -76,3 +76,9 @@ Pages read on modelcontextprotocol.io on 2026-11-30:
 
 Fix: shim reads version/caps/info from params._meta only; modern results for
 tools/list and tools/call carry resultType "complete" and _meta serverInfo.
+
+## Workspace split (prompt 2, phase W, 2026-11-30)
+
+- **Question**: one crate or a workspace? **Choice**: four crates — `hboard` (binary), `hboard-core` (engine/types/Store trait, no tokio/axum/reqwest/rusqlite), `hboard-sqlite` (only rusqlite user), `hboard-mcp` (shim, no other HBoard crate). **Reason**: compiler-enforced layering matching the ground rules; verified with `cargo tree`.
+- **StoreError::Sql(rusqlite::Error) became StoreError::Backend(String)** so core stays rusqlite-free; the orphan rule prevents a From impl in the adapter crate.
+- **Store conformance suite** lives in `hboard_core::testing` behind the `testing` feature; every adapter must pass it unchanged.

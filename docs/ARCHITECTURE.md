@@ -37,3 +37,16 @@ may claim a needs_check step to inspect it.
 Only the daemon writes engine state, each move in one SQLite transaction with an
 events row. Sessions only make outbound calls. The person approves via the web
 UI (UI secret cookie); role tokens are refused on UI endpoints and vice versa.
+
+## Crate graph (workspace since W)
+
+```
+ crates/hboard          binary: CLI, grants, daemon (api + web). Deps: axum, tokio, clap + the three crates below.
+ crates/hboard-core     engine, domain types, Store trait, config/validator, guards, leases, cron, clock. No tokio/axum/reqwest/rusqlite.
+ crates/hboard-sqlite   the SQLite adapter; the only crate using rusqlite.
+ crates/hboard-mcp      the stdio shim (lib + standalone hboard-mcp binary). Deps: tokio, reqwest, serde_json only.
+```
+
+Enforced by `cargo tree -p hboard-core` and `cargo tree -p hboard-mcp` (see
+docs/TEST_MATRIX.md). Store adapters must pass the conformance suite in
+`hboard_core::testing` (feature `testing`).

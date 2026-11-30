@@ -4,3 +4,5 @@
 pub mod config;
 pub mod engine;
 pub mod store;
+#[cfg(feature = "testing")]
+pub mod testing;

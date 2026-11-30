@@ -4,14 +4,14 @@ Status: done / partial / missing. A feature with no test is partial at best.
 
 | Prompt section | Status | Evidence |
 |---|---|---|
-| 1 Mission | done | hboard/README.md |
+| 1 Mission | done | docs/CONFORMANCE.md |
 | 2 Ground rules (12) | partial | rules enforced in engine; no person-only HTTP test yet (F1.1) |
 | 3 Labels | done | M4/M5/M6 labelled experimental beyond scope (see Scope labels below) |
 | 4 Vocabulary | done | terms used in code and docs |
 | 5 Scope and milestones | partial | M1–M3 done; M4 stretch built; M5/M6 built beyond scope, experimental |
 | 6 Stack and repo layout | partial | layout exists; rmcp not adopted (hand-written shim); grants prints to stdout (F1.2) |
-| 7 Architecture | done | daemon + shim + HTTP API; src/api/server.rs |
-| 8 Data model | done | all tables in src/store/sqlite.rs |
+| 7 Architecture | done | daemon + shim + HTTP API; crates/hboard/src/api/server.rs |
+| 8 Data model | done | all tables in crates/hboard-sqlite/src/lib.rs |
 | 9 Step lifecycle | partial | 7 states implemented; needs_check path tested (m3) |
 | 10 Workflow config | partial | loader + validator exist; validator rules partially covered by tests (F2.1) |
 | 11 MCP tools | partial | tools exist; shim lacks notification/ping/malformed handling (F1.4) |

@@ -1,0 +1,283 @@
+//! Store conformance suite, enabled with the `testing` cargo feature.
+//!
+//! Any storage adapter must pass `run_store_conformance` unchanged. It
+//! exercises every `Store` method: the M1 record/run/step lifecycle, event
+//! idempotency, lease fields and the frozen digest, plus the auxiliary
+//! tables (approvals, agents, sessions, schedules, holds, facts, landing
+//! leases).
+
+use crate::store::*;
+
+fn ok<T, E>(r: Result<T, E>) -> Result<T, String>
+where
+    E: std::fmt::Display,
+{
+    r.map_err(|e| e.to_string())
+}
+
+fn sample_record() -> Record {
+    Record {
+        id: "default#1".into(),
+        project: "default".into(),
+        kind: "task".into(),
+        status: "open".into(),
+        fields_json: r#"{"title":"Add ping endpoint"}"#.into(),
+        links_json: "[]".into(),
+        team: Some("implementation".into()),
+        workflow: Some("coding-task".into()),
+        run_id: None,
+        frozen_digest: Some("abc123".into()),
+        hold_json: None,
+        version: 1,
+        created_at: "2026-11-30T00:00:00Z".into(),
+        updated_at: "2026-11-30T00:00:00Z".into(),
+    }
+}
+
+fn sample_step() -> Step {
+    Step {
+        id: "default#1:0".into(),
+        run_id: "default#1:run".into(),
+        record_id: "default#1".into(),
+        flow_index: 0,
+        role: "builder".into(),
+        team: "implementation".into(),
+        state: "queued".into(),
+        attempt: 0,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at: None,
+        last_activity_at: None,
+        next_run_at: None,
+        commit_sha: None,
+        payload_json: None,
+    }
+}
+
+/// Run the full conformance suite against any `Store` implementation.
+pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
+    // Records: create, get, update (including frozen digest), filter.
+    let mut rec = sample_record();
+    ok(store.create_record(&rec))?;
+    let got = ok(store.get_record("default#1"))?;
+    if !got.fields_json.contains("Add ping endpoint") {
+        return Err("record fields mismatch".into());
+    }
+    if got.frozen_digest.as_deref() != Some("abc123") {
+        return Err("frozen digest not persisted".into());
+    }
+    rec.status = "in_progress".into();
+    rec.frozen_digest = Some("def456".into());
+    ok(store.update_record(&rec))?;
+    let got = ok(store.get_record("default#1"))?;
+    if got.status != "in_progress" || got.frozen_digest.as_deref() != Some("def456") {
+        return Err("record update not persisted".into());
+    }
+    let list = ok(store.list_records(&RecordFilter {
+        kind: Some("task".into()),
+        status: Some("in_progress".into()),
+        team: None,
+        limit: None,
+    }))?;
+    if list.len() != 1 {
+        return Err(format!("record filter returned {} rows", list.len()));
+    }
+
+    // Runs.
+    let run = Run {
+        id: "default#1:run".into(),
+        record_id: "default#1".into(),
+        workflow: "coding-task".into(),
+        yaml_snapshot: "steps: []".into(),
+        yaml_hash: "hash".into(),
+        state: "running".into(),
+        created_at: "2026-11-30T00:00:00Z".into(),
+    };
+    ok(store.create_run(&run))?;
+    ok(store.update_run_state("default#1:run", "done"))?;
+    if ok(store.get_run("default#1:run"))?.state != "done" {
+        return Err("run state not persisted".into());
+    }
+
+    // Steps: lifecycle, lease fields, queued listing.
+    let mut step = sample_step();
+    ok(store.create_step(&step))?;
+    let queued = ok(store.list_queued_steps("default", "builder", "implementation"))?;
+    if queued.len() != 1 {
+        return Err("queued step not listed".into());
+    }
+    step.state = "claimed".into();
+    step.lease_owner = Some("sess-1".into());
+    step.lease_expires_at = Some("2026-11-30T01:00:00Z".into());
+    ok(store.update_step(&step))?;
+    let got = ok(store.get_step("default#1:0"))?;
+    if got.lease_owner.as_deref() != Some("sess-1") {
+        return Err("lease owner not persisted".into());
+    }
+    let by_state = ok(store.list_steps_by_state("default", "claimed"))?;
+    if by_state.len() != 1 {
+        return Err("step state listing wrong".into());
+    }
+
+    // Verdicts.
+    let v = Verdict {
+        id: "v1".into(),
+        step_id: "default#1:0".into(),
+        record_id: "default#1".into(),
+        decision: "accept".into(),
+        reason_code: None,
+        failing_clause: None,
+        note: None,
+        commit_sha: "c0ffee".into(),
+        digest: "def456".into(),
+        verifier_session: "sess-2".into(),
+        created_at: "2026-11-30T00:01:00Z".into(),
+    };
+    ok(store.create_verdict(&v))?;
+    let found = ok(store.find_verdict("default#1:0", "c0ffee", "accept"))?;
+    if found.is_none() {
+        return Err("verdict not found".into());
+    }
+    if ok(store.list_verdicts_for_record("default#1"))?.len() != 1 {
+        return Err("verdict listing wrong".into());
+    }
+
+    // Events: append and idempotent lookup by key.
+    let ev = Event {
+        seq: 0,
+        at: "2026-11-30T00:00:01Z".into(),
+        project: "default".into(),
+        record_id: Some("default#1".into()),
+        step_id: Some("default#1:0".into()),
+        session_id: Some("sess-1".into()),
+        kind: "claim".into(),
+        idempotency_key: Some("key-1".into()),
+        result_json: Some("{}".into()),
+    };
+    let seq = ok(store.append_event(&ev))?;
+    let again = ok(store.get_event_by_key("key-1"))?;
+    let again = match again {
+        Some(e) => e,
+        None => return Err("event idempotency key lookup failed".into()),
+    };
+    if again.seq != seq {
+        return Err("event idempotency key lookup failed".into());
+    }
+    if ok(store.list_events_since("default", 0))?.len() != 1 {
+        return Err("event listing wrong".into());
+    }
+
+    // Approvals.
+    let a = Approval {
+        id: "appr-1".into(),
+        step_id: "default#1:0".into(),
+        summary: "spec change".into(),
+        summary_hash: "hash".into(),
+        state: "pending".into(),
+        decided_by: None,
+        decided_at: None,
+        note: None,
+    };
+    ok(store.create_approval(&a))?;
+    if ok(store.list_pending_approvals("default"))?.len() != 1 {
+        return Err("pending approvals wrong".into());
+    }
+
+    // Agents (role tokens).
+    let agent = Agent {
+        id: "builder-laptop".into(),
+        role: "builder".into(),
+        machine: "laptop".into(),
+        token_hash: "hash-of-token".into(),
+        last_seen_at: None,
+    };
+    ok(store.create_agent(&agent))?;
+    if ok(store.get_agent_by_token_hash("hash-of-token"))?.is_none() {
+        return Err("agent token lookup failed".into());
+    }
+    ok(store.update_agent_seen("builder-laptop", "2026-11-30T00:02:00Z"))?;
+    ok(store.delete_agent("builder", "laptop"))?;
+    if ok(store.get_agent_by_token_hash("hash-of-token"))?.is_some() {
+        return Err("agent delete failed".into());
+    }
+
+    // Sessions.
+    let s = Session {
+        id: "sess-1".into(),
+        agent_id: "builder-laptop".into(),
+        role: "builder".into(),
+        team: "implementation".into(),
+        harness: "claude-code".into(),
+        model: "model-x".into(),
+        model_family: "family-x".into(),
+        machine: "laptop".into(),
+        joined_at: "2026-11-30T00:00:00Z".into(),
+        last_call_at: "2026-11-30T00:00:00Z".into(),
+    };
+    ok(store.create_session(&s))?;
+    ok(store.update_session_activity("sess-1", "2026-11-30T00:03:00Z"))?;
+    if ok(store.list_sessions())?.len() != 1 {
+        return Err("session listing wrong".into());
+    }
+
+    // Schedules.
+    let sch = Schedule {
+        id: "sched-1".into(),
+        workflow: "coding-task".into(),
+        cron: "0 9 * * *".into(),
+        next_fire_at: "2026-11-30T09:00:00Z".into(),
+        catch_up: "skip".into(),
+    };
+    ok(store.create_schedule(&sch))?;
+    if ok(store.list_due_schedules("2026-11-30T10:00:00Z"))?.len() != 1 {
+        return Err("due schedule not listed".into());
+    }
+    ok(store.update_schedule_fire("sched-1", "2026-12-01T09:00:00Z"))?;
+
+    // Holds.
+    let h = Hold {
+        target: "default#1".into(),
+        reason: "review".into(),
+        who: "owner".into(),
+        since: "2026-11-30T00:00:00Z".into(),
+    };
+    ok(store.set_hold(&h))?;
+    if ok(store.get_hold("default#1"))?.is_none() {
+        return Err("hold not set".into());
+    }
+    ok(store.remove_hold("default#1"))?;
+    if ok(store.get_hold("default#1"))?.is_some() {
+        return Err("hold not removed".into());
+    }
+
+    // Facts.
+    let f = Fact {
+        id: "fact-1".into(),
+        record_id: "default#1".into(),
+        kind: "judgement".into(),
+        author_session: "sess-1".into(),
+        text: "looks good".into(),
+        supersedes: None,
+        created_at: "2026-11-30T00:04:00Z".into(),
+    };
+    ok(store.create_fact(&f))?;
+    if ok(store.list_facts_for_record("default#1"))?.len() != 1 {
+        return Err("fact listing wrong".into());
+    }
+
+    // Landing leases.
+    let l = LandingLease {
+        project: "default".into(),
+        trunk: "main".into(),
+        holder_session: Some("sess-1".into()),
+        lease_expires_at: Some("2026-11-30T01:00:00Z".into()),
+    };
+    ok(store.set_landing_lease(&l))?;
+    let got = ok(store.get_landing_lease("default", "main"))?;
+    match got {
+        Some(l) if l.holder_session.as_deref() == Some("sess-1") => {}
+        _ => return Err("landing lease not persisted".into()),
+    }
+
+    Ok(())
+}
