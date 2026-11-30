@@ -20,3 +20,15 @@
 | # | Finding | Status | Closed by |
 |---|---|---|---|
 | K8-land | A land entry only sets the run to awaiting_landing and writes landing_requested; proof on the exact tree and conflict reopening are N5, not built | open (deferred to N5) | 2f617ec (partial, C7) |
+
+| KC0 | verify wrote before validating; claim offered blocked steps (B1/B2) | closed | c3d4272 |
+| KC1 | no schema migrations | closed | 002e2b4 |
+| KC2 | multi-write moves not atomic | closed | 2640342 |
+| KC3 | daemon did not load the project's .hboard/ | closed | 7761085 |
+| KC4 | runs not pinned to the workflow snapshot; schedules advanced flat 24h | closed | 225a7d3 |
+| KC5 | guards/loops/independence not per design (D4-D7) | closed | f846323 |
+| KC6 | validator lacked the rules the engine relies on | closed | 2f617ec |
+| KC7 | gate/file/land entries did not execute | closed | 499377c |
+| KC8 | one daemon hosted only the first project | closed | 9d8c77f |
+| KC9 | needs-you did not show holds/gate approvals/needs_check/waiting spec | closed | a0fcb7e |
+| KC10 | no real-process test; listen could not take port 0 | closed | this commit (C10) |

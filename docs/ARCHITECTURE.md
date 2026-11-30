@@ -16,9 +16,13 @@
  +---------------------------------+
 ```
 
-- **Owner daemon** (`hboard daemon`): the one writer of engine state. Owns the
-  board per project: workflow engine, queue, leases, sweeper, HTTP API, web UI.
-  Binds 127.0.0.1:7878 by default; a tailnet address serves other machines.
+- **Owner daemon** (`hboard daemon`): the one writer of engine state. Hosts
+  every project listed in `~/.hboard/daemon.yaml` (one store + engine per
+  project, each loading its own `.hboard/`; with no projects entry a single
+  default project rooted at the working directory is used). Binds
+  127.0.0.1:7878 by default; a tailnet address serves other machines. `listen`
+  accepts port 0 and the daemon prints `listening on <addr>` (the resolved
+  address) as its first stdout line.
 - **Shim** (`hboard mcp`): started by the harness; speaks MCP over stdio and
   forwards each tool call to `POST /v1/call/<tool>` with the role token. Holds
   no state.
@@ -29,11 +33,17 @@
 
 queued → leased → verifying → accepted | queued (reject, loop count+1) | held
 (on_exhausted: human, hold loop_exhausted:<entry>) | failed (on_exhausted:
-fail); leased → awaiting_approval (request_approval) → queued (UI decision);
-leased → needs_check (lease expiry or 40 min inactivity); verifier may claim
-a needs_check or verifying step to inspect it. A step entry whose role has
-independent_of and which directly follows another step entry is the
-verification stage of that step: it creates no step row of its own (D4).
+fail); leased → awaiting_approval (request_approval, or a gate entry) → queued
+or accepted (UI decision); leased → needs_check (lease expiry or 40 min
+inactivity); verifier may claim a needs_check or verifying step to inspect it.
+A step entry whose role has independent_of and which directly follows another
+step entry is the verification stage of that step: it creates no step row of
+its own (D4). A run is pinned to a snapshot of its workflow file (C4) and
+advances entry by entry: `step` creates the next step row, `gate` creates a
+human step + approval (decided only in the web UI, D10), `file` creates one
+record per submitted item and starts its run, `land` sets the run to
+awaiting_landing (C7). Every move is one SQLite transaction (C2) with an
+events row carrying the idempotency key.
 
 ## Guards and evidence
 

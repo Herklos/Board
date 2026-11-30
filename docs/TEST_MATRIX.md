@@ -40,3 +40,18 @@
 |---|---|---|
 | tools_list_matches_the_shared_table | crates/hboard/tests/w9_tools.rs | pass |
 | every_granted_tool_is_in_tools_list | crates/hboard/tests/w9_tools.rs | pass |
+
+## Phase C additions (prompt 3) — last full run: cargo test --workspace, 147 passed / 0 failed, 3 consecutive runs
+
+| Test (file) | Covers | Status |
+|---|---|---|
+| crates/hboard/tests/c0_bugs.rs (5 tests) | C0: verify validates before writing (B1), claim skips blocked steps (B2) | pass |
+| crates/hboard/tests/c2_atomic.rs | C2: transact commit/rollback/panic, FailingStore leaves store byte-identical, idempotency keys not consumed on failure | pass |
+| crates/hboard/tests/c3_config.rs | C3: daemon loads .hboard/, --check exits 2 on invalid config | pass |
+| crates/hboard/tests/c4_runs.rs | C4: runs pinned to workflow snapshot, steps from flow, cron schedules fire through start_run, scheduled_run_only_enqueues | pass |
+| crates/hboard/tests/c5_guards.rs | C5: guards table, verification stage (D4), submitter independence (D5), loops (D6/D7), coding_task_end_to_end | pass |
+| crates/hboard/tests/c6_validator.rs (14 tests) | C6: one fixture per validator rule, file:line asserted | pass |
+| crates/hboard/tests/c7_entries.rs | C7: spec_change_approval_unblocks_task, roadmap_planning_files_tasks_end_to_end, land -> awaiting_landing | pass |
+| crates/hboard/tests/c8_projects.rs | C8: project_required, unknown_project, wrong_project, two_projects_are_isolated, sweeper_runs_per_project | pass |
+| crates/hboard/tests/c9_web.rs (2 tests) | C9: needs-you shows holds/gate approvals/needs_check/waiting spec; hold forms need the UI cookie; HTML escaped | pass |
+| real_daemon_port_zero_and_full_coding_task_over_http (crates/hboard/tests/daemon_process.rs) | C10: real binary, port 0, listening line, one reject + one accept over HTTP, run done | pass |

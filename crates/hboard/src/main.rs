@@ -407,10 +407,15 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
     });
     let app = api::server::router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
+    let addr = listener.local_addr()?;
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
+    // First stdout line: the real bound address (port 0 resolves here).
+    println!("listening on {}", addr);
+    use std::io::Write as _;
+    std::io::stdout().flush()?;
     tracing::info!(
         "hboard daemon listening on {} (projects: {})",
-        cfg.listen,
+        addr,
         names.join(", ")
     );
     axum::serve(listener, app).await?;

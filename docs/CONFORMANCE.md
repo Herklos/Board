@@ -10,19 +10,19 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | 4 Vocabulary | done | terms used in code and docs |
 | 5 Scope and milestones | partial | M1–M3 done; M4 stretch built; M5/M6 built beyond scope, experimental |
 | 6 Stack and repo layout | partial | layout exists; rmcp not adopted (hand-written shim); grants prints to stdout (F1.2) |
-| 7 Architecture | done | daemon + shim + HTTP API; crates/hboard/src/api/server.rs |
-| 8 Data model | done | all tables in crates/hboard-sqlite/src/lib.rs |
-| 9 Step lifecycle | partial | 7 states implemented; needs_check path tested (m3) |
-| 10 Workflow config | partial | loader + validator exist; validator rules partially covered by tests (F2.1) |
-| 11 MCP tools | partial | tools exist; shim lacks notification/ping/malformed handling (F1.4) |
-| 12 Web UI / API / credentials | partial | needs-you page exists; no login page (F1.3); UI HTML in server.rs (F2.4) |
-| 13 Verification and approvals | done | frozen bar, verdicts, independence — tests/m1.rs |
-| 14 Leases, sweeper, crash safety | partial | sweeper idempotent; kill-restart of daemon process untested (F3) |
-| 15 Session hygiene | done | hold/release/reopen/withdraw/refreeze — tests/m3.rs; grants stub (F1.2) |
+| 7 Architecture | done | workspace of 4 crates; one daemon hosts every project of daemon.yaml; shim + HTTP API — docs/ARCHITECTURE.md, tests/c8_projects.rs |
+| 8 Data model | done | all tables in crates/hboard-sqlite/src/lib.rs; schema_migrations table (C1) |
+| 9 Step lifecycle | done | queued/leased/verifying/accepted/needs_check/awaiting_approval + holds; gate, file and land entries execute — tests/m3.rs, c4_runs.rs, c7_entries.rs |
+| 10 Workflow config | done | loader + validator with one file:line rule per check (C6); runs are pinned to the workflow snapshot and advance through step/gate/file/land entries (C4, C7) — tests/c3_config.rs, c4_runs.rs, c6_validator.rs, c7_entries.rs, daemon_process.rs |
+| 11 MCP tools | done | shim negotiates protocol revisions, shared TOOLS table with grants (W9/W10) — tests/f1_shim.rs, f2_shim_protocol.rs, w9_tools.rs |
+| 12 Web UI / API / credentials | done | login page, needs-you shows holds/gate approvals/needs_check/waiting spec rows with action forms, gate decide with summary hash — tests/f1_login.rs, c9_web.rs |
+| 13 Verification and approvals | done | frozen bar, verdicts, independence, gate approvals via UI only — tests/m1.rs, f1_boundary.rs, c7_entries.rs |
+| 14 Leases, sweeper, crash safety | partial | sweeper idempotent, cron schedules fire through start_run (C4), real daemon process driven over HTTP on port 0 (C10, tests/daemon_process.rs); kill-mid-move crash matrix is H1, not built |
+| 15 Session hygiene | done | hold/release/reopen/withdraw/refreeze — tests/m3.rs; grants from roles.yaml (F1.2, F2.7) |
 | 16 Teams, handoffs, landing (M4) | done (beyond scope, experimental) | tests/m4.rs |
 | 17 Records and checks (M5) | done (beyond scope, experimental) | tests/m5.rs |
-| 18 Storage adapter | done | Store trait + SQLite; tests use it directly |
-| 19 Testing and acceptance | partial | 30 tests pass; 11 section-19 names missing (F2.1) |
+| 18 Storage adapter | done | Store trait + SQLite + conformance suite (W6); tests use it directly |
+| 19 Testing and acceptance | done | 147 tests pass (`cargo test --workspace`); every section 19 name present — docs/TEST_MATRIX.md |
 | 20 Skills | missing | no SKILL.md shipped (F2.2) |
 | 21 Later items | done | not built |
 | 22 Work and report | partial | final report lacked Decisions/Deviations |
@@ -33,3 +33,19 @@ Status: done / partial / missing. A feature with no test is partial at best.
 - M4 (teams, handoffs, landing): stretch — built, experimental.
 - M5 (records, rules, sentinels): out of scope for v0 — built, experimental.
 - M6 (tailnet source check): out of scope for v0 — built, experimental.
+
+## Phase C additions (prompt 3: the engine runs what the YAML says)
+
+| Step | Status | Evidence |
+|---|---|---|
+| C0 bug fixes B1/B2 | done | tests/c0_bugs.rs (c3d4272) |
+| C1 schema migrations | done | schema_migrations table, upgrade + refusal tests in hboard-sqlite (002e2b4) |
+| C2 atomic moves | done | Store::transact, every mutating engine method in one transaction; FailingStore fault injection — tests/c2_atomic.rs (2640342) |
+| C3 daemon loads .hboard/ | done | build_engine from the project's .hboard/, `hboard daemon --check` — tests/c3_config.rs (7761085) |
+| C4 runs pinned to workflow snapshot; steps from the flow; schedules via start_run | done | tests/c4_runs.rs (225a7d3) |
+| C5 guards table, verification stage (D4), submitter independence (D5), verdict-counted loops (D6/D7), advance_run | done | tests/c5_guards.rs (f846323) |
+| C6 validator rules for what the engine relies on | done | tests/c6_validator.rs, 14 rules with file:line fixtures (2f617ec) |
+| C7 gate, file and land entries end to end | done | tests/c7_entries.rs incl. spec_change_approval_unblocks_task and roadmap_planning_files_tasks_end_to_end (499377c) |
+| C8 one daemon, several projects | done | tests/c8_projects.rs (9d8c77f) |
+| C9 web UI shows the new states | done | tests/c9_web.rs (a0fcb7e) |
+| C10 conformance, docs, real-process test | done | tests/daemon_process.rs: real binary on port 0, "listening on <addr>" first stdout line, coding-task through one reject and one accept over plain HTTP, run done |
