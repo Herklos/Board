@@ -1,0 +1,162 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! B1: README truth. Every fenced command line starting with `hboard ` in
+//! README.md and docs/*.md must parse with the real clap definition
+//! (placeholders <...> replaced by x, comments stripped, quotes honoured).
+//! Every relative path in backticks ending in .md/.sh/.fish/.yaml must exist.
+
+use clap::Parser;
+use hboard::cli::Cli;
+use std::path::PathBuf;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+}
+
+fn doc_files() -> Vec<PathBuf> {
+    let mut v = vec![repo_root().join("README.md")];
+    for e in std::fs::read_dir(repo_root().join("docs")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().map(|x| x == "md").unwrap_or(false) {
+            v.push(p);
+        }
+    }
+    v.sort();
+    v
+}
+
+/// Split a command line on whitespace, honouring single/double quotes.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => cur.push(c),
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    words.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+/// Fenced lines that are hboard commands, cleaned for parsing.
+fn hboard_commands(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence && t.starts_with("hboard ") {
+            // strip trailing comment, replace <...> placeholders
+            let no_comment = t.split(" #").next().unwrap_or(t);
+            let mut s = String::new();
+            let mut chars = no_comment.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '<' {
+                    for c2 in chars.by_ref() {
+                        if c2 == '>' {
+                            break;
+                        }
+                    }
+                    s.push('x');
+                } else {
+                    s.push(c);
+                }
+            }
+            out.push(s);
+        }
+    }
+    out
+}
+
+#[test]
+fn readme_commands_parse() {
+    let mut checked = 0;
+    for f in doc_files() {
+        let text = std::fs::read_to_string(&f).unwrap();
+        for cmd in hboard_commands(&text) {
+            let words = shell_words(&cmd);
+            assert!(
+                !words.is_empty() && words[0] == "hboard",
+                "not a hboard command: {}",
+                cmd
+            );
+            match Cli::try_parse_from(&words) {
+                Ok(_) => {}
+                // --version / --help exit "successfully" via a display error
+                Err(e)
+                    if e.kind() == clap::error::ErrorKind::DisplayVersion
+                        || e.kind() == clap::error::ErrorKind::DisplayHelp => {}
+                Err(e) => panic!(
+                    "command in {} does not parse: {:?}\nerror: {}",
+                    f.display(),
+                    cmd,
+                    e
+                ),
+            }
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= 10,
+        "only {} hboard commands found in docs",
+        checked
+    );
+}
+
+#[test]
+fn docs_paths_exist() {
+    let mut checked = 0;
+    for f in doc_files() {
+        let text = std::fs::read_to_string(&f).unwrap();
+        let mut rest = text.as_str();
+        while let Some(i) = rest.find('`') {
+            let after = &rest[i + 1..];
+            match after.find('`') {
+                Some(j) => {
+                    let raw = &after[..j];
+                    // allow a shell prefix inside the backticks: `bash scripts/demo.sh`
+                    let tok = raw
+                        .strip_prefix("bash ")
+                        .or_else(|| raw.strip_prefix("fish "))
+                        .or_else(|| raw.strip_prefix("sh "))
+                        .unwrap_or(raw);
+                    let is_path = ["md", "sh", "fish", "yaml"]
+                        .iter()
+                        .any(|e| tok.ends_with(&format!(".{}", e)));
+                    let is_relative = !tok.starts_with('/')
+                        && !tok.starts_with('~')
+                        && !tok.starts_with('$')
+                        && !tok.contains("://")
+                        && !tok.contains('<')
+                        && !tok.contains('*')
+                        && !tok.contains('>');
+                    if is_path && is_relative {
+                        assert!(
+                            repo_root().join(tok).exists(),
+                            "path in {} does not exist: {}",
+                            f.display(),
+                            tok
+                        );
+                        checked += 1;
+                    }
+                    rest = &after[j + 1..];
+                }
+                None => break,
+            }
+        }
+    }
+    assert!(checked >= 5, "only {} doc paths checked", checked);
+}

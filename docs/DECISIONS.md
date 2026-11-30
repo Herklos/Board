@@ -32,7 +32,7 @@ Read live on 2026-11-30:
   non-writers, `Bash(<check>)` scoped only, `mcp__hboard__<tool>` entries in allow.
   No difference found. (Sources: docs.anthropic.com Claude Code settings/permissions
   reference; agentscamp.com and claudefolio.com permission-syntax guides.)
-- Codex CLI: openai/codex `docs/config.md` is the config reference; MCP servers are
+- Codex CLI: openai/codex's config reference (config.md in that repo); MCP servers are
   declared as `[mcp_servers.<name>]` tables in `config.toml` with `command`, `args`,
   `env_vars`. Generated codex output uses `[mcp_servers.hboard]` with `enabled_tools`
   inside the server table. Difference: the public config.md page fetched on

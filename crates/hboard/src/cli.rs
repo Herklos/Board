@@ -1,0 +1,92 @@
+//! The clap CLI definition, in the library so tests can parse doc commands
+//! with `Cli::try_parse_from` (B1).
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "hboard",
+    version,
+    about = "HBoard v0: a self-hosted work board for AI agents"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Subcommand)]
+pub enum Commands {
+    /// Run the owner daemon.
+    Daemon {
+        /// Validate config, build the engine, print ok and exit 0.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Run the stdio MCP shim (started by a harness).
+    Mcp,
+    /// Create .hboard/ in the current repo with examples.
+    Init,
+    /// Validate .hboard/ configuration.
+    Validate,
+    /// Manage role tokens.
+    Token {
+        #[command(subcommand)]
+        action: TokenAction,
+    },
+    /// Write per-role harness settings.
+    Grants {
+        role: String,
+        #[arg(long, default_value = "claude-code")]
+        harness: String,
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// Print the MCP server config that starts hboard mcp.
+    McpConfig {
+        #[arg(long, default_value = "claude-code")]
+        harness: String,
+    },
+    /// File a new item on the board via the running daemon (UI secret, not a
+    /// role token).
+    File {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        criterion: String,
+        #[arg(long, default_value = "task")]
+        kind: String,
+        #[arg(long, default_value = "")]
+        workflow: String,
+        #[arg(long, default_value = "")]
+        cited: String,
+        #[arg(long, default_value = "")]
+        source: String,
+        #[arg(long)]
+        project: Option<String>,
+        /// Daemon base URL; defaults to HBOARD_URL or http://127.0.0.1:7878.
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Print the needs-you list and queue depths.
+    Status,
+}
+
+#[derive(Subcommand)]
+pub enum TokenAction {
+    Create {
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        machine: String,
+        /// The project this token belongs to (C8). Required when the daemon
+        /// configures several projects.
+        #[arg(long)]
+        project: Option<String>,
+    },
+    Revoke {
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        machine: String,
+    },
+}

@@ -1,104 +1,17 @@
 //! hboard: the HBoard v0 binary. Subcommands: daemon, mcp, init, validate, token, grants, status.
 
 use hboard::api;
+use hboard::cli::{Cli, Commands, TokenAction};
 use hboard::store;
 use hboard_core::{config, engine, engine::machine::Engine};
 
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use engine::clock::real_clock;
 use engine::lease::LeaseConfig;
 
 use hboard_sqlite::SqliteStore;
 use std::sync::Arc;
 use store::Store;
-
-#[derive(Parser)]
-#[command(
-    name = "hboard",
-    version,
-    about = "HBoard v0: a self-hosted work board for AI agents"
-)]
-struct Cli {
-    #[command(subcommand)]
-    command: Commands,
-}
-
-#[derive(Subcommand)]
-enum Commands {
-    /// Run the owner daemon.
-    Daemon {
-        /// Validate config, build the engine, print ok and exit 0.
-        #[arg(long)]
-        check: bool,
-    },
-    /// Run the stdio MCP shim (started by a harness).
-    Mcp,
-    /// Create .hboard/ in the current repo with examples.
-    Init,
-    /// Validate .hboard/ configuration.
-    Validate,
-    /// Manage role tokens.
-    Token {
-        #[command(subcommand)]
-        action: TokenAction,
-    },
-    /// Write per-role harness settings.
-    Grants {
-        role: String,
-        #[arg(long, default_value = "claude-code")]
-        harness: String,
-        #[arg(long)]
-        out: Option<String>,
-    },
-    /// Print the MCP server config that starts hboard mcp.
-    McpConfig {
-        #[arg(long, default_value = "claude-code")]
-        harness: String,
-    },
-    /// File a new item on the board via the running daemon (UI secret, not a
-    /// role token).
-    File {
-        #[arg(long)]
-        title: String,
-        #[arg(long)]
-        criterion: String,
-        #[arg(long, default_value = "task")]
-        kind: String,
-        #[arg(long, default_value = "")]
-        workflow: String,
-        #[arg(long, default_value = "")]
-        cited: String,
-        #[arg(long, default_value = "")]
-        source: String,
-        #[arg(long)]
-        project: Option<String>,
-        /// Daemon base URL; defaults to HBOARD_URL or http://127.0.0.1:7878.
-        #[arg(long)]
-        url: Option<String>,
-    },
-    /// Print the needs-you list and queue depths.
-    Status,
-}
-
-#[derive(Subcommand)]
-enum TokenAction {
-    Create {
-        #[arg(long)]
-        role: String,
-        #[arg(long)]
-        machine: String,
-        /// The project this token belongs to (C8). Required when the daemon
-        /// configures several projects.
-        #[arg(long)]
-        project: Option<String>,
-    },
-    Revoke {
-        #[arg(long)]
-        role: String,
-        #[arg(long)]
-        machine: String,
-    },
-}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
