@@ -276,6 +276,7 @@ pub trait Store: Send + Sync {
     fn set_hold(&self, h: &Hold) -> Result<(), StoreError>;
     fn get_hold(&self, target: &str) -> Result<Option<Hold>, StoreError>;
     fn remove_hold(&self, target: &str) -> Result<(), StoreError>;
+    fn list_holds(&self) -> Result<Vec<Hold>, StoreError>;
 
     // Facts
     fn create_fact(&self, f: &Fact) -> Result<(), StoreError>;

@@ -277,6 +277,10 @@ impl Store for FailingStore {
         self.inner.remove_hold(target)
     }
 
+    fn list_holds(&self) -> Result<Vec<Hold>, StoreError> {
+        self.inner.list_holds()
+    }
+
     fn create_fact(&self, f: &Fact) -> Result<(), StoreError> {
         if self.bump() {
             return Err(StoreError::Backend("injected failure".into()));
@@ -518,6 +522,10 @@ impl Store for FailingView<'_> {
 
     fn remove_hold(&self, target: &str) -> Result<(), StoreError> {
         self.inner.remove_hold(target)
+    }
+
+    fn list_holds(&self) -> Result<Vec<Hold>, StoreError> {
+        self.inner.list_holds()
     }
 
     fn create_fact(&self, f: &Fact) -> Result<(), StoreError> {

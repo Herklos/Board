@@ -95,6 +95,9 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v1/board", get(board))
         .route("/v1/records/{id}", get(record_detail))
         .route("/v1/approvals/{id}/decide", post(decide_approval))
+        .route("/v1/holds/{target}/release", post(hold_release))
+        .route("/v1/holds/{target}/reopen", post(hold_reopen))
+        .route("/v1/holds/{target}/withdraw", post(hold_withdraw))
         .route("/v1/events", get(events))
         .route("/login", get(login_form).post(login_submit))
         .route("/logout", post(logout))
@@ -315,15 +318,136 @@ async fn needs_you(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let project = engine.config.project.clone();
     let approvals = engine
         .store
-        .list_pending_approvals(&engine.config.project)
+        .list_pending_approvals(&project)
         .unwrap_or_default();
     let needs_check = engine
         .store
-        .list_steps_by_state(&engine.config.project, "needs_check")
+        .list_steps_by_state(&project, "needs_check")
         .unwrap_or_default();
-    Json(json!({ "approvals": approvals, "needs_check": needs_check })).into_response()
+    // C9: holds of this project (record ids carry the project prefix).
+    let prefix = format!("{}#", project);
+    let holds = engine
+        .store
+        .list_holds()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|h| h.target.starts_with(&prefix) || h.target.starts_with("team:"))
+        .collect::<Vec<_>>();
+    // Spec rows waiting for approval (not yet approved).
+    let waiting_spec = engine
+        .store
+        .list_records(&hboard_core::store::RecordFilter {
+            kind: Some("spec_row".into()),
+            status: None,
+            team: None,
+            limit: None,
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.status != "approved")
+        .collect::<Vec<_>>();
+    Json(json!({ "approvals": approvals, "needs_check": needs_check, "holds": holds, "waiting_spec_rows": waiting_spec })).into_response()
+}
+
+/// POST /v1/holds/{target}/release — the person releases a hold. UI cookie only.
+async fn hold_release(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Path(target): Path<String>,
+) -> Response {
+    hold_action(state, headers, q, target, "release", |e, t, key| {
+        e.release(t, key)
+    })
+    .await
+}
+
+/// POST /v1/holds/{target}/reopen — reopen a held record. UI cookie only.
+async fn hold_reopen(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Path(target): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let reason = body
+        .and_then(|b| {
+            b.0.get("reason")
+                .and_then(|r| r.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_default();
+    hold_action(state, headers, q, target, "reopen", |e, t, key| {
+        e.reopen(t, &reason, key)
+    })
+    .await
+}
+
+/// POST /v1/holds/{target}/withdraw — withdraw a held record. UI cookie only.
+async fn hold_withdraw(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Path(target): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let reason = body
+        .and_then(|b| {
+            b.0.get("reason")
+                .and_then(|r| r.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_default();
+    hold_action(state, headers, q, target, "withdraw", |e, t, key| {
+        e.withdraw(t, &reason, key)
+    })
+    .await
+}
+
+async fn hold_action<F>(
+    state: Arc<ApiState>,
+    headers: HeaderMap,
+    q: HashMap<String, String>,
+    target: String,
+    action: &'static str,
+    f: F,
+) -> Response
+where
+    F: FnOnce(&Engine, &str, &str) -> Result<Value, EngineError>,
+{
+    if headers.get("authorization").is_some() {
+        return wrong_credential();
+    }
+    if !ui_authed(&state, &headers, None) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } })),
+        )
+            .into_response();
+    }
+    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let key = format!("ui-hold:{}:{}", action, target);
+    match f(&engine, &target, &key) {
+        Ok(result) => {
+            Json(json!({ "ok": true, "action": action, "target": target, "result": result }))
+                .into_response()
+        }
+        Err(EngineError::Tool(t)) => (
+            StatusCode::CONFLICT,
+            Json(
+                json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } }),
+            ),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok":false,"error":{"code":"store","rule":format!("{:?}", e)}})),
+        )
+            .into_response(),
+    }
 }
 
 async fn board(
@@ -514,11 +638,27 @@ async fn index(
         .store
         .list_records(&hboard_core::store::RecordFilter::default())
         .unwrap_or_default();
+    let project = engine.config.project.clone();
+    let prefix = format!("{}#", project);
+    let holds = engine
+        .store
+        .list_holds()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|h| h.target.starts_with(&prefix) || h.target.starts_with("team:"))
+        .collect::<Vec<_>>();
+    let waiting_spec: Vec<hboard_core::store::Record> = records
+        .iter()
+        .filter(|r| r.kind == "spec_row" && r.status != "approved")
+        .cloned()
+        .collect();
     let html = crate::web::render_index(
         &approvals,
         &needs_check,
         &records,
-        &engine.config.project,
+        &holds,
+        &waiting_spec,
+        &project,
         &state.project_names(),
     );
     with_csp(Html(html).into_response())

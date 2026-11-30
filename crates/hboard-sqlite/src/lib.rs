@@ -501,6 +501,11 @@ impl Store for SqliteStore {
         remove_hold(&c, target)
     }
 
+    fn list_holds(&self) -> Result<Vec<Hold>, StoreError> {
+        let c = self.lock()?;
+        list_holds(&c)
+    }
+
     fn create_fact(&self, f: &Fact) -> Result<(), StoreError> {
         let c = self.lock()?;
         create_fact(&c, f)
@@ -1023,6 +1028,27 @@ pub(crate) fn remove_hold(c: &Connection, target: &str) -> Result<(), StoreError
     Ok(())
 }
 
+pub(crate) fn list_holds(c: &Connection) -> Result<Vec<Hold>, StoreError> {
+    let mut stmt = c
+        .prepare("SELECT target, reason, who, since FROM holds ORDER BY target ASC")
+        .map_err(sql_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Hold {
+                target: r.get(0)?,
+                reason: r.get(1)?,
+                who: r.get(2)?,
+                since: r.get(3)?,
+            })
+        })
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
 pub(crate) fn create_fact(c: &Connection, f: &Fact) -> Result<(), StoreError> {
     c.execute(
             "INSERT INTO facts (id, record_id, kind, author_session, text, supersedes, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -1236,6 +1262,10 @@ impl Store for TxView<'_> {
 
     fn remove_hold(&self, target: &str) -> Result<(), StoreError> {
         remove_hold(self.0, target)
+    }
+
+    fn list_holds(&self) -> Result<Vec<Hold>, StoreError> {
+        list_holds(self.0)
     }
 
     fn create_fact(&self, f: &Fact) -> Result<(), StoreError> {
