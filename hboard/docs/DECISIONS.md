@@ -4,17 +4,23 @@ Choices made where the spec was silent:
 
 1. **Timestamps without chrono**: hand-rolled civil-date conversion for ISO 8601 strings to avoid an extra dependency. Only second precision is used.
 2. **No ORM / no transactions trait method**: the `Store` trait is dyn-compatible (no generics); each engine move is a sequence of store calls. SQLite is still the single writer.
-3. **`hboard grants` generates JSON to stdout** in v0 rather than writing a file; the person redirects it.
-4. **Scheduled runs enqueue a synthetic record** (`<project>#sched-<id>`); full cron parsing is deferred — the sweeper advances `next_fire_at` by 24h as a placeholder.
-5. **UI login**: the UI secret is checked via an `hboard_ui` cookie; v0 has no login page, the secret is pasted via cookie in real deployment.
+3. **`hboard grants` output**: claude-code emits JSON, codex emits TOML; `--out <path>` writes a file, otherwise stdout. Everything (tool mapping, worktree glob, check command) is derived from `.hboard/roles.yaml` — mapping documented in `src/main.rs` (`board_tools_for`).
+4. **Scheduled runs**: a due schedule enqueues a synthetic run; next fire time is computed by a hand-written five-field cron parser (`cron_next`), not a flat 24h and not croner (croner 5.x requires chrono). `catch_up: skip` does not replay missed fires.
+5. **UI login**: GET/POST `/login` compares the secret in constant time and sets an HttpOnly, SameSite=Strict cookie; `/logout` clears it. CSP is `default-src 'none'; style-src 'self'; form-action 'self'`.
+
+## Later decisions
+
+- **Hand-written stdio shim instead of rmcp** (F1.4): the owner prefers few dependencies; the shim was verified against the MCP 2024-11-05 spec (no reply to notifications, ping answered, -32601/-32700 error codes, clean EOF exit) rather than pulling the SDK. Revisit if the spec grows.
+- **Hand-written cron parser instead of croner** (F2.3): croner 5.x depends on chrono; a small parser keeps the dependency list flat. Supports `*`, lists, ranges, steps, MON/JAN names.
+- **Grants from config** (F2.7): role tools map to board tools via one documented function (`write`→submit, `test`→verify, neither→neither); worktree glob and check command are config fields, not literals.
 
 ## Deviations from the original prompt / plan (logged at F0)
 
 - **Pushed to `main`, not `master`**: the repo's default branch is `main`; the prompt said master. Kept `main`, reported here.
 - **Built M5 and M6 although out of scope**: they are labelled experimental in docs/CONFORMANCE.md and not extended further.
-- **Hand-written stdio shim instead of rmcp**: owner prefers few dependencies; decision to be re-confirmed in F1.4 against the MCP spec.
-- **Cron placeholder**: schedules advance next_fire_at by a flat 24h; real cron parsing is F2.3.
-- **Cookie-only UI login**: no login page in the first run; F1.3 adds one.
+- **Hand-written stdio shim instead of rmcp**: kept after F1.4 spec check; see Later decisions.
+- **Cron**: real parser since F2.3; see Later decisions.
+- **UI login page**: added in F1.3; item 5 above describes current behaviour.
 
 ## Documentation check (F2.8, read 2026-11-30)
 
