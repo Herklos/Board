@@ -359,10 +359,17 @@ async fn hold_release(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
     Path(target): Path<String>,
+    body: UiBody,
 ) -> Response {
-    hold_action(state, headers, q, target, "release", |e, t, key| {
-        e.release(t, key)
-    })
+    hold_action(
+        state,
+        headers,
+        q,
+        target,
+        "release",
+        body.is_form,
+        |e, t, key| e.release(t, key),
+    )
     .await
 }
 
@@ -372,18 +379,23 @@ async fn hold_reopen(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
     Path(target): Path<String>,
-    body: Option<Json<Value>>,
+    body: UiBody,
 ) -> Response {
     let reason = body
-        .and_then(|b| {
-            b.0.get("reason")
-                .and_then(|r| r.as_str())
-                .map(|s| s.to_string())
-        })
+        .json
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .map(|s| s.to_string())
         .unwrap_or_default();
-    hold_action(state, headers, q, target, "reopen", |e, t, key| {
-        e.reopen(t, &reason, key)
-    })
+    hold_action(
+        state,
+        headers,
+        q,
+        target,
+        "reopen",
+        body.is_form,
+        |e, t, key| e.reopen(t, &reason, key),
+    )
     .await
 }
 
@@ -393,18 +405,23 @@ async fn hold_withdraw(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
     Path(target): Path<String>,
-    body: Option<Json<Value>>,
+    body: UiBody,
 ) -> Response {
     let reason = body
-        .and_then(|b| {
-            b.0.get("reason")
-                .and_then(|r| r.as_str())
-                .map(|s| s.to_string())
-        })
+        .json
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .map(|s| s.to_string())
         .unwrap_or_default();
-    hold_action(state, headers, q, target, "withdraw", |e, t, key| {
-        e.withdraw(t, &reason, key)
-    })
+    hold_action(
+        state,
+        headers,
+        q,
+        target,
+        "withdraw",
+        body.is_form,
+        |e, t, key| e.withdraw(t, &reason, key),
+    )
     .await
 }
 
@@ -414,6 +431,7 @@ async fn hold_action<F>(
     q: HashMap<String, String>,
     target: String,
     action: &'static str,
+    is_form: bool,
     f: F,
 ) -> Response
 where
@@ -430,12 +448,15 @@ where
             .into_response();
     }
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let project = engine.config.project.clone();
     let key = format!("ui-hold:{}:{}", action, target);
     match f(&engine, &target, &key) {
-        Ok(result) => {
+        Ok(result) => maybe_redirect(
+            is_form,
+            &format!("/?project={}", project),
             Json(json!({ "ok": true, "action": action, "target": target, "result": result }))
-                .into_response()
-        }
+                .into_response(),
+        ),
         Err(EngineError::Tool(t)) => (
             StatusCode::CONFLICT,
             Json(
@@ -461,6 +482,64 @@ async fn board(
         .list_records(&hboard_core::store::RecordFilter::default())
         .unwrap_or_default();
     Json(json!({ "records": records })).into_response()
+}
+
+/// C12: shared body extractor for the UI endpoints. Accepts JSON (the CLI and
+/// tests) and `application/x-www-form-urlencoded` (browser forms, which the
+/// served HTML uses). `is_form` tells the handler to answer a form post with
+/// a 303 redirect back to the board instead of a JSON body.
+pub struct UiBody {
+    pub json: Value,
+    pub is_form: bool,
+}
+
+impl<S: Send + Sync> axum::extract::FromRequest<S> for UiBody {
+    type Rejection = Response;
+
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
+        let is_form = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("application/x-www-form-urlencoded");
+        let bytes = axum::body::Bytes::from_request(req, state)
+            .await
+            .map_err(|r| r.into_response())?;
+        let json = if bytes.is_empty() {
+            json!({})
+        } else if is_form {
+            Value::Object(
+                parse_urlencoded(&bytes)
+                    .into_iter()
+                    .map(|(k, v)| (k, Value::String(v)))
+                    .collect(),
+            )
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| {
+                (
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    Json(json!({ "ok": false, "error": { "code": "bad_json", "rule": "Body must be JSON or a urlencoded form.", "next": "Send application/json or application/x-www-form-urlencoded." } })),
+                )
+                    .into_response()
+            })?
+        };
+        Ok(UiBody { json, is_form })
+    }
+}
+
+/// C12: answer a browser form post with a 303 redirect; JSON callers keep the
+/// JSON response.
+fn maybe_redirect(is_form: bool, location: &str, resp: Response) -> Response {
+    if is_form {
+        (
+            StatusCode::SEE_OTHER,
+            [(header::LOCATION, location.to_string())],
+        )
+            .into_response()
+    } else {
+        resp
+    }
 }
 
 /// Decode an `application/x-www-form-urlencoded` body into a string map.
@@ -514,7 +593,7 @@ async fn create_record(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
-    body: axum::body::Bytes,
+    body: UiBody,
 ) -> Response {
     if headers.get("authorization").is_some() {
         return wrong_credential();
@@ -537,29 +616,20 @@ async fn create_record(
             }
         }
     }
-    let ctype = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let is_form = ctype.contains("application/x-www-form-urlencoded");
-    let fields: HashMap<String, String> = if is_form {
-        parse_urlencoded(&body)
-    } else {
-        match serde_json::from_slice::<Value>(&body) {
-            Ok(Value::Object(m)) => m
-                .into_iter()
-                .map(|(k, v)| {
-                    (
-                        k,
-                        v.as_str()
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| v.to_string()),
-                    )
-                })
-                .collect(),
-            _ => HashMap::new(),
-        }
+    let is_form = body.is_form;
+    let fields: HashMap<String, String> = match &body.json {
+        Value::Object(m) => m
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    v.as_str()
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| v.to_string()),
+                )
+            })
+            .collect(),
+        _ => HashMap::new(),
     };
     let get = |k: &str| fields.get(k).cloned().unwrap_or_default();
     let kind = get("kind");
@@ -648,10 +718,12 @@ async fn decide_approval(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
     Path(id): Path<String>,
-    body: Option<Json<Value>>,
+    body: UiBody,
 ) -> Response {
-    let body = body.map(|b| b.0).unwrap_or(json!({}));
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let project = engine.config.project.clone();
+    let is_form = body.is_form;
+    let body = body.json;
     // Role token on this endpoint is refused.
     let has_token = headers.get("authorization").is_some();
     if has_token {
@@ -690,7 +762,11 @@ async fn decide_approval(
     // steps follow D10, other steps keep the request_approval behavior.
     let key = format!("ui-decide:{}", id);
     match engine.decide_approval(&id, decision, note, &key) {
-        Ok(result) => Json(json!({ "ok": true, "approval_id": id, "state": result["state"], "step_state": result["step_state"] })).into_response(),
+        Ok(result) => maybe_redirect(
+            is_form,
+            &format!("/?project={}", project),
+            Json(json!({ "ok": true, "approval_id": id, "state": result["state"], "step_state": result["step_state"] })).into_response(),
+        ),
         Err(hboard_core::engine::machine::EngineError::Tool(t)) => (
             StatusCode::CONFLICT,
             Json(json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } })),
@@ -728,10 +804,13 @@ async fn login_form() -> Response {
 async fn login_submit(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
-    body: Option<Json<Value>>,
+    body: UiBody,
 ) -> Response {
-    let body = body.map(|b| b.0).unwrap_or(json!({}));
-    let secret = body.get("secret").and_then(|v| v.as_str()).unwrap_or("");
+    let secret = body
+        .json
+        .get("secret")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if !constant_time_eq(secret, &state.ui_secret) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -754,12 +833,24 @@ async fn login_submit(
         "hboard_ui={}; HttpOnly; SameSite=Strict; Path=/",
         state.ui_secret
     );
-    (
-        StatusCode::OK,
-        [(header::SET_COOKIE, cookie)],
-        Json(json!({"ok":true})),
-    )
-        .into_response()
+    // C12: a browser form post gets a 303 to the board, keeping the cookie.
+    if body.is_form {
+        (
+            StatusCode::SEE_OTHER,
+            [
+                (header::LOCATION, "/".to_string()),
+                (header::SET_COOKIE, cookie),
+            ],
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::OK,
+            [(header::SET_COOKIE, cookie)],
+            Json(json!({"ok":true})),
+        )
+            .into_response()
+    }
 }
 
 /// POST /logout: clear the cookie.
