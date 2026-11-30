@@ -4,7 +4,9 @@
 
 set -l repo_root (git rev-parse --show-toplevel)
 set -l work (mktemp -d /tmp/hboard-demo-XXXXXX)
-echo "Demo project: $work"
+set -gx HOME $work/home
+mkdir -p $HOME
+echo "Demo project: $work (isolated HOME: $HOME)"
 
 cd $work
 hboard init
