@@ -236,15 +236,6 @@ fn dispatch(
     }
 }
 
-/// HTML-escape untrusted text.
-pub fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
 async fn needs_you(State(state): State<Arc<ApiState>>) -> Response {
     let approvals = state
         .engine
@@ -449,43 +440,7 @@ async fn index(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Respon
         .store
         .list_records(&crate::store::RecordFilter::default())
         .unwrap_or_default();
-
-    let mut html = String::from("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>HBoard</title></head><body><h1>HBoard</h1>");
-    html.push_str("<section><h2>Needs you</h2>");
-    if approvals.is_empty() && needs_check.is_empty() {
-        html.push_str("<p>Nothing needs you right now.</p>");
-    }
-    for a in &approvals {
-        let summary = escape_html(&a.summary);
-        let id = escape_html(&a.id);
-        let hash = escape_html(&a.summary_hash);
-        html.push_str(&format!(
-            "<div class='appr'><b>Approval</b> <code>{}</code><p>{}</p>
-             <form method='post' action='/v1/approvals/{}/decide'>
-             <input type='hidden' name='summary_hash' value='{}'>
-             <input name='note' placeholder='note'>
-             <button name='decision' value='approve'>Approve</button>
-             <button name='decision' value='decline'>Decline</button></form></div>",
-            id, summary, id, hash
-        ));
-    }
-    for s in &needs_check {
-        html.push_str(&format!("<div class='appr'><b>needs_check</b> step <code>{}</code> record <code>{}</code></div>", escape_html(&s.id), escape_html(&s.record_id)));
-    }
-    html.push_str("</section><section><h2>Board</h2>");
-    for r in &records {
-        let fields: Value = serde_json::from_str(&r.fields_json).unwrap_or(json!({}));
-        let title = fields.get("title").and_then(|v| v.as_str()).unwrap_or("");
-        html.push_str(&format!(
-            "<div><b>{}</b> — {} / {} / team {} / status {}</div>",
-            escape_html(&r.id),
-            escape_html(&r.kind),
-            escape_html(title),
-            escape_html(r.team.as_deref().unwrap_or("")),
-            escape_html(&r.status)
-        ));
-    }
-    html.push_str("</section></body></html>");
+    let html = crate::web::render_index(&approvals, &needs_check, &records);
     with_csp(Html(html).into_response())
 }
 

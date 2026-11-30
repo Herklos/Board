@@ -1,12 +1,13 @@
 //! M2 acceptance tests (section 19).
 
-use hboard::api::server::{escape_html, summary_hash};
+use hboard::api::server::summary_hash;
 use hboard::config::validator;
 use hboard::config::workflows::BoardConfig;
 use hboard::engine::clock::FakeClock;
 use hboard::engine::machine::{Engine, EngineConfig};
 use hboard::store::sqlite::SqliteStore;
 use hboard::store::{Agent, Record, Step, Store};
+use hboard::web::escape_html;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 

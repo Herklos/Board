@@ -1,1 +1,5 @@
-//! Embedded web UI assets. M1: placeholder; M2 fills in the real UI.
+//! Embedded web UI: server-rendered HTML pages. No framework, no build step.
+
+pub mod pages;
+
+pub use pages::{escape_html, render_index, render_login};
