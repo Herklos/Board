@@ -1,0 +1,3 @@
+teams:
+  product:        { roles: [planner, reviewer], workflows: [roadmap-planning, spec-change, roadmap-review] }
+  implementation: { roles: [builder, reviewer], workflows: [coding-task] }

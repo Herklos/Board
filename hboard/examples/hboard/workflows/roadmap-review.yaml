@@ -1,0 +1,6 @@
+name: roadmap-review
+applies_to: roadmap_phase
+trigger: "schedule: 0 9 * * MON"
+flow:
+  - step: planner.summarize_progress
+  - gate: human.approve

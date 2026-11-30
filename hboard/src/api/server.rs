@@ -1,13 +1,15 @@
 //! Axum HTTP server: /v1/call/<tool> for sessions, UI endpoints for the person.
 
 use axum::{
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::engine::clock::SharedClock;
@@ -26,32 +28,65 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v1/call/{tool}", post(call_tool))
         .route("/v1/needs-you", get(needs_you))
         .route("/v1/board", get(board))
+        .route("/v1/records/{id}", get(record_detail))
+        .route("/v1/approvals/{id}/decide", post(decide_approval))
         .route("/v1/events", get(events))
         .route("/", get(index))
         .with_state(state)
 }
 
-/// The one session endpoint: POST /v1/call/<tool>
+/// CSP header value: no inline scripts, self only.
+const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'";
+
+fn with_csp(resp: Response) -> Response {
+    let (mut parts, body) = resp.into_parts();
+    parts
+        .headers
+        .insert(header::CONTENT_SECURITY_POLICY, CSP.parse().unwrap());
+    Response::from_parts(parts, body)
+}
+
+/// Check the UI cookie. Returns true if the request carries the UI secret.
+fn ui_authed(state: &ApiState, headers: &HeaderMap) -> bool {
+    let cookie = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let expected = format!("hboard_ui={}", state.ui_secret);
+    // Constant-time-ish comparison.
+    constant_time_eq(cookie, &expected)
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// The one session endpoint: POST /v1/call/<tool>. Role tokens only.
 async fn call_tool(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     Path(tool): Path<String>,
     body: Option<Json<Value>>,
-) -> impl IntoResponse {
+) -> Response {
     let body = body.map(|b| b.0).unwrap_or(json!({}));
-    // Auth: role token only.
+    // A UI cookie here is the wrong credential.
+    if ui_authed(&state, &headers) {
+        return wrong_credential();
+    }
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
     if token.is_empty() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(
-                json!({ "ok": false, "error": { "code": "no_token", "rule": "A role token is required.", "next": "Set Authorization: Bearer <HBOARD_TOKEN>." } }),
-            ),
-        );
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": { "code": "no_token", "rule": "A role token is required.", "next": "Set Authorization: Bearer <HBOARD_TOKEN>." } }))).into_response();
     }
     let idem = headers
         .get("idempotency-key")
@@ -61,15 +96,14 @@ async fn call_tool(
 
     let result = dispatch(&state.engine, &tool, token, &body, &idem);
     match result {
-        Ok(v) => (StatusCode::OK, Json(json!({ "ok": true, "result": v }))),
-        Err(EngineError::Tool(e)) => (StatusCode::OK, Json(json!({ "ok": false, "error": e }))),
-        Err(EngineError::Store(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(
-                json!({ "ok": false, "error": { "code": "store", "rule": e.to_string(), "next": "Check daemon logs." } }),
-            ),
-        ),
+        Ok(v) => (StatusCode::OK, Json(json!({ "ok": true, "result": v }))).into_response(),
+        Err(EngineError::Tool(e)) => (StatusCode::OK, Json(json!({ "ok": false, "error": e }))).into_response(),
+        Err(EngineError::Store(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": { "code": "store", "rule": e.to_string(), "next": "Check daemon logs." } }))).into_response(),
     }
+}
+
+fn wrong_credential() -> Response {
+    (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "error": { "code": "wrong_credential", "rule": "That credential is not valid on this endpoint.", "next": "Use the right credential type for the endpoint." } }))).into_response()
 }
 
 fn dispatch(
@@ -146,7 +180,16 @@ fn dispatch(
     }
 }
 
-async fn needs_you(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
+/// HTML-escape untrusted text.
+pub fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+async fn needs_you(State(state): State<Arc<ApiState>>) -> Response {
     let approvals = state
         .engine
         .store
@@ -157,31 +200,183 @@ async fn needs_you(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
         .store
         .list_steps_by_state(&state.engine.config.project, "needs_check")
         .unwrap_or_default();
-    Json(json!({ "approvals": approvals, "needs_check": needs_check }))
+    Json(json!({ "approvals": approvals, "needs_check": needs_check })).into_response()
 }
 
-async fn board(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
+async fn board(State(state): State<Arc<ApiState>>) -> Response {
     let records = state
         .engine
         .store
         .list_records(&crate::store::RecordFilter::default())
         .unwrap_or_default();
-    Json(json!({ "records": records }))
+    Json(json!({ "records": records })).into_response()
+}
+
+async fn record_detail(State(state): State<Arc<ApiState>>, Path(id): Path<String>) -> Response {
+    match state.engine.store.get_record(&id) {
+        Ok(rec) => {
+            let verdicts = state
+                .engine
+                .store
+                .list_verdicts_for_record(&id)
+                .unwrap_or_default();
+            Json(json!({ "record": rec, "verdicts": verdicts })).into_response()
+        }
+        Err(_) => (StatusCode::NOT_FOUND, Json(json!({"error":"not found"}))).into_response(),
+    }
+}
+
+/// POST /v1/approvals/{id}/decide — the ONLY way a step gets approved. UI cookie required.
+async fn decide_approval(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let body = body.map(|b| b.0).unwrap_or(json!({}));
+    // Role token on this endpoint is refused.
+    let has_token = headers.get("authorization").is_some();
+    if has_token {
+        return wrong_credential();
+    }
+    if !ui_authed(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } }))).into_response();
+    }
+    let decision = body.get("decision").and_then(|v| v.as_str()).unwrap_or("");
+    let note = body.get("note").and_then(|v| v.as_str());
+    if decision != "approve" && decision != "decline" {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": { "code": "bad_decision", "rule": "decision must be approve or decline.", "next": "Send approve or decline." } }))).into_response();
+    }
+    // Summary hash check: refuse if the summary changed since shown.
+    let mut appr = match state.engine.store.get_approval(&id) {
+        Ok(a) => a,
+        Err(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"ok":false,"error":{"code":"no_approval"}})),
+            )
+                .into_response()
+        }
+    };
+    if appr.state != "pending" {
+        return (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": { "code": "already_decided", "rule": "This approval was already decided.", "next": "Check the needs-you list." } }))).into_response();
+    }
+    let seen_hash = body
+        .get("summary_hash")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if seen_hash != appr.summary_hash {
+        return (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": { "code": "summary_changed", "rule": "The summary changed since it was shown.", "next": "Re-read the approval and decide on the current text." } }))).into_response();
+    }
+    let now = state.clock.now_string();
+    appr.state = if decision == "approve" {
+        "approved".into()
+    } else {
+        "declined".into()
+    };
+    appr.decided_by = Some("person".into());
+    appr.decided_at = Some(now.clone());
+    appr.note = note.map(|s| s.to_string());
+    if let Err(e) = state.engine.store.update_approval(&appr) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok":false,"error":{"code":"store","rule":e.to_string()}})),
+        )
+            .into_response();
+    }
+    // Move the step: approved -> queued next step; declined -> queued with attempt+1.
+    if let Ok(mut step) = state.engine.store.get_step(&appr.step_id) {
+        if decision == "approve" {
+            step.state = "queued".into();
+            step.lease_owner = None;
+        } else {
+            step.state = "queued".into();
+            step.attempt += 1;
+            step.lease_owner = None;
+        }
+        let _ = state.engine.store.update_step(&step);
+    }
+    Json(json!({ "ok": true, "approval_id": id, "state": appr.state })).into_response()
 }
 
 async fn events(
     State(state): State<Arc<ApiState>>,
-    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> impl IntoResponse {
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let since: i64 = q.get("since").and_then(|s| s.parse().ok()).unwrap_or(0);
     let evs = state
         .engine
         .store
         .list_events_since(&state.engine.config.project, since)
         .unwrap_or_default();
-    Json(json!({ "events": evs }))
+    Json(json!({ "events": evs })).into_response()
 }
 
-async fn index() -> impl IntoResponse {
-    axum::response::Html("<h1>HBoard v0</h1><p>Board UI arrives in M2.</p>")
+/// The board page: needs-you first, then records. Server-rendered, escaped.
+async fn index(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Response {
+    if !ui_authed(&state, &headers) {
+        return with_csp(Html(
+            "<h1>HBoard</h1><p>Log in by visiting <code>/login?secret=YOUR_UI_SECRET</code> (not implemented as GET in v0; paste the secret via the login form in a real deployment).</p>"
+        ).into_response());
+    }
+    let approvals = state
+        .engine
+        .store
+        .list_pending_approvals(&state.engine.config.project)
+        .unwrap_or_default();
+    let needs_check = state
+        .engine
+        .store
+        .list_steps_by_state(&state.engine.config.project, "needs_check")
+        .unwrap_or_default();
+    let records = state
+        .engine
+        .store
+        .list_records(&crate::store::RecordFilter::default())
+        .unwrap_or_default();
+
+    let mut html = String::from("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>HBoard</title><style>body{font-family:system-ui;max-width:720px;margin:1em auto;padding:0 .5em}section{margin-bottom:1.5em}.appr{border:1px solid #ccc;padding:.5em;margin:.5em 0}button{margin-right:.5em}</style></head><body><h1>HBoard</h1>");
+    html.push_str("<section><h2>Needs you</h2>");
+    if approvals.is_empty() && needs_check.is_empty() {
+        html.push_str("<p>Nothing needs you right now.</p>");
+    }
+    for a in &approvals {
+        let summary = escape_html(&a.summary);
+        let id = escape_html(&a.id);
+        let hash = escape_html(&a.summary_hash);
+        html.push_str(&format!(
+            "<div class='appr'><b>Approval</b> <code>{}</code><p>{}</p>
+             <form method='post' action='/v1/approvals/{}/decide'>
+             <input type='hidden' name='summary_hash' value='{}'>
+             <input name='note' placeholder='note'>
+             <button name='decision' value='approve'>Approve</button>
+             <button name='decision' value='decline'>Decline</button></form></div>",
+            id, summary, id, hash
+        ));
+    }
+    for s in &needs_check {
+        html.push_str(&format!("<div class='appr'><b>needs_check</b> step <code>{}</code> record <code>{}</code></div>", escape_html(&s.id), escape_html(&s.record_id)));
+    }
+    html.push_str("</section><section><h2>Board</h2>");
+    for r in &records {
+        let fields: Value = serde_json::from_str(&r.fields_json).unwrap_or(json!({}));
+        let title = fields.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        html.push_str(&format!(
+            "<div><b>{}</b> — {} / {} / team {} / status {}</div>",
+            escape_html(&r.id),
+            escape_html(&r.kind),
+            escape_html(title),
+            escape_html(r.team.as_deref().unwrap_or("")),
+            escape_html(&r.status)
+        ));
+    }
+    html.push_str("</section></body></html>");
+    with_csp(Html(html).into_response())
+}
+
+/// Helper for tests: hash a summary.
+pub fn summary_hash(summary: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(summary.as_bytes());
+    hex::encode(h.finalize())
 }

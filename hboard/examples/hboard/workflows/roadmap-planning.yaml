@@ -1,0 +1,8 @@
+name: roadmap-planning
+applies_to: roadmap_phase
+flow:
+  - step: planner.draft_phase
+  - gate: human.approve
+  - step: planner.decompose
+  - gate: human.approve
+  - file: { kind: task, into: coding-task }  # M4

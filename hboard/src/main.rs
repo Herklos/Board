@@ -94,9 +94,9 @@ fn home_dir() -> std::path::PathBuf {
 fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
     let dir = hboard_dir();
     if !dir.exists() {
-        std::fs::create_dir_all(dir.join("workflows"))?;
-        std::fs::create_dir_all(dir.join("skills"))?;
-        println!("Created .hboard/ (examples arrive with M2)");
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/hboard");
+        copy_dir(&examples, &dir)?;
+        println!("Created .hboard/ from examples");
     }
     let daemon_yaml = home_dir().join(".hboard/daemon.yaml");
     if !daemon_yaml.exists() {
@@ -106,6 +106,24 @@ fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
             serde_yaml::to_string(&config::DaemonConfig::default())?,
         )?;
         println!("Created {}", daemon_yaml.display());
+    }
+    Ok(())
+}
+
+fn copy_dir(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
     }
     Ok(())
 }
