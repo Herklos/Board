@@ -41,6 +41,10 @@ pub struct ProjectConfig {
     pub trunk: String,
     pub adapter: String,
     pub db_path: String,
+    /// Optional override for the .hboard/ directory (D1); defaults to
+    /// <repo_path>/.hboard/.
+    #[serde(default)]
+    pub config_dir: Option<String>,
 }
 
 impl DaemonConfig {

@@ -105,3 +105,8 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 ## C2 atomic moves (2026-11-30)
 
 - **Question**: how to make every engine move atomic while keeping `Arc<dyn Store>` object-safe. **Choice**: `Store::transact(&self, f: &mut dyn FnMut(&dyn Store) -> Result<Value, Value>)` — non-generic, so object-safe; the closure gets a transaction-bound view, commits on Ok, rolls back on Err and on panic (catch_unwind + ROLLBACK), nested calls fail with `nested_transaction`. SQLite holds the connection mutex for the whole closure and runs BEGIN IMMEDIATE; the view forwards to free functions on the live connection. Engine errors cross the boundary as JSON (`StoreError::Closure`). Every mutating Engine method (17 + tick per item) runs in one transaction; the FailingStore test proves a failed call leaves the store byte-identical and the key is not consumed.
+
+## C3 config-driven daemon (2026-11-30)
+
+- **D1**: config is loaded once at daemon start from `<repo_path>/.hboard/` (optional `config_dir` override in the project entry); any parse/validation problem prints every `file:line: message` and exits 2 before binding (`hboard daemon --check` does the same and exits 0 with `ok`). A config change takes effect after a restart.
+- **build_engine** (hboard crate) fills EngineConfig from roles.yaml: families in file order (defaults only when the file has none), independent_roles from every role with independent_of, role_tools from board_tools_for for every role. `run_daemon` no longer uses EngineConfig::default; the Default impl stays for unit tests.

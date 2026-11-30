@@ -7,7 +7,7 @@ use hboard_core::{config, engine};
 use clap::{Parser, Subcommand};
 use engine::clock::real_clock;
 use engine::lease::LeaseConfig;
-use engine::machine::{Engine, EngineConfig};
+
 use hboard_sqlite::SqliteStore;
 use std::sync::Arc;
 use store::Store;
@@ -26,7 +26,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Run the owner daemon.
-    Daemon,
+    Daemon {
+        /// Validate config, build the engine, print ok and exit 0.
+        #[arg(long)]
+        check: bool,
+    },
     /// Run the stdio MCP shim (started by a harness).
     Mcp,
     /// Create .hboard/ in the current repo with examples.
@@ -79,7 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cli = Cli::parse();
     match cli.command {
-        Commands::Daemon => run_daemon().await?,
+        Commands::Daemon { check } => run_daemon(check).await?,
         Commands::Mcp => hboard_mcp::run_shim().await?,
         Commands::Init => cmd_init()?,
         Commands::Validate => cmd_validate()?,
@@ -283,35 +287,55 @@ async fn cmd_status() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
+async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
     let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
-    let project = cfg
-        .projects
-        .first()
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| "default".into());
-    let db_path = cfg
-        .projects
-        .first()
-        .map(|p| p.db_path.clone())
-        .unwrap_or_else(|| format!("{}/.hboard/{}/board.db", home_dir().display(), project));
+    let project_cfg =
+        cfg.projects
+            .first()
+            .cloned()
+            .unwrap_or_else(|| config::daemon::ProjectConfig {
+                name: "default".into(),
+                repo_path: ".".into(),
+                git_remote: None,
+                trunk: "main".into(),
+                adapter: "sqlite".into(),
+                db_path: format!("{}/.hboard/default/board.db", home_dir().display()),
+                config_dir: None,
+            });
+    let project = project_cfg.name.clone();
+    let db_path = project_cfg.db_path.clone();
+    let lease = LeaseConfig {
+        lease_build_secs: cfg.lease_build_minutes * 60,
+        lease_review_secs: cfg.lease_review_minutes * 60,
+        inactivity_secs: cfg.inactivity_minutes * 60,
+        max_leased_per_harness: cfg.max_leased_per_harness,
+        approval_reminder_hours: cfg.approval_reminder_hours,
+    };
+    // C3: the daemon builds its engine from the project's .hboard/ (D1).
+    if check {
+        match hboard::build_engine_config(&project_cfg) {
+            Ok(_) => {
+                println!("ok");
+                return Ok(());
+            }
+            Err(e) => {
+                eprint!("{}", e);
+                std::process::exit(2);
+            }
+        }
+    }
     if let Some(parent) = std::path::Path::new(&db_path).parent() {
         std::fs::create_dir_all(parent)?;
     }
     let store = Arc::new(SqliteStore::open(&db_path)?);
     let clock = real_clock();
-    let engine_cfg = EngineConfig {
-        project: project.clone(),
-        lease: LeaseConfig {
-            lease_build_secs: cfg.lease_build_minutes * 60,
-            lease_review_secs: cfg.lease_review_minutes * 60,
-            inactivity_secs: cfg.inactivity_minutes * 60,
-            max_leased_per_harness: cfg.max_leased_per_harness,
-            approval_reminder_hours: cfg.approval_reminder_hours,
-        },
-        ..Default::default()
+    let engine = match hboard::build_engine(&project_cfg, store, clock.clone(), lease) {
+        Ok(e) => Arc::new(e),
+        Err(e) => {
+            eprint!("{}", e);
+            std::process::exit(2);
+        }
     };
-    let engine = Arc::new(Engine::new(store, clock.clone(), engine_cfg));
 
     // Sweeper task: tick every minute.
     let sweeper_engine = engine.clone();

@@ -121,6 +121,8 @@ pub struct EngineConfig {
     pub role_tools: HashMap<String, Vec<String>>,
     /// Roles that require an independent verifier family.
     pub independent_roles: Vec<String>,
+    /// The loaded .hboard/ config the engine runs (D1: loaded once at start).
+    pub board: crate::config::workflows::BoardConfig,
 }
 
 impl Default for EngineConfig {
@@ -158,6 +160,7 @@ impl Default for EngineConfig {
             families: FamilyMap::default(),
             role_tools,
             independent_roles: vec!["reviewer".into()],
+            board: crate::config::workflows::BoardConfig::default(),
         }
     }
 }
