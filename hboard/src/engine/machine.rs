@@ -1416,7 +1416,7 @@ impl Engine {
                 let _ = self.store.create_run(&run);
                 // Compute next fire time from the cron expression.
                 let next = cron_next(&sched.cron, now_ep)
-                    .map(|t| fmt_epoch_pub(t))
+                    .map(fmt_epoch_pub)
                     .unwrap_or_else(|| self.clock.plus_seconds(86400));
                 self.store.update_schedule_fire(&sched.id, &next)?;
                 self.log_event(
