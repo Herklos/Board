@@ -44,3 +44,21 @@ Read live on 2026-11-30:
   `protocolVersion`; unknown methods get JSON-RPC error -32601, parse errors -32700.
   The shim now conforms: no reply to notifications, ping answered, error codes
   correct, clean exit on stdin EOF.
+
+## F2.11 shim protocol (official spec, read 2026-11-30)
+
+Pages read on modelcontextprotocol.io on 2026-11-30:
+- /docs/2026-07-28/learn/versioning (current revision is 2026-07-28)
+- /specification/2026-07-28/basic/versioning (per-request _meta versioning,
+  UnsupportedProtocolVersionError code -32022 with data.supported)
+- /specification/2026-07-28/server/discover (mandatory server/discover RPC)
+- /specification/2026-07-28/basic/transports/stdio (discover as stdio
+  backward-compatibility probe)
+
+Decisions: the shim supports 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26
+and 2024-11-05 (listed in SUPPORTED_VERSIONS). Legacy initialize answers with
+the client's version if supported, else the newest supported. Modern requests
+carrying an unsupported _meta version get -32022. server/discover is
+implemented. The 2026-07-28 stateless flow needs no session state on our side
+beyond what we have; no initialize handshake is required for modern clients,
+so none is enforced.

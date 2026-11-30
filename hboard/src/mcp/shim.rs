@@ -3,6 +3,18 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 
+/// Protocol revisions this shim supports, newest first. Modern revision
+/// 2026-07-28 uses per-request _meta versioning and server/discover; the
+/// 2025-* and 2024-11-05 revisions use the initialize handshake.
+/// Source: https://modelcontextprotocol.io/specification/versioning (read 2026-11-30).
+pub const SUPPORTED_VERSIONS: &[&str] = &[
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
+
 /// Run the shim loop on stdin/stdout.
 pub async fn run_shim() -> Result<(), String> {
     let token = std::env::var("HBOARD_TOKEN").map_err(|_| "HBOARD_TOKEN is not set")?;
@@ -48,15 +60,59 @@ pub async fn run_shim() -> Result<(), String> {
 async fn handle(req: &Value, token: &str, url: &str) -> Value {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    // Modern revisions declare the version per request in _meta; reject unsupported ones.
+    if let Some(v) = req
+        .pointer("/_meta/io.modelcontextprotocol~1protocolVersion")
+        .and_then(|v| v.as_str())
+    {
+        if !SUPPORTED_VERSIONS.contains(&v) {
+            return json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": {
+                    "code": -32022,
+                    "message": "Unsupported protocol version",
+                    "data": { "supported": SUPPORTED_VERSIONS, "requested": v }
+                }
+            });
+        }
+    }
     match method {
-        "initialize" => json!({
-            "jsonrpc": "2.0", "id": id,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "hboard", "version": "0.1.0" }
-            }
-        }),
+        "initialize" => {
+            // Legacy handshake (revisions <= 2025-11-25): answer with the client's
+            // version if supported, otherwise with our newest supported version.
+            let requested = req
+                .pointer("/params/protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let answered = if SUPPORTED_VERSIONS.contains(&requested) {
+                requested.to_string()
+            } else {
+                SUPPORTED_VERSIONS[0].to_string()
+            };
+            json!({
+                "jsonrpc": "2.0", "id": id,
+                "result": {
+                    "protocolVersion": answered,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "hboard", "version": "0.1.0" }
+                }
+            })
+        }
+        "server/discover" => {
+            // Modern revision (2026-07-28): mandatory discovery RPC, also the
+            // stdio backward-compatibility probe.
+            json!({
+                "jsonrpc": "2.0", "id": id,
+                "result": {
+                    "resultType": "complete",
+                    "supportedVersions": SUPPORTED_VERSIONS,
+                    "capabilities": { "tools": {} },
+                    "_meta": {
+                        "io.modelcontextprotocol/serverInfo": { "name": "hboard", "version": "0.1.0" }
+                    }
+                }
+            })
+        }
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
         "tools/list" => json!({
             "jsonrpc": "2.0", "id": id,

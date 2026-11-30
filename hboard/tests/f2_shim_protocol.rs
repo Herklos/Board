@@ -1,0 +1,128 @@
+//! F2.11: shim protocol version negotiation (spawned binary).
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn exchange(lines: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["mcp"])
+        .env("HBOARD_TOKEN", "t")
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for l in lines {
+            let _ = writeln!(stdin, "{}", l);
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+const REVISIONS: &[&str] = &[
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
+
+#[test]
+fn negotiates_client_version() {
+    let out = exchange(&[
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+    ]);
+    assert_eq!(out[0]["result"]["protocolVersion"], "2025-06-18");
+}
+
+#[test]
+fn unknown_version_gets_newest_supported() {
+    let out = exchange(&[
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1900-01-01"}}),
+    ]);
+    assert_eq!(out[0]["result"]["protocolVersion"], "2026-07-28");
+}
+
+#[test]
+fn unsupported_meta_version_gets_32022() {
+    let out = exchange(&[serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/list",
+        "_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}
+    })]);
+    assert_eq!(out[0]["error"]["code"], -32022);
+    assert!(out[0]["error"]["data"]["supported"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("2026-07-28")));
+}
+
+#[test]
+fn server_discover_lists_supported_versions() {
+    let out = exchange(&[
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}),
+    ]);
+    let versions = out[0]["result"]["supportedVersions"].as_array().unwrap();
+    for v in REVISIONS {
+        assert!(
+            versions.contains(&serde_json::json!(v)),
+            "discover must list {}",
+            v
+        );
+    }
+    assert_eq!(
+        out[0]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "hboard"
+    );
+}
+
+/// One test per supported revision covering initialize, tools/list, tools/call.
+#[test]
+fn initialize_list_call_per_revision() {
+    for v in REVISIONS {
+        let out = exchange(&[
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":v}}),
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"join","arguments":{}}}),
+        ]);
+        assert_eq!(out.len(), 3, "revision {} must answer all three", v);
+        assert_eq!(out[0]["result"]["protocolVersion"], *v);
+        assert!(out[1]["result"]["tools"].as_array().unwrap().len() > 5);
+        assert_eq!(out[2]["result"]["isError"], true); // daemon down -> tool error, still a valid response
+    }
+}
+
+#[test]
+fn codex_comment_names_role() {
+    // The codex TOML comment must name the role, not the skill.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let tmp =
+        std::env::temp_dir().join(format!("hboard-codex-{}", N.fetch_add(1, Ordering::SeqCst)));
+    let dst = tmp.join(".hboard");
+    let _ = std::fs::create_dir_all(&dst);
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/hboard");
+    let _ = std::fs::create_dir_all(&dst);
+    for entry in std::fs::read_dir(&src).unwrap() {
+        let e = entry.unwrap();
+        let _ = std::fs::copy(e.path(), dst.join(e.file_name()));
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["grants", "reviewer", "--harness", "codex"])
+        .current_dir(&tmp)
+        .output()
+        .unwrap();
+    let toml = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        toml.contains("role 'reviewer'"),
+        "comment must name the role: {}",
+        toml.lines().next().unwrap_or("")
+    );
+    assert!(!toml.contains("role 'verify'"), "must not name the skill");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

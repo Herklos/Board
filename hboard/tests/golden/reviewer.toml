@@ -1,4 +1,4 @@
-# Guardrail for role 'verify', not a security boundary.
+# Guardrail for role 'reviewer', not a security boundary.
 [mcp_servers.hboard]
 command = "hboard"
 args = ["mcp"]

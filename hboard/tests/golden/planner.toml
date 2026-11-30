@@ -1,4 +1,4 @@
-# Guardrail for role 'plan', not a security boundary.
+# Guardrail for role 'planner', not a security boundary.
 [mcp_servers.hboard]
 command = "hboard"
 args = ["mcp"]

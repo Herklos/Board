@@ -191,7 +191,7 @@ fn cmd_grants(
         .ok_or_else(|| format!("unknown role '{}' in .hboard/roles.yaml", role))?;
     let text = match harness {
         "claude-code" => serde_json::to_string_pretty(&grants_claude_code(r))?,
-        "codex" => grants_codex(r),
+        "codex" => grants_codex(r, role),
         other => return Err(format!("unsupported harness '{}'", other).into()),
     };
     match out {
@@ -254,7 +254,7 @@ fn grants_claude_code(role: &config::workflows::Role) -> serde_json::Value {
 }
 
 /// Generate Codex CLI TOML for a role: [mcp_servers.hboard] with enabled_tools inside.
-fn grants_codex(role: &config::workflows::Role) -> String {
+fn grants_codex(role: &config::workflows::Role, role_name: &str) -> String {
     let tools = board_tools_for(role);
     let tools_list = tools
         .iter()
@@ -263,7 +263,7 @@ fn grants_codex(role: &config::workflows::Role) -> String {
         .join(", ");
     format!(
         "# Guardrail for role '{}', not a security boundary.\n[mcp_servers.hboard]\ncommand = \"hboard\"\nargs = [\"mcp\"]\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\"]\nenabled_tools = [{}]\n",
-        role.skill, tools_list
+        role_name, tools_list
     )
 }
 
