@@ -2,11 +2,11 @@
 
 | # | Finding | Status | Closed by |
 |---|---|---|---|
-| 1 | Person-only approval boundary has no HTTP/shim-level test | open | F1.1 |
-| 2 | hboard grants hardcodes roles, ignores roles.yaml, stdout only | open | F1.2 |
-| 3 | No login page; UI secret set as cookie by hand | open | F1.3 |
-| 4 | Shim hand-written; replies to notifications; exits on malformed input | open | F1.4 |
-| 5 | ~40 unwrap() in store and more elsewhere | open | F1.5 |
+| 1 | Person-only approval boundary has no HTTP/shim-level test | closed | 1b72c57 |
+| 2 | hboard grants hardcodes roles, ignores roles.yaml, stdout only | closed | 6f6cf72 |
+| 3 | No login page; UI secret set as cookie by hand | closed | 4ab844c |
+| 4 | Shim hand-written; replies to notifications; exits on malformed input | closed | c1d436b |
+| 5 | ~40 unwrap() in store and more elsewhere | closed | 70ef4b3 |
 | 6 | 11+ section-19 test names missing | open | F2.1 |
 | 7 | Skills not shipped | open | F2.2 |
 | 8 | Schedules advance flat 24h, no cron parsing | open | F2.3 |
