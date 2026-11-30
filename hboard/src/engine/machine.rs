@@ -383,6 +383,27 @@ impl Engine {
             {
                 continue;
             }
+            // Guard: spec_rows_approved — cited rows must be approved.
+            {
+                let rec = self.store.get_record(&step.record_id)?;
+                let fields: serde_json::Value =
+                    serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::Value::Null);
+                if let Some(cited) = fields.get("cited").and_then(|c| c.as_array()) {
+                    for c in cited {
+                        if let Some(cid) = c.as_str() {
+                            if let Ok(crow) = self.store.get_record(cid) {
+                                if crow.status != "approved" {
+                                    return Err(err(
+                                        "unapproved_spec_row",
+                                        &format!("Cited spec row '{}' has status '{}'; the person must approve it in the web UI.", cid, crow.status),
+                                        "Approve the spec row in the web UI, then claim again.",
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // Independence: verifier must not be same family as builder (checked at claim for reviewer steps).
             if self.config.independent_roles.contains(&sess.role) {
                 if let Some(prev) = self.builder_family_of(&step.record_id)? {
@@ -664,6 +685,24 @@ impl Engine {
                     ));
                 }
                 step.attempt += 1;
+                // Two rejects of the same failing clause hold the record.
+                let clause = failing_clause.unwrap_or("");
+                let prev = self.store.list_verdicts_for_record(&step.record_id)?;
+                let same_clause = prev
+                    .iter()
+                    .filter(|v| {
+                        v.decision == "reject" && v.failing_clause.as_deref() == Some(clause)
+                    })
+                    .count();
+                if same_clause >= 2 {
+                    let h = crate::store::Hold {
+                        target: step.record_id.clone(),
+                        reason: format!("clause rejected twice: {}", clause),
+                        who: session_id.to_string(),
+                        since: now.clone(),
+                    };
+                    self.store.set_hold(&h)?;
+                }
                 if step.attempt >= step.max_attempts {
                     step.state = "failed".into();
                 } else {
