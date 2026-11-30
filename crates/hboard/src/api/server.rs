@@ -15,11 +15,76 @@ use std::sync::Arc;
 use hboard_core::engine::clock::SharedClock;
 use hboard_core::engine::machine::{Engine, EngineError};
 
-/// Shared API state.
+/// Shared API state. `engine` is the default (first) project; `engines` holds
+/// every hosted project in config order (C8).
 pub struct ApiState {
     pub engine: Arc<Engine>,
+    pub engines: Vec<Arc<Engine>>,
     pub clock: SharedClock,
     pub ui_secret: String,
+}
+
+impl ApiState {
+    pub fn single(engine: Arc<Engine>, clock: SharedClock, ui_secret: String) -> Self {
+        ApiState {
+            engines: vec![engine.clone()],
+            engine,
+            clock,
+            ui_secret,
+        }
+    }
+
+    pub fn project_names(&self) -> Vec<String> {
+        self.engines
+            .iter()
+            .map(|e| e.config.project.clone())
+            .collect()
+    }
+
+    /// API resolution (C8): X-HBoard-Project header names the project; with no
+    /// header and exactly one project that project is used, otherwise the
+    /// error is project_required.
+    pub fn resolve_header(
+        &self,
+        header: Option<&str>,
+    ) -> Result<Arc<Engine>, (StatusCode, Json<Value>)> {
+        match header {
+            Some(name) => self
+                .engines
+                .iter()
+                .find(|e| e.config.project == name)
+                .cloned()
+                .ok_or_else(|| {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({ "ok": false, "error": { "code": "unknown_project", "rule": format!("No project named '{}' is hosted.", name), "next": "Check the projects in daemon.yaml." } })),
+                    )
+                }),
+            None => {
+                if self.engines.len() == 1 {
+                    Ok(self.engines[0].clone())
+                } else {
+                    Err((
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "ok": false, "error": { "code": "project_required", "rule": "This daemon hosts several projects; send X-HBoard-Project (HBOARD_PROJECT in the shim).", "next": format!("Set HBOARD_PROJECT to one of: {}", self.project_names().join(", ")) } })),
+                    ))
+                }
+            }
+        }
+    }
+
+    /// UI resolution (C8): ?project= selects the project, default the first.
+    pub fn resolve_query(&self, q: Option<&str>) -> Arc<Engine> {
+        match q {
+            Some(name) => self
+                .engines
+                .iter()
+                .find(|e| e.config.project == name)
+                .cloned()
+                .unwrap_or_else(|| self.engine.clone()),
+            None => self.engine.clone(),
+        }
+    }
 }
 
 /// Build the router.
@@ -127,7 +192,16 @@ async fn call_tool(
         .map(|s| s.to_string())
         .unwrap_or_else(|| rand::random::<u64>().to_string());
 
-    let result = dispatch(&state.engine, &tool, token, &body, &idem);
+    // C8: resolve the project from the X-HBoard-Project header.
+    let header_project = headers
+        .get("x-hboard-project")
+        .and_then(|v| v.to_str().ok());
+    let engine = match state.resolve_header(header_project) {
+        Ok(e) => e,
+        Err((status, body)) => return (status, body).into_response(),
+    };
+
+    let result = dispatch(&engine, &tool, token, &body, &idem);
     match result {
         Ok(v) => (StatusCode::OK, Json(json!({ "ok": true, "result": v }))).into_response(),
         Err(EngineError::Tool(e)) => (StatusCode::OK, Json(json!({ "ok": false, "error": e }))).into_response(),
@@ -236,34 +310,43 @@ fn dispatch(
     }
 }
 
-async fn needs_you(State(state): State<Arc<ApiState>>) -> Response {
-    let approvals = state
-        .engine
+async fn needs_you(
+    State(state): State<Arc<ApiState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let approvals = engine
         .store
-        .list_pending_approvals(&state.engine.config.project)
+        .list_pending_approvals(&engine.config.project)
         .unwrap_or_default();
-    let needs_check = state
-        .engine
+    let needs_check = engine
         .store
-        .list_steps_by_state(&state.engine.config.project, "needs_check")
+        .list_steps_by_state(&engine.config.project, "needs_check")
         .unwrap_or_default();
     Json(json!({ "approvals": approvals, "needs_check": needs_check })).into_response()
 }
 
-async fn board(State(state): State<Arc<ApiState>>) -> Response {
-    let records = state
-        .engine
+async fn board(
+    State(state): State<Arc<ApiState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let records = engine
         .store
         .list_records(&hboard_core::store::RecordFilter::default())
         .unwrap_or_default();
     Json(json!({ "records": records })).into_response()
 }
 
-async fn record_detail(State(state): State<Arc<ApiState>>, Path(id): Path<String>) -> Response {
-    match state.engine.store.get_record(&id) {
+async fn record_detail(
+    State(state): State<Arc<ApiState>>,
+    Query(q): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Response {
+    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    match engine.store.get_record(&id) {
         Ok(rec) => {
-            let verdicts = state
-                .engine
+            let verdicts = engine
                 .store
                 .list_verdicts_for_record(&id)
                 .unwrap_or_default();
@@ -277,10 +360,12 @@ async fn record_detail(State(state): State<Arc<ApiState>>, Path(id): Path<String
 async fn decide_approval(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
     Path(id): Path<String>,
     body: Option<Json<Value>>,
 ) -> Response {
     let body = body.map(|b| b.0).unwrap_or(json!({}));
+    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
     // Role token on this endpoint is refused.
     let has_token = headers.get("authorization").is_some();
     if has_token {
@@ -295,7 +380,7 @@ async fn decide_approval(
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": { "code": "bad_decision", "rule": "decision must be approve or decline.", "next": "Send approve or decline." } }))).into_response();
     }
     // Summary hash check: refuse if the summary changed since shown.
-    let appr = match state.engine.store.get_approval(&id) {
+    let appr = match engine.store.get_approval(&id) {
         Ok(a) => a,
         Err(_) => {
             return (
@@ -318,10 +403,7 @@ async fn decide_approval(
     // The decision itself goes through the engine (one transaction): gate
     // steps follow D10, other steps keep the request_approval behavior.
     let key = format!("ui-decide:{}", id);
-    match state
-        .engine
-        .decide_approval(&id, decision, note, &key)
-    {
+    match engine.decide_approval(&id, decision, note, &key) {
         Ok(result) => Json(json!({ "ok": true, "approval_id": id, "state": result["state"], "step_state": result["step_state"] })).into_response(),
         Err(hboard_core::engine::machine::EngineError::Tool(t)) => (
             StatusCode::CONFLICT,
@@ -341,10 +423,10 @@ async fn events(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let since: i64 = q.get("since").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let evs = state
-        .engine
+    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let evs = engine
         .store
-        .list_events_since(&state.engine.config.project, since)
+        .list_events_since(&engine.config.project, since)
         .unwrap_or_default();
     Json(json!({ "events": evs })).into_response()
 }
@@ -408,29 +490,37 @@ async fn logout() -> Response {
 }
 
 /// The board page: needs-you first, then records. Server-rendered, escaped.
-async fn index(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Response {
+async fn index(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     if !ui_authed(&state, &headers, None) {
         return with_csp(
             Html("<h1>HBoard</h1><p><a href='/login'>Log in</a> with the UI secret.</p>")
                 .into_response(),
         );
     }
-    let approvals = state
-        .engine
+    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let approvals = engine
         .store
-        .list_pending_approvals(&state.engine.config.project)
+        .list_pending_approvals(&engine.config.project)
         .unwrap_or_default();
-    let needs_check = state
-        .engine
+    let needs_check = engine
         .store
-        .list_steps_by_state(&state.engine.config.project, "needs_check")
+        .list_steps_by_state(&engine.config.project, "needs_check")
         .unwrap_or_default();
-    let records = state
-        .engine
+    let records = engine
         .store
         .list_records(&hboard_core::store::RecordFilter::default())
         .unwrap_or_default();
-    let html = crate::web::render_index(&approvals, &needs_check, &records);
+    let html = crate::web::render_index(
+        &approvals,
+        &needs_check,
+        &records,
+        &engine.config.project,
+        &state.project_names(),
+    );
     with_csp(Html(html).into_response())
 }
 

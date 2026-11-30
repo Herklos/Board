@@ -16,7 +16,7 @@ set -l lines \
 
 for l in $lines
     echo $l
-end | HBOARD_TOKEN=probe-token $bin mcp >$out 2>/dev/null
+end | HBOARD_TOKEN=probe-token HBOARD_PROJECT=probe-project $bin mcp >$out 2>/dev/null
 
 set -l responses (cat $out | string match -r '"id"')
 echo "--- shim responses ---"

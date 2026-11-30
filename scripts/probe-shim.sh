@@ -9,7 +9,7 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-06-18"}}}' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}' \
-  | HBOARD_TOKEN=probe-token "$bin" mcp >"$out" 2>/dev/null
+  | HBOARD_TOKEN=probe-token HBOARD_PROJECT=probe-project "$bin" mcp >"$out" 2>/dev/null
 
 echo "--- shim responses ---"; cat "$out"; echo "--- checks ---"
 grep -q '"id":1' "$out" && grep -q 'protocolVersion' "$out" \

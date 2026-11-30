@@ -12,11 +12,7 @@ async fn start() -> (String, String) {
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let engine = Arc::new(Engine::new(store, clock.clone(), EngineConfig::default()));
     let ui_secret = "s3cret".to_string();
-    let state = Arc::new(ApiState {
-        engine,
-        clock,
-        ui_secret: ui_secret.clone(),
-    });
+    let state = Arc::new(ApiState::single(engine, clock, ui_secret.clone()));
     let app = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

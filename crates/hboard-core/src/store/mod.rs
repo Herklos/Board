@@ -108,6 +108,10 @@ pub struct Agent {
     pub machine: String,
     pub token_hash: String,
     pub last_seen_at: Option<String>,
+    /// The project this token belongs to (C8). Empty for legacy rows: they
+    /// match any single-project daemon.
+    #[serde(default)]
+    pub project: String,
 }
 
 /// A joined session.

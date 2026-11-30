@@ -191,6 +191,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
         machine: "laptop".into(),
         token_hash: "hash-of-token".into(),
         last_seen_at: None,
+        project: String::new(),
     };
     ok(store.create_agent(&agent))?;
     if ok(store.get_agent_by_token_hash("hash-of-token"))?.is_none() {

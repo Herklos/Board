@@ -32,6 +32,7 @@ fn fixture() -> Fixture {
             machine: "laptop".into(),
             token_hash: hash_token("builder-token"),
             last_seen_at: None,
+            project: String::new(),
         })
         .unwrap();
     store
@@ -41,6 +42,7 @@ fn fixture() -> Fixture {
             machine: "laptop".into(),
             token_hash: hash_token("reviewer-token"),
             last_seen_at: None,
+            project: String::new(),
         })
         .unwrap();
     // One task record with a queued builder step and a queued reviewer step.

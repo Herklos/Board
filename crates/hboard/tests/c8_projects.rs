@@ -1,0 +1,325 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! C8: one daemon, several projects. Project resolution via X-HBoard-Project
+//! (HBOARD_PROJECT in the shim), project_required with no header and several
+//! projects, wrong_project for a token of another project, per-project
+//! isolation of items/events/approvals and of the sweeper.
+
+use hboard::api::server::{router, ApiState};
+use hboard_core::config::workflows::BoardConfig;
+use hboard_core::engine::clock::FakeClock;
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::{Agent, Record, Step, Store};
+use hboard_sqlite::SqliteStore;
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+fn hash_token(token: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(token.as_bytes());
+    hex::encode(h.finalize())
+}
+
+fn repo_root() -> std::path::PathBuf {
+    std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
+}
+
+fn mk_engine(project: &str, store: Arc<SqliteStore>, clock: Arc<FakeClock>) -> Arc<Engine> {
+    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    Arc::new(Engine::new(
+        store,
+        clock,
+        EngineConfig {
+            board,
+            project: project.into(),
+            ..EngineConfig::default()
+        },
+    ))
+}
+
+fn agent(id: &str, role: &str, token: &str, project: &str) -> Agent {
+    Agent {
+        id: id.into(),
+        role: role.into(),
+        machine: "laptop".into(),
+        token_hash: hash_token(token),
+        last_seen_at: None,
+        project: project.into(),
+    }
+}
+
+fn record(project: &str, id: &str) -> Record {
+    Record {
+        id: id.into(),
+        project: project.into(),
+        kind: "task".into(),
+        status: "open".into(),
+        fields_json: serde_json::json!({"title": id, "criterion": "[test] x", "cited": []})
+            .to_string(),
+        links_json: "[]".into(),
+        team: Some("implementation".into()),
+        workflow: Some("coding-task".into()),
+        run_id: None,
+        frozen_digest: None,
+        hold_json: None,
+        version: 1,
+        created_at: "2026-11-30T00:00:00Z".into(),
+        updated_at: "2026-11-30T00:00:00Z".into(),
+    }
+}
+
+struct Daemon {
+    base: String,
+    engines: Vec<Arc<Engine>>,
+    stores: Vec<Arc<SqliteStore>>,
+    ui_secret: String,
+}
+
+async fn start_two_projects() -> Daemon {
+    let clock = Arc::new(FakeClock::new(1_700_000_000));
+    let store_a = Arc::new(SqliteStore::in_memory().unwrap());
+    let store_b = Arc::new(SqliteStore::in_memory().unwrap());
+    // alpha's builder token; beta also has a token stamped alpha (shared db case).
+    store_a
+        .create_agent(&agent("a1", "builder", "a-tok", "alpha"))
+        .unwrap();
+    store_b
+        .create_agent(&agent("b1", "builder", "b-tok", "beta"))
+        .unwrap();
+    store_b
+        .create_agent(&agent("a-in-b", "builder", "a-tok", "alpha"))
+        .unwrap();
+    let engines = vec![
+        mk_engine("alpha", store_a.clone(), clock.clone()),
+        mk_engine("beta", store_b.clone(), clock.clone()),
+    ];
+    let ui_secret = "test-ui-secret".to_string();
+    let state = Arc::new(ApiState {
+        engine: engines[0].clone(),
+        engines: engines.clone(),
+        clock,
+        ui_secret: ui_secret.clone(),
+    });
+    let app = router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Daemon {
+        base: format!("http://{}", addr),
+        engines,
+        stores: vec![store_a, store_b],
+        ui_secret,
+    }
+}
+
+async fn call(
+    d: &Daemon,
+    tool: &str,
+    token: &str,
+    project: Option<&str>,
+    body: serde_json::Value,
+) -> (reqwest::StatusCode, serde_json::Value) {
+    let client = reqwest::Client::new();
+    let mut req = client
+        .post(format!("{}/v1/call/{}", d.base, tool))
+        .bearer_auth(token)
+        .header("Idempotency-Key", format!("k-{}", rand::random::<u64>()))
+        .json(&body);
+    if let Some(p) = project {
+        req = req.header("X-HBoard-Project", p);
+    }
+    let resp = req.send().await.unwrap();
+    let status = resp.status();
+    let v = resp.json().await.unwrap();
+    (status, v)
+}
+
+async fn join(d: &Daemon, token: &str, project: Option<&str>) -> serde_json::Value {
+    let (_, v) = call(
+        d,
+        "join",
+        token,
+        project,
+        serde_json::json!({"harness": "test", "model": "claude-sonnet", "team": "implementation", "role": "builder"}),
+    )
+    .await;
+    v
+}
+
+#[tokio::test]
+async fn project_required_without_header_when_several_projects() {
+    let d = start_two_projects().await;
+    let (status, v) = call(
+        &d,
+        "join",
+        "a-tok",
+        None,
+        serde_json::json!({"harness": "t", "model": "claude-sonnet", "team": "implementation", "role": "builder"}),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(v["error"]["code"], "project_required");
+    // One project configured: no header needed (covered by the f1 tests via
+    // ApiState::single); here an unknown name is refused.
+    let (status, v) = call(
+        &d,
+        "join",
+        "a-tok",
+        Some("gamma"),
+        serde_json::json!({"harness": "t", "model": "claude-sonnet", "team": "implementation", "role": "builder"}),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+    assert_eq!(v["error"]["code"], "unknown_project");
+}
+
+#[tokio::test]
+async fn wrong_project_for_a_token_of_another_project() {
+    let d = start_two_projects().await;
+    // a-tok exists in beta's store but is stamped alpha.
+    let v = join(&d, "a-tok", Some("beta")).await;
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error"]["code"], "wrong_project");
+    // The same token against its own project works.
+    let v = join(&d, "a-tok", Some("alpha")).await;
+    assert_eq!(v["ok"], true);
+}
+
+#[tokio::test]
+async fn two_projects_are_isolated() {
+    let d = start_two_projects().await;
+    // Same local record id in both projects.
+    d.stores[0]
+        .create_record(&record("alpha", "alpha#1"))
+        .unwrap();
+    d.stores[1]
+        .create_record(&record("beta", "beta#1"))
+        .unwrap();
+    // An approval in alpha only.
+    let a = join(&d, "a-tok", Some("alpha")).await;
+    let sid = a["result"]["session_id"].as_str().unwrap().to_string();
+    d.engines[0]
+        .start_run("alpha#1", "coding-task", "sr-a")
+        .unwrap();
+    let step_id = d.engines[0]
+        .claim_next(&sid, Some("alpha#1"), "c-a")
+        .unwrap()["step_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    d.engines[0]
+        .request_approval(&sid, &step_id, "approve alpha work", "ap-a")
+        .unwrap();
+
+    // list_items per project.
+    let (_, va) = call(
+        &d,
+        "list_items",
+        "a-tok",
+        Some("alpha"),
+        serde_json::json!({"session_id": sid}),
+    )
+    .await;
+    let items_a = va["result"].to_string();
+    assert!(items_a.contains("alpha#1"), "alpha items: {}", items_a);
+    assert!(!items_a.contains("beta#1"), "alpha saw beta: {}", items_a);
+    let b = join(&d, "b-tok", Some("beta")).await;
+    let sid_b = b["result"]["session_id"].as_str().unwrap().to_string();
+    let (_, vb) = call(
+        &d,
+        "list_items",
+        "b-tok",
+        Some("beta"),
+        serde_json::json!({"session_id": sid_b}),
+    )
+    .await;
+    let items_b = vb["result"].to_string();
+    assert!(items_b.contains("beta#1"));
+    assert!(!items_b.contains("alpha#1"));
+
+    // needs-you (approvals) per project.
+    let client = reqwest::Client::new();
+    let ra: serde_json::Value = client
+        .get(format!("{}/v1/needs-you?project=alpha", d.base))
+        .header("Cookie", format!("hboard_ui={}", d.ui_secret))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ra["approvals"].as_array().unwrap().len(), 1);
+    let rb: serde_json::Value = client
+        .get(format!("{}/v1/needs-you?project=beta", d.base))
+        .header("Cookie", format!("hboard_ui={}", d.ui_secret))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rb["approvals"].as_array().unwrap().len(), 0);
+
+    // Events per project.
+    let ea: serde_json::Value = client
+        .get(format!("{}/v1/events?project=alpha", d.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let eb: serde_json::Value = client
+        .get(format!("{}/v1/events?project=beta", d.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!ea["events"].as_array().unwrap().is_empty());
+    // Every event in beta's view belongs to project beta (no alpha leakage).
+    assert!(eb["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["project"] == "beta"));
+}
+
+#[tokio::test]
+async fn sweeper_runs_per_project() {
+    let d = start_two_projects().await;
+    // A leased step with an expired lease in each project.
+    for (i, proj) in ["alpha", "beta"].iter().enumerate() {
+        d.stores[i]
+            .create_record(&record(proj, &format!("{}#1", proj)))
+            .unwrap();
+        d.stores[i]
+            .create_step(&Step {
+                id: format!("{}#step", proj),
+                run_id: format!("{}#run", proj),
+                record_id: format!("{}#1", proj),
+                flow_index: 0,
+                name: "builder.implement".into(),
+                role: "builder".into(),
+                team: "implementation".into(),
+                state: "leased".into(),
+                attempt: 0,
+                max_attempts: 3,
+                lease_owner: Some(format!("sess-{}", proj)),
+                lease_expires_at: Some("2000-01-01T00:00:00Z".into()),
+                last_activity_at: None,
+                next_run_at: None,
+                commit_sha: None,
+                payload_json: None,
+            })
+            .unwrap();
+    }
+    // Sweep only alpha.
+    d.engines[0].tick().unwrap();
+    assert_eq!(
+        d.stores[0].get_step("alpha#step").unwrap().state,
+        "needs_check"
+    );
+    // beta untouched.
+    assert_eq!(d.stores[1].get_step("beta#step").unwrap().state, "leased");
+}

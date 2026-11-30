@@ -112,6 +112,7 @@ fn planner_session_can_claim_next() {
             machine: "laptop".into(),
             token_hash: hash_token("planner-token"),
             last_seen_at: None,
+            project: String::new(),
         })
         .unwrap();
     store

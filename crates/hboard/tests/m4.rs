@@ -41,6 +41,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
                 machine: "laptop".into(),
                 token_hash: hash_token(token),
                 last_seen_at: None,
+                project: String::new(),
             })
             .unwrap();
     }

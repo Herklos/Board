@@ -2,7 +2,7 @@
 
 use hboard::api;
 use hboard::store;
-use hboard_core::{config, engine};
+use hboard_core::{config, engine, engine::machine::Engine};
 
 use clap::{Parser, Subcommand};
 use engine::clock::real_clock;
@@ -66,6 +66,10 @@ enum TokenAction {
         role: String,
         #[arg(long)]
         machine: String,
+        /// The project this token belongs to (C8). Required when the daemon
+        /// configures several projects.
+        #[arg(long)]
+        project: Option<String>,
     },
     Revoke {
         #[arg(long)]
@@ -157,12 +161,36 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn cmd_token(action: TokenAction) -> Result<(), Box<dyn std::error::Error>> {
-    let token_db = home_dir().join(".hboard/tokens.db");
-    std::fs::create_dir_all(token_db.parent().ok_or("no parent dir")?)?;
-    let store = SqliteStore::open(token_db.to_str().ok_or("non-utf8 path")?)?;
     use sha2::{Digest, Sha256};
+    // C8: tokens live in the project database the daemon authenticates
+    // against, stamped with the project name (agents.project, migration 3).
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
+        .map_err(|e| format!("daemon.yaml: {}", e))?;
+    let projects = daemon_projects(&cfg);
     match action {
-        TokenAction::Create { role, machine } => {
+        TokenAction::Create {
+            role,
+            machine,
+            project,
+        } => {
+            let p = match &project {
+                Some(name) => projects
+                    .iter()
+                    .find(|p| &p.name == name)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown_project '{}': not in daemon.yaml", name))?,
+                None if projects.len() == 1 => projects[0].clone(),
+                None => {
+                    return Err(
+                        "project_required: pass --project <name> (daemon.yaml lists several)"
+                            .into(),
+                    )
+                }
+            };
+            if let Some(parent) = std::path::Path::new(&p.db_path).parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let store = SqliteStore::open(&p.db_path)?;
             let token = format!("hb-{}-{}", role, hex::encode(rand::random::<[u8; 16]>()));
             let mut h = Sha256::new();
             h.update(token.as_bytes());
@@ -172,12 +200,19 @@ fn cmd_token(action: TokenAction) -> Result<(), Box<dyn std::error::Error>> {
                 machine: machine.clone(),
                 token_hash: hex::encode(h.finalize()),
                 last_seen_at: None,
+                project: p.name.clone(),
             };
             store.create_agent(&agent)?;
-            println!("{}", token);
+            println!("token: {}", token);
+            println!("project: {}", p.name);
         }
         TokenAction::Revoke { role, machine } => {
-            store.delete_agent(&role, &machine)?;
+            // Revoke in every hosted project's database.
+            for p in &projects {
+                if let Ok(store) = SqliteStore::open(&p.db_path) {
+                    let _ = store.delete_agent(&role, &machine);
+                }
+            }
             println!("revoked {}/{}", role, machine);
         }
     }
@@ -243,7 +278,7 @@ fn grants_codex(role: &config::workflows::Role, role_name: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "# Guardrail for role '{}', not a security boundary.\n[mcp_servers.hboard]\ncommand = \"hboard\"\nargs = [\"mcp\"]\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\"]\nenabled_tools = [{}]\n",
+        "# Guardrail for role '{}', not a security boundary.\n[mcp_servers.hboard]\ncommand = \"hboard\"\nargs = [\"mcp\"]\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\", \"HBOARD_PROJECT\"]\nenabled_tools = [{}]\n",
         role_name, tools_list
     )
 }
@@ -255,7 +290,7 @@ fn cmd_mcp_config(harness: &str) -> Result<(), Box<dyn std::error::Error>> {
                 "hboard": {
                     "command": "hboard",
                     "args": ["mcp"],
-                    "env": { "HBOARD_TOKEN": "${HBOARD_TOKEN}", "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}" }
+                    "env": { "HBOARD_TOKEN": "${HBOARD_TOKEN}", "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}", "HBOARD_PROJECT": "${HBOARD_PROJECT:-default}" }
                 }
             }
         }),
@@ -264,7 +299,7 @@ fn cmd_mcp_config(harness: &str) -> Result<(), Box<dyn std::error::Error>> {
                 "hboard": {
                     "command": "hboard",
                     "args": ["mcp"],
-                    "env_vars": ["HBOARD_TOKEN", "HBOARD_URL"]
+                    "env_vars": ["HBOARD_TOKEN", "HBOARD_URL", "HBOARD_PROJECT"]
                 }
             }
         }),
@@ -287,23 +322,27 @@ async fn cmd_status() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The projects the daemon hosts: daemon.yaml's projects, or the single
+/// default project when the file lists none.
+fn daemon_projects(cfg: &config::DaemonConfig) -> Vec<config::daemon::ProjectConfig> {
+    if cfg.projects.is_empty() {
+        vec![config::daemon::ProjectConfig {
+            name: "default".into(),
+            repo_path: ".".into(),
+            git_remote: None,
+            trunk: "main".into(),
+            adapter: "sqlite".into(),
+            db_path: format!("{}/.hboard/default/board.db", home_dir().display()),
+            config_dir: None,
+        }]
+    } else {
+        cfg.projects.clone()
+    }
+}
+
 async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
     let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
-    let project_cfg =
-        cfg.projects
-            .first()
-            .cloned()
-            .unwrap_or_else(|| config::daemon::ProjectConfig {
-                name: "default".into(),
-                repo_path: ".".into(),
-                git_remote: None,
-                trunk: "main".into(),
-                adapter: "sqlite".into(),
-                db_path: format!("{}/.hboard/default/board.db", home_dir().display()),
-                config_dir: None,
-            });
-    let project = project_cfg.name.clone();
-    let db_path = project_cfg.db_path.clone();
+    let projects = daemon_projects(&cfg);
     let lease = LeaseConfig {
         lease_build_secs: cfg.lease_build_minutes * 60,
         lease_review_secs: cfg.lease_review_minutes * 60,
@@ -311,61 +350,68 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
         max_leased_per_harness: cfg.max_leased_per_harness,
         approval_reminder_hours: cfg.approval_reminder_hours,
     };
-    // C3: the daemon builds its engine from the project's .hboard/ (D1).
+    // C3: each engine is built from its project's .hboard/ (D1).
     if check {
-        match hboard::build_engine_config(&project_cfg) {
-            Ok(_) => {
-                println!("ok");
-                return Ok(());
-            }
-            Err(e) => {
+        for p in &projects {
+            if let Err(e) = hboard::build_engine_config(p) {
                 eprint!("{}", e);
                 std::process::exit(2);
             }
         }
+        println!("ok");
+        return Ok(());
     }
-    if let Some(parent) = std::path::Path::new(&db_path).parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let store = Arc::new(SqliteStore::open(&db_path)?);
     let clock = real_clock();
-    let engine = match hboard::build_engine(&project_cfg, store, clock.clone(), lease) {
-        Ok(e) => Arc::new(e),
-        Err(e) => {
-            eprint!("{}", e);
-            std::process::exit(2);
+    // C8: one store + one engine per project.
+    let mut engines: Vec<Arc<Engine>> = vec![];
+    for project_cfg in &projects {
+        if let Some(parent) = std::path::Path::new(&project_cfg.db_path).parent() {
+            std::fs::create_dir_all(parent)?;
         }
-    };
-
-    // C4: create schedule rows for schedule-triggered workflows at start.
-    if let Ok(r) = engine.ensure_schedules() {
-        tracing::info!("ensure_schedules: {}", r);
+        let store = Arc::new(SqliteStore::open(&project_cfg.db_path)?);
+        let engine = match hboard::build_engine(project_cfg, store, clock.clone(), lease.clone()) {
+            Ok(e) => Arc::new(e),
+            Err(e) => {
+                eprint!("{}", e);
+                std::process::exit(2);
+            }
+        };
+        // C4: create schedule rows for schedule-triggered workflows at start.
+        if let Ok(r) = engine.ensure_schedules() {
+            tracing::info!("ensure_schedules[{}]: {}", project_cfg.name, r);
+        }
+        engines.push(engine);
     }
 
-    // Sweeper task: tick every minute.
-    let sweeper_engine = engine.clone();
+    // Sweeper task: tick every engine every minute.
+    let sweeper_engines = engines.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
-            if let Ok(r) = sweeper_engine.tick() {
-                tracing::info!("sweeper: {}", r);
+            for e in &sweeper_engines {
+                if let Ok(r) = e.tick() {
+                    tracing::info!("sweeper[{}]: {}", e.config.project, r);
+                }
             }
         }
     });
 
     let ui_secret = load_or_create_ui_secret()?;
+    let default = engines[0].clone();
     let state = Arc::new(api::ApiState {
-        engine,
+        engine: default,
+        engines,
         clock,
         ui_secret,
     });
     let app = api::server::router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
+    let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
     tracing::info!(
-        "hboard daemon listening on {} (project {})",
+        "hboard daemon listening on {} (projects: {})",
         cfg.listen,
-        project
+        names.join(", ")
     );
     axum::serve(listener, app).await?;
     Ok(())

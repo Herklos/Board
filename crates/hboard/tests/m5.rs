@@ -25,6 +25,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>) {
             machine: "laptop".into(),
             token_hash: hash_token("r-tok"),
             last_seen_at: None,
+            project: String::new(),
         })
         .unwrap();
     store
@@ -34,6 +35,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>) {
             machine: "laptop".into(),
             token_hash: hash_token("b-tok"),
             last_seen_at: None,
+            project: String::new(),
         })
         .unwrap();
     let rec = Record {

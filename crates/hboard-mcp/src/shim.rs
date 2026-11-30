@@ -127,6 +127,8 @@ fn unix_now() -> String {
 pub async fn run_shim() -> Result<(), String> {
     let token = std::env::var("HBOARD_TOKEN").map_err(|_| "HBOARD_TOKEN is not set")?;
     let url = std::env::var("HBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:7878".into());
+    // C8: optional project selection, sent as X-HBoard-Project.
+    let project = std::env::var("HBOARD_PROJECT").ok();
     let mut tracer = Tracer::new();
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -150,7 +152,7 @@ pub async fn run_shim() -> Result<(), String> {
             Err(_) => false, // malformed input gets an error reply
         };
         let resp = match &parsed {
-            Ok(v) => handle(v, &token, &url).await,
+            Ok(v) => handle(v, &token, &url, project.as_deref()).await,
             Err(_) => json!({
                 "jsonrpc": "2.0", "id": Value::Null,
                 "error": { "code": -32700, "message": "parse error: malformed JSON" }
@@ -171,7 +173,7 @@ pub async fn run_shim() -> Result<(), String> {
     Ok(())
 }
 
-async fn handle(req: &Value, token: &str, url: &str) -> Value {
+async fn handle(req: &Value, token: &str, url: &str, project: Option<&str>) -> Value {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     // Modern revisions carry protocol metadata in params._meta (RequestParams._meta
@@ -195,7 +197,7 @@ async fn handle(req: &Value, token: &str, url: &str) -> Value {
             });
         }
     }
-    let mut resp = handle_inner(req, token, url, id.clone(), method).await;
+    let mut resp = handle_inner(req, token, url, project, id.clone(), method).await;
     // Under the modern revision, results MUST carry resultType; absent means "complete".
     if modern {
         if let Some(result) = resp.get_mut("result") {
@@ -214,7 +216,14 @@ async fn handle(req: &Value, token: &str, url: &str) -> Value {
     resp
 }
 
-async fn handle_inner(req: &Value, token: &str, url: &str, id: Value, method: &str) -> Value {
+async fn handle_inner(
+    req: &Value,
+    token: &str,
+    url: &str,
+    project: Option<&str>,
+    id: Value,
+    method: &str,
+) -> Value {
     match method {
         "initialize" => {
             // Legacy handshake (revisions <= 2025-11-25): answer with the client's
@@ -269,7 +278,7 @@ async fn handle_inner(req: &Value, token: &str, url: &str, id: Value, method: &s
                 .cloned()
                 .unwrap_or(json!({}));
             let key = uuid_v4();
-            let resp = call_daemon(url, name, &args, token, &key).await;
+            let resp = call_daemon(url, name, &args, token, project, &key).await;
             match resp {
                 Ok(v) if v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false) => json!({
                     "jsonrpc": "2.0", "id": id,
@@ -299,17 +308,18 @@ async fn call_daemon(
     tool: &str,
     args: &Value,
     token: &str,
+    project: Option<&str>,
     key: &str,
 ) -> Result<Value, String> {
     let client = reqwest::Client::new();
-    let resp = client
+    let mut req = client
         .post(format!("{}/v1/call/{}", url.trim_end_matches('/'), tool))
         .bearer_auth(token)
-        .header("Idempotency-Key", key)
-        .json(args)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+        .header("Idempotency-Key", key);
+    if let Some(p) = project {
+        req = req.header("X-HBoard-Project", p);
+    }
+    let resp = req.json(args).send().await.map_err(|e| e.to_string())?;
     resp.json::<Value>().await.map_err(|e| e.to_string())
 }
 

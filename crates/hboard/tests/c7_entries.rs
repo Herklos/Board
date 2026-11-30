@@ -46,6 +46,7 @@ fn fixture() -> F {
                 machine: "laptop".into(),
                 token_hash: hash_token(token),
                 last_seen_at: None,
+                project: String::new(),
             })
             .unwrap();
     }
@@ -256,15 +257,12 @@ async fn start_daemon() -> Daemon {
                 machine: "laptop".into(),
                 token_hash: hash_token(token),
                 last_seen_at: None,
+                project: String::new(),
             })
             .unwrap();
     }
     let ui_secret = "test-ui-secret".to_string();
-    let state = Arc::new(ApiState {
-        engine: engine.clone(),
-        clock,
-        ui_secret: ui_secret.clone(),
-    });
+    let state = Arc::new(ApiState::single(engine.clone(), clock, ui_secret.clone()));
     let app = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

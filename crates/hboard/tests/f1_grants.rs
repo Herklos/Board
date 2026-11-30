@@ -108,7 +108,7 @@ fn codex_config_has_mcp_block() {
     );
     assert!(toml.contains("[mcp_servers.hboard]"));
     assert!(toml.contains("command = \"hboard\""));
-    assert!(toml.contains("env_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\"]"));
+    assert!(toml.contains("env_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\", \"HBOARD_PROJECT\"]"));
 }
 
 #[test]

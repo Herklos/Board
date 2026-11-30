@@ -70,10 +70,15 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "steps.name",
         "ALTER TABLE steps ADD COLUMN name TEXT NOT NULL DEFAULT '';",
     ),
+    (
+        3,
+        "agents.project",
+        "ALTER TABLE agents ADD COLUMN project TEXT NOT NULL DEFAULT '';",
+    ),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// The v1 schema SQL, exposed for migration tests.
 pub fn debug_v1_schema() -> &'static str {
@@ -851,8 +856,8 @@ pub(crate) fn list_pending_approvals(
 
 pub(crate) fn create_agent(c: &Connection, a: &Agent) -> Result<(), StoreError> {
     c.execute(
-        "INSERT INTO agents (id, role, machine, token_hash, last_seen_at) VALUES (?1,?2,?3,?4,?5)",
-        params![a.id, a.role, a.machine, a.token_hash, a.last_seen_at],
+        "INSERT INTO agents (id, role, machine, token_hash, last_seen_at, project) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![a.id, a.role, a.machine, a.token_hash, a.last_seen_at, a.project],
     )
     .map_err(sql_err)?;
     Ok(())
@@ -863,7 +868,7 @@ pub(crate) fn get_agent_by_token_hash(
     hash: &str,
 ) -> Result<Option<Agent>, StoreError> {
     c.query_row(
-        "SELECT id, role, machine, token_hash, last_seen_at FROM agents WHERE token_hash=?1",
+        "SELECT id, role, machine, token_hash, last_seen_at, project FROM agents WHERE token_hash=?1",
         params![hash],
         |r| {
             Ok(Agent {
@@ -872,6 +877,7 @@ pub(crate) fn get_agent_by_token_hash(
                 machine: r.get(2)?,
                 token_hash: r.get(3)?,
                 last_seen_at: r.get(4)?,
+                project: r.get(5)?,
             })
         },
     )

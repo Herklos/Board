@@ -310,6 +310,18 @@ impl Engine {
             return Ok(r);
         }
         let agent = self.authenticate_store(store, token)?;
+        // C8: a token bound to another project cannot join here. Legacy rows
+        // with an empty project match any single-project daemon.
+        if !agent.project.is_empty() && agent.project != self.config.project {
+            return Err(err(
+                "wrong_project",
+                &format!(
+                    "This token belongs to project '{}', not '{}'.",
+                    agent.project, self.config.project
+                ),
+                "Set HBOARD_PROJECT to the token's project, or create a token for this project.",
+            ));
+        }
         if agent.role != role {
             return Err(err(
                 "role_mismatch",
