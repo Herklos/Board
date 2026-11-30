@@ -110,7 +110,9 @@ Each session follows the role's skill in `.hboard/skills/` (`plan`, `build`, `ve
 ### 5. Drive it from the browser
 
 Open `http://127.0.0.1:7878/login`. The login secret is in `~/.hboard/ui-secret`.
-File a task, approve gates and spec changes, release holds.
+Approve gates and spec changes, release or withdraw holds, and see what needs you.
+Filing the very first task from the UI or the CLI is **not built yet** (see Roadmap): today a
+record enters the board from a workflow's `file` entry, or is seeded by a test.
 
 ```sh
 hboard status      # the needs-you list and queue depths, as JSON
@@ -144,8 +146,8 @@ leased -> needs_check   (lease expired or 40 minutes of silence)
 ```
 
 Flow entries are `step`, `gate: human.approve`, `file` (create follow-up records) and `land`.
-Steps, verification stages, loops and guards run today; executing `gate`, `file` and `land` entries
-is the next piece of work. The guards are a fixed list evaluated by code: `spec_rows_approved`, `tests_pass`,
+Steps, verification stages, loops, guards and `gate` and `file` entries run today. A `land` entry parks
+the run as `awaiting_landing`; landing itself is still to come. The guards are a fixed list evaluated by code: `spec_rows_approved`, `tests_pass`,
 `human.approve`, `verifier.accept`, `within_loop_limit`.
 
 Honest note on `tests_pass`: the builder reports its own test result. The engine records and checks
@@ -229,7 +231,8 @@ try, nothing more.
 
 ## Roadmap
 
-Hardening (crash tests, backup and restore, `hboard doctor`, limits, export) and features
+A way for a person to file a task or a spec row (web form and `hboard file`) comes first, because
+without it the first step of the loop cannot start from the shipped binary. Then hardening (crash tests, backup and restore, `hboard doctor`, limits, export) and features
 (ordering between items, questions up a chain, shared resources, landing on the exact tree,
 live notifications, capability tiers) are planned and tracked in `docs/`.
 
