@@ -745,64 +745,71 @@ impl Engine {
             return Ok(());
         };
         let mut j = step.flow_index + 1;
-        while (j as usize) < flow.flow.len() && self.is_verification_entry(&flow.flow, j as usize) {
-            j += 1;
-        }
-        let Some(entry) = flow.flow.get(j as usize) else {
-            store.update_run_state(&run.id, "done")?;
-            let mut rec = store.get_record(&step.record_id)?;
-            rec.status = "done".into();
-            rec.updated_at = self.now();
-            store.update_record(&rec)?;
-            self.log_event(
-                store,
-                &self.config.project,
-                Some(&rec.id),
-                Some(&step.id),
-                None,
-                "run_done",
-                None,
-                Some(&serde_json::json!({"run_id": run.id}).to_string()),
-            )?;
-            return Ok(());
-        };
-        match entry {
-            crate::config::workflows::FlowEntry::Step(se) => {
-                // Gate guards are evaluated when the entry is reached.
+        loop {
+            while (j as usize) < flow.flow.len()
+                && self.is_verification_entry(&flow.flow, j as usize)
+            {
+                j += 1;
+            }
+            let Some(entry) = flow.flow.get(j as usize) else {
+                store.update_run_state(&run.id, "done")?;
                 let mut rec = store.get_record(&step.record_id)?;
-                for g in &se.requires {
-                    if g == super::guards::HUMAN_APPROVE || g == super::guards::VERIFIER_ACCEPT {
-                        let accepted_gates: Vec<Step> = store
-                            .list_steps_by_state(&self.config.project, "accepted")?
-                            .into_iter()
-                            .filter(|s| s.record_id == step.record_id)
-                            .collect();
-                        let mut last_verdict = None;
-                        for v in store.list_verdicts_for_record(&step.record_id)? {
-                            if v.step_id == step.id {
-                                last_verdict = Some(v);
+                // A gate's then.status (e.g. approved) set at decide time wins.
+                if rec.status == "open" {
+                    rec.status = "done".into();
+                    rec.updated_at = self.now();
+                    store.update_record(&rec)?;
+                }
+                self.log_event(
+                    store,
+                    &self.config.project,
+                    Some(&rec.id),
+                    Some(&step.id),
+                    None,
+                    "run_done",
+                    None,
+                    Some(&serde_json::json!({"run_id": run.id}).to_string()),
+                )?;
+                return Ok(());
+            };
+            match entry {
+                crate::config::workflows::FlowEntry::Step(se) => {
+                    // Gate guards are evaluated when the entry is reached.
+                    let mut rec = store.get_record(&step.record_id)?;
+                    for g in &se.requires {
+                        if g == super::guards::HUMAN_APPROVE || g == super::guards::VERIFIER_ACCEPT
+                        {
+                            let accepted_gates: Vec<Step> = store
+                                .list_steps_by_state(&self.config.project, "accepted")?
+                                .into_iter()
+                                .filter(|s| s.record_id == step.record_id)
+                                .collect();
+                            let mut last_verdict = None;
+                            for v in store.list_verdicts_for_record(&step.record_id)? {
+                                if v.step_id == step.id {
+                                    last_verdict = Some(v);
+                                }
                             }
-                        }
-                        let gctx = super::guards::GuardCtx {
-                            record: Some(&rec),
-                            step: Some(step),
-                            last_verdict: last_verdict.as_ref(),
-                            bar_digest: rec.frozen_digest.as_deref(),
-                            accepted_gates,
-                            ..super::guards::GuardCtx::empty(store, &self.config.project)
-                        };
-                        if let Err(f) = super::guards::evaluate(g, &gctx) {
-                            let h = crate::store::Hold {
-                                target: rec.id.clone(),
-                                reason: f.code.clone(),
-                                who: "engine".into(),
-                                since: self.now(),
+                            let gctx = super::guards::GuardCtx {
+                                record: Some(&rec),
+                                step: Some(step),
+                                last_verdict: last_verdict.as_ref(),
+                                bar_digest: rec.frozen_digest.as_deref(),
+                                accepted_gates,
+                                ..super::guards::GuardCtx::empty(store, &self.config.project)
                             };
-                            store.set_hold(&h)?;
-                            store.update_run_state(&run.id, "held")?;
-                            rec.updated_at = self.now();
-                            store.update_record(&rec)?;
-                            self.log_event(
+                            if let Err(f) = super::guards::evaluate(g, &gctx) {
+                                let h = crate::store::Hold {
+                                    target: rec.id.clone(),
+                                    reason: f.code.clone(),
+                                    who: "engine".into(),
+                                    since: self.now(),
+                                };
+                                store.set_hold(&h)?;
+                                store.update_run_state(&run.id, "held")?;
+                                rec.updated_at = self.now();
+                                store.update_record(&rec)?;
+                                self.log_event(
                                 store,
                                 &self.config.project,
                                 Some(&rec.id),
@@ -815,31 +822,31 @@ impl Engine {
                                         .to_string(),
                                 ),
                             )?;
-                            return Ok(());
+                                return Ok(());
+                            }
                         }
                     }
-                }
-                let role = se.step.split('.').next().unwrap_or("").to_string();
-                let new = Step {
-                    id: self.uid("step"),
-                    run_id: run.id.clone(),
-                    record_id: step.record_id.clone(),
-                    flow_index: j,
-                    name: se.step.clone(),
-                    role,
-                    team: step.team.clone(),
-                    state: "queued".into(),
-                    attempt: 0,
-                    max_attempts: self.max_loops_for(&flow.flow, j),
-                    lease_owner: None,
-                    lease_expires_at: None,
-                    last_activity_at: None,
-                    next_run_at: None,
-                    commit_sha: None,
-                    payload_json: None,
-                };
-                store.create_step(&new)?;
-                self.log_event(
+                    let role = se.step.split('.').next().unwrap_or("").to_string();
+                    let new = Step {
+                        id: self.uid("step"),
+                        run_id: run.id.clone(),
+                        record_id: step.record_id.clone(),
+                        flow_index: j,
+                        name: se.step.clone(),
+                        role,
+                        team: step.team.clone(),
+                        state: "queued".into(),
+                        attempt: 0,
+                        max_attempts: self.max_loops_for(&flow.flow, j),
+                        lease_owner: None,
+                        lease_expires_at: None,
+                        last_activity_at: None,
+                        next_run_at: None,
+                        commit_sha: None,
+                        payload_json: None,
+                    };
+                    store.create_step(&new)?;
+                    self.log_event(
                     store,
                     &self.config.project,
                     Some(&new.record_id),
@@ -852,30 +859,183 @@ impl Engine {
                             .to_string(),
                     ),
                 )?;
-            }
-            other => {
-                let kind = match other {
-                    crate::config::workflows::FlowEntry::Gate(_) => "gate",
-                    crate::config::workflows::FlowEntry::File(_) => "file",
-                    crate::config::workflows::FlowEntry::Land(_) => "land",
-                    crate::config::workflows::FlowEntry::Step(_) => "step",
-                };
-                self.log_event(
+                    return Ok(());
+                }
+                crate::config::workflows::FlowEntry::Gate(g) => {
+                    // D10: reaching a gate creates a human step in
+                    // awaiting_approval plus an Approval row with an auto-written
+                    // summary. Gate steps are never offered by claim_next.
+                    let gate_step = Step {
+                        id: self.uid("step"),
+                        run_id: run.id.clone(),
+                        record_id: step.record_id.clone(),
+                        flow_index: j,
+                        name: format!("gate:{}", g.gate),
+                        role: "human".into(),
+                        team: step.team.clone(),
+                        state: "awaiting_approval".into(),
+                        attempt: 0,
+                        max_attempts: 1,
+                        lease_owner: None,
+                        lease_expires_at: None,
+                        last_activity_at: None,
+                        next_run_at: None,
+                        commit_sha: None,
+                        payload_json: None,
+                    };
+                    store.create_step(&gate_step)?;
+                    let rec = store.get_record(&step.record_id)?;
+                    let fields: serde_json::Value =
+                        serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::Value::Null);
+                    let title = fields
+                        .get("title")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let evidence = step
+                        .payload_json
+                        .as_ref()
+                        .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+                        .and_then(|v| v.get("evidence").cloned())
+                        .unwrap_or(serde_json::Value::Null);
+                    let summary = serde_json::json!({
+                        "record_id": rec.id,
+                        "title": title,
+                        "evidence": evidence,
+                        "run_id": run.id,
+                        "workflow": run.workflow,
+                        "gate": g.gate,
+                        "step_name": gate_step.name,
+                    })
+                    .to_string();
+                    let mut h = Sha256::new();
+                    h.update(summary.as_bytes());
+                    let approval = crate::store::Approval {
+                        id: self.uid("appr"),
+                        step_id: gate_step.id.clone(),
+                        summary: summary.clone(),
+                        summary_hash: hex::encode(h.finalize()),
+                        state: "pending".into(),
+                        decided_by: None,
+                        decided_at: None,
+                        note: None,
+                    };
+                    store.create_approval(&approval)?;
+                    self.log_event(
+                    store,
+                    &self.config.project,
+                    Some(&rec.id),
+                    Some(&gate_step.id),
+                    None,
+                    "gate_reached",
+                    None,
+                    Some(
+                        &serde_json::json!({"approval_id": approval.id, "gate": g.gate, "summary": summary})
+                            .to_string(),
+                    ),
+                )?;
+                    return Ok(());
+                }
+                crate::config::workflows::FlowEntry::File(f) => {
+                    // The previous step's evidence must be a JSON object with an
+                    // items array (checked at submit as bad_evidence); here, one
+                    // record per item plus start_run, all in this transaction.
+                    let evidence = step
+                        .payload_json
+                        .as_ref()
+                        .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+                        .and_then(|v| {
+                            v.get("evidence")
+                                .and_then(|e| e.as_str())
+                                .map(|s| s.to_string())
+                        })
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                        .unwrap_or(serde_json::Value::Null);
+                    let items = evidence
+                        .get("items")
+                        .and_then(|i| i.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut filed = vec![];
+                    for (n, item) in items.iter().enumerate() {
+                        let title = item.get("title").and_then(|t| t.as_str()).unwrap_or("");
+                        let criterion =
+                            item.get("criterion").and_then(|c| c.as_str()).unwrap_or("");
+                        let cited: Vec<String> = item
+                            .get("cited")
+                            .and_then(|c| c.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let rec = Record {
+                            id: format!("{}#{}", self.config.project, self.uid("rec")),
+                            project: self.config.project.clone(),
+                            kind: f.file.kind.clone(),
+                            status: "open".into(),
+                            fields_json: serde_json::json!({
+                                "title": title, "criterion": criterion, "cited": cited,
+                            })
+                            .to_string(),
+                            links_json: serde_json::json!([step.record_id]).to_string(),
+                            team: None,
+                            workflow: Some(f.file.into.clone()),
+                            run_id: None,
+                            frozen_digest: None,
+                            hold_json: None,
+                            version: 1,
+                            created_at: self.now(),
+                            updated_at: self.now(),
+                        };
+                        store.create_record(&rec)?;
+                        let r = self.start_run_inner(
+                            store,
+                            &rec.id,
+                            &f.file.into,
+                            &format!("{}:file:{}", run.id, n),
+                        )?;
+                        filed.push(r);
+                    }
+                    self.log_event(
                     store,
                     &self.config.project,
                     Some(&step.record_id),
                     Some(&step.id),
                     None,
-                    "entry_pending",
+                    "filed",
                     None,
                     Some(
-                        &serde_json::json!({"run_id": run.id, "flow_index": j, "kind": kind})
+                        &serde_json::json!({"run_id": run.id, "flow_index": j, "into": f.file.into, "items": filed.len()})
                             .to_string(),
                     ),
                 )?;
+                    // A file entry does not stop the run: keep advancing.
+                    j += 1;
+                    continue;
+                }
+                crate::config::workflows::FlowEntry::Land(l) => {
+                    // C7: reaching a land entry only requests the landing; the
+                    // proof/conflict handling is N5 (see docs/KNOWN_GAPS.md).
+                    store.update_run_state(&run.id, "awaiting_landing")?;
+                    self.log_event(
+                    store,
+                    &self.config.project,
+                    Some(&step.record_id),
+                    Some(&step.id),
+                    None,
+                    "landing_requested",
+                    None,
+                    Some(
+                        &serde_json::json!({"run_id": run.id, "flow_index": j, "by": l.land.by})
+                            .to_string(),
+                    ),
+                )?;
+                    return Ok(());
+                }
             }
         }
-        Ok(())
     }
 
     /// heartbeat: renew the lease.
@@ -990,6 +1150,32 @@ impl Engine {
                 crate::config::workflows::FlowEntry::Step(se) => Some(se),
                 _ => None,
             });
+        // C7: a step directly followed by a file entry must submit evidence
+        // with a valid items array; otherwise bad_evidence, no state change.
+        if let Some(flow) = &flow {
+            if matches!(
+                flow.flow.get((step.flow_index + 1) as usize),
+                Some(crate::config::workflows::FlowEntry::File(_))
+            ) {
+                let ok = serde_json::from_str::<serde_json::Value>(evidence)
+                    .ok()
+                    .and_then(|v| v.get("items").and_then(|i| i.as_array()).cloned())
+                    .map(|items| {
+                        items.iter().all(|it| {
+                            it.get("title").and_then(|t| t.as_str()).is_some()
+                                && it.get("criterion").and_then(|c| c.as_str()).is_some()
+                        })
+                    })
+                    .unwrap_or(false);
+                if !ok {
+                    return Err(err(
+                        "bad_evidence",
+                        "A step followed by a file entry must submit evidence as a JSON object with an items array of {title, criterion, cited?}.",
+                        "Submit {\"items\": [{\"title\": ..., \"criterion\": ..., \"cited\": [...]}]}.",
+                    ));
+                }
+            }
+        }
         if let Some(se) = step_entry {
             let role_check = self
                 .config
@@ -1394,6 +1580,154 @@ impl Engine {
             Some(&step.id),
             Some(session_id),
             "request_approval",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// decide_approval: the person's decision on an approval (UI only).
+    /// Gate steps (D10): approve accepts the step, writes then.status to the
+    /// record and advances the run; decline holds the record with reason
+    /// approval_rejected:<note> and holds the run. Other steps keep the
+    /// request_approval behavior: back to queued (decline counts an attempt).
+    pub fn decide_approval(
+        &self,
+        approval_id: &str,
+        decision: &str,
+        note: Option<&str>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        self.run_tx(|store| self.decide_approval_inner(store, approval_id, decision, note, key))
+    }
+
+    fn decide_approval_inner(
+        &self,
+        store: &dyn Store,
+        approval_id: &str,
+        decision: &str,
+        note: Option<&str>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
+            return Ok(r);
+        }
+        let mut appr = store
+            .get_approval(approval_id)
+            .map_err(|_| err("no_approval", "No such approval.", "Check the approval id."))?;
+        let decision = decision.to_lowercase();
+        if decision != "approve" && decision != "decline" {
+            return Err(err(
+                "bad_decision",
+                "Decision must be approve or decline.",
+                "Use approve or decline.",
+            ));
+        }
+        if appr.state != "pending" {
+            return Err(err(
+                "already_decided",
+                "This approval was already decided.",
+                "Check the needs-you list.",
+            ));
+        }
+        let mut step = store.get_step(&appr.step_id).map_err(|_| {
+            err(
+                "no_step",
+                "No step for this approval.",
+                "Check the approval id.",
+            )
+        })?;
+        let now = self.now();
+        appr.state = if decision == "approve" {
+            "approved".into()
+        } else {
+            "declined".into()
+        };
+        appr.decided_by = Some("person".into());
+        appr.decided_at = Some(now);
+        appr.note = note.map(|s| s.to_string());
+        store.update_approval(&appr)?;
+        if step.name.starts_with("gate:") {
+            if decision == "approve" {
+                step.state = "accepted".into();
+                store.update_step(&step)?;
+                // then.status of the gate entry in the pinned flow.
+                if let Some(flow) = self.flow_of_run(store, &step.run_id) {
+                    if let Some(crate::config::workflows::FlowEntry::Gate(g)) =
+                        flow.flow.get(step.flow_index as usize)
+                    {
+                        if let Some(then) = &g.then {
+                            if !then.status.is_empty() {
+                                let mut rec = store.get_record(&step.record_id)?;
+                                rec.status = then.status.clone();
+                                rec.updated_at = self.now();
+                                store.update_record(&rec)?;
+                            }
+                        }
+                    }
+                }
+                let result = serde_json::json!({
+                    "approval_id": appr.id, "state": appr.state, "step_id": step.id, "step_state": step.state,
+                });
+                self.log_event(
+                    store,
+                    &self.config.project,
+                    Some(&step.record_id),
+                    Some(&step.id),
+                    None,
+                    "gate_decision",
+                    Some(key),
+                    Some(&result.to_string()),
+                )?;
+                self.advance_run(store, &step)?;
+                return Ok(result);
+            }
+            let reason = format!("approval_rejected:{}", note.unwrap_or(""));
+            let h = crate::store::Hold {
+                target: step.record_id.clone(),
+                reason,
+                who: "person".into(),
+                since: self.now(),
+            };
+            store.set_hold(&h)?;
+            if let Ok(run) = store.get_run(&step.run_id) {
+                store.update_run_state(&run.id, "held")?;
+            }
+            let result = serde_json::json!({
+                "approval_id": appr.id, "state": appr.state, "step_id": step.id, "step_state": step.state, "hold": h.reason,
+            });
+            self.log_event(
+                store,
+                &self.config.project,
+                Some(&step.record_id),
+                Some(&step.id),
+                None,
+                "gate_decision",
+                Some(key),
+                Some(&result.to_string()),
+            )?;
+            return Ok(result);
+        } else {
+            if decision == "approve" {
+                step.state = "queued".into();
+                step.lease_owner = None;
+            } else {
+                step.state = "queued".into();
+                step.attempt += 1;
+                step.lease_owner = None;
+            }
+            store.update_step(&step)?;
+        }
+        let result = serde_json::json!({
+            "approval_id": appr.id, "state": appr.state, "step_id": step.id, "step_state": step.state,
+        });
+        self.log_event(
+            store,
+            &self.config.project,
+            Some(&step.record_id),
+            Some(&step.id),
+            None,
+            "approval_decided",
             Some(key),
             Some(&result.to_string()),
         )?;

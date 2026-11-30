@@ -295,7 +295,7 @@ async fn decide_approval(
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": { "code": "bad_decision", "rule": "decision must be approve or decline.", "next": "Send approve or decline." } }))).into_response();
     }
     // Summary hash check: refuse if the summary changed since shown.
-    let mut appr = match state.engine.store.get_approval(&id) {
+    let appr = match state.engine.store.get_approval(&id) {
         Ok(a) => a,
         Err(_) => {
             return (
@@ -315,35 +315,25 @@ async fn decide_approval(
     if seen_hash != appr.summary_hash {
         return (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": { "code": "summary_changed", "rule": "The summary changed since it was shown.", "next": "Re-read the approval and decide on the current text." } }))).into_response();
     }
-    let now = state.clock.now_string();
-    appr.state = if decision == "approve" {
-        "approved".into()
-    } else {
-        "declined".into()
-    };
-    appr.decided_by = Some("person".into());
-    appr.decided_at = Some(now.clone());
-    appr.note = note.map(|s| s.to_string());
-    if let Err(e) = state.engine.store.update_approval(&appr) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"ok":false,"error":{"code":"store","rule":e.to_string()}})),
+    // The decision itself goes through the engine (one transaction): gate
+    // steps follow D10, other steps keep the request_approval behavior.
+    let key = format!("ui-decide:{}", id);
+    match state
+        .engine
+        .decide_approval(&id, decision, note, &key)
+    {
+        Ok(result) => Json(json!({ "ok": true, "approval_id": id, "state": result["state"], "step_state": result["step_state"] })).into_response(),
+        Err(hboard_core::engine::machine::EngineError::Tool(t)) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } })),
         )
-            .into_response();
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok":false,"error":{"code":"store","rule":format!("{:?}", e)}})),
+        )
+            .into_response(),
     }
-    // Move the step: approved -> queued next step; declined -> queued with attempt+1.
-    if let Ok(mut step) = state.engine.store.get_step(&appr.step_id) {
-        if decision == "approve" {
-            step.state = "queued".into();
-            step.lease_owner = None;
-        } else {
-            step.state = "queued".into();
-            step.attempt += 1;
-            step.lease_owner = None;
-        }
-        let _ = state.engine.store.update_step(&step);
-    }
-    Json(json!({ "ok": true, "approval_id": id, "state": appr.state })).into_response()
 }
 
 async fn events(

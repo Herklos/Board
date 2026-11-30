@@ -597,6 +597,7 @@ struct Ctx {
     sqlite: Arc<SqliteStore>,
     failing: Arc<FailingStore>,
     clock: Arc<FakeClock>,
+    last_approval: std::cell::RefCell<Option<String>>,
 }
 
 fn ctx() -> Ctx {
@@ -641,6 +642,7 @@ fn ctx() -> Ctx {
         sqlite,
         failing,
         clock,
+        last_approval: std::cell::RefCell::new(None),
     }
 }
 
@@ -869,6 +871,22 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
         "ensure_schedules",
         no_prep.clone(),
         Box::new(|c| c.engine.ensure_schedules()),
+    );
+    add(
+        "decide_approval",
+        std::rc::Rc::new(|c: &Ctx| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine.claim_next(&b, None, "pre-claim").unwrap();
+            let appr = c
+                .engine
+                .request_approval(&b, "step-build", "summary", "pre-appr")
+                .unwrap();
+            *c.last_approval.borrow_mut() = Some(appr["approval_id"].as_str().unwrap().to_string());
+        }),
+        Box::new(|c| {
+            let id = c.last_approval.borrow().clone().unwrap();
+            c.engine.decide_approval(&id, "approve", None, "k")
+        }),
     );
     v
 }

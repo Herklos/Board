@@ -14,3 +14,9 @@
 | 10 | Root README one line; no harness wiring docs | closed | 08596e0 |
 | 11 | M5/M6 built beyond scope; report lacked Decisions/Deviations | open (logged) | 53c678a |
 | 12 | Pushed to main, prompt said master | open (logged) | 53c678a |
+
+## Phase C additions (prompt 3)
+
+| # | Finding | Status | Closed by |
+|---|---|---|---|
+| K8-land | A land entry only sets the run to awaiting_landing and writes landing_requested; proof on the exact tree and conflict reopening are N5, not built | open (deferred to N5) | 2f617ec (partial, C7) |
