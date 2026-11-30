@@ -32,7 +32,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
     (engine, store, clock)
 }
 
-fn task_record(store: &SqliteStore, id: &str, cited: serde_json::Value) -> Record {
+fn task_record(_store: &SqliteStore, id: &str, cited: serde_json::Value) -> Record {
     Record {
         id: id.into(),
         project: "default".into(),
@@ -164,7 +164,7 @@ fn claim_survives_restart() {
     drop(store1);
     // Reopen the same file with a fresh engine.
     let store2 = Arc::new(SqliteStore::open(path.to_str().unwrap()).unwrap());
-    let engine2 = Engine::new(store2.clone(), clock.clone(), EngineConfig::default());
+    let _engine2 = Engine::new(store2.clone(), clock.clone(), EngineConfig::default());
     let st = store2.get_step("s1").unwrap();
     assert_eq!(st.state, "leased");
     assert_eq!(st.lease_owner.as_deref(), Some(b.as_str()));
