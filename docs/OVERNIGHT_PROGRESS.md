@@ -16,3 +16,5 @@
 
 ## Surprises
 | 2026-11-30T21:35Z | Q0 | e366abb | 20 | 151 | verify gate green (VERIFY OK 151 tests); broken-tree proof rc=1 no VERIFY OK |
+| 2026-11-30T22:05Z | C12 | 1c2a665 | 30 | 157 | UiBody extractor, 303 on form posts, 6 tests; 415 bug fixed |
+| 2026-11-30T22:05Z | B1 | 49e0b68 | 15 | 159 | readme_commands_parse + docs_paths_exist; negative proof done |
