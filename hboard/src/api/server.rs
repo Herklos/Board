@@ -31,12 +31,14 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v1/records/{id}", get(record_detail))
         .route("/v1/approvals/{id}/decide", post(decide_approval))
         .route("/v1/events", get(events))
+        .route("/login", get(login_form).post(login_submit))
+        .route("/logout", post(logout))
         .route("/", get(index))
         .with_state(state)
 }
 
-/// CSP header value: no inline scripts, self only.
-const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'";
+/// CSP header value: nothing external, no inline script.
+const CSP: &str = "default-src 'none'; style-src 'self'; form-action 'self'";
 
 fn with_csp(resp: Response) -> Response {
     let (mut parts, body) = resp.into_parts();
@@ -366,12 +368,71 @@ async fn events(
     Json(json!({ "events": evs })).into_response()
 }
 
+/// GET /login: the login form.
+async fn login_form() -> Response {
+    with_csp(Html(
+        "<!doctype html><html><head><meta charset='utf-8'><title>HBoard login</title></head><body><h1>HBoard</h1><form method='post' action='/login'><input type='password' name='secret' placeholder='UI secret'><button>Log in</button></form></body></html>",
+    ).into_response())
+}
+
+/// POST /login: check the secret in constant time, set the cookie.
+async fn login_submit(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Response {
+    let body = body.map(|b| b.0).unwrap_or(json!({}));
+    let secret = body.get("secret").and_then(|v| v.as_str()).unwrap_or("");
+    if !constant_time_eq(secret, &state.ui_secret) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"ok":false,"error":{"code":"bad_secret"}})),
+        )
+            .into_response();
+    }
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+            if !origin.ends_with(host) && !origin.contains(host) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"ok":false,"error":{"code":"foreign_origin"}})),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let cookie = format!(
+        "hboard_ui={}; HttpOnly; SameSite=Strict; Path=/",
+        state.ui_secret
+    );
+    (
+        StatusCode::OK,
+        [(header::SET_COOKIE, cookie)],
+        Json(json!({"ok":true})),
+    )
+        .into_response()
+}
+
+/// POST /logout: clear the cookie.
+async fn logout() -> Response {
+    (
+        StatusCode::OK,
+        [(
+            header::SET_COOKIE,
+            "hboard_ui=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+        )],
+        Json(json!({"ok":true})),
+    )
+        .into_response()
+}
+
 /// The board page: needs-you first, then records. Server-rendered, escaped.
 async fn index(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Response {
     if !ui_authed(&state, &headers, None) {
-        return with_csp(Html(
-            "<h1>HBoard</h1><p>Log in by visiting <code>/login?secret=YOUR_UI_SECRET</code> (not implemented as GET in v0; paste the secret via the login form in a real deployment).</p>"
-        ).into_response());
+        return with_csp(
+            Html("<h1>HBoard</h1><p><a href='/login'>Log in</a> with the UI secret.</p>")
+                .into_response(),
+        );
     }
     let approvals = state
         .engine
@@ -389,7 +450,7 @@ async fn index(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Respon
         .list_records(&crate::store::RecordFilter::default())
         .unwrap_or_default();
 
-    let mut html = String::from("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>HBoard</title><style>body{font-family:system-ui;max-width:720px;margin:1em auto;padding:0 .5em}section{margin-bottom:1.5em}.appr{border:1px solid #ccc;padding:.5em;margin:.5em 0}button{margin-right:.5em}</style></head><body><h1>HBoard</h1>");
+    let mut html = String::from("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>HBoard</title></head><body><h1>HBoard</h1>");
     html.push_str("<section><h2>Needs you</h2>");
     if approvals.is_empty() && needs_check.is_empty() {
         html.push_str("<p>Nothing needs you right now.</p>");

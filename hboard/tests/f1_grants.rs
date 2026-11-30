@@ -3,7 +3,6 @@
 use hboard::config::workflows::BoardConfig;
 use std::collections::HashMap;
 
-
 // Reimplement the generator logic check via the binary output is brittle in unit
 // tests; instead test through the library function by calling the binary.
 fn run_grants(role_name: &str, harness: &str, hboard_dir: &std::path::Path) -> String {

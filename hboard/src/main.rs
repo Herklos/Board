@@ -366,6 +366,20 @@ async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
 fn load_or_create_ui_secret() -> Result<String, Box<dyn std::error::Error>> {
     let path = home_dir().join(".hboard/ui-secret");
     if path.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)?.permissions().mode();
+            if mode & 0o077 != 0 {
+                return Err(format!(
+                    "{} is readable by group/others (mode {:o}). Fix with: chmod 600 {}",
+                    path.display(),
+                    mode,
+                    path.display()
+                )
+                .into());
+            }
+        }
         Ok(std::fs::read_to_string(&path)?.trim().to_string())
     } else {
         std::fs::create_dir_all(path.parent().ok_or("no parent dir")?)?;
