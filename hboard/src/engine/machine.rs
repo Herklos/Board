@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::clock::SharedClock;
 use super::lease::LeaseConfig;
-use crate::store::{Record, RecordFilter, Session, Store, StoreError, Verdict};
+use crate::store::{Record, RecordFilter, Session, Step, Store, StoreError, Verdict};
 
 /// A structured refusal: code, rule, next.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -989,6 +989,198 @@ impl Engine {
             None,
             None,
             "refreeze",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    // ---- M4: file handoff and landing ----
+
+    /// file: create a record of `kind` governed by workflow `into`, enqueue its first step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn file_record(
+        &self,
+        kind: &str,
+        into: &str,
+        title: &str,
+        criterion: &str,
+        cited: &[String],
+        source_record: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let now = self.now();
+        let id = format!("{}#{}", self.config.project, self.uid("rec"));
+        let rec = Record {
+            id: id.clone(),
+            project: self.config.project.clone(),
+            kind: kind.to_string(),
+            status: "open".into(),
+            fields_json: serde_json::json!({
+                "title": title, "criterion": criterion, "cited": cited,
+            })
+            .to_string(),
+            links_json: serde_json::json!([source_record]).to_string(),
+            team: None,
+            workflow: Some(into.to_string()),
+            run_id: None,
+            frozen_digest: None,
+            hold_json: None,
+            version: 1,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.store.create_record(&rec)?;
+        // Enqueue first step of the target workflow: role = first flow step role, team = workflow's team (look up from config if loaded; default "implementation").
+        let team = "implementation".to_string();
+        let run_id = self.uid("run");
+        self.store.create_run(&crate::store::Run {
+            id: run_id.clone(),
+            record_id: id.clone(),
+            workflow: into.to_string(),
+            yaml_snapshot: String::new(),
+            yaml_hash: String::new(),
+            state: "queued".into(),
+            created_at: self.now(),
+        })?;
+        let step = Step {
+            id: self.uid("step"),
+            run_id: run_id.clone(),
+            record_id: id.clone(),
+            flow_index: 0,
+            role: "builder".into(),
+            team: team.clone(),
+            state: "queued".into(),
+            attempt: 0,
+            max_attempts: 3,
+            lease_owner: None,
+            lease_expires_at: None,
+            last_activity_at: None,
+            next_run_at: None,
+            commit_sha: None,
+            payload_json: None,
+        };
+        self.store.create_step(&step)?;
+        let mut rec2 = self.store.get_record(&id)?;
+        rec2.run_id = Some(run_id.clone());
+        rec2.team = Some(team);
+        self.store.update_record(&rec2)?;
+        let result = serde_json::json!({ "record_id": id, "workflow": into, "step_id": step.id });
+        self.log_event(
+            &self.config.project,
+            Some(&id),
+            Some(&step.id),
+            None,
+            "file",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// landing_acquire: take the per-trunk landing lease for one accepted record.
+    pub fn landing_acquire(
+        &self,
+        session_id: &str,
+        record_id: &str,
+        trunk: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let _sess = self.session(session_id)?;
+        let now_ep = self.clock.now_epoch();
+        let existing = self.store.get_landing_lease(&self.config.project, trunk)?;
+        if let Some(l) = existing {
+            let held = l.holder_session.is_some()
+                && l.lease_expires_at
+                    .as_deref()
+                    .map(|e| parse_epoch(e).map(|t| t > now_ep).unwrap_or(false))
+                    .unwrap_or(false);
+            if held {
+                return Err(err(
+                    "landing_lease_held",
+                    "Another session holds the landing lease for this trunk.",
+                    "Wait for the lease to expire or be released.",
+                ));
+            }
+        }
+        let lease = crate::store::LandingLease {
+            project: self.config.project.clone(),
+            trunk: trunk.to_string(),
+            holder_session: Some(session_id.to_string()),
+            lease_expires_at: Some(self.clock.plus_seconds(30 * 60)),
+        };
+        self.store.set_landing_lease(&lease)?;
+        let result = serde_json::json!({ "record_id": record_id, "trunk": trunk, "lease_expires_at": lease.lease_expires_at });
+        self.log_event(
+            &self.config.project,
+            Some(record_id),
+            None,
+            Some(session_id),
+            "landing_acquire",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// landing_record: store the landed commit and release the lease.
+    pub fn landing_record(
+        &self,
+        session_id: &str,
+        record_id: &str,
+        trunk: &str,
+        landed_commit: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let _sess = self.session(session_id)?;
+        let lease = self.store.get_landing_lease(&self.config.project, trunk)?;
+        match lease {
+            Some(l) if l.holder_session.as_deref() == Some(session_id) => {}
+            _ => {
+                return Err(err(
+                    "not_lease_holder",
+                    "Only the landing lease holder can record a landing.",
+                    "Call landing_acquire first.",
+                ))
+            }
+        }
+        let mut rec = self
+            .store
+            .get_record(record_id)
+            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+        rec.fields_json = {
+            let mut f: serde_json::Value =
+                serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::json!({}));
+            f["landed_commit"] = serde_json::Value::String(landed_commit.to_string());
+            f.to_string()
+        };
+        rec.status = "landed".into();
+        rec.version += 1;
+        rec.updated_at = self.now();
+        self.store.update_record(&rec)?;
+        // Release the lease.
+        self.store.set_landing_lease(&crate::store::LandingLease {
+            project: self.config.project.clone(),
+            trunk: trunk.to_string(),
+            holder_session: None,
+            lease_expires_at: None,
+        })?;
+        let result = serde_json::json!({ "record_id": record_id, "landed_commit": landed_commit, "status": "landed" });
+        self.log_event(
+            &self.config.project,
+            Some(record_id),
+            None,
+            Some(session_id),
+            "landing_record",
             Some(key),
             Some(&result.to_string()),
         )?;

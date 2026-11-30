@@ -172,6 +172,21 @@ fn dispatch(
             body.get("team").and_then(|v| v.as_str()),
             body.get("limit").and_then(|v| v.as_i64()),
         ),
+        "landing_acquire" => engine.landing_acquire(
+            sid,
+            body.get("record_id").and_then(|v| v.as_str()).unwrap_or(""),
+            body.get("trunk").and_then(|v| v.as_str()).unwrap_or("main"),
+            key,
+        ),
+        "landing_record" => engine.landing_record(
+            sid,
+            body.get("record_id").and_then(|v| v.as_str()).unwrap_or(""),
+            body.get("trunk").and_then(|v| v.as_str()).unwrap_or("main"),
+            body.get("landed_commit")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            key,
+        ),
         _ => Err(EngineError::Tool(crate::engine::machine::ToolError {
             code: "unknown_tool".into(),
             rule: format!("No tool named '{}'.", tool),
