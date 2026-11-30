@@ -51,15 +51,77 @@ fn unknown_version_gets_newest_supported() {
 
 #[test]
 fn unsupported_meta_version_gets_32022() {
+    // _meta lives in params._meta (RequestParams._meta per the 2026-07-28 schema).
     let out = exchange(&[serde_json::json!({
         "jsonrpc":"2.0","id":1,"method":"tools/list",
-        "_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}
+        "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}}
     })]);
     assert_eq!(out[0]["error"]["code"], -32022);
     assert!(out[0]["error"]["data"]["supported"]
         .as_array()
         .unwrap()
         .contains(&serde_json::json!("2026-07-28")));
+}
+
+#[test]
+fn meta_version_supported_is_served() {
+    let out = exchange(&[serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/list",
+        "params": {"_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {"name":"t","version":"0"}
+        }}
+    })]);
+    assert!(
+        out[0].get("result").is_some(),
+        "supported version must be served"
+    );
+    assert!(out[0]["result"]["tools"].is_array());
+}
+
+#[test]
+fn top_level_meta_is_ignored() {
+    let out = exchange(&[serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/list",
+        "_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}
+    })]);
+    assert!(
+        out[0].get("result").is_some(),
+        "top-level _meta must be ignored"
+    );
+}
+
+#[test]
+fn modern_results_carry_result_type_and_server_info() {
+    for method in ["tools/list", "tools/call"] {
+        let params = if method == "tools/call" {
+            serde_json::json!({"name":"join","arguments":{}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}})
+        } else {
+            serde_json::json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}})
+        };
+        let out = exchange(&[
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}),
+        ]);
+        assert_eq!(
+            out[0]["result"]["resultType"], "complete",
+            "{} must carry resultType under 2026-07-28",
+            method
+        );
+        assert_eq!(
+            out[0]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+            "hboard"
+        );
+    }
+}
+
+#[test]
+fn legacy_results_have_no_result_type() {
+    let out = exchange(&[serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/list",
+        "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2025-11-25"}}
+    })]);
+    assert!(out[0]["result"].get("resultType").is_none());
 }
 
 #[test]

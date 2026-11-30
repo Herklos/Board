@@ -60,11 +60,16 @@ pub async fn run_shim() -> Result<(), String> {
 async fn handle(req: &Value, token: &str, url: &str) -> Value {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
-    // Modern revisions declare the version per request in _meta; reject unsupported ones.
-    if let Some(v) = req
-        .pointer("/_meta/io.modelcontextprotocol~1protocolVersion")
-        .and_then(|v| v.as_str())
-    {
+    // Modern revisions carry protocol metadata in params._meta (RequestParams._meta
+    // per the 2026-07-28 schema). The top-level _meta is not read.
+    let params_meta = req.pointer("/params/_meta").cloned().unwrap_or(json!({}));
+    let meta_version = params_meta
+        .get("io.modelcontextprotocol/protocolVersion")
+        .and_then(|v| v.as_str());
+    let _client_caps = params_meta.get("io.modelcontextprotocol/clientCapabilities");
+    let _client_info = params_meta.get("io.modelcontextprotocol/clientInfo");
+    let modern = meta_version == Some("2026-07-28");
+    if let Some(v) = meta_version {
         if !SUPPORTED_VERSIONS.contains(&v) {
             return json!({
                 "jsonrpc": "2.0", "id": id,
@@ -76,6 +81,26 @@ async fn handle(req: &Value, token: &str, url: &str) -> Value {
             });
         }
     }
+    let mut resp = handle_inner(req, token, url, id.clone(), method).await;
+    // Under the modern revision, results MUST carry resultType; absent means "complete".
+    if modern {
+        if let Some(result) = resp.get_mut("result") {
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert("resultType".to_string(), json!("complete"));
+                let meta = obj.entry("_meta".to_string()).or_insert_with(|| json!({}));
+                if let Some(m) = meta.as_object_mut() {
+                    m.insert(
+                        "io.modelcontextprotocol/serverInfo".to_string(),
+                        json!({ "name": "hboard", "version": "0.1.0" }),
+                    );
+                }
+            }
+        }
+    }
+    resp
+}
+
+async fn handle_inner(req: &Value, token: &str, url: &str, id: Value, method: &str) -> Value {
     match method {
         "initialize" => {
             // Legacy handshake (revisions <= 2025-11-25): answer with the client's

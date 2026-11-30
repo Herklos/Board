@@ -62,3 +62,17 @@ carrying an unsupported _meta version get -32022. server/discover is
 implemented. The 2026-07-28 stateless flow needs no session state on our side
 beyond what we have; no initialize handshake is required for modern clients,
 so none is enforced.
+
+## F2.12 _meta position (official schema, read 2026-11-30)
+
+Pages read on modelcontextprotocol.io on 2026-11-30:
+- /specification/2026-07-28/schema.md — `RequestParams` carries `_meta`, so the
+  protocol version, clientCapabilities and clientInfo are read from `params._meta`,
+  never from the top level. `Result` requires `resultType` under 2026-07-28
+  (absent means "complete" for older revisions); `ResultMetaObject` may carry
+  `io.modelcontextprotocol/serverInfo`.
+- /specification/2026-07-28/basic/index.md — every request supplies metadata in its
+  `_meta` field; stdio is stateless per request.
+
+Fix: shim reads version/caps/info from params._meta only; modern results for
+tools/list and tools/call carry resultType "complete" and _meta serverInfo.
