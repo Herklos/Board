@@ -174,11 +174,28 @@ fn cmd_grants(role: &str, harness: &str) -> Result<(), Box<dyn std::error::Error
         eprintln!("Only claude-code is supported in v0.");
         std::process::exit(1);
     }
-    // M3 fills in the real generator; M1 prints the template.
+    // Generated per-role Claude Code settings: deny Edit for roles with no write tool.
+    let deny_edit = role == "reviewer" || role == "planner";
+    let mut deny: Vec<String> = vec![];
+    if deny_edit {
+        deny.push("Edit".to_string());
+    }
+    let mut allow: Vec<String> = vec![
+        "Read".to_string(),
+        "mcp__hboard__join".to_string(),
+        "mcp__hboard__claim_next".to_string(),
+    ];
+    if role == "builder" {
+        allow.push("Bash".to_string());
+        allow.push("mcp__hboard__submit".to_string());
+    }
+    if role == "reviewer" {
+        allow.push("mcp__hboard__verify".to_string());
+    }
     let json = serde_json::json!({
         "permissions": {
-            "deny": if role == "reviewer" { vec!["Edit".to_string()] } else { Vec::<String>::new() },
-            "allow": []
+            "deny": deny,
+            "allow": allow,
         }
     });
     println!("{}", serde_json::to_string_pretty(&json)?);

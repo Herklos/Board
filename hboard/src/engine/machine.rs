@@ -835,6 +835,166 @@ impl Engine {
         Ok(serde_json::json!({ "records": recs }))
     }
 
+    // ---- Coordinator moves (M3) ----
+
+    /// hold: stop claim_next from offering a record or team queue.
+    pub fn hold(
+        &self,
+        target: &str,
+        reason: &str,
+        who: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let h = crate::store::Hold {
+            target: target.to_string(),
+            reason: reason.to_string(),
+            who: who.to_string(),
+            since: self.now(),
+        };
+        self.store.set_hold(&h)?;
+        let result = serde_json::json!({ "target": target, "held": true });
+        self.log_event(
+            &self.config.project,
+            Some(target),
+            None,
+            None,
+            "hold",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// release: lift a hold.
+    pub fn release(&self, target: &str, key: &str) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        self.store.remove_hold(target)?;
+        let result = serde_json::json!({ "target": target, "held": false });
+        self.log_event(
+            &self.config.project,
+            Some(target),
+            None,
+            None,
+            "release",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// reopen: return a submitted/accepted-unlanded record to queued as a fresh run.
+    pub fn reopen(
+        &self,
+        record_id: &str,
+        reason: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let mut rec = self
+            .store
+            .get_record(record_id)
+            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+        let run_id = self.uid("run");
+        let run = crate::store::Run {
+            id: run_id.clone(),
+            record_id: record_id.to_string(),
+            workflow: rec.workflow.clone().unwrap_or_default(),
+            yaml_snapshot: String::new(),
+            yaml_hash: String::new(),
+            state: "queued".into(),
+            created_at: self.now(),
+        };
+        self.store.create_run(&run)?;
+        rec.run_id = Some(run_id.clone());
+        rec.status = "open".into();
+        rec.version += 1;
+        rec.updated_at = self.now();
+        self.store.update_record(&rec)?;
+        let result =
+            serde_json::json!({ "record_id": record_id, "run_id": run_id, "reason": reason });
+        self.log_event(
+            &self.config.project,
+            Some(record_id),
+            None,
+            None,
+            "reopen",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// withdraw: end the record as withdrawn with a reason.
+    pub fn withdraw(
+        &self,
+        record_id: &str,
+        reason: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let mut rec = self
+            .store
+            .get_record(record_id)
+            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+        rec.status = "withdrawn".into();
+        rec.fields_json = {
+            let mut f: serde_json::Value =
+                serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::json!({}));
+            f["withdrawn_reason"] = serde_json::Value::String(reason.to_string());
+            f.to_string()
+        };
+        rec.version += 1;
+        rec.updated_at = self.now();
+        self.store.update_record(&rec)?;
+        let result = serde_json::json!({ "record_id": record_id, "status": "withdrawn" });
+        self.log_event(
+            &self.config.project,
+            Some(record_id),
+            None,
+            None,
+            "withdraw",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// refreeze: take a new frozen digest after the criterion changed. Old verdicts become stale.
+    pub fn refreeze(&self, record_id: &str, key: &str) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(key)? {
+            return Ok(r);
+        }
+        let mut rec = self
+            .store
+            .get_record(record_id)
+            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+        let digest = compute_bar_digest(&rec);
+        rec.frozen_digest = Some(digest.clone());
+        rec.version += 1;
+        rec.updated_at = self.now();
+        self.store.update_record(&rec)?;
+        let result = serde_json::json!({ "record_id": record_id, "frozen_digest": digest });
+        self.log_event(
+            &self.config.project,
+            Some(record_id),
+            None,
+            None,
+            "refreeze",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
     /// tick: the sweeper pass. Moves expired/inactive leases to needs_check, fires schedules.
     pub fn tick(&self) -> Result<serde_json::Value, EngineError> {
         let now = self.now();
