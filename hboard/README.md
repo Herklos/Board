@@ -5,6 +5,10 @@ any MCP-capable harness; each session joins the board through the `hboard mcp`
 shim, claims steps of configurable workflows, does the work, submits it, and an
 independent verifier accepts or rejects it. A person approves gates in the web UI.
 
+**Status**: v0. M1–M3 are the agreed scope and done. M4 (teams/landing), M5
+(records/checks) and M6 (tailnet source check) were built beyond the agreed
+scope and are experimental — see docs/CONFORMANCE.md.
+
 ## Security note
 
 The daemon is meant to be reachable only over a Tailscale tailnet. It binds to
