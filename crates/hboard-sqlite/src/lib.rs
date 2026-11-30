@@ -56,9 +56,157 @@ CREATE TABLE IF NOT EXISTS landing_leases (project TEXT NOT NULL, trunk TEXT NOT
   lease_expires_at TEXT, PRIMARY KEY (project, trunk));
 "#;
 
+/// The v1 schema (the schema of commit ece3691), without schema_migrations.
+const V1_SCHEMA: &str = SCHEMA;
+
+const MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);";
+
+/// Ordered migrations. Version 1 is the ece3691 baseline. Never edit an applied
+/// migration; append new ones.
+pub const MIGRATIONS: &[(i64, &str, &str)] = &[(1, "v1 baseline", V1_SCHEMA)];
+
+/// Highest schema version this binary knows.
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// The v1 schema SQL, exposed for migration tests.
+pub fn debug_v1_schema() -> &'static str {
+    V1_SCHEMA
+}
+
+/// Tables expected in a legacy (pre-migrations) database.
+const LEGACY_TABLES: &[&str] = &[
+    "records",
+    "runs",
+    "steps",
+    "verdicts",
+    "events",
+    "approvals",
+    "agents",
+    "sessions",
+    "schedules",
+    "holds",
+    "facts",
+    "landing_leases",
+];
+
 /// SQLite-backed store. All SQL lives here.
 pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
+}
+
+fn table_exists(conn: &Connection, name: &str) -> Result<bool, StoreError> {
+    let n: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+            params![name],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    Ok(n == 1)
+}
+
+fn table_has_rows(conn: &Connection, name: &str) -> Result<bool, StoreError> {
+    if !table_exists(conn, name)? {
+        return Ok(false);
+    }
+    let n: i64 = conn
+        .query_row(&format!("SELECT count(*) FROM {}", name), [], |r| r.get(0))
+        .map_err(sql_err)?;
+    Ok(n > 0)
+}
+
+fn database_is_empty(conn: &Connection) -> Result<bool, StoreError> {
+    for t in LEGACY_TABLES {
+        if table_has_rows(conn, t)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Apply migrations. A database with the v1 tables but no schema_migrations is
+/// legacy: verify the expected tables, record version 1, continue. A database
+/// newer than the binary is refused.
+fn migrate(conn: &Connection, path: Option<&std::path::Path>) -> Result<(), StoreError> {
+    run_migrations(conn, path, MIGRATIONS, SCHEMA_VERSION)
+}
+
+fn run_migrations(
+    conn: &Connection,
+    path: Option<&std::path::Path>,
+    migrations: &[(i64, &str, &str)],
+    max_known: i64,
+) -> Result<(), StoreError> {
+    let has_migrations = table_exists(conn, "schema_migrations")?;
+    let has_records = table_exists(conn, "records")?;
+    if !has_migrations && has_records {
+        // Legacy database: verify every expected table exists, then record v1.
+        for t in LEGACY_TABLES {
+            if !table_exists(conn, t)? {
+                return Err(StoreError::Backend(format!(
+                    "legacy database is missing table {}; refusing to open",
+                    t
+                )));
+            }
+        }
+        conn.execute_batch("BEGIN IMMEDIATE;").map_err(sql_err)?;
+        conn.execute_batch(MIGRATIONS_TABLE).map_err(sql_err)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'v1 baseline', '')",
+            [],
+        )
+        .map_err(sql_err)?;
+        conn.execute_batch("COMMIT;").map_err(sql_err)?;
+    }
+    let max_applied: i64 = if table_exists(conn, "schema_migrations")? {
+        conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?
+    } else {
+        0
+    };
+    if max_applied > max_known {
+        return Err(StoreError::Backend(format!(
+            "database_newer_than_binary: schema version {} > binary {}",
+            max_applied, max_known
+        )));
+    }
+    for (version, name, sql) in migrations {
+        if *version <= max_applied {
+            continue;
+        }
+        // Before applying a migration to a non-empty database, back the file up.
+        if let Some(p) = path {
+            if !database_is_empty(conn)? {
+                let bak = p.with_extension(format!("pre-v{}.bak", version));
+                std::fs::copy(p, &bak).map_err(|e| StoreError::Backend(e.to_string()))?;
+                if let Ok(md) = std::fs::metadata(p) {
+                    let _ = std::fs::set_permissions(&bak, md.permissions());
+                }
+            }
+        }
+        conn.execute_batch("BEGIN IMMEDIATE;").map_err(sql_err)?;
+        let r = conn.execute_batch(sql).map_err(sql_err).and_then(|_| {
+            conn.execute_batch(MIGRATIONS_TABLE).map_err(sql_err)?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, '')",
+                params![version, name],
+            )
+            .map_err(sql_err)?;
+            Ok(())
+        });
+        match r {
+            Ok(()) => conn.execute_batch("COMMIT;").map_err(sql_err)?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
 }
 
 impl SqliteStore {
@@ -69,10 +217,21 @@ impl SqliteStore {
             "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;",
         )
         .map_err(sql_err)?;
-        conn.execute_batch(SCHEMA).map_err(sql_err)?;
+        migrate(&conn, Some(std::path::Path::new(path)))?;
         Ok(SqliteStore {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    /// Current schema version of the open database.
+    pub fn debug_schema_version(&self) -> Result<i64, StoreError> {
+        let c = self.lock()?;
+        c.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)
     }
 
     /// In-memory store for tests.
@@ -80,7 +239,7 @@ impl SqliteStore {
         let conn = Connection::open_in_memory().map_err(sql_err)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
             .map_err(sql_err)?;
-        conn.execute_batch(SCHEMA).map_err(sql_err)?;
+        migrate(&conn, None)?;
         Ok(SqliteStore {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -663,5 +822,72 @@ impl Store for SqliteStore {
             params![l.project, l.trunk, l.holder_session, l.lease_expires_at],
         ).map_err(sql_err)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod migration_tests {
+    use super::*;
+
+    fn temp_db(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("hboard-mig-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("board.db")
+    }
+
+    #[test]
+    fn failing_migration_leaves_version_and_data_unchanged() {
+        let path = temp_db("fail");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(V1_SCHEMA).unwrap();
+        conn.execute("INSERT INTO records (id, project, kind, status, fields_json, links_json, version, created_at, updated_at) VALUES ('r1','default','task','open','{}','[]',1,'t','t')", []).unwrap();
+        let bad: &[(i64, &str, &str)] = &[
+            (1, "v1 baseline", V1_SCHEMA),
+            (2, "broken", "THIS IS NOT SQL;"),
+        ];
+        let r = run_migrations(&conn, Some(&path), bad, 2);
+        assert!(r.is_err());
+        let v: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(version),0) FROM schema_migrations",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // v1 applied, v2 rolled back.
+        assert_eq!(v, 1);
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM records", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn backup_file_created_before_migrating_non_empty_db() {
+        let path = temp_db("bak");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(V1_SCHEMA).unwrap();
+        conn.execute("INSERT INTO records (id, project, kind, status, fields_json, links_json, version, created_at, updated_at) VALUES ('r1','default','task','open','{}','[]',1,'t','t')", []).unwrap();
+        let migs: &[(i64, &str, &str)] = &[
+            (1, "v1 baseline", V1_SCHEMA),
+            (
+                2,
+                "add column",
+                "ALTER TABLE records ADD COLUMN extra TEXT;",
+            ),
+        ];
+        run_migrations(&conn, Some(&path), migs, 2).unwrap();
+        assert!(
+            path.with_extension("pre-v2.bak").exists(),
+            "expected .pre-v2.bak"
+        );
+        let v: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(v, 2);
     }
 }

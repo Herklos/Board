@@ -97,3 +97,7 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 
 - **Question**: W9 put the shared TOOLS table in hboard-core, making hboard-mcp depend on it. **Choice**: the table (name, gate, description, experimental flag, order) now lives in hboard-mcp (`hboard_mcp::tools::TOOLS`); hboard-mcp depends on no other HBoard crate again, and the hboard crate imports the table while keeping the role-gate mapping (`hboard::board_tools_for`). **Reason**: restores the W dependency rule; `cargo tree -p hboard-mcp` shows no hboard-core/axum/rusqlite.
 - **Experimental tools**: landing_acquire/landing_record are marked `experimental: true` and tools/list omits them unless HBOARD_EXPERIMENTAL=1. They are still granted to no role, so golden files are unchanged.
+
+## C1 schema migrations (2026-11-30)
+
+- **Question**: how to version the SQLite schema. **Choice**: `schema_migrations(version, name, applied_at)` in hboard-sqlite with an ordered `MIGRATIONS` constant; each migration runs in its own transaction and is recorded in the same transaction; a legacy DB (v1 tables, no migrations table) is verified table-by-table then stamped v1; a DB newer than the binary is refused with database_newer_than_binary; a non-empty DB is copied to `<db>.pre-v<N>.bak` before a migration. **Reason**: C1 of prompt 3; migrations belong to the adapter, not hboard-core.
