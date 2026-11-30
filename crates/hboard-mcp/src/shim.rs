@@ -15,10 +15,119 @@ pub const SUPPORTED_VERSIONS: &[&str] = &[
     "2024-11-05",
 ];
 
+/// Optional protocol trace (HBOARD_TRACE=<path>): one JSON line per message,
+/// metadata only — never params values, tool arguments, results or the token.
+struct Tracer {
+    file: Option<std::fs::File>,
+}
+
+impl Tracer {
+    fn new() -> Self {
+        let path = match std::env::var("HBOARD_TRACE") {
+            Ok(p) if !p.is_empty() => p,
+            _ => return Tracer { file: None },
+        };
+        #[cfg(unix)]
+        let file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(&path)
+                .ok()
+        };
+        #[cfg(not(unix))]
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        Tracer { file }
+    }
+
+    fn record(&mut self, direction: &str, msg: &Value) {
+        let Some(f) = &mut self.file else { return };
+        let id_kind = match msg.get("id") {
+            None => "none",
+            Some(Value::Null) => "null",
+            Some(Value::Number(_)) => "number",
+            Some(_) => "string",
+        };
+        let method = msg
+            .get("method")
+            .and_then(|m| m.as_str())
+            .unwrap_or("")
+            .to_string();
+        let kind = if msg.get("error").is_some() {
+            "error"
+        } else if !method.is_empty() {
+            if id_kind == "none" {
+                "notification"
+            } else {
+                "request"
+            }
+        } else {
+            "result"
+        };
+        let version = msg
+            .pointer("/params/_meta/io.modelcontextprotocol~1protocolVersion")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                msg.pointer("/params/protocolVersion")
+                    .and_then(|v| v.as_str())
+            })
+            .or_else(|| msg.get("protocolVersion").and_then(|v| v.as_str()))
+            .map(|s| s.to_string());
+        let meta_keys: Vec<String> = msg
+            .pointer("/params/_meta")
+            .and_then(|m| m.as_object())
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+        let error_code = msg.pointer("/error/code").and_then(|c| c.as_i64());
+        let line = json!({
+            "ts": unix_now(),
+            "direction": direction,
+            "kind": kind,
+            "method": method,
+            "id_kind": id_kind,
+            "protocol_version": version,
+            "meta_keys": meta_keys,
+            "error_code": error_code,
+        });
+        use std::io::Write;
+        let _ = writeln!(f, "{}", line);
+    }
+
+    fn record_parse_error(&mut self, direction: &str) {
+        let Some(f) = &mut self.file else { return };
+        use std::io::Write;
+        let line = json!({
+            "ts": unix_now(),
+            "direction": direction,
+            "kind": "parse_error",
+            "method": Value::Null,
+            "id_kind": "unknown",
+            "protocol_version": Value::Null,
+            "meta_keys": [],
+            "error_code": Value::Null,
+        });
+        let _ = writeln!(f, "{}", line);
+    }
+}
+
+fn unix_now() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().to_string())
+        .unwrap_or_else(|_| "0".into())
+}
+
 /// Run the shim loop on stdin/stdout.
 pub async fn run_shim() -> Result<(), String> {
     let token = std::env::var("HBOARD_TOKEN").map_err(|_| "HBOARD_TOKEN is not set")?;
     let url = std::env::var("HBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:7878".into());
+    let mut tracer = Tracer::new();
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -32,6 +141,10 @@ pub async fn run_shim() -> Result<(), String> {
             continue;
         }
         let parsed: Result<Value, _> = serde_json::from_str(&line);
+        match &parsed {
+            Ok(v) => tracer.record("in", v),
+            Err(_) => tracer.record_parse_error("in"),
+        }
         let is_notification = match &parsed {
             Ok(v) => v.get("id").is_none(),
             Err(_) => false, // malformed input gets an error reply
@@ -47,6 +160,7 @@ pub async fn run_shim() -> Result<(), String> {
         if is_notification {
             continue;
         }
+        tracer.record("out", &resp);
         let _ = writeln!(
             out,
             "{}",
