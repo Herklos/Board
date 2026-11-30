@@ -1,15 +1,238 @@
-# Board
+<h1 align="center">HBoard</h1>
 
-Contains **HBoard v0** (in `crates/hboard/`) — a self-hosted work board for AI agent
-sessions. A person opens agent sessions in any MCP-capable harness; sessions
-join the board, claim workflow steps, submit work, and an independent verifier
-accepts or rejects it. A person approves gates in the web UI.
+<p align="center">
+  <strong>A pull-based work hub for AI coding agents.</strong><br>
+  Your Claude Code, Codex CLI and friends join a board, claim a step, ship it,<br>
+  and a <em>different</em> model checks the work. You approve what matters from a web page.
+</p>
 
-**Status**: v0. M1–M3 are the agreed scope; M4 (teams/landing), M5 (records)
-and M6 (tailnet source check) are experimental additions — see
-`docs/CONFORMANCE.md`.
+<p align="center">
+  Self-hosted &middot; one binary &middot; SQLite &middot; MCP over stdio &middot; workflows are YAML, enforced by code
+</p>
 
-**Security**: the daemon is meant to be reachable only over a Tailscale
-tailnet; it binds to 127.0.0.1 by default. See `docs/ARCHITECTURE.md` and `docs/CONFORMANCE.md`.
+---
 
-See `docs/ARCHITECTURE.md` and `docs/CONFORMANCE.md` for install, build and the full command list.
+## What it is
+
+You already run agent sessions on several machines and with several providers.
+HBoard is the thing they all report to. It does not start agents and holds no
+provider credentials. **You open the sessions; they pull work.**
+
+```
+ Computer A                                  Computer B (tailnet)
+ +--------------------------------+          +----------------------+
+ | Claude Code  (builder)         |          | Codex CLI (reviewer) |
+ |      | stdio MCP               |          |      | stdio MCP     |
+ |  hboard mcp  (shim)            |          |  hboard mcp (shim)   |
+ |      | HTTP + role token       |          |      |               |
+ |  hboard daemon <---------------+--tailnet-+------+               |
+ |   engine · sweeper · web UI    |          +----------------------+
+ |   SQLite                       |                      ^
+ +--------------------------------+                      |
+              ^                                   you, in a browser
+              +---------------- approvals -------------- +
+```
+
+- **Pull, not push.** A session joins, calls `claim_next`, works, calls `submit`. Nothing is
+  pushed into a session you did not open.
+- **An independent verifier.** The step is accepted by a different session of a *different
+  model family*. The builder can never verify itself, and `claude` cannot sign off on `claude`.
+- **Workflows are data.** Roles, flows, loops and guards live in `.hboard/*.yaml`. Each run is
+  pinned to the workflow snapshot it started with.
+- **Humans approve, agents cannot.** Approvals exist only in the web UI behind a secret cookie.
+  No MCP tool can grant one.
+- **Built for restarts.** One writer (the daemon), every move atomic in one SQLite transaction,
+  idempotency keys on every call, leases with a sweeper. Kill-the-process crash tests are still to come.
+
+> **Status: v0, under active development.** The engine, the shim and the web UI are tested.
+> It has **not yet been driven by a real Claude Code or Codex session on two machines**: that
+> field test is the next milestone (`docs/FIELD_TEST.md`). Treat it as a serious prototype.
+
+## Install
+
+You need a recent stable Rust toolchain, `git`, and a C compiler (SQLite is bundled).
+
+```sh
+git clone https://github.com/Herklos/Board.git
+cd Board
+cargo install --path crates/hboard --locked
+hboard --version
+```
+
+fish and bash both work for everything below.
+
+## Usage
+
+### 1. Set up a project
+
+```sh
+cd your-repo
+hboard init        # writes .hboard/ (roles, teams, workflows, skills) and ~/.hboard/daemon.yaml
+hboard validate    # prints OK, or every file:line problem
+```
+
+### 2. Start the daemon
+
+```sh
+hboard daemon      # serves http://127.0.0.1:7878 ; run it from the repo root
+hboard daemon --check   # validate the config and build the engine, then exit
+```
+
+It binds to `127.0.0.1` by default. To reach it from another machine, put it on a tailnet
+and set `listen` in `~/.hboard/daemon.yaml` yourself; do not expose it to the internet.
+
+### 3. Mint a token per role and generate each harness's settings
+
+```sh
+hboard token create --role builder  --machine laptop-a     # shown once, store it
+hboard token create --role reviewer --machine laptop-b
+
+hboard grants builder  --harness claude-code --out builder.settings.json
+hboard grants reviewer --harness codex       --out reviewer.toml
+hboard mcp-config --harness claude-code      # the MCP server entry that runs `hboard mcp`
+```
+
+The generated files are a **guardrail, not a security boundary** (for example, the reviewer
+cannot edit files, but use the harness sandbox for real isolation).
+
+### 4. Open the sessions
+
+```sh
+# computer A
+HBOARD_TOKEN=<builder token> claude --settings builder.settings.json
+
+# computer B
+HBOARD_URL=http://<daemon-address>:7878 HBOARD_TOKEN=<reviewer token> codex --config reviewer.toml
+```
+
+Each session follows the role's skill in `.hboard/skills/` (`plan`, `build`, `verify`).
+
+### 5. Drive it from the browser
+
+Open `http://127.0.0.1:7878/login`. The login secret is in `~/.hboard/ui-secret`.
+File a task, approve gates and spec changes, release holds.
+
+```sh
+hboard status      # the needs-you list and queue depths, as JSON
+```
+
+A one-shot demo that does steps 1 to 3 in a throwaway directory: `bash scripts/demo.sh`
+(or `fish scripts/demo.fish`). Check the shim before attaching a harness: `bash scripts/probe-shim.sh`.
+
+## How work flows
+
+A workflow is a YAML file. This is the shipped `coding-task`:
+
+```yaml
+name: coding-task
+applies_to: task
+flow:
+  - step: builder.implement
+    requires: [spec_rows_approved, tests_pass]
+  - step: reviewer.verify
+    on_reject: builder.implement
+    max_loops: 3
+    on_exhausted: human
+```
+
+```
+queued -> leased -> verifying -> accepted
+                        |
+                        +-- reject --> queued   (loop count + 1)
+                        +-- too many rejects --> held for a human   (on_exhausted)
+leased -> needs_check   (lease expired or 40 minutes of silence)
+```
+
+Flow entries are `step`, `gate: human.approve`, `file` (create follow-up records) and `land`.
+Steps, verification stages, loops and guards run today; executing `gate`, `file` and `land` entries
+is the next piece of work. The guards are a fixed list evaluated by code: `spec_rows_approved`, `tests_pass`,
+`human.approve`, `verifier.accept`, `within_loop_limit`.
+
+Honest note on `tests_pass`: the builder reports its own test result. The engine records and checks
+that claim, but it is the independent verifier re-running the check that actually authorises acceptance.
+
+The shim exposes 10 MCP tools by default: `join`, `claim_next`, `heartbeat`, `request_approval`,
+`record_learning`, `read_item`, `list_items`, `add_fact`, `submit`, `verify`.
+`HBOARD_EXPERIMENTAL=1` adds the landing tools.
+
+## Configuration at a glance
+
+| Where | What |
+| --- | --- |
+| `<repo>/.hboard/roles.yaml` | Roles, their tools, check command, `independent_of`, model families |
+| `<repo>/.hboard/teams.yaml` | Which roles and workflows belong to a team |
+| `<repo>/.hboard/workflows/*.yaml` | The flows |
+| `<repo>/.hboard/skills/` | The instructions each role's session follows |
+| `~/.hboard/daemon.yaml` | Listen address, projects, lease and inactivity limits |
+| `HBOARD_TOKEN`, `HBOARD_URL` | Used by the shim: the role token and the daemon address |
+| `HBOARD_TRACE=<path>` | Log shim methods and protocol versions only (mode 0600, no arguments, no token) |
+
+A change to `.hboard/` takes effect when the daemon restarts, and runs already in flight keep the
+workflow they started with.
+
+## Developer guide
+
+```sh
+cargo build --workspace
+cargo test --workspace          # run it a few times; tests are meant to be deterministic
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+### Layout
+
+```
+crates/
+  hboard-core/     engine, domain types, the Store trait, config + validator, guards, leases, cron, clock
+  hboard-sqlite/   the SQLite adapter (the only crate that uses rusqlite)
+  hboard-mcp/      the stdio MCP shim and its tool table (also a standalone `hboard-mcp` binary)
+  hboard/          the `hboard` binary: CLI, grants, daemon (HTTP API + web UI)
+examples/hboard/   the files `hboard init` copies
+docs/              architecture, conformance, decisions, known gaps, field test
+scripts/           demo and shim probe, each in fish and bash
+```
+
+### Rules of the codebase
+
+- `hboard-core` is synchronous and knows nothing about HTTP, MCP or SQLite.
+- `hboard-mcp` depends on no other HBoard crate, and only `hboard-sqlite` depends on rusqlite.
+  Check with `cargo tree -p hboard-mcp` and `cargo tree -i rusqlite`.
+- Time comes from an injectable clock, and tests use a fake one. No test depends on wall-clock time,
+  a fixed port or a fixed path.
+- Fewer dependencies is better: every new one gets a line in `docs/DEPENDENCIES.md`.
+- No `unwrap` or `expect` in non-test code (denied by lint).
+- Every change updates the matching rows of `docs/CONFORMANCE.md` and `docs/TEST_MATRIX.md`.
+- No GitHub CI: the checks above are run by hand before pushing.
+
+### Adding a storage adapter
+
+Implement `Store` from `hboard-core` and run the conformance suite exposed by the `testing` feature.
+An adapter must pass it unchanged.
+
+### Where to read next
+
+| File | Why |
+| --- | --- |
+| `docs/ARCHITECTURE.md` | Processes, step lifecycle, guards, crate graph |
+| `docs/CONFORMANCE.md` | What is covered, partial or experimental, by test name |
+| `docs/DECISIONS.md` | Design choices and their reasons |
+| `docs/KNOWN_GAPS.md` | Findings and open gaps |
+| `docs/FIELD_TEST.md` | The checklist for the first real two-machine run |
+| `docs/DOGFOOD.md` | Running HBoard's own work through HBoard |
+
+## Security in one paragraph
+
+Role tokens are stored hashed. Approvals need the web UI secret cookie, and role tokens are refused
+there. The daemon binds to loopback by default. Agent sessions run commands with your rights, so HBoard
+coordinates agents and is **not a sandbox**; the permission files it generates narrow what a harness will
+try, nothing more.
+
+## Roadmap
+
+Hardening (crash tests, backup and restore, `hboard doctor`, limits, export) and features
+(ordering between items, questions up a chain, shared resources, landing on the exact tree,
+live notifications, capability tiers) are planned and tracked in `docs/`.
+
+## Licence
+
+No licence has been chosen yet. Until one is added, all rights are reserved.
