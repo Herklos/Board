@@ -30,3 +30,4 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 hex = { workspace = true }
 reqwest = { workspace = true }
+hboard-mcp = { path = "../hboard-mcp" }

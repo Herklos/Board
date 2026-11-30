@@ -1,0 +1,1 @@
+/Users/user/Documents/dev/Perso/Board/target/debug/libhboard_mcp.rlib: /Users/user/Documents/dev/Perso/Board/crates/hboard-mcp/src/lib.rs /Users/user/Documents/dev/Perso/Board/crates/hboard-mcp/src/shim.rs

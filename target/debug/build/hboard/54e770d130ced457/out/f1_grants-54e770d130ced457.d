@@ -1,0 +1,11 @@
+/Users/user/Documents/dev/Perso/Board/target/debug/build/hboard/54e770d130ced457/out/f1_grants-54e770d130ced457.d: crates/hboard/tests/f1_grants.rs Cargo.toml
+
+/Users/user/Documents/dev/Perso/Board/target/debug/build/hboard/54e770d130ced457/out/libf1_grants-54e770d130ced457.rmeta: crates/hboard/tests/f1_grants.rs Cargo.toml
+
+crates/hboard/tests/f1_grants.rs:
+Cargo.toml:
+
+# env-dep:CARGO_BIN_EXE_hboard=placeholder:hboard
+# env-dep:CARGO_MANIFEST_DIR=/Users/user/Documents/dev/Perso/Board/crates/hboard
+# env-dep:CLIPPY_ARGS=-D__CLIPPY_HACKERY__warnings__CLIPPY_HACKERY__
+# env-dep:CLIPPY_CONF_DIR

@@ -3,6 +3,6 @@
 pub mod api;
 pub mod config;
 pub mod engine;
-pub mod mcp;
+
 pub mod store;
 pub mod web;

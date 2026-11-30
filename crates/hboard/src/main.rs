@@ -1,6 +1,6 @@
 //! hboard: the HBoard v0 binary. Subcommands: daemon, mcp, init, validate, token, grants, status.
 
-use hboard::{api, config, engine, mcp, store};
+use hboard::{api, config, engine, store};
 
 use clap::{Parser, Subcommand};
 use engine::clock::real_clock;
@@ -78,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Daemon => run_daemon().await?,
-        Commands::Mcp => mcp::run_shim().await?,
+        Commands::Mcp => hboard_mcp::run_shim().await?,
         Commands::Init => cmd_init()?,
         Commands::Validate => cmd_validate()?,
         Commands::Token { action } => cmd_token(action)?,

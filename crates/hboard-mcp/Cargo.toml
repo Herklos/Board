@@ -1,0 +1,24 @@
+[package]
+name = "hboard-mcp"
+version = "0.1.0"
+edition = "2021"
+description = "HBoard stdio MCP shim (standalone)"
+license = "MIT"
+
+[lints]
+workspace = true
+
+[lib]
+name = "hboard_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hboard-mcp"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }
