@@ -122,6 +122,10 @@ Each session follows the role's skill in `.hboard/skills/` (`plan`, `build`, `ve
 ### 5. Drive it from the browser
 
 Open `http://127.0.0.1:7878/login`. The login secret is in `~/.hboard/ui-secret`.
+
+> **Known bug:** the served HTML forms post urlencoded fields, but the login, approval and hold
+> routes only accept JSON, so a real browser gets `415` on login. Only the "New item" form works.
+> Fixing this (and testing it with a browser-like client) is the next piece of work.
 File new items with the New item form, approve gates and spec changes, release or
 withdraw holds, and see what needs you.
 Filing the very first task from the UI or the CLI is **not built yet** (see Roadmap): today a
