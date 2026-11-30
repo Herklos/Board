@@ -82,3 +82,8 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 - **Question**: one crate or a workspace? **Choice**: four crates — `hboard` (binary), `hboard-core` (engine/types/Store trait, no tokio/axum/reqwest/rusqlite), `hboard-sqlite` (only rusqlite user), `hboard-mcp` (shim, no other HBoard crate). **Reason**: compiler-enforced layering matching the ground rules; verified with `cargo tree`.
 - **StoreError::Sql(rusqlite::Error) became StoreError::Backend(String)** so core stays rusqlite-free; the orphan rule prevents a From impl in the adapter crate.
 - **Store conformance suite** lives in `hboard_core::testing` behind the `testing` feature; every adapter must pass it unchanged.
+
+## Field-run preparation (prompt 2, phase R, 2026-11-30)
+
+- **HBOARD_TRACE**: shim appends one metadata-only JSON line per message (timestamp, direction, kind, method, id kind, protocol version, _meta key names, error code). Never params values, arguments, results, headers or the token; file mode 0600. Off by default.
+- **Dogfooding files** at repo root `.hboard/` are Proposed; the owner may delete them. Check command adapted to `cargo test --workspace`. No task filed.
