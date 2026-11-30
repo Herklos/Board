@@ -16,6 +16,7 @@
 | 2026-11-30T22:50Z | H5 | 7bd1893 | 25 | 173 | tracing removed; in-tree JSON-lines log.rs; logs_never_contain_secrets; DN-3 poisoned log lock, DN-4 WAL already on |
 | 2026-11-30T23:20Z | H3 | b7e83ae | 30 | 175 | SIGTERM graceful shutdown + WAL checkpoint + .lock file; 4 real-process tests run 3x |
 | 2026-12-01T00:05Z | B7 | e586497 | 45 | 178 | 2 real concurrency bugs found+fixed (nested_transaction race in sqlite transact; decide idempotency key replay); b7 binary 10x green |
+| 2026-12-01T00:40Z | H1 | 0e0ac3f | 55 | 179+168fp | failpoints feature, 9 failpoints, crash_matrix + sigkill 3x green; VERIFY OK 347 (default+failpoint passes) |
 
 ## Decisions (DN-n)
 
