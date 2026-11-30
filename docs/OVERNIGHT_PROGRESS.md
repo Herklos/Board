@@ -15,3 +15,4 @@
 ## Blocked
 
 ## Surprises
+| 2026-11-30T21:35Z | Q0 | e366abb | 20 | 151 | verify gate green (VERIFY OK 151 tests); broken-tree proof rc=1 no VERIFY OK |
