@@ -1,0 +1,89 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! W9: the shim's tools/list and the generated grants share one source
+//! (hboard_core::tools::TOOLS). This test fails if a board_tools_for tool is
+//! missing from tools/list, or a tools/list tool is missing from the table.
+
+use hboard_core::tools::{board_tools_for, tool_names};
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn shim_tool_names() -> Vec<String> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["mcp"])
+        .env("HBOARD_TOKEN", "w9-test-token")
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"t\",\"version\":\"0\"}}}}}}"
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{{}}}}"
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let line = stdout
+        .lines()
+        .find(|l| l.contains("\"id\":2"))
+        .expect("tools/list reply");
+    let v: serde_json::Value = serde_json::from_str(line).unwrap();
+    v["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn tools_list_matches_the_shared_table() {
+    let listed = shim_tool_names();
+    let table = tool_names();
+    assert_eq!(
+        listed, table,
+        "tools/list must be exactly hboard_core::tools::TOOLS"
+    );
+    assert!(
+        listed.iter().any(|n| n == "add_fact"),
+        "add_fact must be in tools/list"
+    );
+}
+
+#[test]
+fn every_granted_tool_is_in_tools_list() {
+    let listed = shim_tool_names();
+    let examples =
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join("examples/hboard");
+    let roles: hboard_core::config::workflows::RolesFile = {
+        let text = std::fs::read_to_string(examples.join("roles.yaml")).unwrap();
+        serde_yaml::from_str(&text).unwrap()
+    };
+    for (role_name, role) in &roles.roles {
+        for tool in board_tools_for(role) {
+            assert!(
+                listed.contains(&tool),
+                "role {} is granted {} but tools/list does not list it",
+                role_name,
+                tool
+            );
+        }
+    }
+    // Inverse: every tools/list name comes from the shared table, and every
+    // table name that any role can be granted is covered above.
+    for name in &listed {
+        assert!(
+            tool_names().contains(&name.as_str()),
+            "tools/list has {} which is not in hboard_core::tools::TOOLS",
+            name
+        );
+    }
+}

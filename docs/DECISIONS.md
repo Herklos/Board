@@ -87,3 +87,8 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 
 - **HBOARD_TRACE**: shim appends one metadata-only JSON line per message (timestamp, direction, kind, method, id kind, protocol version, _meta key names, error code). Never params values, arguments, results, headers or the token; file mode 0600. Off by default.
 - **Dogfooding files** at repo root `.hboard/` are Proposed; the owner may delete them. Check command adapted to `cargo test --workspace`. No task filed.
+
+## W9 shared tool table (2026-11-30)
+
+- **Question**: the shim's tools/list was a static list of 9 tools and had drifted from the grants (add_fact missing). **Choice**: one table `hboard_core::tools::TOOLS` (name, gate, description) is the single source for both `tools/list` (`board_tool_definitions`) and the generated grant files (`board_tools_for`). **Reason**: the two can no longer drift; test w9_tools fails on any divergence. The shim lists all tools and does no per-role filtering.
+- **Rule change**: hboard-mcp now depends on hboard-core, overriding the W-phase rule "hboard-mcp depends on no other HBoard crate". hboard-core has no tokio/axum/reqwest/rusqlite, so `cargo tree -p hboard-mcp` still shows neither axum nor rusqlite. Landing tools (M4) are listed but granted to no role, keeping golden grant files byte-identical.

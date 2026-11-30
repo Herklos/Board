@@ -202,31 +202,10 @@ fn cmd_grants(
     Ok(())
 }
 
-/// Documented mapping from a role's tool grants to board tools:
-/// - `write` tool -> submit (builder); `test` tool -> verify (reviewer);
-///   neither -> neither (planner). Every role gets the read-only board tools.
-fn board_tools_for(role: &config::workflows::Role) -> Vec<String> {
-    let mut tools: Vec<String> = [
-        "join",
-        "claim_next",
-        "heartbeat",
-        "request_approval",
-        "record_learning",
-        "read_item",
-        "list_items",
-        "add_fact",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    if role.tools.iter().any(|t| t == "write") {
-        tools.push("submit".into());
-    }
-    if role.tools.iter().any(|t| t == "test") {
-        tools.push("verify".into());
-    }
-    tools
-}
+/// Documented mapping from a role's tool grants to board tools lives in
+/// hboard-core (`hboard_core::tools::board_tools_for`) so the shim's
+/// tools/list and the generated grants share one source.
+use hboard_core::tools::board_tools_for;
 
 /// Generate Claude Code settings for a role, driven entirely by roles.yaml.
 fn grants_claude_code(role: &config::workflows::Role) -> serde_json::Value {

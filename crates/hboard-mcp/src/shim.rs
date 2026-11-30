@@ -255,7 +255,7 @@ async fn handle_inner(req: &Value, token: &str, url: &str, id: Value, method: &s
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
         "tools/list" => json!({
             "jsonrpc": "2.0", "id": id,
-            "result": { "tools": tool_definitions() }
+            "result": { "tools": hboard_core::tools::board_tool_definitions() }
         }),
         "tools/call" => {
             let name = req
@@ -313,82 +313,4 @@ async fn call_daemon(
 
 fn uuid_v4() -> String {
     format!("{:032x}", rand::random::<u128>())
-}
-
-fn tool_definitions() -> Vec<Value> {
-    let tool = |name: &str, desc: &str, props: Value| {
-        json!({
-            "name": name, "description": desc,
-            "inputSchema": { "type": "object", "properties": props }
-        })
-    };
-    vec![
-        tool(
-            "join",
-            "Join the board. Call this first; keep the session id.",
-            json!({
-                "harness": {"type":"string"}, "model": {"type":"string"}, "model_family": {"type":"string"},
-                "team": {"type":"string"}, "role": {"type":"string"}
-            }),
-        ),
-        tool(
-            "claim_next",
-            "Claim the next queued step for your role and team.",
-            json!({
-                "session_id": {"type":"string"}, "record_id": {"type":"string"}
-            }),
-        ),
-        tool(
-            "heartbeat",
-            "Renew the lease of a step you hold.",
-            json!({
-                "session_id": {"type":"string"}, "step_id": {"type":"string"}
-            }),
-        ),
-        tool(
-            "submit",
-            "Submit a commit for a step you hold.",
-            json!({
-                "session_id": {"type":"string"}, "step_id": {"type":"string"},
-                "commit": {"type":"string"}, "evidence": {"type":"string"}
-            }),
-        ),
-        tool(
-            "verify",
-            "Verify a submitted step: accept, reject or blocked.",
-            json!({
-                "session_id": {"type":"string"}, "step_id": {"type":"string"}, "decision": {"type":"string"},
-                "note": {"type":"string"}, "reason_code": {"type":"string"}, "failing_clause": {"type":"string"}
-            }),
-        ),
-        tool(
-            "request_approval",
-            "Ask a person to approve. Never approve yourself.",
-            json!({
-                "session_id": {"type":"string"}, "step_id": {"type":"string"}, "summary": {"type":"string"}
-            }),
-        ),
-        tool(
-            "record_learning",
-            "Record a learning.",
-            json!({
-                "session_id": {"type":"string"}, "text": {"type":"string"}, "record_id": {"type":"string"}
-            }),
-        ),
-        tool(
-            "read_item",
-            "Read one record with its verdicts.",
-            json!({
-                "session_id": {"type":"string"}, "record_id": {"type":"string"}
-            }),
-        ),
-        tool(
-            "list_items",
-            "List records by kind, status or team.",
-            json!({
-                "session_id": {"type":"string"}, "kind": {"type":"string"}, "status": {"type":"string"},
-                "team": {"type":"string"}, "limit": {"type":"number"}
-            }),
-        ),
-    ]
 }

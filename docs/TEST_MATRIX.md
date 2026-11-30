@@ -33,3 +33,10 @@
 | refreeze_makes_verdicts_stale | crates/hboard/tests/f2_conformance.rs | pass |
 | scheduled_run_only_enqueues | crates/hboard/tests/f2_conformance.rs | pass |
 | generated_reviewer_cannot_write | crates/hboard/tests/f1_grants.rs | pass |
+
+## W9 additions
+
+| Test | File | Status |
+|---|---|---|
+| tools_list_matches_the_shared_table | crates/hboard/tests/w9_tools.rs | pass |
+| every_granted_tool_is_in_tools_list | crates/hboard/tests/w9_tools.rs | pass |
