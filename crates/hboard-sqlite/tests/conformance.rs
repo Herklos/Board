@@ -24,3 +24,9 @@ fn sqlite_file_backed_passes_store_conformance() {
     hboard_core::testing::run_store_conformance(&store).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn sqlite_passes_transaction_conformance() {
+    let store = SqliteStore::in_memory().unwrap();
+    hboard_core::testing::run_transaction_conformance(&store).unwrap();
+}

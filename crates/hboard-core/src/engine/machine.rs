@@ -46,6 +46,35 @@ fn err(code: &str, rule: &str, next: &str) -> EngineError {
     })
 }
 
+fn err_to_value(e: &EngineError) -> serde_json::Value {
+    match e {
+        EngineError::Tool(t) => serde_json::json!({
+            "tool": { "code": t.code, "rule": t.rule, "next": t.next }
+        }),
+        EngineError::Store(s) => serde_json::json!({ "store": s.to_string() }),
+    }
+}
+
+fn value_to_err(s: &str) -> EngineError {
+    let v: serde_json::Value = match serde_json::from_str(s) {
+        Ok(v) => v,
+        Err(_) => return EngineError::Store(StoreError::Backend(s.to_string())),
+    };
+    if let Some(t) = v.get("tool") {
+        return EngineError::Tool(ToolError {
+            code: t["code"].as_str().unwrap_or("internal").to_string(),
+            rule: t["rule"].as_str().unwrap_or("").to_string(),
+            next: t["next"].as_str().unwrap_or("").to_string(),
+        });
+    }
+    EngineError::Store(StoreError::Backend(
+        v.get("store")
+            .and_then(|x| x.as_str())
+            .unwrap_or(s)
+            .to_string(),
+    ))
+}
+
 /// Model family mapping: fragments -> family.
 #[derive(Debug, Clone)]
 pub struct FamilyMap {
@@ -150,6 +179,23 @@ impl Engine {
         }
     }
 
+    /// Run `f` inside one store transaction. The closure gets the
+    /// transaction-bound `&dyn Store`; application errors cross the boundary
+    /// as JSON and are rebuilt here.
+    fn run_tx(
+        &self,
+        mut f: impl FnMut(&dyn Store) -> Result<CallResult, EngineError>,
+    ) -> Result<CallResult, EngineError> {
+        match self
+            .store
+            .transact(&mut |tx| f(tx).map_err(|e| err_to_value(&e)))
+        {
+            Ok(v) => Ok(v),
+            Err(StoreError::Closure(s)) => Err(value_to_err(&s)),
+            Err(e) => Err(EngineError::Store(e)),
+        }
+    }
+
     fn now(&self) -> String {
         self.clock.now_string()
     }
@@ -171,6 +217,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     fn log_event(
         &self,
+        store: &dyn Store,
         project: &str,
         record_id: Option<&str>,
         step_id: Option<&str>,
@@ -190,13 +237,13 @@ impl Engine {
             idempotency_key: key.map(|s| s.to_string()),
             result_json: result.map(|s| s.to_string()),
         };
-        self.store.append_event(&ev)?;
+        store.append_event(&ev)?;
         Ok(())
     }
 
     /// Idempotency check: if the key was used, return the stored result.
-    fn check_idem(&self, key: &str) -> Result<Option<CallResult>, EngineError> {
-        if let Some(ev) = self.store.get_event_by_key(key)? {
+    fn check_idem(&self, store: &dyn Store, key: &str) -> Result<Option<CallResult>, EngineError> {
+        if let Some(ev) = store.get_event_by_key(key)? {
             if let Some(r) = ev.result_json {
                 return Ok(Some(
                     serde_json::from_str(&r).unwrap_or(serde_json::Value::Null),
@@ -208,8 +255,16 @@ impl Engine {
 
     /// Resolve a role token to an agent.
     pub fn authenticate(&self, token: &str) -> Result<crate::store::Agent, EngineError> {
+        self.authenticate_store(&*self.store, token)
+    }
+
+    fn authenticate_store(
+        &self,
+        store: &dyn Store,
+        token: &str,
+    ) -> Result<crate::store::Agent, EngineError> {
         let hash = Self::hash_token(token);
-        match self.store.get_agent_by_token_hash(&hash)? {
+        match store.get_agent_by_token_hash(&hash)? {
             Some(a) => Ok(a),
             None => Err(err(
                 "bad_token",
@@ -231,10 +286,27 @@ impl Engine {
         role: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| {
+            self.join_inner(store, token, harness, model, model_family, team, role, key)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn join_inner(
+        &self,
+        store: &dyn Store,
+        token: &str,
+        harness: &str,
+        model: &str,
+        model_family: Option<&str>,
+        team: &str,
+        role: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let agent = self.authenticate(token)?;
+        let agent = self.authenticate_store(store, token)?;
         if agent.role != role {
             return Err(err(
                 "role_mismatch",
@@ -268,8 +340,8 @@ impl Engine {
             joined_at: now.clone(),
             last_call_at: now.clone(),
         };
-        self.store.create_session(&session)?;
-        self.store.update_agent_seen(&agent.id, &now)?;
+        store.create_session(&session)?;
+        store.update_agent_seen(&agent.id, &now)?;
         let tools = self
             .config
             .role_tools
@@ -286,6 +358,7 @@ impl Engine {
             }
         });
         self.log_event(
+            store,
             &self.config.project,
             None,
             None,
@@ -298,8 +371,8 @@ impl Engine {
     }
 
     /// Get a session and renew its activity.
-    fn session(&self, session_id: &str) -> Result<Session, EngineError> {
-        let s = self.store.get_session(session_id).map_err(|_| {
+    fn session(&self, store: &dyn Store, session_id: &str) -> Result<Session, EngineError> {
+        let s = store.get_session(session_id).map_err(|_| {
             err(
                 "no_session",
                 "No session with that id. Join first.",
@@ -307,15 +380,13 @@ impl Engine {
             )
         })?;
         let now = self.now();
-        self.store.update_session_activity(session_id, &now)?;
+        store.update_session_activity(session_id, &now)?;
         Ok(s)
     }
 
     /// Renew the lease of any step leased to this session (any call from the holder renews).
-    fn renew_leases(&self, session_id: &str) -> Result<(), EngineError> {
-        let leased = self
-            .store
-            .list_steps_by_state(&self.config.project, "leased")?;
+    fn renew_leases(&self, store: &dyn Store, session_id: &str) -> Result<(), EngineError> {
+        let leased = store.list_steps_by_state(&self.config.project, "leased")?;
         for mut st in leased {
             if st.lease_owner.as_deref() == Some(session_id) {
                 let secs = if st.role == "builder" {
@@ -325,7 +396,7 @@ impl Engine {
                 };
                 st.lease_expires_at = Some(self.clock.plus_seconds(secs));
                 st.last_activity_at = Some(self.now());
-                self.store.update_step(&st)?;
+                store.update_step(&st)?;
             }
         }
         Ok(())
@@ -338,16 +409,24 @@ impl Engine {
         record_id: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| self.claim_next_inner(store, session_id, record_id, key))
+    }
+
+    fn claim_next_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        record_id: Option<&str>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let sess = self.session(session_id)?;
-        self.renew_leases(session_id)?;
+        let sess = self.session(store, session_id)?;
+        self.renew_leases(store, session_id)?;
 
         // Per-harness cap.
-        let leased = self
-            .store
-            .list_steps_by_state(&self.config.project, "leased")?;
+        let leased = store.list_steps_by_state(&self.config.project, "leased")?;
         let held = leased
             .iter()
             .filter(|s| s.lease_owner.as_deref() == Some(session_id))
@@ -363,9 +442,7 @@ impl Engine {
             ));
         }
 
-        let queued = self
-            .store
-            .list_queued_steps(&self.config.project, &sess.role, &sess.team)?;
+        let queued = store.list_queued_steps(&self.config.project, &sess.role, &sess.team)?;
         // Bug B2: a candidate blocked by spec_rows_approved must not abort the
         // whole search; remember the first such error and keep looking.
         let mut blocked_err: Option<EngineError> = None;
@@ -376,27 +453,23 @@ impl Engine {
                 }
             }
             // Hold check.
-            if self.store.get_hold(&step.record_id)?.is_some() {
+            if store.get_hold(&step.record_id)?.is_some() {
                 continue;
             }
-            if self
-                .store
-                .get_hold(&format!("team:{}", step.team))?
-                .is_some()
-            {
+            if store.get_hold(&format!("team:{}", step.team))?.is_some() {
                 continue;
             }
             // Guard: spec_rows_approved — cited rows must be approved.
             // A blocked candidate is skipped, not fatal (bug B2).
             let mut blocked = false;
             {
-                let rec = self.store.get_record(&step.record_id)?;
+                let rec = store.get_record(&step.record_id)?;
                 let fields: serde_json::Value =
                     serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::Value::Null);
                 if let Some(cited) = fields.get("cited").and_then(|c| c.as_array()) {
                     for c in cited {
                         if let Some(cid) = c.as_str() {
-                            if let Ok(crow) = self.store.get_record(cid) {
+                            if let Ok(crow) = store.get_record(cid) {
                                 if crow.status != "approved" {
                                     if blocked_err.is_none() {
                                         blocked_err = Some(err(
@@ -417,7 +490,7 @@ impl Engine {
             }
             // Independence: verifier must not be same family as builder (checked at claim for reviewer steps).
             if self.config.independent_roles.contains(&sess.role) {
-                if let Some(prev) = self.builder_family_of(&step.record_id)? {
+                if let Some(prev) = self.builder_family_of(store, &step.record_id)? {
                     if prev == sess.model_family {
                         return Err(err(
                             "same_family",
@@ -428,14 +501,15 @@ impl Engine {
                 }
             }
             // Freeze the bar at first claim.
-            let mut rec = self.store.get_record(&step.record_id)?;
+            let mut rec = store.get_record(&step.record_id)?;
             if rec.frozen_digest.is_none() {
                 let digest = compute_bar_digest(&rec);
                 rec.frozen_digest = Some(digest.clone());
                 rec.version += 1;
                 rec.updated_at = self.now();
-                self.store.update_record(&rec)?;
+                store.update_record(&rec)?;
                 self.log_event(
+                    store,
                     &self.config.project,
                     Some(&rec.id),
                     Some(&step.id),
@@ -454,7 +528,7 @@ impl Engine {
             step.lease_owner = Some(session_id.to_string());
             step.lease_expires_at = Some(self.clock.plus_seconds(secs));
             step.last_activity_at = Some(self.now());
-            self.store.update_step(&step)?;
+            store.update_step(&step)?;
             let result = serde_json::json!({
                 "step_id": step.id,
                 "record_id": step.record_id,
@@ -463,6 +537,7 @@ impl Engine {
                 "lease_expires_at": step.lease_expires_at,
             });
             self.log_event(
+                store,
                 &self.config.project,
                 Some(&step.record_id),
                 Some(&step.id),
@@ -481,23 +556,24 @@ impl Engine {
     }
 
     /// Find the model family of the builder of a record (from verdicts or step history).
-    fn builder_family_of(&self, record_id: &str) -> Result<Option<String>, EngineError> {
-        let verdicts = self.store.list_verdicts_for_record(record_id)?;
+    fn builder_family_of(
+        &self,
+        store: &dyn Store,
+        record_id: &str,
+    ) -> Result<Option<String>, EngineError> {
+        let verdicts = store.list_verdicts_for_record(record_id)?;
         for v in verdicts {
-            if let Ok(s) = self.store.get_session(&v.verifier_session) {
+            if let Ok(s) = store.get_session(&v.verifier_session) {
                 // The verifier session's counterpart builder: look for the step's builder session.
                 let _ = s;
             }
         }
         // Look at steps: find a leased/verifying/accepted step whose role is builder and get its owner session family.
         for state in ["leased", "verifying", "accepted"] {
-            for st in self
-                .store
-                .list_steps_by_state(&self.config.project, state)?
-            {
+            for st in store.list_steps_by_state(&self.config.project, state)? {
                 if st.record_id == record_id && st.role == "builder" {
                     if let Some(owner) = &st.lease_owner {
-                        if let Ok(s) = self.store.get_session(owner) {
+                        if let Ok(s) = store.get_session(owner) {
                             return Ok(Some(s.model_family));
                         }
                     }
@@ -514,13 +590,22 @@ impl Engine {
         step_id: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| self.heartbeat_inner(store, session_id, step_id, key))
+    }
+
+    fn heartbeat_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        step_id: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let _sess = self.session(session_id)?;
-        self.renew_leases(session_id)?;
-        let mut step = self
-            .store
+        let _sess = self.session(store, session_id)?;
+        self.renew_leases(store, session_id)?;
+        let mut step = store
             .get_step(step_id)
             .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
         if step.lease_owner.as_deref() != Some(session_id) {
@@ -537,9 +622,10 @@ impl Engine {
         };
         step.lease_expires_at = Some(self.clock.plus_seconds(secs));
         step.last_activity_at = Some(self.now());
-        self.store.update_step(&step)?;
+        store.update_step(&step)?;
         let result = serde_json::json!({ "lease_expires_at": step.lease_expires_at });
         self.log_event(
+            store,
             &self.config.project,
             Some(&step.record_id),
             Some(&step.id),
@@ -560,13 +646,24 @@ impl Engine {
         evidence: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| self.submit_inner(store, session_id, step_id, commit, evidence, key))
+    }
+
+    fn submit_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        step_id: &str,
+        commit: &str,
+        evidence: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let _sess = self.session(session_id)?;
-        self.renew_leases(session_id)?;
-        let mut step = self
-            .store
+        let _sess = self.session(store, session_id)?;
+        self.renew_leases(store, session_id)?;
+        let mut step = store
             .get_step(step_id)
             .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
         if step.state != "leased" || step.lease_owner.as_deref() != Some(session_id) {
@@ -576,7 +673,7 @@ impl Engine {
                 "Claim the step first.",
             ));
         }
-        let rec = self.store.get_record(&step.record_id)?;
+        let rec = store.get_record(&step.record_id)?;
         if let Some(d) = &rec.frozen_digest {
             let current = compute_bar_digest(&rec);
             if &current != d {
@@ -590,10 +687,11 @@ impl Engine {
         step.state = "verifying".into();
         step.commit_sha = Some(commit.to_string());
         step.payload_json = Some(serde_json::json!({ "evidence": evidence }).to_string());
-        self.store.update_step(&step)?;
+        store.update_step(&step)?;
         let result =
             serde_json::json!({ "step_id": step.id, "state": "verifying", "commit": commit });
         self.log_event(
+            store,
             &self.config.project,
             Some(&step.record_id),
             Some(&step.id),
@@ -617,13 +715,38 @@ impl Engine {
         failing_clause: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| {
+            self.verify_inner(
+                store,
+                session_id,
+                step_id,
+                decision,
+                note,
+                reason_code,
+                failing_clause,
+                key,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verify_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        step_id: &str,
+        decision: &str,
+        note: Option<&str>,
+        reason_code: Option<&str>,
+        failing_clause: Option<&str>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let sess = self.session(session_id)?;
-        self.renew_leases(session_id)?;
-        let mut step = self
-            .store
+        let sess = self.session(store, session_id)?;
+        self.renew_leases(store, session_id)?;
+        let mut step = store
             .get_step(step_id)
             .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
         if step.state != "verifying" && step.state != "needs_check" {
@@ -633,7 +756,7 @@ impl Engine {
                 "Submit first.",
             ));
         }
-        let rec = self.store.get_record(&step.record_id)?;
+        let rec = store.get_record(&step.record_id)?;
         let commit = step.commit_sha.clone().unwrap_or_default();
         let digest = rec.frozen_digest.clone().unwrap_or_default();
 
@@ -645,7 +768,7 @@ impl Engine {
                 "A different session must verify.",
             ));
         }
-        if let Some(bf) = self.builder_family_of(&step.record_id)? {
+        if let Some(bf) = self.builder_family_of(store, &step.record_id)? {
             if bf == sess.model_family && self.config.independent_roles.contains(&sess.role) {
                 return Err(err(
                     "same_family",
@@ -680,7 +803,7 @@ impl Engine {
             ));
         }
         // Duplicate verdict with the same decision -> return stored.
-        if let Some(v) = self.store.find_verdict(&step.id, &commit, &decision)? {
+        if let Some(v) = store.find_verdict(&step.id, &commit, &decision)? {
             return Ok(
                 serde_json::json!({ "step_id": step.id, "state": step.state, "verdict_id": v.id, "note": "stored verdict returned" }),
             );
@@ -700,7 +823,7 @@ impl Engine {
             verifier_session: session_id.to_string(),
             created_at: now.clone(),
         };
-        self.store.create_verdict(&verdict)?;
+        store.create_verdict(&verdict)?;
 
         let new_state: String = match decision.as_str() {
             "accept" => {
@@ -711,7 +834,7 @@ impl Engine {
                 step.attempt += 1;
                 // Two rejects of the same failing clause hold the record.
                 let clause = failing_clause.unwrap_or("");
-                let prev = self.store.list_verdicts_for_record(&step.record_id)?;
+                let prev = store.list_verdicts_for_record(&step.record_id)?;
                 let same_clause = prev
                     .iter()
                     .filter(|v| {
@@ -725,7 +848,7 @@ impl Engine {
                         who: session_id.to_string(),
                         since: now.clone(),
                     };
-                    self.store.set_hold(&h)?;
+                    store.set_hold(&h)?;
                 }
                 if step.attempt >= step.max_attempts {
                     step.state = "failed".into();
@@ -743,11 +866,12 @@ impl Engine {
             }
             _ => unreachable!("decision validated above"),
         };
-        self.store.update_step(&step)?;
+        store.update_step(&step)?;
         let result = serde_json::json!({
             "step_id": step.id, "state": new_state, "verdict_id": verdict.id, "decision": decision,
         });
         self.log_event(
+            store,
             &self.config.project,
             Some(&step.record_id),
             Some(&step.id),
@@ -767,13 +891,23 @@ impl Engine {
         summary: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| self.request_approval_inner(store, session_id, step_id, summary, key))
+    }
+
+    fn request_approval_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        step_id: &str,
+        summary: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let _sess = self.session(session_id)?;
-        self.renew_leases(session_id)?;
-        let mut step = self
-            .store
+        let _sess = self.session(store, session_id)?;
+        self.renew_leases(store, session_id)?;
+        let mut step = store
             .get_step(step_id)
             .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
         if step.state != "leased" || step.lease_owner.as_deref() != Some(session_id) {
@@ -796,11 +930,12 @@ impl Engine {
             decided_at: None,
             note: None,
         };
-        self.store.create_approval(&approval)?;
+        store.create_approval(&approval)?;
         step.state = "awaiting_approval".into();
-        self.store.update_step(&step)?;
+        store.update_step(&step)?;
         let result = serde_json::json!({ "approval_id": approval.id, "step_id": step.id, "state": "awaiting_approval" });
         self.log_event(
+            store,
             &self.config.project,
             Some(&step.record_id),
             Some(&step.id),
@@ -820,10 +955,21 @@ impl Engine {
         record_id: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| self.record_learning_inner(store, session_id, text, record_id, key))
+    }
+
+    fn record_learning_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        text: &str,
+        record_id: Option<&str>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let _sess = self.session(session_id)?;
+        let _sess = self.session(store, session_id)?;
         let now = self.now();
         let id = format!("{}#L{}", self.config.project, self.uid(""));
         let rec = Record {
@@ -842,9 +988,10 @@ impl Engine {
             created_at: now.clone(),
             updated_at: now,
         };
-        self.store.create_record(&rec)?;
+        store.create_record(&rec)?;
         let result = serde_json::json!({ "learning_id": id });
         self.log_event(
+            store,
             &self.config.project,
             Some(&id),
             None,
@@ -858,13 +1005,13 @@ impl Engine {
 
     /// read_item: read a record.
     pub fn read_item(&self, session_id: &str, record_id: &str) -> Result<CallResult, EngineError> {
-        let _sess = self.session(session_id)?;
-        self.renew_leases(session_id)?;
-        let rec = self
-            .store
+        let store: &dyn Store = &*self.store;
+        let _sess = self.session(store, session_id)?;
+        self.renew_leases(store, session_id)?;
+        let rec = store
             .get_record(record_id)
             .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
-        let verdicts = self.store.list_verdicts_for_record(record_id)?;
+        let verdicts = store.list_verdicts_for_record(record_id)?;
         Ok(serde_json::json!({
             "record": rec,
             "verdicts": verdicts,
@@ -880,15 +1027,16 @@ impl Engine {
         team: Option<&str>,
         limit: Option<i64>,
     ) -> Result<CallResult, EngineError> {
-        let _sess = self.session(session_id)?;
-        self.renew_leases(session_id)?;
+        let store: &dyn Store = &*self.store;
+        let _sess = self.session(store, session_id)?;
+        self.renew_leases(store, session_id)?;
         let filter = RecordFilter {
             kind: kind.map(|s| s.to_string()),
             status: status.map(|s| s.to_string()),
             team: team.map(|s| s.to_string()),
             limit,
         };
-        let recs = self.store.list_records(&filter)?;
+        let recs = store.list_records(&filter)?;
         Ok(serde_json::json!({ "records": recs }))
     }
 
@@ -902,7 +1050,18 @@ impl Engine {
         who: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| self.hold_inner(store, target, reason, who, key))
+    }
+
+    fn hold_inner(
+        &self,
+        store: &dyn Store,
+        target: &str,
+        reason: &str,
+        who: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
         let h = crate::store::Hold {
@@ -911,9 +1070,10 @@ impl Engine {
             who: who.to_string(),
             since: self.now(),
         };
-        self.store.set_hold(&h)?;
+        store.set_hold(&h)?;
         let result = serde_json::json!({ "target": target, "held": true });
         self.log_event(
+            store,
             &self.config.project,
             Some(target),
             None,
@@ -927,12 +1087,22 @@ impl Engine {
 
     /// release: lift a hold.
     pub fn release(&self, target: &str, key: &str) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| self.release_inner(store, target, key))
+    }
+
+    fn release_inner(
+        &self,
+        store: &dyn Store,
+        target: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        self.store.remove_hold(target)?;
+        store.remove_hold(target)?;
         let result = serde_json::json!({ "target": target, "held": false });
         self.log_event(
+            store,
             &self.config.project,
             Some(target),
             None,
@@ -951,11 +1121,20 @@ impl Engine {
         reason: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| self.reopen_inner(store, record_id, reason, key))
+    }
+
+    fn reopen_inner(
+        &self,
+        store: &dyn Store,
+        record_id: &str,
+        reason: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let mut rec = self
-            .store
+        let mut rec = store
             .get_record(record_id)
             .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
         let run_id = self.uid("run");
@@ -968,15 +1147,16 @@ impl Engine {
             state: "queued".into(),
             created_at: self.now(),
         };
-        self.store.create_run(&run)?;
+        store.create_run(&run)?;
         rec.run_id = Some(run_id.clone());
         rec.status = "open".into();
         rec.version += 1;
         rec.updated_at = self.now();
-        self.store.update_record(&rec)?;
+        store.update_record(&rec)?;
         let result =
             serde_json::json!({ "record_id": record_id, "run_id": run_id, "reason": reason });
         self.log_event(
+            store,
             &self.config.project,
             Some(record_id),
             None,
@@ -995,11 +1175,20 @@ impl Engine {
         reason: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| self.withdraw_inner(store, record_id, reason, key))
+    }
+
+    fn withdraw_inner(
+        &self,
+        store: &dyn Store,
+        record_id: &str,
+        reason: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let mut rec = self
-            .store
+        let mut rec = store
             .get_record(record_id)
             .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
         rec.status = "withdrawn".into();
@@ -1011,9 +1200,10 @@ impl Engine {
         };
         rec.version += 1;
         rec.updated_at = self.now();
-        self.store.update_record(&rec)?;
+        store.update_record(&rec)?;
         let result = serde_json::json!({ "record_id": record_id, "status": "withdrawn" });
         self.log_event(
+            store,
             &self.config.project,
             Some(record_id),
             None,
@@ -1027,20 +1217,29 @@ impl Engine {
 
     /// refreeze: take a new frozen digest after the criterion changed. Old verdicts become stale.
     pub fn refreeze(&self, record_id: &str, key: &str) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| self.refreeze_inner(store, record_id, key))
+    }
+
+    fn refreeze_inner(
+        &self,
+        store: &dyn Store,
+        record_id: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let mut rec = self
-            .store
+        let mut rec = store
             .get_record(record_id)
             .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
         let digest = compute_bar_digest(&rec);
         rec.frozen_digest = Some(digest.clone());
         rec.version += 1;
         rec.updated_at = self.now();
-        self.store.update_record(&rec)?;
+        store.update_record(&rec)?;
         let result = serde_json::json!({ "record_id": record_id, "frozen_digest": digest });
         self.log_event(
+            store,
             &self.config.project,
             Some(record_id),
             None,
@@ -1066,7 +1265,33 @@ impl Engine {
         source_record: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| {
+            self.file_record_inner(
+                store,
+                kind,
+                into,
+                title,
+                criterion,
+                cited,
+                source_record,
+                key,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn file_record_inner(
+        &self,
+        store: &dyn Store,
+        kind: &str,
+        into: &str,
+        title: &str,
+        criterion: &str,
+        cited: &[String],
+        source_record: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
         let now = self.now();
@@ -1090,11 +1315,11 @@ impl Engine {
             created_at: now.clone(),
             updated_at: now,
         };
-        self.store.create_record(&rec)?;
+        store.create_record(&rec)?;
         // Enqueue first step of the target workflow: role = first flow step role, team = workflow's team (look up from config if loaded; default "implementation").
         let team = "implementation".to_string();
         let run_id = self.uid("run");
-        self.store.create_run(&crate::store::Run {
+        store.create_run(&crate::store::Run {
             id: run_id.clone(),
             record_id: id.clone(),
             workflow: into.to_string(),
@@ -1120,13 +1345,14 @@ impl Engine {
             commit_sha: None,
             payload_json: None,
         };
-        self.store.create_step(&step)?;
-        let mut rec2 = self.store.get_record(&id)?;
+        store.create_step(&step)?;
+        let mut rec2 = store.get_record(&id)?;
         rec2.run_id = Some(run_id.clone());
         rec2.team = Some(team);
-        self.store.update_record(&rec2)?;
+        store.update_record(&rec2)?;
         let result = serde_json::json!({ "record_id": id, "workflow": into, "step_id": step.id });
         self.log_event(
+            store,
             &self.config.project,
             Some(&id),
             Some(&step.id),
@@ -1146,12 +1372,23 @@ impl Engine {
         trunk: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| self.landing_acquire_inner(store, session_id, record_id, trunk, key))
+    }
+
+    fn landing_acquire_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        record_id: &str,
+        trunk: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let _sess = self.session(session_id)?;
+        let _sess = self.session(store, session_id)?;
         let now_ep = self.clock.now_epoch();
-        let existing = self.store.get_landing_lease(&self.config.project, trunk)?;
+        let existing = store.get_landing_lease(&self.config.project, trunk)?;
         if let Some(l) = existing {
             let held = l.holder_session.is_some()
                 && l.lease_expires_at
@@ -1172,9 +1409,10 @@ impl Engine {
             holder_session: Some(session_id.to_string()),
             lease_expires_at: Some(self.clock.plus_seconds(30 * 60)),
         };
-        self.store.set_landing_lease(&lease)?;
+        store.set_landing_lease(&lease)?;
         let result = serde_json::json!({ "record_id": record_id, "trunk": trunk, "lease_expires_at": lease.lease_expires_at });
         self.log_event(
+            store,
             &self.config.project,
             Some(record_id),
             None,
@@ -1195,11 +1433,25 @@ impl Engine {
         landed_commit: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| {
+            self.landing_record_inner(store, session_id, record_id, trunk, landed_commit, key)
+        })
+    }
+
+    fn landing_record_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        record_id: &str,
+        trunk: &str,
+        landed_commit: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let _sess = self.session(session_id)?;
-        let lease = self.store.get_landing_lease(&self.config.project, trunk)?;
+        let _sess = self.session(store, session_id)?;
+        let lease = store.get_landing_lease(&self.config.project, trunk)?;
         match lease {
             Some(l) if l.holder_session.as_deref() == Some(session_id) => {}
             _ => {
@@ -1210,8 +1462,7 @@ impl Engine {
                 ))
             }
         }
-        let mut rec = self
-            .store
+        let mut rec = store
             .get_record(record_id)
             .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
         rec.fields_json = {
@@ -1223,9 +1474,9 @@ impl Engine {
         rec.status = "landed".into();
         rec.version += 1;
         rec.updated_at = self.now();
-        self.store.update_record(&rec)?;
+        store.update_record(&rec)?;
         // Release the lease.
-        self.store.set_landing_lease(&crate::store::LandingLease {
+        store.set_landing_lease(&crate::store::LandingLease {
             project: self.config.project.clone(),
             trunk: trunk.to_string(),
             holder_session: None,
@@ -1233,6 +1484,7 @@ impl Engine {
         })?;
         let result = serde_json::json!({ "record_id": record_id, "landed_commit": landed_commit, "status": "landed" });
         self.log_event(
+            store,
             &self.config.project,
             Some(record_id),
             None,
@@ -1256,10 +1508,26 @@ impl Engine {
         supersedes: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| {
+            self.add_fact_inner(store, session_id, record_id, kind, text, supersedes, key)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_fact_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        record_id: &str,
+        kind: &str,
+        text: &str,
+        supersedes: Option<&str>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
-        let _sess = self.session(session_id)?;
+        let _sess = self.session(store, session_id)?;
         let valid_kinds = ["attempt", "decision", "rejection", "root_cause", "note"];
         if !valid_kinds.contains(&kind) {
             return Err(err(
@@ -1277,9 +1545,10 @@ impl Engine {
             supersedes: supersedes.map(|s| s.to_string()),
             created_at: self.now(),
         };
-        self.store.create_fact(&fact)?;
+        store.create_fact(&fact)?;
         let result = serde_json::json!({ "fact_id": fact.id, "kind": kind });
         self.log_event(
+            store,
             &self.config.project,
             Some(record_id),
             None,
@@ -1299,11 +1568,24 @@ impl Engine {
         limit: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(key)? {
+        self.run_tx(|store| {
+            self.file_sentinel_failure_inner(store, workflow, measurement, limit, key)
+        })
+    }
+
+    fn file_sentinel_failure_inner(
+        &self,
+        store: &dyn Store,
+        workflow: &str,
+        measurement: &str,
+        limit: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
         // Look for an existing open sentinel record for this workflow.
-        let existing = self.store.list_records(&RecordFilter {
+        let existing = store.list_records(&RecordFilter {
             kind: Some("task".into()),
             status: Some("open".into()),
             team: None,
@@ -1330,7 +1612,7 @@ impl Engine {
                 supersedes: None,
                 created_at: self.now(),
             };
-            self.store.create_fact(&fact)?;
+            store.create_fact(&fact)?;
             return Ok(serde_json::json!({ "record_id": rec.id, "attached": true }));
         }
         let now = self.now();
@@ -1357,9 +1639,10 @@ impl Engine {
             created_at: now.clone(),
             updated_at: now,
         };
-        self.store.create_record(&rec)?;
+        store.create_record(&rec)?;
         let result = serde_json::json!({ "record_id": id, "attached": false });
         self.log_event(
+            store,
             &self.config.project,
             Some(&id),
             None,
@@ -1373,13 +1656,12 @@ impl Engine {
 
     /// tick: the sweeper pass. Moves expired/inactive leases to needs_check, fires schedules.
     pub fn tick(&self) -> Result<serde_json::Value, EngineError> {
+        let store: &dyn Store = &*self.store;
         let now = self.now();
         let now_ep = self.clock.now_epoch();
         let mut moved = 0i64;
-        let leased = self
-            .store
-            .list_steps_by_state(&self.config.project, "leased")?;
-        for mut step in leased {
+        let leased = store.list_steps_by_state(&self.config.project, "leased")?;
+        for step in leased {
             let expired = step
                 .lease_expires_at
                 .as_deref()
@@ -1397,55 +1679,72 @@ impl Engine {
                 .unwrap_or(false);
             if expired || inactive {
                 let key = format!("sweep:{}:{}:needs_check", step.id, step.attempt);
-                if self.store.get_event_by_key(&key)?.is_none() {
-                    step.state = "needs_check".into();
-                    step.lease_owner = None;
-                    step.lease_expires_at = None;
-                    self.store.update_step(&step)?;
-                    self.log_event(
-                        &self.config.project,
-                        Some(&step.record_id),
-                        Some(&step.id),
-                        None,
-                        "sweep",
-                        Some(&key),
-                        None,
-                    )?;
+                if store.get_event_by_key(&key)?.is_none() {
+                    // One transaction per swept item.
+                    let step_id = step.id.clone();
+                    let rec_id = step.record_id.clone();
+                    let project = self.config.project.clone();
+                    self.run_tx(|tx| {
+                        let mut st = tx.get_step(&step_id)?;
+                        st.state = "needs_check".into();
+                        st.lease_owner = None;
+                        st.lease_expires_at = None;
+                        tx.update_step(&st)?;
+                        self.log_event(
+                            tx,
+                            &project,
+                            Some(&rec_id),
+                            Some(&step_id),
+                            None,
+                            "sweep",
+                            Some(&key),
+                            None,
+                        )?;
+                        Ok(serde_json::json!({"swept": step_id}))
+                    })?;
                     moved += 1;
                 }
             }
         }
         // Fire due schedules.
         let mut fired = 0i64;
-        for sched in self.store.list_due_schedules(&now)? {
+        for sched in store.list_due_schedules(&now)? {
             let key = format!("sched:{}:{}", sched.id, now);
-            if self.store.get_event_by_key(&key)?.is_none() {
+            if store.get_event_by_key(&key)?.is_none() {
                 // Enqueue a run + first step (scheduled workflows only enqueue).
-                let run_id = self.uid("run");
-                let run = crate::store::Run {
-                    id: run_id.clone(),
-                    record_id: format!("{}#sched-{}", self.config.project, sched.id),
-                    workflow: sched.workflow.clone(),
-                    yaml_snapshot: String::new(),
-                    yaml_hash: String::new(),
-                    state: "queued".into(),
-                    created_at: now.clone(),
-                };
-                let _ = self.store.create_run(&run);
-                // Compute next fire time from the cron expression.
-                let next = cron_next(&sched.cron, now_ep)
-                    .map(fmt_epoch_pub)
-                    .unwrap_or_else(|| self.clock.plus_seconds(86400));
-                self.store.update_schedule_fire(&sched.id, &next)?;
-                self.log_event(
-                    &self.config.project,
-                    None,
-                    None,
-                    None,
-                    "schedule_fire",
-                    Some(&key),
-                    None,
-                )?;
+                // One transaction per fired schedule.
+                let sched_id = sched.id.clone();
+                let workflow = sched.workflow.clone();
+                let cron = sched.cron.clone();
+                let project = self.config.project.clone();
+                self.run_tx(|tx| {
+                    let run_id = self.uid("run");
+                    let run = crate::store::Run {
+                        id: run_id.clone(),
+                        record_id: format!("{}#sched-{}", project, sched_id),
+                        workflow: workflow.clone(),
+                        yaml_snapshot: String::new(),
+                        yaml_hash: String::new(),
+                        state: "queued".into(),
+                        created_at: now.clone(),
+                    };
+                    let _ = tx.create_run(&run);
+                    let next = cron_next(&cron, now_ep)
+                        .map(fmt_epoch_pub)
+                        .unwrap_or_else(|| self.clock.plus_seconds(86400));
+                    tx.update_schedule_fire(&sched_id, &next)?;
+                    self.log_event(
+                        tx,
+                        &project,
+                        None,
+                        None,
+                        None,
+                        "schedule_fire",
+                        Some(&key),
+                        None,
+                    )?;
+                    Ok(serde_json::json!({"fired": sched_id}))
+                })?;
                 fired += 1;
             }
         }

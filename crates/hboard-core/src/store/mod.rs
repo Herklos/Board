@@ -169,6 +169,8 @@ pub enum StoreError {
     Conflict(String),
     Backend(String),
     Json(serde_json::Error),
+    /// The transaction closure returned an error; holds its JSON payload.
+    Closure(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -178,6 +180,7 @@ impl std::fmt::Display for StoreError {
             StoreError::Conflict(m) => write!(f, "conflict: {}", m),
             StoreError::Backend(m) => write!(f, "backend: {}", m),
             StoreError::Json(e) => write!(f, "json: {}", e),
+            StoreError::Closure(m) => write!(f, "closure error: {}", m),
         }
     }
 }
@@ -278,6 +281,17 @@ pub trait Store: Send + Sync {
         trunk: &str,
     ) -> Result<Option<LandingLease>, StoreError>;
     fn set_landing_lease(&self, l: &LandingLease) -> Result<(), StoreError>;
+
+    /// Run `f` inside one transaction. The closure receives a `&dyn Store`
+    /// bound to the open transaction and returns the call result on success;
+    /// its `Err` payload is a JSON-serialised application error, returned to
+    /// the caller as `StoreError::Closure`. Commits on Ok, rolls back on Err
+    /// and on panic. Object-safe by design (Arc<dyn Store> is used); a nested
+    /// call fails with `nested_transaction`.
+    fn transact(
+        &self,
+        f: &mut dyn FnMut(&dyn Store) -> Result<Value, Value>,
+    ) -> Result<Value, StoreError>;
 }
 
 /// Helper: turn a JSON value into a pretty string for storage.

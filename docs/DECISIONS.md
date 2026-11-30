@@ -101,3 +101,7 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 ## C1 schema migrations (2026-11-30)
 
 - **Question**: how to version the SQLite schema. **Choice**: `schema_migrations(version, name, applied_at)` in hboard-sqlite with an ordered `MIGRATIONS` constant; each migration runs in its own transaction and is recorded in the same transaction; a legacy DB (v1 tables, no migrations table) is verified table-by-table then stamped v1; a DB newer than the binary is refused with database_newer_than_binary; a non-empty DB is copied to `<db>.pre-v<N>.bak` before a migration. **Reason**: C1 of prompt 3; migrations belong to the adapter, not hboard-core.
+
+## C2 atomic moves (2026-11-30)
+
+- **Question**: how to make every engine move atomic while keeping `Arc<dyn Store>` object-safe. **Choice**: `Store::transact(&self, f: &mut dyn FnMut(&dyn Store) -> Result<Value, Value>)` — non-generic, so object-safe; the closure gets a transaction-bound view, commits on Ok, rolls back on Err and on panic (catch_unwind + ROLLBACK), nested calls fail with `nested_transaction`. SQLite holds the connection mutex for the whole closure and runs BEGIN IMMEDIATE; the view forwards to free functions on the live connection. Engine errors cross the boundary as JSON (`StoreError::Closure`). Every mutating Engine method (17 + tick per item) runs in one transaction; the FailingStore test proves a failed call leaves the store byte-identical and the key is not consumed.

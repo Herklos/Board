@@ -281,3 +281,80 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
 
     Ok(())
 }
+
+/// Transaction semantics every adapter must satisfy (C2).
+pub fn run_transaction_conformance<S: Store>(store: &S) -> Result<(), String> {
+    // Commit is visible.
+    let v = store
+        .transact(&mut |tx| {
+            tx.create_record(&sample_record())
+                .map_err(|e| serde_json::json!({"err": e.to_string()}))?;
+            Ok(serde_json::json!({"done": true}))
+        })
+        .map_err(|e| e.to_string())?;
+    if v["done"] != true {
+        return Err("commit did not return the closure value".into());
+    }
+    if store.get_record("default#1").is_err() {
+        return Err("committed write not visible".into());
+    }
+    // Rollback on closure error is invisible.
+    let before = store
+        .list_records(&RecordFilter::default())
+        .map_err(|e| e.to_string())?
+        .len();
+    let r = store.transact(&mut |tx| {
+        tx.create_record(&Record {
+            id: "default#rollback".into(),
+            ..sample_record()
+        })
+        .map_err(|e| serde_json::json!({"err": e.to_string()}))?;
+        Err(serde_json::json!({"err": "boom"}))
+    });
+    match r {
+        Err(StoreError::Closure(m)) if m.contains("boom") => {}
+        other => return Err(format!("expected Closure(boom), got {:?}", other.is_ok())),
+    }
+    if store.get_record("default#rollback").is_ok() {
+        return Err("rolled-back write is visible".into());
+    }
+    let after = store
+        .list_records(&RecordFilter::default())
+        .map_err(|e| e.to_string())?
+        .len();
+    if before != after {
+        return Err("rollback changed the record count".into());
+    }
+    // Nesting is refused.
+    let nested = store.transact(&mut |tx| {
+        let inner = tx.transact(&mut |_t2| Ok(serde_json::json!({})));
+        match inner {
+            Err(StoreError::Conflict(m)) if m.contains("nested_transaction") => {
+                Ok(serde_json::json!({"nested_refused": true}))
+            }
+            _ => Err(serde_json::json!({"err": "nesting not refused"})),
+        }
+    });
+    match nested {
+        Ok(v) if v["nested_refused"] == true => {}
+        _ => return Err("nested transaction was not refused".into()),
+    }
+    // Panic rolls back.
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = store.transact(&mut |tx| {
+            tx.create_record(&Record {
+                id: "default#panic".into(),
+                ..sample_record()
+            })
+            .map_err(|e| serde_json::json!({"err": e.to_string()}))?;
+            panic!("injected");
+        });
+    }));
+    if r.is_ok() {
+        return Err("panic was not propagated".into());
+    }
+    if store.get_record("default#panic").is_ok() {
+        return Err("panic did not roll back".into());
+    }
+    Ok(())
+}

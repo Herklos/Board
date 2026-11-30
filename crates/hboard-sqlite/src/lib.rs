@@ -92,6 +92,7 @@ const LEGACY_TABLES: &[&str] = &[
 /// SQLite-backed store. All SQL lives here.
 pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
+    in_tx: std::sync::atomic::AtomicBool,
 }
 
 fn table_exists(conn: &Connection, name: &str) -> Result<bool, StoreError> {
@@ -220,6 +221,7 @@ impl SqliteStore {
         migrate(&conn, Some(std::path::Path::new(path)))?;
         Ok(SqliteStore {
             conn: Arc::new(Mutex::new(conn)),
+            in_tx: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -242,6 +244,7 @@ impl SqliteStore {
         migrate(&conn, None)?;
         Ok(SqliteStore {
             conn: Arc::new(Mutex::new(conn)),
+            in_tx: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }
@@ -296,135 +299,58 @@ impl SqliteStore {
 
 impl Store for SqliteStore {
     fn create_record(&self, rec: &Record) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "INSERT INTO records (id, project, kind, status, fields_json, links_json, team, workflow, run_id, frozen_digest, hold_json, version, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-            params![rec.id, rec.project, rec.kind, rec.status, rec.fields_json, rec.links_json, rec.team, rec.workflow, rec.run_id, rec.frozen_digest, rec.hold_json, rec.version, rec.created_at, rec.updated_at],
-        ).map_err(sql_err)?;
-        Ok(())
+        let c = self.lock()?;
+        create_record(&c, rec)
     }
 
     fn get_record(&self, id: &str) -> Result<Record, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.query_row(
-            "SELECT * FROM records WHERE id=?1",
-            params![id],
-            row_to_record,
-        )
-        .map_err(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("record {}", id)),
-            _ => StoreError::Backend(e.to_string()),
-        })
+        let c = self.lock()?;
+        get_record(&c, id)
     }
 
     fn update_record(&self, rec: &Record) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "UPDATE records SET project=?2, kind=?3, status=?4, fields_json=?5, links_json=?6, team=?7, workflow=?8, run_id=?9, frozen_digest=?10, hold_json=?11, version=?12, created_at=?13, updated_at=?14 WHERE id=?1",
-            params![rec.id, rec.project, rec.kind, rec.status, rec.fields_json, rec.links_json, rec.team, rec.workflow, rec.run_id, rec.frozen_digest, rec.hold_json, rec.version, rec.created_at, rec.updated_at],
-        ).map_err(sql_err)?;
-        Ok(())
+        let c = self.lock()?;
+        update_record(&c, rec)
     }
 
     fn list_records(&self, f: &RecordFilter) -> Result<Vec<Record>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        let mut sql = String::from("SELECT * FROM records WHERE 1=1");
-        let mut args: Vec<Box<dyn rusqlite::types::ToSql>> = vec![];
-        if let Some(k) = &f.kind {
-            sql.push_str(" AND kind=?");
-            args.push(Box::new(k.clone()));
-        }
-        if let Some(s) = &f.status {
-            sql.push_str(" AND status=?");
-            args.push(Box::new(s.clone()));
-        }
-        if let Some(t) = &f.team {
-            sql.push_str(" AND team=?");
-            args.push(Box::new(t.clone()));
-        }
-        sql.push_str(" ORDER BY created_at ASC");
-        if let Some(l) = f.limit {
-            sql.push_str(&format!(" LIMIT {}", l));
-        }
-        let refs: Vec<&dyn rusqlite::types::ToSql> = args.iter().map(|a| a.as_ref()).collect();
-        let mut stmt = c.prepare(&sql).map_err(sql_err)?;
-        let rows = stmt
-            .query_map(refs.as_slice(), row_to_record)
-            .map_err(sql_err)?;
-        let mut out = vec![];
-        for r in rows {
-            out.push(r.map_err(sql_err)?);
-        }
-        Ok(out)
+        let c = self.lock()?;
+        list_records(&c, f)
     }
 
     fn create_run(&self, run: &Run) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "INSERT INTO runs (id, record_id, workflow, yaml_snapshot, yaml_hash, state, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            params![run.id, run.record_id, run.workflow, run.yaml_snapshot, run.yaml_hash, run.state, run.created_at],
-        ).map_err(sql_err)?;
-        Ok(())
+        let c = self.lock()?;
+        create_run(&c, run)
     }
 
     fn get_run(&self, id: &str) -> Result<Run, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.query_row("SELECT id, record_id, workflow, yaml_snapshot, yaml_hash, state, created_at FROM runs WHERE id=?1", params![id],
-            |r| Ok(Run { id: r.get(0)?, record_id: r.get(1)?, workflow: r.get(2)?, yaml_snapshot: r.get(3)?, yaml_hash: r.get(4)?, state: r.get(5)?, created_at: r.get(6)? }))
-            .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("run {}", id)), _ => StoreError::Backend(e.to_string()) })
+        let c = self.lock()?;
+        get_run(&c, id)
     }
 
     fn update_run_state(&self, id: &str, state: &str) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute("UPDATE runs SET state=?2 WHERE id=?1", params![id, state])
-            .map_err(sql_err)?;
-        Ok(())
+        let c = self.lock()?;
+        update_run_state(&c, id, state)
     }
 
     fn create_step(&self, s: &Step) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "INSERT INTO steps (id, run_id, record_id, flow_index, role, team, state, attempt, max_attempts, lease_owner, lease_expires_at, last_activity_at, next_run_at, commit_sha, payload_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-            params![s.id, s.run_id, s.record_id, s.flow_index, s.role, s.team, s.state, s.attempt, s.max_attempts, s.lease_owner, s.lease_expires_at, s.last_activity_at, s.next_run_at, s.commit_sha, s.payload_json],
-        ).map_err(sql_err)?;
-        Ok(())
+        let c = self.lock()?;
+        create_step(&c, s)
     }
 
     fn get_step(&self, id: &str) -> Result<Step, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.query_row("SELECT * FROM steps WHERE id=?1", params![id], row_to_step)
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    StoreError::NotFound(format!("step {}", id))
-                }
-                _ => StoreError::Backend(e.to_string()),
-            })
+        let c = self.lock()?;
+        get_step(&c, id)
     }
 
     fn update_step(&self, s: &Step) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "UPDATE steps SET run_id=?2, record_id=?3, flow_index=?4, role=?5, team=?6, state=?7, attempt=?8, max_attempts=?9, lease_owner=?10, lease_expires_at=?11, last_activity_at=?12, next_run_at=?13, commit_sha=?14, payload_json=?15 WHERE id=?1",
-            params![s.id, s.run_id, s.record_id, s.flow_index, s.role, s.team, s.state, s.attempt, s.max_attempts, s.lease_owner, s.lease_expires_at, s.last_activity_at, s.next_run_at, s.commit_sha, s.payload_json],
-        ).map_err(sql_err)?;
-        Ok(())
+        let c = self.lock()?;
+        update_step(&c, s)
     }
 
     fn list_steps_by_state(&self, _project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        let mut stmt = c
-            .prepare("SELECT * FROM steps WHERE state=?1 ORDER BY rowid ASC")
-            .map_err(sql_err)?;
-        let rows = stmt
-            .query_map(params![state], row_to_step)
-            .map_err(sql_err)?;
-        let mut out = vec![];
-        for r in rows {
-            out.push(r.map_err(sql_err)?);
-        }
-        Ok(out)
+        let c = self.lock()?;
+        list_steps_by_state(&c, _project, state)
     }
 
     fn list_queued_steps(
@@ -433,55 +359,18 @@ impl Store for SqliteStore {
         role: &str,
         team: &str,
     ) -> Result<Vec<Step>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        let mut stmt = c.prepare(
-            "SELECT * FROM steps WHERE state='queued' AND role=?1 AND team=?2 ORDER BY rowid ASC",
-        ).map_err(sql_err)?;
-        let rows = stmt
-            .query_map(params![role, team], row_to_step)
-            .map_err(sql_err)?;
-        let mut out = vec![];
-        for r in rows {
-            out.push(r.map_err(sql_err)?);
-        }
-        Ok(out)
+        let c = self.lock()?;
+        list_queued_steps(&c, _project, role, team)
     }
 
     fn create_verdict(&self, v: &Verdict) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "INSERT INTO verdicts (id, step_id, record_id, decision, reason_code, failing_clause, note, commit_sha, digest, verifier_session, created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            params![v.id, v.step_id, v.record_id, v.decision, v.reason_code, v.failing_clause, v.note, v.commit_sha, v.digest, v.verifier_session, v.created_at],
-        ).map_err(sql_err)?;
-        Ok(())
+        let c = self.lock()?;
+        create_verdict(&c, v)
     }
 
     fn list_verdicts_for_record(&self, record_id: &str) -> Result<Vec<Verdict>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        let mut stmt = c.prepare("SELECT id, step_id, record_id, decision, reason_code, failing_clause, note, commit_sha, digest, verifier_session, created_at FROM verdicts WHERE record_id=?1 ORDER BY created_at ASC").map_err(sql_err)?;
-        let rows = stmt
-            .query_map(params![record_id], |r| {
-                Ok(Verdict {
-                    id: r.get(0)?,
-                    step_id: r.get(1)?,
-                    record_id: r.get(2)?,
-                    decision: r.get(3)?,
-                    reason_code: r.get(4)?,
-                    failing_clause: r.get(5)?,
-                    note: r.get(6)?,
-                    commit_sha: r.get(7)?,
-                    digest: r.get(8)?,
-                    verifier_session: r.get(9)?,
-                    created_at: r.get(10)?,
-                })
-            })
-            .map_err(sql_err)?;
-        let mut out = vec![];
-        for r in rows {
-            out.push(r.map_err(sql_err)?);
-        }
-        Ok(out)
+        let c = self.lock()?;
+        list_verdicts_for_record(&c, record_id)
     }
 
     fn find_verdict(
@@ -490,8 +379,362 @@ impl Store for SqliteStore {
         commit: &str,
         decision: &str,
     ) -> Result<Option<Verdict>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.query_row(
+        let c = self.lock()?;
+        find_verdict(&c, step_id, commit, decision)
+    }
+
+    fn append_event(&self, ev: &Event) -> Result<i64, StoreError> {
+        let c = self.lock()?;
+        append_event(&c, ev)
+    }
+
+    fn get_event_by_key(&self, key: &str) -> Result<Option<Event>, StoreError> {
+        let c = self.lock()?;
+        get_event_by_key(&c, key)
+    }
+
+    fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
+        let c = self.lock()?;
+        list_events_since(&c, project, since)
+    }
+
+    fn create_approval(&self, a: &Approval) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        create_approval(&c, a)
+    }
+
+    fn get_approval(&self, id: &str) -> Result<Approval, StoreError> {
+        let c = self.lock()?;
+        get_approval(&c, id)
+    }
+
+    fn update_approval(&self, a: &Approval) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        update_approval(&c, a)
+    }
+
+    fn list_pending_approvals(&self, _project: &str) -> Result<Vec<Approval>, StoreError> {
+        let c = self.lock()?;
+        list_pending_approvals(&c, _project)
+    }
+
+    fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        create_agent(&c, a)
+    }
+
+    fn get_agent_by_token_hash(&self, hash: &str) -> Result<Option<Agent>, StoreError> {
+        let c = self.lock()?;
+        get_agent_by_token_hash(&c, hash)
+    }
+
+    fn delete_agent(&self, role: &str, machine: &str) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        delete_agent(&c, role, machine)
+    }
+
+    fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        update_agent_seen(&c, id, at)
+    }
+
+    fn create_session(&self, s: &Session) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        create_session(&c, s)
+    }
+
+    fn get_session(&self, id: &str) -> Result<Session, StoreError> {
+        let c = self.lock()?;
+        get_session(&c, id)
+    }
+
+    fn update_session_activity(&self, id: &str, at: &str) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        update_session_activity(&c, id, at)
+    }
+
+    fn list_sessions(&self) -> Result<Vec<Session>, StoreError> {
+        let c = self.lock()?;
+        list_sessions(&c)
+    }
+
+    fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        create_schedule(&c, s)
+    }
+
+    fn list_due_schedules(&self, now: &str) -> Result<Vec<Schedule>, StoreError> {
+        let c = self.lock()?;
+        list_due_schedules(&c, now)
+    }
+
+    fn update_schedule_fire(&self, id: &str, next: &str) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        update_schedule_fire(&c, id, next)
+    }
+
+    fn set_hold(&self, h: &Hold) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        set_hold(&c, h)
+    }
+
+    fn get_hold(&self, target: &str) -> Result<Option<Hold>, StoreError> {
+        let c = self.lock()?;
+        get_hold(&c, target)
+    }
+
+    fn remove_hold(&self, target: &str) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        remove_hold(&c, target)
+    }
+
+    fn create_fact(&self, f: &Fact) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        create_fact(&c, f)
+    }
+
+    fn list_facts_for_record(&self, record_id: &str) -> Result<Vec<Fact>, StoreError> {
+        let c = self.lock()?;
+        list_facts_for_record(&c, record_id)
+    }
+
+    fn get_landing_lease(
+        &self,
+        project: &str,
+        trunk: &str,
+    ) -> Result<Option<LandingLease>, StoreError> {
+        let c = self.lock()?;
+        get_landing_lease(&c, project, trunk)
+    }
+
+    fn set_landing_lease(&self, l: &LandingLease) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        set_landing_lease(&c, l)
+    }
+
+    fn transact(
+        &self,
+        f: &mut dyn FnMut(&dyn Store) -> Result<serde_json::Value, serde_json::Value>,
+    ) -> Result<serde_json::Value, StoreError> {
+        if self.in_tx.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.in_tx.store(false, std::sync::atomic::Ordering::SeqCst);
+            return Err(StoreError::Conflict("nested_transaction".into()));
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let guard = self.lock()?;
+            let conn: &Connection = &guard;
+            conn.execute_batch("BEGIN IMMEDIATE;").map_err(sql_err)?;
+            let tx = TxView(conn);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&tx)));
+            match r {
+                Ok(Ok(v)) => {
+                    conn.execute_batch("COMMIT;").map_err(sql_err)?;
+                    Ok(v)
+                }
+                Ok(Err(e)) => {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                    Err(StoreError::Closure(e.to_string()))
+                }
+                Err(p) => {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                    std::panic::resume_unwind(p)
+                }
+            }
+        }));
+        self.in_tx.store(false, std::sync::atomic::Ordering::SeqCst);
+        result.unwrap_or_else(|p| std::panic::resume_unwind(p))
+    }
+}
+
+pub(crate) fn create_record(c: &Connection, rec: &Record) -> Result<(), StoreError> {
+    c.execute(
+            "INSERT INTO records (id, project, kind, status, fields_json, links_json, team, workflow, run_id, frozen_digest, hold_json, version, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![rec.id, rec.project, rec.kind, rec.status, rec.fields_json, rec.links_json, rec.team, rec.workflow, rec.run_id, rec.frozen_digest, rec.hold_json, rec.version, rec.created_at, rec.updated_at],
+        ).map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn get_record(c: &Connection, id: &str) -> Result<Record, StoreError> {
+    c.query_row(
+        "SELECT * FROM records WHERE id=?1",
+        params![id],
+        row_to_record,
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("record {}", id)),
+        _ => StoreError::Backend(e.to_string()),
+    })
+}
+
+pub(crate) fn update_record(c: &Connection, rec: &Record) -> Result<(), StoreError> {
+    c.execute(
+            "UPDATE records SET project=?2, kind=?3, status=?4, fields_json=?5, links_json=?6, team=?7, workflow=?8, run_id=?9, frozen_digest=?10, hold_json=?11, version=?12, created_at=?13, updated_at=?14 WHERE id=?1",
+            params![rec.id, rec.project, rec.kind, rec.status, rec.fields_json, rec.links_json, rec.team, rec.workflow, rec.run_id, rec.frozen_digest, rec.hold_json, rec.version, rec.created_at, rec.updated_at],
+        ).map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn list_records(c: &Connection, f: &RecordFilter) -> Result<Vec<Record>, StoreError> {
+    let mut sql = String::from("SELECT * FROM records WHERE 1=1");
+    let mut args: Vec<Box<dyn rusqlite::types::ToSql>> = vec![];
+    if let Some(k) = &f.kind {
+        sql.push_str(" AND kind=?");
+        args.push(Box::new(k.clone()));
+    }
+    if let Some(s) = &f.status {
+        sql.push_str(" AND status=?");
+        args.push(Box::new(s.clone()));
+    }
+    if let Some(t) = &f.team {
+        sql.push_str(" AND team=?");
+        args.push(Box::new(t.clone()));
+    }
+    sql.push_str(" ORDER BY created_at ASC");
+    if let Some(l) = f.limit {
+        sql.push_str(&format!(" LIMIT {}", l));
+    }
+    let refs: Vec<&dyn rusqlite::types::ToSql> = args.iter().map(|a| a.as_ref()).collect();
+    let mut stmt = c.prepare(&sql).map_err(sql_err)?;
+    let rows = stmt
+        .query_map(refs.as_slice(), row_to_record)
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn create_run(c: &Connection, run: &Run) -> Result<(), StoreError> {
+    c.execute(
+            "INSERT INTO runs (id, record_id, workflow, yaml_snapshot, yaml_hash, state, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![run.id, run.record_id, run.workflow, run.yaml_snapshot, run.yaml_hash, run.state, run.created_at],
+        ).map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn get_run(c: &Connection, id: &str) -> Result<Run, StoreError> {
+    c.query_row("SELECT id, record_id, workflow, yaml_snapshot, yaml_hash, state, created_at FROM runs WHERE id=?1", params![id],
+            |r| Ok(Run { id: r.get(0)?, record_id: r.get(1)?, workflow: r.get(2)?, yaml_snapshot: r.get(3)?, yaml_hash: r.get(4)?, state: r.get(5)?, created_at: r.get(6)? }))
+            .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("run {}", id)), _ => StoreError::Backend(e.to_string()) })
+}
+
+pub(crate) fn update_run_state(c: &Connection, id: &str, state: &str) -> Result<(), StoreError> {
+    c.execute("UPDATE runs SET state=?2 WHERE id=?1", params![id, state])
+        .map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn create_step(c: &Connection, s: &Step) -> Result<(), StoreError> {
+    c.execute(
+            "INSERT INTO steps (id, run_id, record_id, flow_index, role, team, state, attempt, max_attempts, lease_owner, lease_expires_at, last_activity_at, next_run_at, commit_sha, payload_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+            params![s.id, s.run_id, s.record_id, s.flow_index, s.role, s.team, s.state, s.attempt, s.max_attempts, s.lease_owner, s.lease_expires_at, s.last_activity_at, s.next_run_at, s.commit_sha, s.payload_json],
+        ).map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn get_step(c: &Connection, id: &str) -> Result<Step, StoreError> {
+    c.query_row("SELECT * FROM steps WHERE id=?1", params![id], row_to_step)
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("step {}", id)),
+            _ => StoreError::Backend(e.to_string()),
+        })
+}
+
+pub(crate) fn update_step(c: &Connection, s: &Step) -> Result<(), StoreError> {
+    c.execute(
+            "UPDATE steps SET run_id=?2, record_id=?3, flow_index=?4, role=?5, team=?6, state=?7, attempt=?8, max_attempts=?9, lease_owner=?10, lease_expires_at=?11, last_activity_at=?12, next_run_at=?13, commit_sha=?14, payload_json=?15 WHERE id=?1",
+            params![s.id, s.run_id, s.record_id, s.flow_index, s.role, s.team, s.state, s.attempt, s.max_attempts, s.lease_owner, s.lease_expires_at, s.last_activity_at, s.next_run_at, s.commit_sha, s.payload_json],
+        ).map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn list_steps_by_state(
+    c: &Connection,
+    _project: &str,
+    state: &str,
+) -> Result<Vec<Step>, StoreError> {
+    let mut stmt = c
+        .prepare("SELECT * FROM steps WHERE state=?1 ORDER BY rowid ASC")
+        .map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![state], row_to_step)
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn list_queued_steps(
+    c: &Connection,
+    _project: &str,
+    role: &str,
+    team: &str,
+) -> Result<Vec<Step>, StoreError> {
+    let mut stmt = c
+        .prepare(
+            "SELECT * FROM steps WHERE state='queued' AND role=?1 AND team=?2 ORDER BY rowid ASC",
+        )
+        .map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![role, team], row_to_step)
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn create_verdict(c: &Connection, v: &Verdict) -> Result<(), StoreError> {
+    c.execute(
+            "INSERT INTO verdicts (id, step_id, record_id, decision, reason_code, failing_clause, note, commit_sha, digest, verifier_session, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![v.id, v.step_id, v.record_id, v.decision, v.reason_code, v.failing_clause, v.note, v.commit_sha, v.digest, v.verifier_session, v.created_at],
+        ).map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn list_verdicts_for_record(
+    c: &Connection,
+    record_id: &str,
+) -> Result<Vec<Verdict>, StoreError> {
+    let mut stmt = c.prepare("SELECT id, step_id, record_id, decision, reason_code, failing_clause, note, commit_sha, digest, verifier_session, created_at FROM verdicts WHERE record_id=?1 ORDER BY created_at ASC").map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![record_id], |r| {
+            Ok(Verdict {
+                id: r.get(0)?,
+                step_id: r.get(1)?,
+                record_id: r.get(2)?,
+                decision: r.get(3)?,
+                reason_code: r.get(4)?,
+                failing_clause: r.get(5)?,
+                note: r.get(6)?,
+                commit_sha: r.get(7)?,
+                digest: r.get(8)?,
+                verifier_session: r.get(9)?,
+                created_at: r.get(10)?,
+            })
+        })
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn find_verdict(
+    c: &Connection,
+    step_id: &str,
+    commit: &str,
+    decision: &str,
+) -> Result<Option<Verdict>, StoreError> {
+    c.query_row(
             "SELECT id, step_id, record_id, decision, reason_code, failing_clause, note, commit_sha, digest, verifier_session, created_at FROM verdicts WHERE step_id=?1 AND commit_sha=?2 AND decision=?3",
             params![step_id, commit, decision],
             |r| Ok(Verdict {
@@ -500,20 +743,18 @@ impl Store for SqliteStore {
                 commit_sha: r.get(7)?, digest: r.get(8)?, verifier_session: r.get(9)?, created_at: r.get(10)?,
             }),
         ).optional().map_err(sql_err)
-    }
+}
 
-    fn append_event(&self, ev: &Event) -> Result<i64, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
+pub(crate) fn append_event(c: &Connection, ev: &Event) -> Result<i64, StoreError> {
+    c.execute(
             "INSERT INTO events (at, project, record_id, step_id, session_id, kind, idempotency_key, result_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![ev.at, ev.project, ev.record_id, ev.step_id, ev.session_id, ev.kind, ev.idempotency_key, ev.result_json],
         ).map_err(sql_err)?;
-        Ok(c.last_insert_rowid())
-    }
+    Ok(c.last_insert_rowid())
+}
 
-    fn get_event_by_key(&self, key: &str) -> Result<Option<Event>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.query_row(
+pub(crate) fn get_event_by_key(c: &Connection, key: &str) -> Result<Option<Event>, StoreError> {
+    c.query_row(
             "SELECT seq, at, project, record_id, step_id, session_id, kind, idempotency_key, result_json FROM events WHERE idempotency_key=?1",
             params![key],
             |r| Ok(Event {
@@ -522,286 +763,473 @@ impl Store for SqliteStore {
                 kind: r.get(6)?, idempotency_key: r.get(7)?, result_json: r.get(8)?,
             }),
         ).optional().map_err(sql_err)
-    }
+}
 
-    fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        let mut stmt = c.prepare("SELECT seq, at, project, record_id, step_id, session_id, kind, idempotency_key, result_json FROM events WHERE project=?1 AND seq>?2 ORDER BY seq ASC").map_err(sql_err)?;
-        let rows = stmt
-            .query_map(params![project, since], |r| {
-                Ok(Event {
-                    seq: r.get(0)?,
-                    at: r.get(1)?,
-                    project: r.get(2)?,
-                    record_id: r.get(3)?,
-                    step_id: r.get(4)?,
-                    session_id: r.get(5)?,
-                    kind: r.get(6)?,
-                    idempotency_key: r.get(7)?,
-                    result_json: r.get(8)?,
-                })
+pub(crate) fn list_events_since(
+    c: &Connection,
+    project: &str,
+    since: i64,
+) -> Result<Vec<Event>, StoreError> {
+    let mut stmt = c.prepare("SELECT seq, at, project, record_id, step_id, session_id, kind, idempotency_key, result_json FROM events WHERE project=?1 AND seq>?2 ORDER BY seq ASC").map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![project, since], |r| {
+            Ok(Event {
+                seq: r.get(0)?,
+                at: r.get(1)?,
+                project: r.get(2)?,
+                record_id: r.get(3)?,
+                step_id: r.get(4)?,
+                session_id: r.get(5)?,
+                kind: r.get(6)?,
+                idempotency_key: r.get(7)?,
+                result_json: r.get(8)?,
             })
-            .map_err(sql_err)?;
-        let mut out = vec![];
-        for r in rows {
-            out.push(r.map_err(sql_err)?);
-        }
-        Ok(out)
+        })
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
     }
+    Ok(out)
+}
 
-    fn create_approval(&self, a: &Approval) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
+pub(crate) fn create_approval(c: &Connection, a: &Approval) -> Result<(), StoreError> {
+    c.execute(
             "INSERT INTO approvals (id, step_id, summary, summary_hash, state, decided_by, decided_at, note) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![a.id, a.step_id, a.summary, a.summary_hash, a.state, a.decided_by, a.decided_at, a.note],
         ).map_err(sql_err)?;
-        Ok(())
-    }
+    Ok(())
+}
 
-    fn get_approval(&self, id: &str) -> Result<Approval, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.query_row("SELECT id, step_id, summary, summary_hash, state, decided_by, decided_at, note FROM approvals WHERE id=?1", params![id],
+pub(crate) fn get_approval(c: &Connection, id: &str) -> Result<Approval, StoreError> {
+    c.query_row("SELECT id, step_id, summary, summary_hash, state, decided_by, decided_at, note FROM approvals WHERE id=?1", params![id],
             |r| Ok(Approval { id: r.get(0)?, step_id: r.get(1)?, summary: r.get(2)?, summary_hash: r.get(3)?, state: r.get(4)?, decided_by: r.get(5)?, decided_at: r.get(6)?, note: r.get(7)? }))
             .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("approval {}", id)), _ => StoreError::Backend(e.to_string()) })
-    }
+}
 
-    fn update_approval(&self, a: &Approval) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
+pub(crate) fn update_approval(c: &Connection, a: &Approval) -> Result<(), StoreError> {
+    c.execute(
             "UPDATE approvals SET step_id=?2, summary=?3, summary_hash=?4, state=?5, decided_by=?6, decided_at=?7, note=?8 WHERE id=?1",
             params![a.id, a.step_id, a.summary, a.summary_hash, a.state, a.decided_by, a.decided_at, a.note],
         ).map_err(sql_err)?;
-        Ok(())
-    }
+    Ok(())
+}
 
-    fn list_pending_approvals(&self, _project: &str) -> Result<Vec<Approval>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        let mut stmt = c.prepare("SELECT id, step_id, summary, summary_hash, state, decided_by, decided_at, note FROM approvals WHERE state='pending' ORDER BY id ASC").map_err(sql_err)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(Approval {
-                    id: r.get(0)?,
-                    step_id: r.get(1)?,
-                    summary: r.get(2)?,
-                    summary_hash: r.get(3)?,
-                    state: r.get(4)?,
-                    decided_by: r.get(5)?,
-                    decided_at: r.get(6)?,
-                    note: r.get(7)?,
-                })
+pub(crate) fn list_pending_approvals(
+    c: &Connection,
+    _project: &str,
+) -> Result<Vec<Approval>, StoreError> {
+    let mut stmt = c.prepare("SELECT id, step_id, summary, summary_hash, state, decided_by, decided_at, note FROM approvals WHERE state='pending' ORDER BY id ASC").map_err(sql_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Approval {
+                id: r.get(0)?,
+                step_id: r.get(1)?,
+                summary: r.get(2)?,
+                summary_hash: r.get(3)?,
+                state: r.get(4)?,
+                decided_by: r.get(5)?,
+                decided_at: r.get(6)?,
+                note: r.get(7)?,
             })
-            .map_err(sql_err)?;
-        let mut out = vec![];
-        for r in rows {
-            out.push(r.map_err(sql_err)?);
-        }
-        Ok(out)
-    }
-
-    fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "INSERT INTO agents (id, role, machine, token_hash, last_seen_at) VALUES (?1,?2,?3,?4,?5)",
-            params![a.id, a.role, a.machine, a.token_hash, a.last_seen_at],
-        ).map_err(sql_err)?;
-        Ok(())
-    }
-
-    fn get_agent_by_token_hash(&self, hash: &str) -> Result<Option<Agent>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.query_row(
-            "SELECT id, role, machine, token_hash, last_seen_at FROM agents WHERE token_hash=?1",
-            params![hash],
-            |r| {
-                Ok(Agent {
-                    id: r.get(0)?,
-                    role: r.get(1)?,
-                    machine: r.get(2)?,
-                    token_hash: r.get(3)?,
-                    last_seen_at: r.get(4)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(sql_err)
-    }
-
-    fn delete_agent(&self, role: &str, machine: &str) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "DELETE FROM agents WHERE role=?1 AND machine=?2",
-            params![role, machine],
-        )
+        })
         .map_err(sql_err)?;
-        Ok(())
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
     }
+    Ok(out)
+}
 
-    fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "UPDATE agents SET last_seen_at=?2 WHERE id=?1",
-            params![id, at],
-        )
-        .map_err(sql_err)?;
-        Ok(())
-    }
+pub(crate) fn create_agent(c: &Connection, a: &Agent) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT INTO agents (id, role, machine, token_hash, last_seen_at) VALUES (?1,?2,?3,?4,?5)",
+        params![a.id, a.role, a.machine, a.token_hash, a.last_seen_at],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
 
-    fn create_session(&self, s: &Session) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
+pub(crate) fn get_agent_by_token_hash(
+    c: &Connection,
+    hash: &str,
+) -> Result<Option<Agent>, StoreError> {
+    c.query_row(
+        "SELECT id, role, machine, token_hash, last_seen_at FROM agents WHERE token_hash=?1",
+        params![hash],
+        |r| {
+            Ok(Agent {
+                id: r.get(0)?,
+                role: r.get(1)?,
+                machine: r.get(2)?,
+                token_hash: r.get(3)?,
+                last_seen_at: r.get(4)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(sql_err)
+}
+
+pub(crate) fn delete_agent(c: &Connection, role: &str, machine: &str) -> Result<(), StoreError> {
+    c.execute(
+        "DELETE FROM agents WHERE role=?1 AND machine=?2",
+        params![role, machine],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn update_agent_seen(c: &Connection, id: &str, at: &str) -> Result<(), StoreError> {
+    c.execute(
+        "UPDATE agents SET last_seen_at=?2 WHERE id=?1",
+        params![id, at],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn create_session(c: &Connection, s: &Session) -> Result<(), StoreError> {
+    c.execute(
             "INSERT INTO sessions (id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![s.id, s.agent_id, s.role, s.team, s.harness, s.model, s.model_family, s.machine, s.joined_at, s.last_call_at],
         ).map_err(sql_err)?;
-        Ok(())
-    }
+    Ok(())
+}
 
-    fn get_session(&self, id: &str) -> Result<Session, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.query_row("SELECT id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at FROM sessions WHERE id=?1", params![id],
+pub(crate) fn get_session(c: &Connection, id: &str) -> Result<Session, StoreError> {
+    c.query_row("SELECT id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at FROM sessions WHERE id=?1", params![id],
             |r| Ok(Session { id: r.get(0)?, agent_id: r.get(1)?, role: r.get(2)?, team: r.get(3)?, harness: r.get(4)?, model: r.get(5)?, model_family: r.get(6)?, machine: r.get(7)?, joined_at: r.get(8)?, last_call_at: r.get(9)? }))
             .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("session {}", id)), _ => StoreError::Backend(e.to_string()) })
-    }
+}
 
-    fn update_session_activity(&self, id: &str, at: &str) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "UPDATE sessions SET last_call_at=?2 WHERE id=?1",
-            params![id, at],
-        )
-        .map_err(sql_err)?;
-        Ok(())
-    }
+pub(crate) fn update_session_activity(
+    c: &Connection,
+    id: &str,
+    at: &str,
+) -> Result<(), StoreError> {
+    c.execute(
+        "UPDATE sessions SET last_call_at=?2 WHERE id=?1",
+        params![id, at],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
 
-    fn list_sessions(&self) -> Result<Vec<Session>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        let mut stmt = c.prepare("SELECT id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at FROM sessions ORDER BY joined_at ASC").map_err(sql_err)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(Session {
-                    id: r.get(0)?,
-                    agent_id: r.get(1)?,
-                    role: r.get(2)?,
-                    team: r.get(3)?,
-                    harness: r.get(4)?,
-                    model: r.get(5)?,
-                    model_family: r.get(6)?,
-                    machine: r.get(7)?,
-                    joined_at: r.get(8)?,
-                    last_call_at: r.get(9)?,
-                })
+pub(crate) fn list_sessions(c: &Connection) -> Result<Vec<Session>, StoreError> {
+    let mut stmt = c.prepare("SELECT id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at FROM sessions ORDER BY joined_at ASC").map_err(sql_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Session {
+                id: r.get(0)?,
+                agent_id: r.get(1)?,
+                role: r.get(2)?,
+                team: r.get(3)?,
+                harness: r.get(4)?,
+                model: r.get(5)?,
+                model_family: r.get(6)?,
+                machine: r.get(7)?,
+                joined_at: r.get(8)?,
+                last_call_at: r.get(9)?,
             })
-            .map_err(sql_err)?;
-        let mut out = vec![];
-        for r in rows {
-            out.push(r.map_err(sql_err)?);
-        }
-        Ok(out)
+        })
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
     }
+    Ok(out)
+}
 
-    fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
+pub(crate) fn create_schedule(c: &Connection, s: &Schedule) -> Result<(), StoreError> {
+    c.execute(
             "INSERT INTO schedules (id, workflow, cron, next_fire_at, catch_up) VALUES (?1,?2,?3,?4,?5)",
             params![s.id, s.workflow, s.cron, s.next_fire_at, s.catch_up],
         ).map_err(sql_err)?;
-        Ok(())
-    }
+    Ok(())
+}
 
-    fn list_due_schedules(&self, now: &str) -> Result<Vec<Schedule>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        let mut stmt = c.prepare("SELECT id, workflow, cron, next_fire_at, catch_up FROM schedules WHERE next_fire_at<=?1").map_err(sql_err)?;
-        let rows = stmt
-            .query_map(params![now], |r| {
-                Ok(Schedule {
-                    id: r.get(0)?,
-                    workflow: r.get(1)?,
-                    cron: r.get(2)?,
-                    next_fire_at: r.get(3)?,
-                    catch_up: r.get(4)?,
-                })
+pub(crate) fn list_due_schedules(c: &Connection, now: &str) -> Result<Vec<Schedule>, StoreError> {
+    let mut stmt = c.prepare("SELECT id, workflow, cron, next_fire_at, catch_up FROM schedules WHERE next_fire_at<=?1").map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![now], |r| {
+            Ok(Schedule {
+                id: r.get(0)?,
+                workflow: r.get(1)?,
+                cron: r.get(2)?,
+                next_fire_at: r.get(3)?,
+                catch_up: r.get(4)?,
             })
-            .map_err(sql_err)?;
-        let mut out = vec![];
-        for r in rows {
-            out.push(r.map_err(sql_err)?);
-        }
-        Ok(out)
-    }
-
-    fn update_schedule_fire(&self, id: &str, next: &str) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "UPDATE schedules SET next_fire_at=?2 WHERE id=?1",
-            params![id, next],
-        )
+        })
         .map_err(sql_err)?;
-        Ok(())
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
     }
+    Ok(out)
+}
 
-    fn set_hold(&self, h: &Hold) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
+pub(crate) fn update_schedule_fire(c: &Connection, id: &str, next: &str) -> Result<(), StoreError> {
+    c.execute(
+        "UPDATE schedules SET next_fire_at=?2 WHERE id=?1",
+        params![id, next],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn set_hold(c: &Connection, h: &Hold) -> Result<(), StoreError> {
+    c.execute(
             "INSERT INTO holds (target, reason, who, since) VALUES (?1,?2,?3,?4) ON CONFLICT(target) DO UPDATE SET reason=?2, who=?3, since=?4",
             params![h.target, h.reason, h.who, h.since],
         ).map_err(sql_err)?;
-        Ok(())
-    }
+    Ok(())
+}
 
-    fn get_hold(&self, target: &str) -> Result<Option<Hold>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.query_row(
-            "SELECT target, reason, who, since FROM holds WHERE target=?1",
-            params![target],
-            |r| {
-                Ok(Hold {
-                    target: r.get(0)?,
-                    reason: r.get(1)?,
-                    who: r.get(2)?,
-                    since: r.get(3)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(sql_err)
-    }
+pub(crate) fn get_hold(c: &Connection, target: &str) -> Result<Option<Hold>, StoreError> {
+    c.query_row(
+        "SELECT target, reason, who, since FROM holds WHERE target=?1",
+        params![target],
+        |r| {
+            Ok(Hold {
+                target: r.get(0)?,
+                reason: r.get(1)?,
+                who: r.get(2)?,
+                since: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(sql_err)
+}
 
-    fn remove_hold(&self, target: &str) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute("DELETE FROM holds WHERE target=?1", params![target])
-            .map_err(sql_err)?;
-        Ok(())
-    }
+pub(crate) fn remove_hold(c: &Connection, target: &str) -> Result<(), StoreError> {
+    c.execute("DELETE FROM holds WHERE target=?1", params![target])
+        .map_err(sql_err)?;
+    Ok(())
+}
 
-    fn create_fact(&self, f: &Fact) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
+pub(crate) fn create_fact(c: &Connection, f: &Fact) -> Result<(), StoreError> {
+    c.execute(
             "INSERT INTO facts (id, record_id, kind, author_session, text, supersedes, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![f.id, f.record_id, f.kind, f.author_session, f.text, f.supersedes, f.created_at],
         ).map_err(sql_err)?;
-        Ok(())
+    Ok(())
+}
+
+pub(crate) fn list_facts_for_record(
+    c: &Connection,
+    record_id: &str,
+) -> Result<Vec<Fact>, StoreError> {
+    let mut stmt = c.prepare("SELECT id, record_id, kind, author_session, text, supersedes, created_at FROM facts WHERE record_id=?1 ORDER BY created_at ASC").map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![record_id], |r| {
+            Ok(Fact {
+                id: r.get(0)?,
+                record_id: r.get(1)?,
+                kind: r.get(2)?,
+                author_session: r.get(3)?,
+                text: r.get(4)?,
+                supersedes: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn get_landing_lease(
+    c: &Connection,
+    project: &str,
+    trunk: &str,
+) -> Result<Option<LandingLease>, StoreError> {
+    c.query_row("SELECT project, trunk, holder_session, lease_expires_at FROM landing_leases WHERE project=?1 AND trunk=?2", params![project, trunk],
+            |r| Ok(LandingLease { project: r.get(0)?, trunk: r.get(1)?, holder_session: r.get(2)?, lease_expires_at: r.get(3)? }))
+            .optional().map_err(sql_err)
+}
+
+pub(crate) fn set_landing_lease(c: &Connection, l: &LandingLease) -> Result<(), StoreError> {
+    c.execute(
+            "INSERT INTO landing_leases (project, trunk, holder_session, lease_expires_at) VALUES (?1,?2,?3,?4) ON CONFLICT(project, trunk) DO UPDATE SET holder_session=?3, lease_expires_at=?4",
+            params![l.project, l.trunk, l.holder_session, l.lease_expires_at],
+        ).map_err(sql_err)?;
+    Ok(())
+}
+
+/// A `Store` view bound to an open transaction: forwards every call to the
+/// free functions on the transaction's connection.
+struct TxView<'a>(&'a Connection);
+
+// Sound: a TxView is only constructed inside `transact`, which holds the
+// connection's mutex for the whole closure, so no other thread can reach it.
+unsafe impl Send for TxView<'_> {}
+unsafe impl Sync for TxView<'_> {}
+
+impl Store for TxView<'_> {
+    fn create_record(&self, rec: &Record) -> Result<(), StoreError> {
+        create_record(self.0, rec)
+    }
+
+    fn get_record(&self, id: &str) -> Result<Record, StoreError> {
+        get_record(self.0, id)
+    }
+
+    fn update_record(&self, rec: &Record) -> Result<(), StoreError> {
+        update_record(self.0, rec)
+    }
+
+    fn list_records(&self, f: &RecordFilter) -> Result<Vec<Record>, StoreError> {
+        list_records(self.0, f)
+    }
+
+    fn create_run(&self, run: &Run) -> Result<(), StoreError> {
+        create_run(self.0, run)
+    }
+
+    fn get_run(&self, id: &str) -> Result<Run, StoreError> {
+        get_run(self.0, id)
+    }
+
+    fn update_run_state(&self, id: &str, state: &str) -> Result<(), StoreError> {
+        update_run_state(self.0, id, state)
+    }
+
+    fn create_step(&self, s: &Step) -> Result<(), StoreError> {
+        create_step(self.0, s)
+    }
+
+    fn get_step(&self, id: &str) -> Result<Step, StoreError> {
+        get_step(self.0, id)
+    }
+
+    fn update_step(&self, s: &Step) -> Result<(), StoreError> {
+        update_step(self.0, s)
+    }
+
+    fn list_steps_by_state(&self, _project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
+        list_steps_by_state(self.0, _project, state)
+    }
+
+    fn list_queued_steps(
+        &self,
+        _project: &str,
+        role: &str,
+        team: &str,
+    ) -> Result<Vec<Step>, StoreError> {
+        list_queued_steps(self.0, _project, role, team)
+    }
+
+    fn create_verdict(&self, v: &Verdict) -> Result<(), StoreError> {
+        create_verdict(self.0, v)
+    }
+
+    fn list_verdicts_for_record(&self, record_id: &str) -> Result<Vec<Verdict>, StoreError> {
+        list_verdicts_for_record(self.0, record_id)
+    }
+
+    fn find_verdict(
+        &self,
+        step_id: &str,
+        commit: &str,
+        decision: &str,
+    ) -> Result<Option<Verdict>, StoreError> {
+        find_verdict(self.0, step_id, commit, decision)
+    }
+
+    fn append_event(&self, ev: &Event) -> Result<i64, StoreError> {
+        append_event(self.0, ev)
+    }
+
+    fn get_event_by_key(&self, key: &str) -> Result<Option<Event>, StoreError> {
+        get_event_by_key(self.0, key)
+    }
+
+    fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
+        list_events_since(self.0, project, since)
+    }
+
+    fn create_approval(&self, a: &Approval) -> Result<(), StoreError> {
+        create_approval(self.0, a)
+    }
+
+    fn get_approval(&self, id: &str) -> Result<Approval, StoreError> {
+        get_approval(self.0, id)
+    }
+
+    fn update_approval(&self, a: &Approval) -> Result<(), StoreError> {
+        update_approval(self.0, a)
+    }
+
+    fn list_pending_approvals(&self, _project: &str) -> Result<Vec<Approval>, StoreError> {
+        list_pending_approvals(self.0, _project)
+    }
+
+    fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
+        create_agent(self.0, a)
+    }
+
+    fn get_agent_by_token_hash(&self, hash: &str) -> Result<Option<Agent>, StoreError> {
+        get_agent_by_token_hash(self.0, hash)
+    }
+
+    fn delete_agent(&self, role: &str, machine: &str) -> Result<(), StoreError> {
+        delete_agent(self.0, role, machine)
+    }
+
+    fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError> {
+        update_agent_seen(self.0, id, at)
+    }
+
+    fn create_session(&self, s: &Session) -> Result<(), StoreError> {
+        create_session(self.0, s)
+    }
+
+    fn get_session(&self, id: &str) -> Result<Session, StoreError> {
+        get_session(self.0, id)
+    }
+
+    fn update_session_activity(&self, id: &str, at: &str) -> Result<(), StoreError> {
+        update_session_activity(self.0, id, at)
+    }
+
+    fn list_sessions(&self) -> Result<Vec<Session>, StoreError> {
+        list_sessions(self.0)
+    }
+
+    fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {
+        create_schedule(self.0, s)
+    }
+
+    fn list_due_schedules(&self, now: &str) -> Result<Vec<Schedule>, StoreError> {
+        list_due_schedules(self.0, now)
+    }
+
+    fn update_schedule_fire(&self, id: &str, next: &str) -> Result<(), StoreError> {
+        update_schedule_fire(self.0, id, next)
+    }
+
+    fn set_hold(&self, h: &Hold) -> Result<(), StoreError> {
+        set_hold(self.0, h)
+    }
+
+    fn get_hold(&self, target: &str) -> Result<Option<Hold>, StoreError> {
+        get_hold(self.0, target)
+    }
+
+    fn remove_hold(&self, target: &str) -> Result<(), StoreError> {
+        remove_hold(self.0, target)
+    }
+
+    fn create_fact(&self, f: &Fact) -> Result<(), StoreError> {
+        create_fact(self.0, f)
     }
 
     fn list_facts_for_record(&self, record_id: &str) -> Result<Vec<Fact>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        let mut stmt = c.prepare("SELECT id, record_id, kind, author_session, text, supersedes, created_at FROM facts WHERE record_id=?1 ORDER BY created_at ASC").map_err(sql_err)?;
-        let rows = stmt
-            .query_map(params![record_id], |r| {
-                Ok(Fact {
-                    id: r.get(0)?,
-                    record_id: r.get(1)?,
-                    kind: r.get(2)?,
-                    author_session: r.get(3)?,
-                    text: r.get(4)?,
-                    supersedes: r.get(5)?,
-                    created_at: r.get(6)?,
-                })
-            })
-            .map_err(sql_err)?;
-        let mut out = vec![];
-        for r in rows {
-            out.push(r.map_err(sql_err)?);
-        }
-        Ok(out)
+        list_facts_for_record(self.0, record_id)
     }
 
     fn get_landing_lease(
@@ -809,22 +1237,20 @@ impl Store for SqliteStore {
         project: &str,
         trunk: &str,
     ) -> Result<Option<LandingLease>, StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.query_row("SELECT project, trunk, holder_session, lease_expires_at FROM landing_leases WHERE project=?1 AND trunk=?2", params![project, trunk],
-            |r| Ok(LandingLease { project: r.get(0)?, trunk: r.get(1)?, holder_session: r.get(2)?, lease_expires_at: r.get(3)? }))
-            .optional().map_err(sql_err)
+        get_landing_lease(self.0, project, trunk)
     }
 
     fn set_landing_lease(&self, l: &LandingLease) -> Result<(), StoreError> {
-        let c = self.lock().map_err(sql_err)?;
-        c.execute(
-            "INSERT INTO landing_leases (project, trunk, holder_session, lease_expires_at) VALUES (?1,?2,?3,?4) ON CONFLICT(project, trunk) DO UPDATE SET holder_session=?3, lease_expires_at=?4",
-            params![l.project, l.trunk, l.holder_session, l.lease_expires_at],
-        ).map_err(sql_err)?;
-        Ok(())
+        set_landing_lease(self.0, l)
+    }
+
+    fn transact(
+        &self,
+        _f: &mut dyn FnMut(&dyn Store) -> Result<serde_json::Value, serde_json::Value>,
+    ) -> Result<serde_json::Value, StoreError> {
+        Err(StoreError::Conflict("nested_transaction".into()))
     }
 }
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod migration_tests {

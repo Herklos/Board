@@ -1,0 +1,946 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! C2: every mutating Engine method is atomic. A FailingStore fails the Nth
+//! write; after the error the store must equal its snapshot from before the
+//! call, and a retry with the same idempotency key must succeed exactly once.
+
+use hboard_core::engine::clock::FakeClock;
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::*;
+use hboard_sqlite::SqliteStore;
+use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+fn hash_token(token: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(token.as_bytes());
+    hex::encode(h.finalize())
+}
+
+// ---------------------------------------------------------------------------
+// FailingStore / FailingView: forward every Store call, fail the Nth write.
+// ---------------------------------------------------------------------------
+
+struct FailingStore {
+    inner: Arc<dyn Store>,
+    count: AtomicUsize,
+    fail_at: AtomicUsize,
+}
+
+impl FailingStore {
+    fn bump(&self) -> bool {
+        let c = self.count.fetch_add(1, Ordering::SeqCst) + 1;
+        c == self.fail_at.load(Ordering::SeqCst)
+    }
+    fn arm(&self, n: usize) {
+        self.count.store(0, Ordering::SeqCst);
+        self.fail_at.store(n, Ordering::SeqCst);
+    }
+    fn disarm(&self) {
+        self.fail_at.store(usize::MAX, Ordering::SeqCst);
+    }
+}
+
+struct FailingView<'a> {
+    inner: &'a dyn Store,
+    count: &'a AtomicUsize,
+    fail_at: &'a AtomicUsize,
+}
+
+impl FailingView<'_> {
+    fn bump(&self) -> bool {
+        let c = self.count.fetch_add(1, Ordering::SeqCst) + 1;
+        c == self.fail_at.load(Ordering::SeqCst)
+    }
+}
+
+impl Store for FailingStore {
+    fn transact(
+        &self,
+        f: &mut dyn FnMut(&dyn Store) -> Result<serde_json::Value, serde_json::Value>,
+    ) -> Result<serde_json::Value, StoreError> {
+        self.inner.transact(&mut |tx| {
+            f(&FailingView {
+                inner: tx,
+                count: &self.count,
+                fail_at: &self.fail_at,
+            })
+        })
+    }
+    // Forwarding methods generated from the Store trait:
+    fn create_record(&self, rec: &Record) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_record(rec)
+    }
+
+    fn get_record(&self, id: &str) -> Result<Record, StoreError> {
+        self.inner.get_record(id)
+    }
+
+    fn update_record(&self, rec: &Record) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_record(rec)
+    }
+
+    fn list_records(&self, filter: &RecordFilter) -> Result<Vec<Record>, StoreError> {
+        self.inner.list_records(filter)
+    }
+
+    fn create_run(&self, run: &Run) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_run(run)
+    }
+
+    fn get_run(&self, id: &str) -> Result<Run, StoreError> {
+        self.inner.get_run(id)
+    }
+
+    fn update_run_state(&self, id: &str, state: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_run_state(id, state)
+    }
+
+    fn create_step(&self, step: &Step) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_step(step)
+    }
+
+    fn get_step(&self, id: &str) -> Result<Step, StoreError> {
+        self.inner.get_step(id)
+    }
+
+    fn update_step(&self, step: &Step) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_step(step)
+    }
+
+    fn list_steps_by_state(&self, project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
+        self.inner.list_steps_by_state(project, state)
+    }
+
+    fn list_queued_steps(
+        &self,
+        project: &str,
+        role: &str,
+        team: &str,
+    ) -> Result<Vec<Step>, StoreError> {
+        self.inner.list_queued_steps(project, role, team)
+    }
+
+    fn create_verdict(&self, v: &Verdict) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_verdict(v)
+    }
+
+    fn list_verdicts_for_record(&self, record_id: &str) -> Result<Vec<Verdict>, StoreError> {
+        self.inner.list_verdicts_for_record(record_id)
+    }
+
+    fn find_verdict(
+        &self,
+        step_id: &str,
+        commit: &str,
+        decision: &str,
+    ) -> Result<Option<Verdict>, StoreError> {
+        self.inner.find_verdict(step_id, commit, decision)
+    }
+
+    fn append_event(&self, ev: &Event) -> Result<i64, StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.append_event(ev)
+    }
+
+    fn get_event_by_key(&self, key: &str) -> Result<Option<Event>, StoreError> {
+        self.inner.get_event_by_key(key)
+    }
+
+    fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
+        self.inner.list_events_since(project, since)
+    }
+
+    fn create_approval(&self, a: &Approval) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_approval(a)
+    }
+
+    fn get_approval(&self, id: &str) -> Result<Approval, StoreError> {
+        self.inner.get_approval(id)
+    }
+
+    fn update_approval(&self, a: &Approval) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_approval(a)
+    }
+
+    fn list_pending_approvals(&self, project: &str) -> Result<Vec<Approval>, StoreError> {
+        self.inner.list_pending_approvals(project)
+    }
+
+    fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_agent(a)
+    }
+
+    fn get_agent_by_token_hash(&self, hash: &str) -> Result<Option<Agent>, StoreError> {
+        self.inner.get_agent_by_token_hash(hash)
+    }
+
+    fn delete_agent(&self, role: &str, machine: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.delete_agent(role, machine)
+    }
+
+    fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_agent_seen(id, at)
+    }
+
+    fn create_session(&self, s: &Session) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_session(s)
+    }
+
+    fn get_session(&self, id: &str) -> Result<Session, StoreError> {
+        self.inner.get_session(id)
+    }
+
+    fn update_session_activity(&self, id: &str, at: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_session_activity(id, at)
+    }
+
+    fn list_sessions(&self) -> Result<Vec<Session>, StoreError> {
+        self.inner.list_sessions()
+    }
+
+    fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_schedule(s)
+    }
+
+    fn list_due_schedules(&self, now: &str) -> Result<Vec<Schedule>, StoreError> {
+        self.inner.list_due_schedules(now)
+    }
+
+    fn update_schedule_fire(&self, id: &str, next: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_schedule_fire(id, next)
+    }
+
+    fn set_hold(&self, h: &Hold) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.set_hold(h)
+    }
+
+    fn get_hold(&self, target: &str) -> Result<Option<Hold>, StoreError> {
+        self.inner.get_hold(target)
+    }
+
+    fn remove_hold(&self, target: &str) -> Result<(), StoreError> {
+        self.inner.remove_hold(target)
+    }
+
+    fn create_fact(&self, f: &Fact) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_fact(f)
+    }
+
+    fn list_facts_for_record(&self, record_id: &str) -> Result<Vec<Fact>, StoreError> {
+        self.inner.list_facts_for_record(record_id)
+    }
+
+    fn get_landing_lease(
+        &self,
+        project: &str,
+        trunk: &str,
+    ) -> Result<Option<LandingLease>, StoreError> {
+        self.inner.get_landing_lease(project, trunk)
+    }
+
+    fn set_landing_lease(&self, l: &LandingLease) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.set_landing_lease(l)
+    }
+}
+
+impl Store for FailingView<'_> {
+    fn transact(
+        &self,
+        _f: &mut dyn FnMut(&dyn Store) -> Result<serde_json::Value, serde_json::Value>,
+    ) -> Result<serde_json::Value, StoreError> {
+        Err(StoreError::Conflict("nested_transaction".into()))
+    }
+    // Forwarding methods generated from the Store trait:
+    fn create_record(&self, rec: &Record) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_record(rec)
+    }
+
+    fn get_record(&self, id: &str) -> Result<Record, StoreError> {
+        self.inner.get_record(id)
+    }
+
+    fn update_record(&self, rec: &Record) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_record(rec)
+    }
+
+    fn list_records(&self, filter: &RecordFilter) -> Result<Vec<Record>, StoreError> {
+        self.inner.list_records(filter)
+    }
+
+    fn create_run(&self, run: &Run) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_run(run)
+    }
+
+    fn get_run(&self, id: &str) -> Result<Run, StoreError> {
+        self.inner.get_run(id)
+    }
+
+    fn update_run_state(&self, id: &str, state: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_run_state(id, state)
+    }
+
+    fn create_step(&self, step: &Step) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_step(step)
+    }
+
+    fn get_step(&self, id: &str) -> Result<Step, StoreError> {
+        self.inner.get_step(id)
+    }
+
+    fn update_step(&self, step: &Step) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_step(step)
+    }
+
+    fn list_steps_by_state(&self, project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
+        self.inner.list_steps_by_state(project, state)
+    }
+
+    fn list_queued_steps(
+        &self,
+        project: &str,
+        role: &str,
+        team: &str,
+    ) -> Result<Vec<Step>, StoreError> {
+        self.inner.list_queued_steps(project, role, team)
+    }
+
+    fn create_verdict(&self, v: &Verdict) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_verdict(v)
+    }
+
+    fn list_verdicts_for_record(&self, record_id: &str) -> Result<Vec<Verdict>, StoreError> {
+        self.inner.list_verdicts_for_record(record_id)
+    }
+
+    fn find_verdict(
+        &self,
+        step_id: &str,
+        commit: &str,
+        decision: &str,
+    ) -> Result<Option<Verdict>, StoreError> {
+        self.inner.find_verdict(step_id, commit, decision)
+    }
+
+    fn append_event(&self, ev: &Event) -> Result<i64, StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.append_event(ev)
+    }
+
+    fn get_event_by_key(&self, key: &str) -> Result<Option<Event>, StoreError> {
+        self.inner.get_event_by_key(key)
+    }
+
+    fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
+        self.inner.list_events_since(project, since)
+    }
+
+    fn create_approval(&self, a: &Approval) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_approval(a)
+    }
+
+    fn get_approval(&self, id: &str) -> Result<Approval, StoreError> {
+        self.inner.get_approval(id)
+    }
+
+    fn update_approval(&self, a: &Approval) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_approval(a)
+    }
+
+    fn list_pending_approvals(&self, project: &str) -> Result<Vec<Approval>, StoreError> {
+        self.inner.list_pending_approvals(project)
+    }
+
+    fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_agent(a)
+    }
+
+    fn get_agent_by_token_hash(&self, hash: &str) -> Result<Option<Agent>, StoreError> {
+        self.inner.get_agent_by_token_hash(hash)
+    }
+
+    fn delete_agent(&self, role: &str, machine: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.delete_agent(role, machine)
+    }
+
+    fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_agent_seen(id, at)
+    }
+
+    fn create_session(&self, s: &Session) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_session(s)
+    }
+
+    fn get_session(&self, id: &str) -> Result<Session, StoreError> {
+        self.inner.get_session(id)
+    }
+
+    fn update_session_activity(&self, id: &str, at: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_session_activity(id, at)
+    }
+
+    fn list_sessions(&self) -> Result<Vec<Session>, StoreError> {
+        self.inner.list_sessions()
+    }
+
+    fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_schedule(s)
+    }
+
+    fn list_due_schedules(&self, now: &str) -> Result<Vec<Schedule>, StoreError> {
+        self.inner.list_due_schedules(now)
+    }
+
+    fn update_schedule_fire(&self, id: &str, next: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_schedule_fire(id, next)
+    }
+
+    fn set_hold(&self, h: &Hold) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.set_hold(h)
+    }
+
+    fn get_hold(&self, target: &str) -> Result<Option<Hold>, StoreError> {
+        self.inner.get_hold(target)
+    }
+
+    fn remove_hold(&self, target: &str) -> Result<(), StoreError> {
+        self.inner.remove_hold(target)
+    }
+
+    fn create_fact(&self, f: &Fact) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_fact(f)
+    }
+
+    fn list_facts_for_record(&self, record_id: &str) -> Result<Vec<Fact>, StoreError> {
+        self.inner.list_facts_for_record(record_id)
+    }
+
+    fn get_landing_lease(
+        &self,
+        project: &str,
+        trunk: &str,
+    ) -> Result<Option<LandingLease>, StoreError> {
+        self.inner.get_landing_lease(project, trunk)
+    }
+
+    fn set_landing_lease(&self, l: &LandingLease) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.set_landing_lease(l)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fixture
+// ---------------------------------------------------------------------------
+
+fn make_record(id: &str) -> Record {
+    Record {
+        id: id.into(),
+        project: "default".into(),
+        kind: "task".into(),
+        status: "open".into(),
+        fields_json: serde_json::json!({"title": "t", "criterion": "[test] x", "cited": []})
+            .to_string(),
+        links_json: "[]".into(),
+        team: Some("implementation".into()),
+        workflow: Some("coding-task".into()),
+        run_id: Some("run-1".into()),
+        frozen_digest: None,
+        hold_json: None,
+        version: 1,
+        created_at: "2026-11-30T00:00:00Z".into(),
+        updated_at: "2026-11-30T00:00:00Z".into(),
+    }
+}
+
+fn make_step(id: &str, record_id: &str, role: &str) -> Step {
+    Step {
+        id: id.into(),
+        run_id: "run-1".into(),
+        record_id: record_id.into(),
+        flow_index: 0,
+        role: role.into(),
+        team: "implementation".into(),
+        state: "queued".into(),
+        attempt: 0,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at: None,
+        last_activity_at: None,
+        next_run_at: None,
+        commit_sha: None,
+        payload_json: None,
+    }
+}
+
+struct Ctx {
+    engine: Engine,
+    sqlite: Arc<SqliteStore>,
+    failing: Arc<FailingStore>,
+    clock: Arc<FakeClock>,
+}
+
+fn ctx() -> Ctx {
+    let sqlite = Arc::new(SqliteStore::in_memory().unwrap());
+    let failing = Arc::new(FailingStore {
+        inner: sqlite.clone(),
+        count: AtomicUsize::new(0),
+        fail_at: AtomicUsize::new(usize::MAX),
+    });
+    let clock = Arc::new(FakeClock::new(1_700_000_000));
+    let engine = Engine::new(failing.clone(), clock.clone(), EngineConfig::default());
+    for (id, token, role) in [
+        ("builder-laptop", "builder-token", "builder"),
+        ("reviewer-laptop", "reviewer-token", "reviewer"),
+    ] {
+        sqlite
+            .create_agent(&Agent {
+                id: id.into(),
+                role: role.into(),
+                machine: "laptop".into(),
+                token_hash: hash_token(token),
+                last_seen_at: None,
+            })
+            .unwrap();
+    }
+    sqlite.create_record(&make_record("default#1")).unwrap();
+    sqlite
+        .create_step(&make_step("step-build", "default#1", "builder"))
+        .unwrap();
+    Ctx {
+        engine,
+        sqlite,
+        failing,
+        clock,
+    }
+}
+
+fn snapshot(s: &dyn Store) -> String {
+    format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        s.list_records(&RecordFilter::default()),
+        s.list_steps_by_state("default", "queued"),
+        s.list_steps_by_state("default", "leased"),
+        s.list_steps_by_state("default", "verifying"),
+        s.list_verdicts_for_record("default#1"),
+        s.list_events_since("default", 0),
+        s.list_sessions(),
+    )
+}
+
+fn join(e: &Engine, token: &str, model: &str, role: &str) -> String {
+    e.join(
+        token,
+        "test-harness",
+        model,
+        None,
+        "implementation",
+        role,
+        &format!("join-{}-{}", role, model),
+    )
+    .unwrap()["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+// The table of mutating methods. Each entry: name + a call that first prepares
+// (with failures disarmed) and then performs the call under test with key `k`.
+type Prep = std::rc::Rc<dyn Fn(&Ctx)>;
+type Call =
+    Box<dyn Fn(&Ctx) -> Result<serde_json::Value, hboard_core::engine::machine::EngineError>>;
+
+/// The table of mutating methods: a prep closure (run with failures disarmed)
+/// and the call under test (idempotency key "k").
+fn table() -> Vec<(&'static str, Prep, Call)> {
+    let mut v: Vec<(&'static str, Prep, Call)> = vec![];
+    let mut add = |name: &'static str, p: Prep, f: Call| v.push((name, p, f));
+    let no_prep: Prep = std::rc::Rc::new(|_| {});
+    let join_b: Prep = std::rc::Rc::new(|c: &Ctx| {
+        join(&c.engine, "builder-token", "claude-sonnet", "builder");
+    });
+    let claim_b: Prep = std::rc::Rc::new(|c: &Ctx| {
+        let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+        c.engine.claim_next(&b, None, "pre-claim").unwrap();
+    });
+    add(
+        "join",
+        no_prep.clone(),
+        Box::new(|c| {
+            c.engine.join(
+                "builder-token",
+                "h",
+                "claude-sonnet",
+                None,
+                "implementation",
+                "builder",
+                "k",
+            )
+        }),
+    );
+    add(
+        "claim_next",
+        join_b.clone(),
+        Box::new(|c| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine.claim_next(&b, None, "k")
+        }),
+    );
+    add(
+        "heartbeat",
+        claim_b.clone(),
+        Box::new(|c| {
+            let s = "step-build".to_string();
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine.heartbeat(&b, &s, "k")
+        }),
+    );
+    add(
+        "submit",
+        claim_b.clone(),
+        Box::new(|c| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine.submit(&b, "step-build", "abc123", "evidence", "k")
+        }),
+    );
+    add(
+        "verify",
+        std::rc::Rc::new(|c: &Ctx| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            let s = c.engine.claim_next(&b, None, "pre-claim").unwrap()["step_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            c.engine
+                .submit(&b, &s, "abc123", "evidence", "pre-sub")
+                .unwrap();
+            join(&c.engine, "reviewer-token", "gpt-5", "reviewer");
+        }),
+        Box::new(|c| {
+            let r = join(&c.engine, "reviewer-token", "gpt-5", "reviewer");
+            c.engine
+                .verify(&r, "step-build", "reject", None, None, Some("clause"), "k")
+        }),
+    );
+    add(
+        "request_approval",
+        claim_b.clone(),
+        Box::new(|c| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine.request_approval(&b, "step-build", "summary", "k")
+        }),
+    );
+    add(
+        "record_learning",
+        join_b.clone(),
+        Box::new(|c| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine
+                .record_learning(&b, "a learning", Some("default#1"), "k")
+        }),
+    );
+    add(
+        "hold",
+        no_prep.clone(),
+        Box::new(|c| c.engine.hold("default#1", "reason", "owner", "k")),
+    );
+    add(
+        "release",
+        std::rc::Rc::new(|c: &Ctx| {
+            c.engine
+                .hold("default#1", "reason", "owner", "pre-hold")
+                .unwrap();
+        }),
+        Box::new(|c| c.engine.release("default#1", "k")),
+    );
+    add(
+        "reopen",
+        no_prep.clone(),
+        Box::new(|c| c.engine.reopen("default#1", "why", "k")),
+    );
+    add(
+        "withdraw",
+        no_prep.clone(),
+        Box::new(|c| c.engine.withdraw("default#1", "why", "k")),
+    );
+    add(
+        "refreeze",
+        no_prep.clone(),
+        Box::new(|c| c.engine.refreeze("default#1", "k")),
+    );
+    add(
+        "file_record",
+        no_prep.clone(),
+        Box::new(|c| {
+            c.engine.file_record(
+                "task",
+                "coding-task",
+                "title",
+                "criterion",
+                &[],
+                "default#1",
+                "k",
+            )
+        }),
+    );
+    add(
+        "landing_acquire",
+        join_b.clone(),
+        Box::new(|c| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine.landing_acquire(&b, "default#1", "main", "k")
+        }),
+    );
+    add(
+        "landing_record",
+        std::rc::Rc::new(|c: &Ctx| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine
+                .landing_acquire(&b, "default#1", "main", "pre-acq")
+                .unwrap();
+        }),
+        Box::new(|c| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine
+                .landing_record(&b, "default#1", "main", "c0ffee", "k")
+        }),
+    );
+    add(
+        "add_fact",
+        join_b.clone(),
+        Box::new(|c| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine
+                .add_fact(&b, "default#1", "note", "text", None, "k")
+        }),
+    );
+    add(
+        "file_sentinel_failure",
+        no_prep.clone(),
+        Box::new(|c| {
+            c.engine
+                .file_sentinel_failure("coding-task", "tests", "3", "k")
+        }),
+    );
+    add(
+        "tick",
+        std::rc::Rc::new(|c: &Ctx| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine.claim_next(&b, None, "pre-claim").unwrap();
+            c.clock.advance(10000);
+        }),
+        Box::new(|c| c.engine.tick()),
+    );
+    v
+}
+
+/// Every mutating Engine method must be in the table above. Scans the engine
+/// source for `pub fn` and fails if a mutating one is missing from the table.
+#[test]
+fn method_table_covers_engine_public_api() {
+    let src = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../hboard-core/src/engine/machine.rs"
+    ))
+    .unwrap();
+    let mut pub_fns = vec![];
+    for line in src.lines() {
+        if let Some(rest) = line.strip_prefix("    pub fn ") {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            pub_fns.push(name);
+        }
+    }
+    let read_only = [
+        "authenticate",
+        "read_item",
+        "list_items",
+        "new",
+        "family_for",
+    ];
+    let table_names: Vec<&str> = table().iter().map(|(n, _, _)| *n).collect();
+    for f in &pub_fns {
+        if read_only.contains(&f.as_str()) {
+            continue;
+        }
+        assert!(
+            table_names.contains(&f.as_str()),
+            "mutating Engine method {} is not in the c2_atomic table",
+            f
+        );
+    }
+}
+
+#[test]
+fn failed_call_leaves_store_unchanged_and_retry_succeeds_once() {
+    for (name, prep, call) in table() {
+        for n in 1..=8usize {
+            let c = ctx();
+            c.failing.disarm();
+            prep(&c);
+            let before = snapshot(&*c.sqlite);
+            c.failing.arm(n);
+            let r = call(&c);
+            c.failing.disarm();
+            match r {
+                Err(_) => {
+                    assert_eq!(
+                        snapshot(&*c.sqlite),
+                        before,
+                        "method {} with fail_at={} left writes behind",
+                        name,
+                        n
+                    );
+                }
+                Ok(_) => continue, // N beyond the write count
+            }
+            // Retry with the same key on a healthy store: succeeds once,
+            // replay returns the stored result, exactly one event with "k".
+            let c2 = ctx();
+            prep(&c2);
+            let r1 = call(&c2);
+            assert!(r1.is_ok(), "method {} retry failed: {:?}", name, r1.err());
+            let r2 = call(&c2);
+            assert!(r2.is_ok(), "method {} idempotent replay failed", name);
+            if name == "tick" {
+                assert!(r1.is_ok() && r2.is_ok());
+            } else {
+                assert_eq!(r1.unwrap(), r2.unwrap(), "method {} replay differs", name);
+            }
+            let events = c2
+                .sqlite
+                .list_events_since("default", 0)
+                .unwrap()
+                .into_iter()
+                .filter(|e| {
+                    e.idempotency_key.as_deref() == Some("k")
+                        || (name == "tick"
+                            && e.idempotency_key
+                                .as_deref()
+                                .map(|k| k.starts_with("sweep:") || k.starts_with("sched:"))
+                                .unwrap_or(false))
+                })
+                .count();
+            assert_eq!(events, 1, "method {} consumed key more than once", name);
+        }
+    }
+}
