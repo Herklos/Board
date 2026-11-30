@@ -509,6 +509,7 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
         clock,
         ui_secret,
         rate: std::sync::Mutex::new(std::collections::HashMap::new()),
+        decide_seq: std::sync::atomic::AtomicU64::new(0),
     });
     let app = api::server::router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;

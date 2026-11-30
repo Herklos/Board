@@ -545,12 +545,15 @@ impl Store for SqliteStore {
         &self,
         f: &mut dyn FnMut(&dyn Store) -> Result<serde_json::Value, serde_json::Value>,
     ) -> Result<serde_json::Value, StoreError> {
+        // Serialize on the connection lock first: concurrent top-level
+        // transactions must queue here, not be rejected. The in_tx flag only
+        // trips on genuine same-thread reentrancy while the lock is held.
+        let guard = self.lock()?;
         if self.in_tx.swap(true, std::sync::atomic::Ordering::SeqCst) {
             self.in_tx.store(false, std::sync::atomic::Ordering::SeqCst);
             return Err(StoreError::Conflict("nested_transaction".into()));
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let guard = self.lock()?;
             let conn: &Connection = &guard;
             conn.execute_batch("BEGIN IMMEDIATE;").map_err(sql_err)?;
             let tx = TxView(conn);

@@ -24,6 +24,10 @@ pub struct ApiState {
     pub ui_secret: String,
     /// H2: per-token rate buckets (token hash -> (last epoch second, tokens)).
     pub rate: std::sync::Mutex<HashMap<String, (i64, f64)>>,
+    /// B7: per-request sequence for decide keys, so two concurrent decides on
+    /// the same approval are distinct operations: one wins, one gets a typed
+    /// already_decided conflict instead of an idempotent replay.
+    pub decide_seq: std::sync::atomic::AtomicU64,
 }
 
 impl ApiState {
@@ -34,6 +38,7 @@ impl ApiState {
             clock,
             ui_secret,
             rate: std::sync::Mutex::new(HashMap::new()),
+            decide_seq: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -830,7 +835,13 @@ async fn decide_approval(
     }
     // The decision itself goes through the engine (one transaction): gate
     // steps follow D10, other steps keep the request_approval behavior.
-    let key = format!("ui-decide:{}", id);
+    // The key is unique per request (B7): a replayed click must not silently
+    // return the winner's result — a concurrent second decide gets a typed
+    // already_decided conflict from the engine's in-transaction state check.
+    let seq = state
+        .decide_seq
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let key = format!("ui-decide:{}:{}", id, seq);
     match engine.decide_approval(&id, decision, note, &key) {
         Ok(result) => maybe_redirect(
             is_form,
