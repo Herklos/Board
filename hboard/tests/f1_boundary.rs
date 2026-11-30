@@ -6,7 +6,6 @@ use hboard::engine::machine::{Engine, EngineConfig};
 use hboard::store::sqlite::SqliteStore;
 use hboard::store::{Agent, Record, Step, Store};
 use sha2::{Digest, Sha256};
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 fn hash_token(token: &str) -> String {
@@ -19,6 +18,7 @@ struct Daemon {
     base: String,
     engine: Arc<Engine>,
     store: Arc<SqliteStore>,
+    #[allow(dead_code)]
     clock: Arc<FakeClock>,
     ui_secret: String,
 }
@@ -282,6 +282,7 @@ async fn no_person_only_tool_names() {
         }
     }
     let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn regex_lite_person_only() -> impl Fn(&str) -> bool {
