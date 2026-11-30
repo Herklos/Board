@@ -46,14 +46,15 @@ hboard mcp-config --harness claude-code > "$work/.mcp.json"
 hboard mcp-config --harness codex > "$work/codex-mcp.toml"
 echo "Wrote settings files into $work"
 
-echo "After logging in at http://127.0.0.1:7878/login, file:"
-echo "  1. a task:    title 'Demo: ping endpoint', criterion '[test] GET /ping returns 200',"
-echo "     workflow coding-task, team implementation"
-echo "  2. a spec row: title 'Demo: rate limit', criterion '[test] 429 after 100 req/s',"
-echo "     workflow spec-change, team product"
-echo "Once the planner and reviewer steps of the spec row have run, its gate"
-echo "approval appears on the needs-you list (/) - that is where the gate"
-echo "decision happens: press Approve (or Decline) on the approval row."
+# File two example items with the CLI (uses the UI secret from "$HOME/.hboard/ui-secret"):
+# one task on coding-task, and one spec row on spec-change - the spec-change
+# flow ends in `gate: human.approve`, which produces the gate decision below.
+hboard file --kind task --title 'Demo: ping endpoint' --criterion '[test] GET /ping returns 200' --workflow coding-task
+hboard file --kind spec_row --title 'Demo: rate limit' --criterion '[test] 429 after 100 req/s' --workflow spec-change
+echo "Filed both items. Once the planner and reviewer steps of the spec row have run,"
+echo "its gate approval appears on the needs-you list (http://127.0.0.1:7878/ after"
+echo "logging in) - that is where the gate decision happens: press Approve or Decline."
+echo "The same form is on the board page as 'New item'."
 
 echo ""
 echo "Builder (Claude Code, computer A):  cd $work && HBOARD_TOKEN=<builder token> claude --settings $work/builder.settings.json"

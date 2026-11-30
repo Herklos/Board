@@ -126,6 +126,18 @@ pub fn render_index(
             escape_html(&r.status)
         ));
     }
-    html.push_str("</section></body></html>");
+    // C11: the New item form — files a record through POST /v1/records (UI
+    // cookie only; the login wall on / protects it).
+    html.push_str(&format!(
+        "</section><section><h2>New item</h2>\
+         <form method='post' action='/v1/records?project={}'>\
+         <input name='kind' value='task' size='6'> \
+         <input name='title' placeholder='title' required> \
+         <input name='criterion' placeholder='criterion' required> \
+         <input name='workflow' placeholder='workflow (coding-task)'> \
+         <input name='cited' placeholder='cited spec rows, comma separated'> \
+         <button>File</button></form></section></body></html>",
+        escape_html(project)
+    ));
     html
 }

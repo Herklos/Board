@@ -55,6 +55,27 @@ enum Commands {
         #[arg(long, default_value = "claude-code")]
         harness: String,
     },
+    /// File a new item on the board via the running daemon (UI secret, not a
+    /// role token).
+    File {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        criterion: String,
+        #[arg(long, default_value = "task")]
+        kind: String,
+        #[arg(long, default_value = "")]
+        workflow: String,
+        #[arg(long, default_value = "")]
+        cited: String,
+        #[arg(long, default_value = "")]
+        source: String,
+        #[arg(long)]
+        project: Option<String>,
+        /// Daemon base URL; defaults to HBOARD_URL or http://127.0.0.1:7878.
+        #[arg(long)]
+        url: Option<String>,
+    },
     /// Print the needs-you list and queue depths.
     Status,
 }
@@ -94,6 +115,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Token { action } => cmd_token(action)?,
         Commands::Grants { role, harness, out } => cmd_grants(&role, &harness, out.as_deref())?,
         Commands::McpConfig { harness } => cmd_mcp_config(&harness)?,
+        Commands::File {
+            title,
+            criterion,
+            kind,
+            workflow,
+            cited,
+            source,
+            project,
+            url,
+        } => {
+            cmd_file(FileArgs {
+                title,
+                criterion,
+                kind,
+                workflow,
+                cited,
+                source,
+                project,
+                url,
+            })
+            .await?
+        }
         Commands::Status => cmd_status().await?,
     }
     Ok(())
@@ -284,29 +327,130 @@ fn grants_codex(role: &config::workflows::Role, role_name: &str) -> String {
 }
 
 fn cmd_mcp_config(harness: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let json = match harness {
-        "claude-code" => serde_json::json!({
-            "mcpServers": {
-                "hboard": {
-                    "command": "hboard",
-                    "args": ["mcp"],
-                    "env": { "HBOARD_TOKEN": "${HBOARD_TOKEN}", "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}", "HBOARD_PROJECT": "${HBOARD_PROJECT:-default}" }
+    match harness {
+        // .mcp.json for Claude Code: JSON, token only via the environment.
+        "claude-code" => {
+            let json = serde_json::json!({
+                "mcpServers": {
+                    "hboard": {
+                        "command": "hboard",
+                        "args": ["mcp"],
+                        "env": { "HBOARD_TOKEN": "${HBOARD_TOKEN}", "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}", "HBOARD_PROJECT": "${HBOARD_PROJECT:-default}" }
+                    }
                 }
-            }
-        }),
-        "codex" => serde_json::json!({
-            "mcp_servers": {
-                "hboard": {
-                    "command": "hboard",
-                    "args": ["mcp"],
-                    "env_vars": ["HBOARD_TOKEN", "HBOARD_URL", "HBOARD_PROJECT"]
-                }
-            }
-        }),
+            });
+            println!("{}", serde_json::to_string_pretty(&json)?);
+        }
+        // C11: Codex wants TOML, not JSON — [mcp_servers.hboard] block.
+        "codex" => {
+            println!("# Starts the hboard MCP shim. Guardrail, not a security boundary.");
+            println!("[mcp_servers.hboard]");
+            println!("command = \"hboard\"");
+            println!("args = [\"mcp\"]");
+            println!("env_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\", \"HBOARD_PROJECT\"]");
+        }
         other => return Err(format!("unsupported harness '{}'", other).into()),
-    };
-    println!("{}", serde_json::to_string_pretty(&json)?);
+    }
     Ok(())
+}
+
+/// Arguments of `hboard file` (C11), bundled to stay under the argument limit.
+struct FileArgs {
+    title: String,
+    criterion: String,
+    kind: String,
+    workflow: String,
+    cited: String,
+    source: String,
+    project: Option<String>,
+    url: Option<String>,
+}
+
+/// C11: `hboard file` — file one item through the running daemon's
+/// POST /v1/records with the UI secret from ~/.hboard/ui-secret (read-only;
+/// the secret is never printed or written anywhere).
+async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let FileArgs {
+        title,
+        criterion,
+        kind,
+        workflow,
+        cited,
+        source,
+        project,
+        url,
+    } = f;
+    let title = title.as_str();
+    let criterion = criterion.as_str();
+    let kind = kind.as_str();
+    let workflow = workflow.as_str();
+    let cited = cited.as_str();
+    let source = source.as_str();
+    let project = project.as_deref();
+    let url = url.as_deref();
+    let secret_path = home_dir().join(".hboard/ui-secret");
+    if !secret_path.exists() {
+        return Err(format!(
+            "{} not found; start the daemon once or log in to the web UI first",
+            secret_path.display()
+        )
+        .into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&secret_path)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "{} is readable by group/others (mode {:o}). Fix with: chmod 600 {}",
+                secret_path.display(),
+                mode,
+                secret_path.display()
+            )
+            .into());
+        }
+    }
+    let secret = std::fs::read_to_string(&secret_path)?.trim().to_string();
+    let base = url
+        .map(|s| s.to_string())
+        .or_else(|| std::env::var("HBOARD_URL").ok())
+        .unwrap_or_else(|| "http://127.0.0.1:7878".into());
+    let mut link = format!("{}/v1/records", base.trim_end_matches('/'));
+    if let Some(p) = project {
+        link.push_str(&format!("?project={}", p));
+    }
+    let body = serde_json::json!({
+        "kind": kind,
+        "title": title,
+        "criterion": criterion,
+        "workflow": workflow,
+        "cited": cited,
+        "source": source,
+    });
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(&link)
+        .header("Cookie", format!("hboard_ui={}", secret))
+        .json(&body)
+        .send()
+        .await?;
+    let v: serde_json::Value = resp.json().await?;
+    if v["ok"] == true {
+        let r = &v["result"];
+        println!("record: {}", r["record_id"].as_str().unwrap_or(""));
+        println!("run: {}", r["run_id"].as_str().unwrap_or(""));
+        println!("step: {}", r["step_id"].as_str().unwrap_or(""));
+        Ok(())
+    } else {
+        let e = &v["error"];
+        Err(format!(
+            "{} — {} Next: {}",
+            e["code"].as_str().unwrap_or("error"),
+            e["rule"].as_str().unwrap_or(""),
+            e["next"].as_str().unwrap_or("")
+        )
+        .into())
+    }
 }
 
 async fn cmd_status() -> Result<(), Box<dyn std::error::Error>> {

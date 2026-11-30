@@ -93,6 +93,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v1/call/{tool}", post(call_tool))
         .route("/v1/needs-you", get(needs_you))
         .route("/v1/board", get(board))
+        .route("/v1/records", post(create_record))
         .route("/v1/records/{id}", get(record_detail))
         .route("/v1/approvals/{id}/decide", post(decide_approval))
         .route("/v1/holds/{target}/release", post(hold_release))
@@ -460,6 +461,167 @@ async fn board(
         .list_records(&hboard_core::store::RecordFilter::default())
         .unwrap_or_default();
     Json(json!({ "records": records })).into_response()
+}
+
+/// Decode an `application/x-www-form-urlencoded` body into a string map.
+fn parse_urlencoded(body: &[u8]) -> HashMap<String, String> {
+    fn decode(s: &str) -> String {
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'+' => {
+                    out.push(b' ');
+                    i += 1;
+                }
+                b'%' if i + 2 < bytes.len() => {
+                    let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                    match u8::from_str_radix(hex, 16) {
+                        Ok(b) => {
+                            out.push(b);
+                            i += 3;
+                        }
+                        Err(_) => {
+                            out.push(b'%');
+                            i += 1;
+                        }
+                    }
+                }
+                b => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+    let text = String::from_utf8_lossy(body);
+    text.split('&')
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            (decode(k), decode(v))
+        })
+        .collect()
+}
+
+/// POST /v1/records — file a new item (C11). UI cookie only: a role token is
+/// refused, and so is a missing cookie. Accepts a JSON body (the `hboard file`
+/// CLI) or a urlencoded form (the New item form on the board page); a form
+/// post gets a 303 redirect back to the board.
+async fn create_record(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> Response {
+    if headers.get("authorization").is_some() {
+        return wrong_credential();
+    }
+    if !ui_authed(&state, &headers, None) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } })),
+        )
+            .into_response();
+    }
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+            if !origin.ends_with(host) && !origin.contains(host) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"ok":false,"error":{"code":"foreign_origin"}})),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let ctype = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let is_form = ctype.contains("application/x-www-form-urlencoded");
+    let fields: HashMap<String, String> = if is_form {
+        parse_urlencoded(&body)
+    } else {
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(Value::Object(m)) => m
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        k,
+                        v.as_str()
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| v.to_string()),
+                    )
+                })
+                .collect(),
+            _ => HashMap::new(),
+        }
+    };
+    let get = |k: &str| fields.get(k).cloned().unwrap_or_default();
+    let kind = get("kind");
+    let kind = if kind.is_empty() {
+        "task".to_string()
+    } else {
+        kind
+    };
+    let title = get("title");
+    let criterion = get("criterion");
+    if title.is_empty() || criterion.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": { "code": "bad_fields", "rule": "title and criterion are required.", "next": "Fill both fields." } })),
+        )
+            .into_response();
+    }
+    let cited: Vec<String> = get("cited")
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let project = engine.config.project.clone();
+    let key = format!("ui-file:{}", rand::random::<u64>());
+    match engine.file_record(
+        &kind,
+        &get("workflow"),
+        &title,
+        &criterion,
+        &cited,
+        &get("source"),
+        &key,
+    ) {
+        Ok(result) => {
+            if is_form {
+                (
+                    StatusCode::SEE_OTHER,
+                    [(header::LOCATION, format!("/?project={}", project))],
+                )
+                    .into_response()
+            } else {
+                (
+                    StatusCode::OK,
+                    Json(json!({ "ok": true, "result": result })),
+                )
+                    .into_response()
+            }
+        }
+        Err(EngineError::Tool(t)) => (
+            StatusCode::CONFLICT,
+            Json(
+                json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } }),
+            ),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok":false,"error":{"code":"store","rule":format!("{:?}", e)}})),
+        )
+            .into_response(),
+    }
 }
 
 async fn record_detail(

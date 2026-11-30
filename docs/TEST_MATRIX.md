@@ -41,7 +41,7 @@
 | tools_list_matches_the_shared_table | crates/hboard/tests/w9_tools.rs | pass |
 | every_granted_tool_is_in_tools_list | crates/hboard/tests/w9_tools.rs | pass |
 
-## Phase C additions (prompt 3) — last full run: cargo test --workspace, 147 passed / 0 failed, 3 consecutive runs
+## Phase C additions (prompt 3) — last full run: cargo test --workspace, 151 passed / 0 failed, 3 consecutive runs
 
 | Test (file) | Covers | Status |
 |---|---|---|
@@ -55,3 +55,13 @@
 | crates/hboard/tests/c8_projects.rs | C8: project_required, unknown_project, wrong_project, two_projects_are_isolated, sweeper_runs_per_project | pass |
 | crates/hboard/tests/c9_web.rs (2 tests) | C9: needs-you shows holds/gate approvals/needs_check/waiting spec; hold forms need the UI cookie; HTML escaped | pass |
 | real_daemon_port_zero_and_full_coding_task_over_http (crates/hboard/tests/daemon_process.rs) | C10: real binary, port 0, listening line, one reject + one accept over HTTP, run done | pass |
+
+## C11 additions — last full run: cargo test --workspace, all pass
+
+| Test | File | Status |
+|---|---|---|
+| post_records_needs_ui_cookie_and_refuses_bearer | crates/hboard/tests/c11_web.rs | pass |
+| new_item_form_posts_urlencoded_redirects_and_escapes | crates/hboard/tests/c11_web.rs | pass |
+| post_records_refuses_foreign_origin | crates/hboard/tests/c11_web.rs | pass |
+| real_daemon_port_zero_and_full_coding_task_over_http (now CLI-only setup: hboard token create + hboard file) | crates/hboard/tests/daemon_process.rs | pass |
+| codex_mcp_config_is_toml_not_json | crates/hboard/tests/f2_grants.rs | pass |

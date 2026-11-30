@@ -59,8 +59,9 @@ acceptance.
 ## Who writes what
 
 Only the daemon writes engine state, each move in one SQLite transaction with an
-events row. Sessions only make outbound calls. The person approves via the web
-UI (UI secret cookie); role tokens are refused on UI endpoints and vice versa.
+events row. Sessions only make outbound calls. The person files items, approves
+and releases holds via the web UI or `hboard file` (UI secret cookie; role tokens
+are refused on UI endpoints and vice versa).
 
 ## Crate graph (workspace since W)
 

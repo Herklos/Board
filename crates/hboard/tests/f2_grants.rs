@@ -95,6 +95,30 @@ fn codex_reviewer_has_verify() {
 }
 
 #[test]
+fn codex_mcp_config_is_toml_not_json() {
+    // C11: `hboard mcp-config --harness codex` prints a TOML
+    // [mcp_servers.hboard] block, not a JSON document.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["mcp-config", "--harness", "codex"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(s.contains("[mcp_servers.hboard]"), "not TOML: {}", s);
+    assert!(s.contains("command = \"hboard\""));
+    assert!(s.contains("env_vars = [\"HBOARD_TOKEN\""));
+    assert!(!s.trim_start().starts_with('{'), "still JSON: {}", s);
+    // The claude-code twin stays JSON (.mcp.json).
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["mcp-config", "--harness", "claude-code"])
+        .output()
+        .unwrap();
+    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+    assert!(v["mcpServers"]["hboard"]["command"] == "hboard");
+}
+
+#[test]
 fn codex_output_is_toml_with_enabled_tools_in_server_table() {
     let dir = stage("codex_toml");
     let toml = run_grants(&dir, "builder", "codex");

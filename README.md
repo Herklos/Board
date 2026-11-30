@@ -89,8 +89,20 @@ hboard token create --role reviewer --machine laptop-b
 
 hboard grants builder  --harness claude-code --out builder.settings.json
 hboard grants reviewer --harness codex       --out reviewer.toml
-hboard mcp-config --harness claude-code      # the MCP server entry that runs `hboard mcp`
+hboard mcp-config --harness claude-code      # .mcp.json entry that runs `hboard mcp`
+hboard mcp-config --harness codex            # TOML [mcp_servers.hboard] block
 ```
+
+### 3b. File work
+
+```sh
+hboard file --kind task --title 'Ping endpoint' --criterion '[test] GET /ping returns 200' --workflow coding-task
+```
+
+This posts to the daemon's `POST /v1/records` with the UI secret from
+`~/.hboard/ui-secret` (role tokens are refused on that endpoint). The same
+action is the **New item** form on the board page after logging in. `--url` or
+`HBOARD_URL` selects a non-default daemon.
 
 The generated files are a **guardrail, not a security boundary** (for example, the reviewer
 cannot edit files, but use the harness sandbox for real isolation).
@@ -110,7 +122,8 @@ Each session follows the role's skill in `.hboard/skills/` (`plan`, `build`, `ve
 ### 5. Drive it from the browser
 
 Open `http://127.0.0.1:7878/login`. The login secret is in `~/.hboard/ui-secret`.
-Approve gates and spec changes, release or withdraw holds, and see what needs you.
+File new items with the New item form, approve gates and spec changes, release or
+withdraw holds, and see what needs you.
 Filing the very first task from the UI or the CLI is **not built yet** (see Roadmap): today a
 record enters the board from a workflow's `file` entry, or is seeded by a test.
 

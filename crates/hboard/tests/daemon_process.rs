@@ -1,28 +1,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-//! C10: one real-process test. The actual `hboard` binary is spawned with a
-//! temp HOME, a temp project whose .hboard/ is copied from the repo's, and
+//! C10/C11: one real-process test. The actual `hboard` binary is spawned with
+//! a temp HOME, a temp project whose .hboard/ is copied from the repo's, and
 //! listen port 0. The test reads the "listening on <addr>" first stdout line,
-//! then drives plain HTTP only: join a builder and a reviewer of different
-//! model families, run coding-task through one reject and one accept, and
-//! check the run is done. The process is killed at the end.
+//! then uses ONLY the binary's own subcommands to set up and drive the board:
+//! `hboard token create` for a builder and a reviewer, `hboard file` to file
+//! the task (no direct database seeding), then plain HTTP for the session
+//! flow: join both roles (different model families), run coding-task through
+//! one reject and one accept, and check the record is done. The daemon
+//! process is killed at the end.
 
-use hboard_core::config::workflows::BoardConfig;
-use hboard_core::engine::clock::FakeClock;
-use hboard_core::engine::machine::{Engine, EngineConfig};
-use hboard_core::store::{Agent, Store};
-use hboard_sqlite::SqliteStore;
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-fn hash_token(token: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(token.as_bytes());
-    hex::encode(h.finalize())
-}
 
 fn repo_root() -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
@@ -50,49 +40,28 @@ fn copy_dir(src: &Path, dst: &Path) {
 
 const EV_OK: &str = r#"{"check":"cargo test --workspace","exit_code":0}"#;
 
-/// Seed the project database before the daemon starts: one task filed into
-/// coding-task (record + run + queued builder step) and two agents.
-fn seed(db_path: &Path, hboard_dir: &Path) -> (String, String) {
-    let store = Arc::new(SqliteStore::open(db_path.to_str().unwrap()).unwrap());
-    let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let board = BoardConfig::load(hboard_dir).unwrap();
-    let cfg = EngineConfig {
-        board,
-        project: "default".into(),
-        ..EngineConfig::default()
-    };
-    let engine = Engine::new(store.clone(), clock, cfg);
-    for (id, role, token) in [
-        ("b-lap", "builder", "b-tok"),
-        ("r-lap", "reviewer", "r-tok"),
-    ] {
-        store
-            .create_agent(&Agent {
-                id: id.into(),
-                role: role.into(),
-                machine: "laptop".into(),
-                token_hash: hash_token(token),
-                last_seen_at: None,
-                project: "default".into(),
-            })
-            .unwrap();
-    }
-    let r = engine
-        .file_record(
-            "task",
-            "coding-task",
-            "T",
-            "[test] x",
-            &[],
-            "default#src",
-            "seed",
-        )
+/// Run the real binary once with the temp HOME and return its stdout.
+fn run_cli(home: &Path, cwd: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(args)
+        .env("HOME", home)
+        .current_dir(cwd)
+        .output()
         .unwrap();
-    let rec = r["record_id"].as_str().unwrap().to_string();
-    let run = r["run_id"].as_str().unwrap().to_string();
-    drop(engine);
-    drop(store);
-    (rec, run)
+    assert!(
+        out.status.success(),
+        "hboard {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn field<'a>(stdout: &'a str, prefix: &str) -> &'a str {
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix(prefix))
+        .unwrap_or_else(|| panic!("no '{}' line in: {}", prefix, stdout))
 }
 
 async fn call(
@@ -124,7 +93,6 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
         // Temp project: .hboard/ copied from the repo's, db inside the temp dir.
         copy_dir(&repo_root().join(".hboard"), &project.join(".hboard"));
         let db_path = project.join("board.db");
-        let (rec_id, run_id) = seed(&db_path, &project.join(".hboard"));
         // Temp HOME with daemon.yaml: port 0, one project rooted at the temp dir.
         std::fs::create_dir_all(home.join(".hboard")).unwrap();
         let daemon_yaml = format!(
@@ -170,13 +138,42 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
         let addr = line.trim().strip_prefix("listening on ").unwrap();
         let base = format!("http://{}", addr);
 
+        // Setup uses only the binary's own subcommands: token create + file.
+        let b_out = run_cli(
+            &home,
+            &project,
+            &[
+                "token", "create", "--role", "builder", "--machine", "laptop-a", "--project",
+                "default",
+            ],
+        );
+        let b_tok = field(&b_out, "token: ").to_string();
+        let r_out = run_cli(
+            &home,
+            &project,
+            &[
+                "token", "create", "--role", "reviewer", "--machine", "laptop-b", "--project",
+                "default",
+            ],
+        );
+        let r_tok = field(&r_out, "token: ").to_string();
+        let f_out = run_cli(
+            &home,
+            &project,
+            &[
+                "file", "--url", &base, "--project", "default", "--kind", "task", "--title",
+                "T", "--criterion", "[test] x", "--workflow", "coding-task",
+            ],
+        );
+        let rec_id = field(&f_out, "record: ").to_string();
+
         let client = reqwest::Client::new();
         // Join a builder (anthropic family) and a reviewer (openai family).
         let b = call(
             &client,
             &base,
             "join",
-            "b-tok",
+            &b_tok,
             "j1",
             serde_json::json!({"harness": "claude-code", "model": "claude-sonnet-4", "team": "implementation", "role": "builder"}),
         )
@@ -186,7 +183,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             &client,
             &base,
             "join",
-            "r-tok",
+            &r_tok,
             "j2",
             serde_json::json!({"harness": "codex", "model": "gpt-5", "team": "implementation", "role": "reviewer"}),
         )
@@ -198,7 +195,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             &client,
             &base,
             "claim_next",
-            "b-tok",
+            &b_tok,
             "c1",
             serde_json::json!({"session_id": b, "record_id": rec_id}),
         )
@@ -208,7 +205,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             &client,
             &base,
             "submit",
-            "b-tok",
+            &b_tok,
             "s1",
             serde_json::json!({"session_id": b, "step_id": step_id, "commit": "aaa111", "evidence": EV_OK}),
         )
@@ -220,7 +217,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             &client,
             &base,
             "claim_next",
-            "r-tok",
+            &r_tok,
             "c2",
             serde_json::json!({"session_id": r, "record_id": rec_id}),
         )
@@ -230,7 +227,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             &client,
             &base,
             "verify",
-            "r-tok",
+            &r_tok,
             "v1",
             serde_json::json!({"session_id": r, "step_id": step_id, "decision": "reject", "note": "fix it", "failing_clause": "[test] x"}),
         )
@@ -243,7 +240,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             &client,
             &base,
             "claim_next",
-            "b-tok",
+            &b_tok,
             "c3",
             serde_json::json!({"session_id": b, "record_id": rec_id}),
         )
@@ -252,7 +249,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             &client,
             &base,
             "submit",
-            "b-tok",
+            &b_tok,
             "s2",
             serde_json::json!({"session_id": b, "step_id": step_id, "commit": "bbb222", "evidence": EV_OK}),
         )
@@ -261,7 +258,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             &client,
             &base,
             "claim_next",
-            "r-tok",
+            &r_tok,
             "c4",
             serde_json::json!({"session_id": r, "record_id": rec_id}),
         )
@@ -270,7 +267,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             &client,
             &base,
             "verify",
-            "r-tok",
+            &r_tok,
             "v2",
             serde_json::json!({"session_id": r, "step_id": step_id, "decision": "accept", "note": "looks good"}),
         )
@@ -285,7 +282,6 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             .unwrap();
         let v: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(v["record"]["status"], "done", "record: {}", v);
-        let _ = run_id;
 
         child.kill().await.unwrap();
         let _ = child.wait().await;

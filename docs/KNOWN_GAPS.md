@@ -32,3 +32,4 @@
 | KC8 | one daemon hosted only the first project | closed | 9d8c77f |
 | KC9 | needs-you did not show holds/gate approvals/needs_check/waiting spec | closed | a0fcb7e |
 | KC10 | no real-process test; listen could not take port 0 | closed | this commit (C10) |
+| KC11 | no way to file an item outside tests (no API endpoint, no UI form, no CLI) | closed | this commit (C11) |

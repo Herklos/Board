@@ -15,14 +15,14 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | 9 Step lifecycle | done | queued/leased/verifying/accepted/needs_check/awaiting_approval + holds; gate, file and land entries execute — tests/m3.rs, c4_runs.rs, c7_entries.rs |
 | 10 Workflow config | done | loader + validator with one file:line rule per check (C6); runs are pinned to the workflow snapshot and advance through step/gate/file/land entries (C4, C7) — tests/c3_config.rs, c4_runs.rs, c6_validator.rs, c7_entries.rs, daemon_process.rs |
 | 11 MCP tools | done | shim negotiates protocol revisions, shared TOOLS table with grants (W9/W10) — tests/f1_shim.rs, f2_shim_protocol.rs, w9_tools.rs |
-| 12 Web UI / API / credentials | done | login page, needs-you shows holds/gate approvals/needs_check/waiting spec rows with action forms, gate decide with summary hash — tests/f1_login.rs, c9_web.rs |
+| 12 Web UI / API / credentials | done | login page, needs-you shows holds/gate approvals/needs_check/waiting spec rows with action forms, gate decide with summary hash, New item form + POST /v1/records (UI cookie only) for filing, hboard file CLI — tests/f1_login.rs, c9_web.rs, c11_web.rs |
 | 13 Verification and approvals | done | frozen bar, verdicts, independence, gate approvals via UI only — tests/m1.rs, f1_boundary.rs, c7_entries.rs |
 | 14 Leases, sweeper, crash safety | partial | sweeper idempotent, cron schedules fire through start_run (C4), real daemon process driven over HTTP on port 0 (C10, tests/daemon_process.rs); kill-mid-move crash matrix is H1, not built |
 | 15 Session hygiene | done | hold/release/reopen/withdraw/refreeze — tests/m3.rs; grants from roles.yaml (F1.2, F2.7) |
 | 16 Teams, handoffs, landing (M4) | done (beyond scope, experimental) | tests/m4.rs |
 | 17 Records and checks (M5) | done (beyond scope, experimental) | tests/m5.rs |
 | 18 Storage adapter | done | Store trait + SQLite + conformance suite (W6); tests use it directly |
-| 19 Testing and acceptance | done | 147 tests pass (`cargo test --workspace`); every section 19 name present — docs/TEST_MATRIX.md |
+| 19 Testing and acceptance | done | 151 tests pass (`cargo test --workspace`); every section 19 name present — docs/TEST_MATRIX.md |
 | 20 Skills | missing | no SKILL.md shipped (F2.2) |
 | 21 Later items | done | not built |
 | 22 Work and report | partial | final report lacked Decisions/Deviations |
@@ -38,7 +38,7 @@ Status: done / partial / missing. A feature with no test is partial at best.
 
 | Step | Status | Evidence |
 |---|---|---|
-| C0 bug fixes B1/B2 | done | tests/c0_bugs.rs (c3d4272) |
+| C0 bug fixes B1/B2 | done | tests/c0_bugs.rs — 4 of its 5 tests fail on ece3691 (verified; see docs/DECISIONS.md C11) (c3d4272) |
 | C1 schema migrations | done | schema_migrations table, upgrade + refusal tests in hboard-sqlite (002e2b4) |
 | C2 atomic moves | done | Store::transact, every mutating engine method in one transaction; FailingStore fault injection — tests/c2_atomic.rs (2640342) |
 | C3 daemon loads .hboard/ | done | build_engine from the project's .hboard/, `hboard daemon --check` — tests/c3_config.rs (7761085) |
@@ -49,3 +49,4 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | C8 one daemon, several projects | done | tests/c8_projects.rs (9d8c77f) |
 | C9 web UI shows the new states | done | tests/c9_web.rs (a0fcb7e) |
 | C10 conformance, docs, real-process test | done | tests/daemon_process.rs: real binary on port 0, "listening on <addr>" first stdout line, coding-task through one reject and one accept over plain HTTP, run done |
+| C11 filing: POST /v1/records (UI cookie only), New item form, hboard file, codex mcp-config as TOML | done | tests/c11_web.rs, tests/daemon_process.rs (CLI-only setup), codex_mcp_config_is_toml_not_json in tests/f2_grants.rs |
