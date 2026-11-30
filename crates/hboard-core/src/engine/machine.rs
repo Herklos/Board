@@ -464,36 +464,24 @@ impl Engine {
             }
             // Guard: spec_rows_approved — cited rows must be approved.
             // A blocked candidate is skipped, not fatal (bug B2).
-            let mut blocked = false;
-            {
-                let rec = store.get_record(&step.record_id)?;
-                let fields: serde_json::Value =
-                    serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::Value::Null);
-                if let Some(cited) = fields.get("cited").and_then(|c| c.as_array()) {
-                    for c in cited {
-                        if let Some(cid) = c.as_str() {
-                            if let Ok(crow) = store.get_record(cid) {
-                                if crow.status != "approved" {
-                                    if blocked_err.is_none() {
-                                        blocked_err = Some(err(
-                                            "unapproved_spec_row",
-                                            &format!("Cited spec row '{}' has status '{}'; the person must approve it in the web UI.", cid, crow.status),
-                                            "Approve the spec row in the web UI, then claim again.",
-                                        ));
-                                    }
-                                    blocked = true;
-                                }
-                            }
-                        }
-                    }
+            let rec = store.get_record(&step.record_id)?;
+            let gctx = super::guards::GuardCtx {
+                record: Some(&rec),
+                ..super::guards::GuardCtx::empty(store, &self.config.project)
+            };
+            if let Err(f) = super::guards::evaluate(super::guards::SPEC_ROWS_APPROVED, &gctx) {
+                if blocked_err.is_none() {
+                    blocked_err = Some(err(&f.code, &f.rule, &f.next));
                 }
-            }
-            if blocked {
                 continue;
             }
-            // Independence: verifier must not be same family as builder (checked at claim for reviewer steps).
+            // Independence: verifier must not be same family as the actual
+            // submitter (D5; checked at claim for reviewer steps).
             if self.config.independent_roles.contains(&sess.role) {
-                if let Some(prev) = self.builder_family_of(store, &step.record_id)? {
+                let fam = self
+                    .submitter_family_of(store, &step)?
+                    .or(self.builder_family_of(store, &step.record_id)?);
+                if let Some(prev) = fam {
                     if prev == sess.model_family {
                         return Err(err(
                             "same_family",
@@ -551,6 +539,56 @@ impl Engine {
             )?;
             return Ok(result);
         }
+        // D4: a verifying step is offered to the verification role of the
+        // pinned flow; the claim leases it, the state stays "verifying".
+        let verifying = store.list_steps_by_state(&self.config.project, "verifying")?;
+        for mut step in verifying {
+            if step.team != sess.team {
+                continue;
+            }
+            if let Some(rid) = record_id {
+                if step.record_id != rid {
+                    continue;
+                }
+            }
+            if store.get_hold(&step.record_id)?.is_some() {
+                continue;
+            }
+            let Some(flow) = self.flow_of_run(store, &step.run_id) else {
+                continue;
+            };
+            let Some(ventry) = self.verification_entry(&flow.flow, step.flow_index) else {
+                continue;
+            };
+            let vrole = ventry.step.split('.').next().unwrap_or("");
+            if vrole != sess.role {
+                continue;
+            }
+            step.lease_owner = Some(session_id.to_string());
+            step.lease_expires_at =
+                Some(self.clock.plus_seconds(self.config.lease.lease_review_secs));
+            step.last_activity_at = Some(self.now());
+            store.update_step(&step)?;
+            let result = serde_json::json!({
+                "step_id": step.id,
+                "record_id": step.record_id,
+                "role": step.role,
+                "state": "verifying",
+                "flow_index": step.flow_index,
+                "lease_expires_at": step.lease_expires_at,
+            });
+            self.log_event(
+                store,
+                &self.config.project,
+                Some(&step.record_id),
+                Some(&step.id),
+                Some(session_id),
+                "claim",
+                Some(key),
+                Some(&result.to_string()),
+            )?;
+            return Ok(result);
+        }
         // Nothing was claimable: surface the first blocking error, if any.
         if let Some(e) = blocked_err {
             return Err(e);
@@ -584,6 +622,260 @@ impl Engine {
             }
         }
         Ok(None)
+    }
+
+    /// D2: parse the pinned workflow snapshot of a run. None when the run or
+    /// the snapshot is missing (legacy rows): callers fall back to the fixed
+    /// build-then-review behavior.
+    fn flow_of_run(
+        &self,
+        store: &dyn Store,
+        run_id: &str,
+    ) -> Option<crate::config::workflows::WorkflowFile> {
+        let run = store.get_run(run_id).ok()?;
+        if run.yaml_snapshot.is_empty() {
+            return None;
+        }
+        serde_json::from_str(&run.yaml_snapshot).ok()
+    }
+
+    /// D4: entry j is a verification stage when it is a step entry whose role
+    /// has independent_of and which directly follows another step entry.
+    fn is_verification_entry(
+        &self,
+        flow: &[crate::config::workflows::FlowEntry],
+        j: usize,
+    ) -> bool {
+        if j == 0 {
+            return false;
+        }
+        match (&flow[j], &flow[j - 1]) {
+            (
+                crate::config::workflows::FlowEntry::Step(se),
+                crate::config::workflows::FlowEntry::Step(_),
+            ) => {
+                let role = se.step.split('.').next().unwrap_or("");
+                self.config
+                    .board
+                    .roles
+                    .roles
+                    .get(role)
+                    .and_then(|r| r.independent_of.as_ref())
+                    .is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// D4: the verification stage of the step at flow_index, if the next entry
+    /// is one. Roles are not pinned (D2): independent_of is read live.
+    fn verification_entry<'a>(
+        &self,
+        flow: &'a [crate::config::workflows::FlowEntry],
+        idx: i64,
+    ) -> Option<&'a crate::config::workflows::StepEntry> {
+        let j = (idx + 1) as usize;
+        if j < flow.len() && self.is_verification_entry(flow, j) {
+            if let crate::config::workflows::FlowEntry::Step(se) = &flow[j] {
+                return Some(se);
+            }
+        }
+        None
+    }
+
+    /// D6: the loop limit of a producing step is the max_loops of its
+    /// verification entry when it has one, else its own entry's max_loops.
+    fn max_loops_for(&self, flow: &[crate::config::workflows::FlowEntry], idx: i64) -> i64 {
+        if let Some(ve) = self.verification_entry(flow, idx) {
+            return ve.max_loops;
+        }
+        match flow.get(idx as usize) {
+            Some(crate::config::workflows::FlowEntry::Step(se)) => se.max_loops,
+            _ => 3,
+        }
+    }
+
+    /// The session that last submitted this step (D5), from payload_json.
+    fn submitter_of(&self, step: &Step) -> Option<String> {
+        let p = step.payload_json.as_ref()?;
+        let v: serde_json::Value = serde_json::from_str(p).ok()?;
+        v.get("submitter")
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string())
+    }
+
+    /// The loop base stored in the step payload (D6), default 0.
+    fn loop_base_of(&self, step: &Step) -> i64 {
+        step.payload_json
+            .as_ref()
+            .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+            .and_then(|v| v.get("loop_base").and_then(|x| x.as_i64()))
+            .unwrap_or(0)
+    }
+
+    /// D5: the model family of the session that last submitted the step.
+    /// Falls back to the lease owner for legacy rows.
+    fn submitter_family_of(
+        &self,
+        store: &dyn Store,
+        step: &Step,
+    ) -> Result<Option<String>, EngineError> {
+        if let Some(sid) = self.submitter_of(step) {
+            if let Ok(s) = store.get_session(&sid) {
+                return Ok(Some(s.model_family));
+            }
+        }
+        if let Some(owner) = &step.lease_owner {
+            if let Ok(s) = store.get_session(owner) {
+                return Ok(Some(s.model_family));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Advance a run past an accepted step: create the next real step, or mark
+    /// the run done at the end of the flow. Verification entries never get a
+    /// step (D4). Gate/file/land entries are handled by C7; until then they
+    /// leave the run running with an entry_pending event.
+    fn advance_run(&self, store: &dyn Store, step: &Step) -> Result<(), EngineError> {
+        let Some(flow) = self.flow_of_run(store, &step.run_id) else {
+            return Ok(());
+        };
+        let Ok(run) = store.get_run(&step.run_id) else {
+            return Ok(());
+        };
+        let mut j = step.flow_index + 1;
+        while (j as usize) < flow.flow.len() && self.is_verification_entry(&flow.flow, j as usize) {
+            j += 1;
+        }
+        let Some(entry) = flow.flow.get(j as usize) else {
+            store.update_run_state(&run.id, "done")?;
+            let mut rec = store.get_record(&step.record_id)?;
+            rec.status = "done".into();
+            rec.updated_at = self.now();
+            store.update_record(&rec)?;
+            self.log_event(
+                store,
+                &self.config.project,
+                Some(&rec.id),
+                Some(&step.id),
+                None,
+                "run_done",
+                None,
+                Some(&serde_json::json!({"run_id": run.id}).to_string()),
+            )?;
+            return Ok(());
+        };
+        match entry {
+            crate::config::workflows::FlowEntry::Step(se) => {
+                // Gate guards are evaluated when the entry is reached.
+                let mut rec = store.get_record(&step.record_id)?;
+                for g in &se.requires {
+                    if g == super::guards::HUMAN_APPROVE || g == super::guards::VERIFIER_ACCEPT {
+                        let accepted_gates: Vec<Step> = store
+                            .list_steps_by_state(&self.config.project, "accepted")?
+                            .into_iter()
+                            .filter(|s| s.record_id == step.record_id)
+                            .collect();
+                        let mut last_verdict = None;
+                        for v in store.list_verdicts_for_record(&step.record_id)? {
+                            if v.step_id == step.id {
+                                last_verdict = Some(v);
+                            }
+                        }
+                        let gctx = super::guards::GuardCtx {
+                            record: Some(&rec),
+                            step: Some(step),
+                            last_verdict: last_verdict.as_ref(),
+                            bar_digest: rec.frozen_digest.as_deref(),
+                            accepted_gates,
+                            ..super::guards::GuardCtx::empty(store, &self.config.project)
+                        };
+                        if let Err(f) = super::guards::evaluate(g, &gctx) {
+                            let h = crate::store::Hold {
+                                target: rec.id.clone(),
+                                reason: f.code.clone(),
+                                who: "engine".into(),
+                                since: self.now(),
+                            };
+                            store.set_hold(&h)?;
+                            store.update_run_state(&run.id, "held")?;
+                            rec.updated_at = self.now();
+                            store.update_record(&rec)?;
+                            self.log_event(
+                                store,
+                                &self.config.project,
+                                Some(&rec.id),
+                                Some(&step.id),
+                                None,
+                                "guard_failed",
+                                None,
+                                Some(
+                                    &serde_json::json!({"guard": g, "code": f.code, "rule": f.rule})
+                                        .to_string(),
+                                ),
+                            )?;
+                            return Ok(());
+                        }
+                    }
+                }
+                let role = se.step.split('.').next().unwrap_or("").to_string();
+                let new = Step {
+                    id: self.uid("step"),
+                    run_id: run.id.clone(),
+                    record_id: step.record_id.clone(),
+                    flow_index: j,
+                    name: se.step.clone(),
+                    role,
+                    team: step.team.clone(),
+                    state: "queued".into(),
+                    attempt: 0,
+                    max_attempts: self.max_loops_for(&flow.flow, j),
+                    lease_owner: None,
+                    lease_expires_at: None,
+                    last_activity_at: None,
+                    next_run_at: None,
+                    commit_sha: None,
+                    payload_json: None,
+                };
+                store.create_step(&new)?;
+                self.log_event(
+                    store,
+                    &self.config.project,
+                    Some(&new.record_id),
+                    Some(&new.id),
+                    None,
+                    "step_created",
+                    None,
+                    Some(
+                        &serde_json::json!({"run_id": run.id, "flow_index": j, "name": new.name})
+                            .to_string(),
+                    ),
+                )?;
+            }
+            other => {
+                let kind = match other {
+                    crate::config::workflows::FlowEntry::Gate(_) => "gate",
+                    crate::config::workflows::FlowEntry::File(_) => "file",
+                    crate::config::workflows::FlowEntry::Land(_) => "land",
+                    crate::config::workflows::FlowEntry::Step(_) => "step",
+                };
+                self.log_event(
+                    store,
+                    &self.config.project,
+                    Some(&step.record_id),
+                    Some(&step.id),
+                    None,
+                    "entry_pending",
+                    None,
+                    Some(
+                        &serde_json::json!({"run_id": run.id, "flow_index": j, "kind": kind})
+                            .to_string(),
+                    ),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// heartbeat: renew the lease.
@@ -687,12 +979,86 @@ impl Engine {
                 ));
             }
         }
-        step.state = "verifying".into();
+        // Guards: evaluate the pinned entry's requires before any write.
+        // tests_pass failure is an error with no state change; a failed gate
+        // guard (human.approve, verifier.accept) holds the run.
+        let flow = self.flow_of_run(store, &step.run_id);
+        let step_entry = flow
+            .as_ref()
+            .and_then(|f| f.flow.get(step.flow_index as usize))
+            .and_then(|e| match e {
+                crate::config::workflows::FlowEntry::Step(se) => Some(se),
+                _ => None,
+            });
+        if let Some(se) = step_entry {
+            let role_check = self
+                .config
+                .board
+                .roles
+                .roles
+                .get(&step.role)
+                .and_then(|r| r.check.clone());
+            for g in &se.requires {
+                let gctx = super::guards::GuardCtx {
+                    record: Some(&rec),
+                    evidence: Some(evidence),
+                    role_check: role_check.as_deref(),
+                    step: Some(&step),
+                    ..super::guards::GuardCtx::empty(store, &self.config.project)
+                };
+                if let Err(f) = super::guards::evaluate(g, &gctx) {
+                    if f.code.starts_with("guard_failed:") {
+                        let h = crate::store::Hold {
+                            target: rec.id.clone(),
+                            reason: f.code.clone(),
+                            who: session_id.to_string(),
+                            since: self.now(),
+                        };
+                        store.set_hold(&h)?;
+                        if let Ok(run) = store.get_run(&step.run_id) {
+                            store.update_run_state(&run.id, "held")?;
+                        }
+                        self.log_event(
+                            store,
+                            &self.config.project,
+                            Some(&rec.id),
+                            Some(&step.id),
+                            Some(session_id),
+                            "guard_failed",
+                            None,
+                            Some(
+                                &serde_json::json!({"guard": g, "code": f.code, "rule": f.rule})
+                                    .to_string(),
+                            ),
+                        )?;
+                    }
+                    return Err(err(&f.code, &f.rule, &f.next));
+                }
+            }
+        }
+        // D4: with a verification stage after this entry the step goes to
+        // verifying; otherwise it is accepted and the run advances. Legacy
+        // rows without a pinned flow keep the old verifying behavior.
+        let has_verification = flow
+            .as_ref()
+            .and_then(|f| self.verification_entry(&f.flow, step.flow_index))
+            .is_some();
+        let new_state = if flow.is_some() && !has_verification {
+            "accepted"
+        } else {
+            "verifying"
+        };
+        step.state = new_state.into();
         step.commit_sha = Some(commit.to_string());
-        step.payload_json = Some(serde_json::json!({ "evidence": evidence }).to_string());
+        let mut payload = serde_json::json!({ "evidence": evidence, "submitter": session_id });
+        let lb = self.loop_base_of(&step);
+        if lb != 0 {
+            payload["loop_base"] = lb.into();
+        }
+        step.payload_json = Some(payload.to_string());
         store.update_step(&step)?;
         let result =
-            serde_json::json!({ "step_id": step.id, "state": "verifying", "commit": commit });
+            serde_json::json!({ "step_id": step.id, "state": new_state, "commit": commit });
         self.log_event(
             store,
             &self.config.project,
@@ -703,6 +1069,9 @@ impl Engine {
             Some(key),
             Some(&result.to_string()),
         )?;
+        if new_state == "accepted" {
+            self.advance_run(store, &step)?;
+        }
         Ok(result)
     }
 
@@ -763,21 +1132,48 @@ impl Engine {
         let commit = step.commit_sha.clone().unwrap_or_default();
         let digest = rec.frozen_digest.clone().unwrap_or_default();
 
-        // Independence checks.
-        if step.lease_owner.as_deref() == Some(session_id) {
+        // Independence checks. D5: self-verify and same-family are judged
+        // against the session that actually submitted the step.
+        let submitter = self.submitter_of(&step);
+        if submitter.as_deref() == Some(session_id)
+            || (submitter.is_none() && step.lease_owner.as_deref() == Some(session_id))
+        {
             return Err(err(
                 "self_verify",
-                "The holder cannot verify its own step.",
+                "The submitter cannot verify its own step.",
                 "A different session must verify.",
             ));
         }
-        if let Some(bf) = self.builder_family_of(store, &step.record_id)? {
-            if bf == sess.model_family && self.config.independent_roles.contains(&sess.role) {
-                return Err(err(
-                    "same_family",
-                    "Verifier is in the builder's model family.",
-                    "A different model family must verify.",
-                ));
+        let flow = self.flow_of_run(store, &step.run_id);
+        let ver_role = flow
+            .as_ref()
+            .and_then(|f| self.verification_entry(&f.flow, step.flow_index))
+            .map(|se| se.step.split('.').next().unwrap_or("").to_string());
+        let need_independence = self.config.independent_roles.contains(&sess.role)
+            || ver_role
+                .as_ref()
+                .map(|r| {
+                    self.config
+                        .board
+                        .roles
+                        .roles
+                        .get(r)
+                        .and_then(|x| x.independent_of.as_ref())
+                        .is_some()
+                })
+                .unwrap_or(false);
+        if need_independence {
+            let fam = self
+                .submitter_family_of(store, &step)?
+                .or(self.builder_family_of(store, &step.record_id)?);
+            if let Some(bf) = fam {
+                if bf == sess.model_family {
+                    return Err(err(
+                        "same_family",
+                        "Verifier is in the submitter's model family.",
+                        "A different model family must verify.",
+                    ));
+                }
             }
         }
         // Stale commit check.
@@ -834,10 +1230,18 @@ impl Engine {
                 step.state.clone()
             }
             "reject" => {
-                step.attempt += 1;
-                // Two rejects of the same failing clause hold the record.
-                let clause = failing_clause.unwrap_or("");
+                // D6: the loop count is the number of reject verdicts on this
+                // step minus the loop base stored in the payload.
                 let prev = store.list_verdicts_for_record(&step.record_id)?;
+                let rejects = prev
+                    .iter()
+                    .filter(|v| v.step_id == step.id && v.decision == "reject")
+                    .count() as i64;
+                let loop_base = self.loop_base_of(&step);
+                let _loop_count = rejects - loop_base;
+                step.attempt = rejects;
+                // D8: two rejects of the same failing clause hold the record.
+                let clause = failing_clause.unwrap_or("");
                 let same_clause = prev
                     .iter()
                     .filter(|v| {
@@ -853,12 +1257,55 @@ impl Engine {
                     };
                     store.set_hold(&h)?;
                 }
-                if step.attempt >= step.max_attempts {
-                    step.state = "failed".into();
-                } else {
+                // within_loop_limit, evaluated from the table (D9).
+                let within = super::guards::evaluate(
+                    super::guards::WITHIN_LOOP_LIMIT,
+                    &super::guards::GuardCtx {
+                        reject_count: rejects,
+                        loop_base,
+                        max_loops: step.max_attempts,
+                        ..super::guards::GuardCtx::empty(store, &self.config.project)
+                    },
+                );
+                if within.is_ok() {
                     step.state = "queued".into();
                     step.lease_owner = None;
                     step.lease_expires_at = None;
+                } else {
+                    // D7: on_exhausted comes from the verification entry.
+                    let ventry = flow
+                        .as_ref()
+                        .and_then(|f| self.verification_entry(&f.flow, step.flow_index));
+                    let on_exhausted = ventry
+                        .and_then(|se| se.on_exhausted.clone())
+                        .unwrap_or_else(|| "fail".into());
+                    let entry_name = ventry
+                        .map(|se| se.step.clone())
+                        .unwrap_or_else(|| step.name.clone());
+                    if on_exhausted == "human" {
+                        let h = crate::store::Hold {
+                            target: step.record_id.clone(),
+                            reason: format!("loop_exhausted:{}", entry_name),
+                            who: session_id.to_string(),
+                            since: now.clone(),
+                        };
+                        store.set_hold(&h)?;
+                        if let Ok(run) = store.get_run(&step.run_id) {
+                            store.update_run_state(&run.id, "held")?;
+                        }
+                        step.state = "queued".into();
+                        step.lease_owner = None;
+                        step.lease_expires_at = None;
+                    } else {
+                        step.state = "failed".into();
+                        if let Ok(run) = store.get_run(&step.run_id) {
+                            store.update_run_state(&run.id, "failed")?;
+                        }
+                        let mut rec = store.get_record(&step.record_id)?;
+                        rec.status = "failed".into();
+                        rec.updated_at = self.now();
+                        store.update_record(&rec)?;
+                    }
                 }
                 step.state.clone()
             }
@@ -883,6 +1330,9 @@ impl Engine {
             Some(key),
             Some(&result.to_string()),
         )?;
+        if decision == "accept" {
+            self.advance_run(store, &step)?;
+        }
         Ok(result)
     }
 
@@ -1102,7 +1552,48 @@ impl Engine {
         if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
         }
+        let hold = store.get_hold(target)?;
         store.remove_hold(target)?;
+        // D7: releasing a loop_exhausted:<entry> hold writes a new loop_base
+        // equal to the current reject count, so the loop gets N fresh tries.
+        if let Some(h) = &hold {
+            if h.reason.starts_with("loop_exhausted:") {
+                for state in ["queued", "verifying", "leased"] {
+                    for st in store.list_steps_by_state(&self.config.project, state)? {
+                        if st.record_id != target {
+                            continue;
+                        }
+                        let rejects = store
+                            .list_verdicts_for_record(target)?
+                            .into_iter()
+                            .filter(|v| v.step_id == st.id && v.decision == "reject")
+                            .count() as i64;
+                        let mut payload: serde_json::Value = st
+                            .payload_json
+                            .as_ref()
+                            .and_then(|p| serde_json::from_str(p).ok())
+                            .unwrap_or_else(|| serde_json::json!({}));
+                        payload["loop_base"] = rejects.into();
+                        let mut st = st;
+                        st.payload_json = Some(payload.to_string());
+                        store.update_step(&st)?;
+                        if let Ok(run) = store.get_run(&st.run_id) {
+                            store.update_run_state(&run.id, "running")?;
+                        }
+                        self.log_event(
+                            store,
+                            &self.config.project,
+                            Some(target),
+                            Some(&st.id),
+                            None,
+                            "loop_base_reset",
+                            None,
+                            Some(&serde_json::json!({"loop_base": rejects}).to_string()),
+                        )?;
+                    }
+                }
+            }
+        }
         let result = serde_json::json!({ "target": target, "held": false });
         self.log_event(
             store,
@@ -1489,7 +1980,7 @@ impl Engine {
             team: team.clone(),
             state: "queued".into(),
             attempt: 0,
-            max_attempts: step_entry.max_loops,
+            max_attempts: self.max_loops_for(&wf.flow, 0),
             lease_owner: None,
             lease_expires_at: None,
             last_activity_at: None,

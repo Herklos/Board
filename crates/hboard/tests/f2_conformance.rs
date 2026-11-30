@@ -252,23 +252,57 @@ fn validator_rejects_bad_config() {
 
 #[test]
 fn loop_limit_then_human() {
-    let (engine, store, _c) = fixture();
+    // D7: with on_exhausted: human in coding-task, the third reject puts a
+    // loop_exhausted:<entry> hold on the record and holds the run, instead of
+    // failing the step.
+    use hboard_core::config::workflows::BoardConfig;
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let clock = Arc::new(FakeClock::new(1_700_000_000));
+    let board = BoardConfig::load(
+        &std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("examples/hboard"),
+    )
+    .unwrap();
+    let engine = Engine::new(
+        store.clone(),
+        clock,
+        EngineConfig {
+            board,
+            project: "default".into(),
+            ..EngineConfig::default()
+        },
+    );
+    for (id, role, token) in [("b", "builder", "bt"), ("r", "reviewer", "rt")] {
+        store
+            .create_agent(&Agent {
+                id: id.into(),
+                role: role.into(),
+                machine: "m".into(),
+                token_hash: hash_token(token),
+                last_seen_at: None,
+            })
+            .unwrap();
+    }
     store
         .create_record(&task_record(&store, "default#1", serde_json::json!([])))
         .unwrap();
-    step(&store, "s1", "default#1", "builder");
+    let run = engine.start_run("default#1", "coding-task", "sr").unwrap();
+    let step_id = run["step_id"].as_str().unwrap().to_string();
+    let run_id = run["run_id"].as_str().unwrap().to_string();
+    let ev_ok = r#"{"check":"cargo test","exit_code":0}"#;
     let b = join(&engine, "bt", "claude-sonnet", "builder", "j1");
     engine.claim_next(&b, None, "c-init").unwrap();
-    engine.submit(&b, "s1", "c-init", "ok", "s-init").unwrap();
+    engine
+        .submit(&b, &step_id, "c-init", ev_ok, "s-init")
+        .unwrap();
     let r = join(&engine, "rt", "gpt-5", "reviewer", "j2");
     for i in 0..3 {
-        let st = store.get_step("s1").unwrap();
-        if st.state == "verifying" {
+        if store.get_step(&step_id).unwrap().state == "verifying" {
             let clause = format!("[test] c{}", i);
             engine
                 .verify(
                     &r,
-                    "s1",
+                    &step_id,
                     "reject",
                     None,
                     Some("TEST_FAILURE"),
@@ -277,16 +311,23 @@ fn loop_limit_then_human() {
                 )
                 .unwrap();
         }
-        if store.get_step("s1").unwrap().state == "queued" {
+        if i < 2 && store.get_step(&step_id).unwrap().state == "queued" {
             engine.claim_next(&b, None, &format!("c{}", i)).unwrap();
             engine
-                .submit(&b, "s1", &format!("c{}", i), "ok", &format!("s{}", i))
+                .submit(&b, &step_id, &format!("c{}", i), ev_ok, &format!("s{}", i))
                 .unwrap();
         }
     }
-    let st = store.get_step("s1").unwrap();
-    assert_eq!(st.state, "failed");
-    // A failed record is not offered again.
+    // The hold is on the record, the run is held, and the step is not failed.
+    let hold = store.get_hold("default#1").unwrap().expect("a hold");
+    assert!(
+        hold.reason.starts_with("loop_exhausted:reviewer.verify"),
+        "unexpected hold reason: {}",
+        hold.reason
+    );
+    assert_eq!(store.get_run(&run_id).unwrap().state, "held");
+    assert_eq!(store.get_step(&step_id).unwrap().state, "queued");
+    // A held record is not offered again.
     let b2 = join(&engine, "bt", "claude-sonnet", "builder", "j9");
     let r2 = engine.claim_next(&b2, None, "c9").unwrap();
     assert_eq!(r2["step_id"], serde_json::Value::Null);

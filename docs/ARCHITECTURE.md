@@ -27,10 +27,24 @@
 
 ## Step lifecycle
 
-queued → leased → verifying → accepted | queued (reject, attempt+1) | failed
-(loops exhausted); leased → awaiting_approval (request_approval) → queued (UI
-decision); leased → needs_check (lease expiry or 40 min inactivity); verifier
-may claim a needs_check step to inspect it.
+queued → leased → verifying → accepted | queued (reject, loop count+1) | held
+(on_exhausted: human, hold loop_exhausted:<entry>) | failed (on_exhausted:
+fail); leased → awaiting_approval (request_approval) → queued (UI decision);
+leased → needs_check (lease expiry or 40 min inactivity); verifier may claim
+a needs_check or verifying step to inspect it. A step entry whose role has
+independent_of and which directly follows another step entry is the
+verification stage of that step: it creates no step row of its own (D4).
+
+## Guards and evidence
+
+Guards are a fixed table in hboard-core (`guards::ALL_GUARDS`), evaluated by
+name in one function, `guards::evaluate`. `tests_pass` is **self-reported by
+the builder**: the engine checks that the submitted evidence is a JSON object
+with `"exit_code": 0` (and `"check"` equal to the role's check command when
+roles.yaml defines one), but it cannot check that the command really ran.
+The claim is structured and auditable, and the independent verifier still
+re-runs the check — that re-run, not the submitted JSON, is what authorizes
+acceptance.
 
 ## Who writes what
 

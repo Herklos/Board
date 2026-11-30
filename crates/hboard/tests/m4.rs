@@ -165,7 +165,13 @@ fn full_pipeline_file_build_verify_land() {
     let claim = engine.claim_next(&b, Some(&rec_id), "c1").unwrap();
     assert_eq!(claim["step_id"], step_id);
     engine
-        .submit(&b, &step_id, "abc123", "tests pass", "s1")
+        .submit(
+            &b,
+            &step_id,
+            "abc123",
+            r#"{"check":"cargo test","exit_code":0}"#,
+            "s1",
+        )
         .unwrap();
     // Reviewer (different family) verifies accept.
     let r = join(
