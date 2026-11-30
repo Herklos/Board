@@ -172,3 +172,9 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 - `too_large` maps to HTTP 413, `rate_limited` to 429 with `retry_after_ms`; both are JSON `{"ok":false,"error":{...}}`, which the shim already turns into MCP `isError` tool results (tested). DN-1: the rate limiter is a token bucket on the daemon's injected clock (second granularity), held in memory per token hash; the sustained rps and burst are both enforced as bucket capacity/refill.
 - DN-2: sanitizing (NUL/control except \n \t, ANSI CSI/OSC stripped) happens after the byte-limit check, on the raw input, before storing; limits are checked on the raw input.
 - Session cap counts all sessions of the agent (no end-of-session concept exists yet), so the cap is on total joins.
+
+## H5 logging (overnight, 2026-11-30)
+
+- tracing/tracing-subscriber removed (prompt 3 H5: no tracing crate; only 3 call sites existed). New in-tree JSON-lines logger `crates/hboard/src/log.rs`: level from HBOARD_LOG (default info), one JSON object per line (ts/level/msg + structured fields), stderr by default or appended to HBOARD_LOG_FILE created/tightened to mode 0600. DN-3: a poisoned log lock is swallowed, never fatal.
+- One info line per tool call in call_tool with tool/project/code/ok/duration_ms — never the token or body. Test logs_never_contain_secrets drives join/login/submit/request_approval with canary token, secret, evidence and summary and asserts none appears, lines are JSON, and the file is 0600.
+- verify scripts now redirect the throwaway daemon's stderr separately so stdout's first line stays "listening on <addr>".

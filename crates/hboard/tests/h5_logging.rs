@@ -1,0 +1,139 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! H5 (order numbering; prompt 3 "Logging that cannot leak"): the in-tree
+//! JSON-lines logger never records tokens, the UI secret, or request bodies.
+//! One info line per tool call. Log file is created with mode 0600.
+
+use hboard::api::server::{router, ApiState};
+use hboard::log::{set_sink_for_test, Level};
+use hboard_core::config::workflows::BoardConfig;
+use hboard_core::engine::clock::FakeClock;
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::{Agent, Store};
+use hboard_sqlite::SqliteStore;
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+const CANARY_TOKEN: &str = "CANARY-TOKEN-9f8e7d6c";
+const CANARY_SECRET: &str = "CANARY-SECRET-1a2b3c4d";
+const CANARY_EVIDENCE: &str = "CANARY-EVIDENCE-5e5e5e";
+const CANARY_SUMMARY: &str = "CANARY-SUMMARY-6f6f6f";
+
+fn hash_token(token: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(token.as_bytes());
+    hex::encode(h.finalize())
+}
+
+#[test]
+fn logs_never_contain_secrets() {
+    let dir = std::env::temp_dir().join(format!("hboard-h5-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("hboard.log");
+    set_sink_for_test(log_path.to_str().unwrap(), Level::Debug);
+
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let clock = Arc::new(FakeClock::new(1_700_000_000));
+    let board = BoardConfig::load(
+        &std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("examples/hboard"),
+    )
+    .unwrap();
+    let engine = Arc::new(Engine::new(
+        store.clone(),
+        clock.clone(),
+        EngineConfig {
+            board,
+            project: "default".into(),
+            ..EngineConfig::default()
+        },
+    ));
+    store
+        .create_agent(&Agent {
+            id: "b".into(),
+            role: "builder".into(),
+            machine: "m".into(),
+            token_hash: hash_token(CANARY_TOKEN),
+            last_seen_at: None,
+            project: String::new(),
+        })
+        .unwrap();
+    let state = Arc::new(ApiState::single(engine, clock, CANARY_SECRET.to_string()));
+
+    // Drive the API over HTTP in a tiny blocking runtime.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{}", addr);
+        let client = reqwest::Client::new();
+        // join with the canary token
+        let v: serde_json::Value = client
+            .post(format!("{}/v1/call/join", base))
+            .header("Authorization", format!("Bearer {}", CANARY_TOKEN))
+            .header("Idempotency-Key", "lj1")
+            .json(&serde_json::json!({"harness":"t","model":"claude-sonnet","team":"implementation","role":"builder"}))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["ok"], true);
+        let sid = v["result"]["session_id"].as_str().unwrap().to_string();
+        // login with the canary secret
+        let _: serde_json::Value = client
+            .post(format!("{}/login", base))
+            .json(&serde_json::json!({"secret": CANARY_SECRET}))
+            .send().await.unwrap().json().await.unwrap();
+        // file + claim + submit with canary evidence; then request approval with canary summary
+        let r: serde_json::Value = client
+            .post(format!("{}/v1/records", base))
+            .header("Cookie", format!("hboard_ui={}", CANARY_SECRET))
+            .json(&serde_json::json!({"kind":"task","title":"t","criterion":"[test] x","workflow":"coding-task"}))
+            .send().await.unwrap().json().await.unwrap();
+        let rec = r["result"]["record_id"].as_str().unwrap().to_string();
+        let step = r["result"]["step_id"].as_str().unwrap().to_string();
+        let _: serde_json::Value = client
+            .post(format!("{}/v1/call/claim_next", base))
+            .header("Authorization", format!("Bearer {}", CANARY_TOKEN))
+            .header("Idempotency-Key", "lc1")
+            .json(&serde_json::json!({"session_id": sid, "record_id": rec}))
+            .send().await.unwrap().json().await.unwrap();
+        let _: serde_json::Value = client
+            .post(format!("{}/v1/call/submit", base))
+            .header("Authorization", format!("Bearer {}", CANARY_TOKEN))
+            .header("Idempotency-Key", "ls1")
+            .json(&serde_json::json!({"session_id": sid, "step_id": step, "commit": "abc", "evidence": format!("{{\"check\":\"cargo test\",\"exit_code\":0,\"note\":\"{}\"}}", CANARY_EVIDENCE)}))
+            .send().await.unwrap().json().await.unwrap();
+        let _: serde_json::Value = client
+            .post(format!("{}/v1/call/request_approval", base))
+            .header("Authorization", format!("Bearer {}", CANARY_TOKEN))
+            .header("Idempotency-Key", "la1")
+            .json(&serde_json::json!({"session_id": sid, "step_id": step, "summary": CANARY_SUMMARY}))
+            .send().await.unwrap().json().await.unwrap();
+    });
+
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    assert!(!log.is_empty(), "log file is empty");
+    for line in log.lines() {
+        let v: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON: {:?} ({})", line, e));
+        assert!(v["ts"].is_string() && v["level"].is_string() && v["msg"].is_string());
+    }
+    // One info line per tool call, with the tool name.
+    assert!(log.contains("\"tool_call\""));
+    assert!(log.contains("\"tool\":\"submit\""));
+    // No canary anywhere.
+    for canary in [CANARY_TOKEN, CANARY_SECRET, CANARY_EVIDENCE, CANARY_SUMMARY] {
+        assert!(!log.contains(canary), "log contains {}: {}", canary, log);
+    }
+    // File mode is 0600.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&log_path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "log file mode is {:o}", mode & 0o777);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,0 +1,148 @@
+//! H5: in-tree JSON-lines logger (no tracing crate). Levels from HBOARD_LOG
+//! (default info). One JSON object per line with ts/level/msg plus structured
+//! fields; request and response bodies, tokens and secrets are never logged —
+//! callers pass only ids and codes. Output goes to stderr, or is appended to
+//! HBOARD_LOG_FILE (created with mode 0600).
+
+use serde_json::{json, Value};
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Level {
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Error => "error",
+            Level::Warn => "warn",
+            Level::Info => "info",
+            Level::Debug => "debug",
+        }
+    }
+    fn parse(s: &str) -> Level {
+        match s.to_ascii_lowercase().as_str() {
+            "error" => Level::Error,
+            "warn" => Level::Warn,
+            "debug" => Level::Debug,
+            _ => Level::Info,
+        }
+    }
+}
+
+struct Sink {
+    level: Level,
+    file: Option<std::fs::File>,
+}
+
+static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
+
+fn sink() -> &'static Mutex<Sink> {
+    SINK.get_or_init(|| {
+        Mutex::new(Sink {
+            level: Level::Info,
+            file: None,
+        })
+    })
+}
+
+/// Create the log file with mode 0600 if missing, open for append.
+#[cfg(unix)]
+fn open_log_file(path: &str) -> Option<std::fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let p = std::path::Path::new(path);
+    if !p.exists() {
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(p)
+            .ok()?;
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
+        return Some(f);
+    }
+    // Existing file: tighten the mode if it is looser than 0600.
+    let md = std::fs::metadata(p).ok()?;
+    if md.permissions().mode() & 0o077 != 0 {
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::OpenOptions::new().append(true).open(p).ok()
+}
+
+#[cfg(not(unix))]
+fn open_log_file(path: &str) -> Option<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
+}
+
+/// Initialize from the environment: HBOARD_LOG (level), HBOARD_LOG_FILE (path).
+pub fn init() {
+    let level = std::env::var("HBOARD_LOG")
+        .map(|s| Level::parse(&s))
+        .unwrap_or(Level::Info);
+    let file = std::env::var("HBOARD_LOG_FILE")
+        .ok()
+        .and_then(|p| open_log_file(&p));
+    let mut s = sink().lock().unwrap_or_else(|e| e.into_inner());
+    s.level = level;
+    s.file = file;
+}
+
+/// Test-only: redirect the sink to a file and set the level.
+#[doc(hidden)]
+pub fn set_sink_for_test(path: &str, level: Level) {
+    let file = open_log_file(path);
+    let mut s = sink().lock().unwrap_or_else(|e| e.into_inner());
+    s.level = level;
+    s.file = file;
+}
+
+fn now_string() -> String {
+    let epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    hboard_core::engine::clock::format_epoch(epoch)
+}
+
+/// Emit one JSON line. `fields` is merged into the top-level object.
+pub fn emit(level: Level, msg: &str, fields: Value) {
+    let mut s = match sink().lock() {
+        Ok(g) => g,
+        Err(_) => return, // a poisoned log lock must never take the daemon down
+    };
+    if level > s.level {
+        return;
+    }
+    let mut rec = json!({ "ts": now_string(), "level": level.as_str(), "msg": msg });
+    if let (Some(obj), Some(extra)) = (rec.as_object_mut(), fields.as_object()) {
+        for (k, v) in extra {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    let line = rec.to_string();
+    match &mut s.file {
+        Some(f) => {
+            let _ = writeln!(f, "{}", line);
+            let _ = f.flush();
+        }
+        None => {
+            let _ = writeln!(std::io::stderr(), "{}", line);
+        }
+    }
+}
+
+#[macro_export]
+macro_rules! hlog {
+    ($lvl:ident, $msg:expr, $fields:expr) => {
+        $crate::log::emit($crate::log::Level::$lvl, $msg, $fields)
+    };
+}

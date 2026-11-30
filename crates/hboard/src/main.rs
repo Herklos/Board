@@ -2,6 +2,7 @@
 
 use hboard::api;
 use hboard::cli::{Cli, Commands, TokenAction};
+use hboard::hlog;
 use hboard::store;
 use hboard_core::{config, engine, engine::machine::Engine};
 
@@ -15,9 +16,7 @@ use store::Store;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    hboard::log::init();
 
     let cli = Cli::parse();
     match cli.command {
@@ -439,7 +438,11 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
         };
         // C4: create schedule rows for schedule-triggered workflows at start.
         if let Ok(r) = engine.ensure_schedules() {
-            tracing::info!("ensure_schedules[{}]: {}", project_cfg.name, r);
+            hlog!(
+                Info,
+                "ensure_schedules",
+                serde_json::json!({ "project": project_cfg.name, "result": r })
+            );
         }
         engines.push(engine);
     }
@@ -452,7 +455,11 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
             interval.tick().await;
             for e in &sweeper_engines {
                 if let Ok(r) = e.tick() {
-                    tracing::info!("sweeper[{}]: {}", e.config.project, r);
+                    hlog!(
+                        Info,
+                        "sweeper",
+                        serde_json::json!({ "project": e.config.project, "result": r })
+                    );
                 }
             }
         }
@@ -475,10 +482,10 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
     println!("listening on {}", addr);
     use std::io::Write as _;
     std::io::stdout().flush()?;
-    tracing::info!(
-        "hboard daemon listening on {} (projects: {})",
-        addr,
-        names.join(", ")
+    hlog!(
+        Info,
+        "listening",
+        serde_json::json!({ "addr": addr.to_string(), "projects": names.join(", ") })
     );
     axum::serve(listener, app).await?;
     Ok(())

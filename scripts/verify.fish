@@ -76,7 +76,7 @@ mkdir -p $HOME/.hboard
 mkdir -p $W/proj
 cp -r examples/hboard $W/proj/.hboard
 printf 'listen: 127.0.0.1:0\nprojects:\n  - name: default\n    repo_path: %s\n    trunk: main\n    adapter: sqlite\n    db_path: %s\n' $W/proj $W/proj/board.db > $HOME/.hboard/daemon.yaml
-"$BIN" daemon >$W/daemon.log 2>&1 &
+"$BIN" daemon >$W/daemon.log 2>$W/daemon.err &
 set DAEMON_PID $last_pid
 set -l line ""
 for i in (seq 1 50)

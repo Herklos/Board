@@ -79,7 +79,7 @@ projects:
     adapter: sqlite
     db_path: $W/proj/board.db
 YAML
-"$BIN" daemon >"$W/daemon.log" 2>&1 &
+"$BIN" daemon >"$W/daemon.log" 2>"$W/daemon.err" &
 DAEMON_PID=$!
 for i in $(seq 1 50); do
     line="$(head -n1 "$W/daemon.log" 2>/dev/null || true)"

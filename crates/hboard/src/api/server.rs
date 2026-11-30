@@ -255,7 +255,19 @@ async fn call_tool(
         Err((status, body)) => return (status, body).into_response(),
     };
 
+    let started = std::time::Instant::now();
     let result = dispatch(&engine, &tool, token, &body, &idem);
+    // H5: one info line per tool call — ids and codes only, never bodies or tokens.
+    let (code, ok) = match &result {
+        Ok(_) => ("ok".to_string(), true),
+        Err(EngineError::Tool(t)) => (t.code.clone(), false),
+        Err(EngineError::Store(_)) => ("store".to_string(), false),
+    };
+    crate::hlog!(
+        Info,
+        "tool_call",
+        json!({ "tool": tool, "project": engine.config.project, "code": code, "ok": ok, "duration_ms": started.elapsed().as_millis() as u64 })
+    );
     match result {
         Ok(v) => (StatusCode::OK, Json(json!({ "ok": true, "result": v }))).into_response(),
         Err(EngineError::Tool(e)) => {
