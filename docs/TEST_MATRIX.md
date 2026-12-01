@@ -115,3 +115,6 @@
 | post_wrong_origin_refused | crates/hboard/tests/h8_web.rs | pass |
 | decide_changed_hash_refused | crates/hboard/tests/h8_web.rs | pass |
 | skills_mark_agent_text_untrusted | crates/hboard/tests/h8_web.rs | pass |
+| ui_full_journey_form_posts | crates/hboard/tests/b4_ui_journey.rs (real daemon + forms) | pass |
+| ui_pages_ok_when_logged_in | crates/hboard/tests/b4_ui_journey.rs | pass |
+| ui_pages_redirect_when_logged_out | crates/hboard/tests/b4_ui_journey.rs | pass |

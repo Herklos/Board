@@ -1119,11 +1119,13 @@ async fn index(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
+    // B4: a protected page redirects to /login when there is no UI cookie.
     if !ui_authed(&state, &headers, None) {
-        return with_csp(
-            Html("<h1>HBoard</h1><p><a href='/login'>Log in</a> with the UI secret.</p>")
-                .into_response(),
-        );
+        return (
+            StatusCode::SEE_OTHER,
+            [(header::LOCATION, "/login".to_string())],
+        )
+            .into_response();
     }
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
     let approvals = engine
