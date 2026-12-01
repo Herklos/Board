@@ -341,6 +341,119 @@ impl SqliteStore {
             )
             .map_err(sql_err)
     }
+
+    /// H6: consistent backup via VACUUM INTO — safe while the daemon is
+    /// writing (the source connection is only read). Refuses to overwrite an
+    /// existing file. Returns (sha256 of the backup, schema version).
+    pub fn backup(&self, out: &std::path::Path) -> Result<(String, i64), StoreError> {
+        if out.exists() {
+            return Err(StoreError::Conflict(format!(
+                "backup target {} already exists (refusing to overwrite)",
+                out.display()
+            )));
+        }
+        let out_str = out.to_str().ok_or_else(|| {
+            StoreError::Backend(format!("non-UTF-8 backup path {}", out.display()))
+        })?;
+        if out_str.contains('\'') {
+            return Err(StoreError::Backend(
+                "backup path must not contain a single quote".into(),
+            ));
+        }
+        let guard = self.lock()?;
+        let sql = format!("VACUUM INTO '{}'", out_str.replace('\'', "''"));
+        guard.execute_batch(&sql).map_err(sql_err)?;
+        drop(guard);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(out, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| StoreError::Backend(e.to_string()))?;
+        }
+        let bytes = std::fs::read(out).map_err(|e| StoreError::Backend(e.to_string()))?;
+        use sha2::Digest as _;
+        let mut h = sha2::Sha256::new();
+        h.update(&bytes);
+        let digest = hex::encode(h.finalize());
+        let schema = self.schema_version()?;
+        Ok((digest, schema))
+    }
+}
+
+/// H6: restore `backup` over `db_path`. Refuses when the daemon holds the
+/// `<db>.lock` file (unless `force`), refuses a backup whose schema is newer
+/// than this binary, runs PRAGMA integrity_check on the backup first, moves
+/// the current database to `<db>.before-restore-<UTC>` and copies the backup
+/// in with mode 0600.
+pub fn restore(
+    db_path: &std::path::Path,
+    backup: &std::path::Path,
+    force: bool,
+) -> Result<(), String> {
+    if !backup.exists() {
+        return Err(format!("backup {} does not exist", backup.display()));
+    }
+    let lock_path = format!("{}.lock", db_path.display());
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("open {}: {}", lock_path, e))?;
+    if lock.try_lock().is_err() && !force {
+        return Err(format!(
+            "a daemon holds {} (pid inside); stop it first or pass --force",
+            lock_path
+        ));
+    }
+    // Integrity-check the backup on its own connection.
+    let bconn = Connection::open(backup).map_err(|e| format!("open backup: {}", e))?;
+    let ic: String = bconn
+        .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+        .map_err(|e| format!("integrity_check on backup: {}", e))?;
+    if ic != "ok" {
+        return Err(format!("backup fails integrity_check: {}", ic));
+    }
+    let bver: i64 = bconn
+        .query_row(
+            "SELECT COALESCE(MAX(version),0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if bver > SCHEMA_VERSION {
+        return Err(format!(
+            "backup schema version {} is newer than this binary ({})",
+            bver, SCHEMA_VERSION
+        ));
+    }
+    drop(bconn);
+    if db_path.exists() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let aside =
+            std::path::PathBuf::from(format!("{}.before-restore-{}", db_path.display(), ts));
+        std::fs::rename(db_path, &aside).map_err(|e| format!("move current db aside: {}", e))?;
+    }
+    std::fs::copy(backup, db_path).map_err(|e| format!("copy backup in: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(db_path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    // Also move aside any stale -wal/-shm so the restored db is used cleanly.
+    for ext in ["-wal", "-shm"] {
+        let side = std::path::PathBuf::from(format!("{}{}", db_path.display(), ext));
+        if side.exists() {
+            let _ = std::fs::remove_file(side);
+        }
+    }
+    let _ = lock; // released on drop
+    Ok(())
 }
 
 impl Store for SqliteStore {

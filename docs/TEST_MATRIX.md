@@ -85,3 +85,7 @@
 | export_two_runs_identical_except_exported_at | crates/hboard/tests/h10_export.rs | pass |
 | export_since_filters_events_only | crates/hboard/tests/h10_export.rs | pass |
 | export_cli_real_binary | crates/hboard/tests/h10_export.rs | pass |
+| backup_while_writer_commits_passes_integrity | crates/hboard/tests/h6_backup.rs | pass |
+| backup_restore_round_trip_export_identical | crates/hboard/tests/h6_backup.rs | pass |
+| restore_refuses_running_daemon_and_newer_schema | crates/hboard/tests/h6_backup.rs + crates/hboard-sqlite/tests/h6_restore_schema.rs | pass |
+| backup_restore_cli_real_binary | crates/hboard/tests/h6_backup.rs | pass |

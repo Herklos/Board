@@ -5,7 +5,7 @@
 - rusqlite (bundled) — SQLite storage
 - serde / serde_json / serde_yaml — serialization and config
 - clap — CLI
-- sha2 — token hashing, bar digests
+- sha2 — token hashing, bar digests, H6 backup SHA-256 (now also in hboard-sqlite; no new external crate)
 - rand — token and id generation
 - hex — encoding
 - (tracing / tracing-subscriber removed by H5, see below)

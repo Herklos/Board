@@ -55,6 +55,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             out,
             since,
         } => cmd_export(&project, &out, since)?,
+        Commands::Backup { project, out } => {
+            let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
+                .map_err(|e| format!("daemon.yaml: {}", e))?;
+            let p = daemon_projects(&cfg)
+                .into_iter()
+                .find(|p| p.name == project)
+                .ok_or_else(|| format!("no project '{}' in daemon.yaml", project))?;
+            let store = hboard_sqlite::SqliteStore::open(&p.db_path)?;
+            let (sha, schema) = store.backup(std::path::Path::new(&out))?;
+            println!("backup: {}", out);
+            println!("sha256: {}", sha);
+            println!("schema_version: {}", schema);
+        }
+        Commands::Restore {
+            project,
+            from,
+            force,
+        } => {
+            let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
+                .map_err(|e| format!("daemon.yaml: {}", e))?;
+            let p = daemon_projects(&cfg)
+                .into_iter()
+                .find(|p| p.name == project)
+                .ok_or_else(|| format!("no project '{}' in daemon.yaml", project))?;
+            hboard_sqlite::restore(
+                std::path::Path::new(&p.db_path),
+                std::path::Path::new(&from),
+                force,
+            )?;
+            println!("restored {} from {}", p.db_path, from);
+        }
     }
     Ok(())
 }

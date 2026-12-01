@@ -554,9 +554,11 @@ name = "hboard-sqlite"
 version = "0.1.0"
 dependencies = [
  "hboard-core",
+ "hex",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

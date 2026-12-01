@@ -69,6 +69,22 @@ pub enum Commands {
     },
     /// Print the needs-you list and queue depths.
     Status,
+    /// H6: consistent backup of a project database (VACUUM INTO).
+    Backup {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        out: String,
+    },
+    /// H6: restore a project database from a backup file.
+    Restore {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        force: bool,
+    },
     /// Export one project's board as NDJSON files plus manifest.json.
     Export {
         #[arg(long)]
