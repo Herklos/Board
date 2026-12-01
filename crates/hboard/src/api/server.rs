@@ -1864,12 +1864,14 @@ async fn login_submit(
         Err(r) => return *r,
     };
     let cookie = device_cookie(&state, &token);
-    // C12: a browser form post gets a 303 to the board, keeping the cookie.
+    // C12: a browser form post gets a 303, keeping the cookie. W3-2: the
+    // target is /app/ (the app bundle), not the legacy board page; JSON
+    // responses are unchanged.
     if body.is_form {
         (
             StatusCode::SEE_OTHER,
             [
-                (header::LOCATION, "/".to_string()),
+                (header::LOCATION, "/app/".to_string()),
                 (header::SET_COOKIE, cookie),
             ],
         )
@@ -2041,7 +2043,7 @@ async fn pair_submit(
         (
             StatusCode::SEE_OTHER,
             [
-                (header::LOCATION, "/".to_string()),
+                (header::LOCATION, "/app/".to_string()),
                 (header::SET_COOKIE, device_cookie(&state, &token)),
             ],
         )

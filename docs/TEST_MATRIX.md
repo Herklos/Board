@@ -202,3 +202,4 @@
 | logs_never_contain_secrets (S5 pair-code/device-token/query-string canaries) | crates/hboard/tests/h5_logging.rs | pass |
 | app_dir_dist_case_served_and_status_reports_dir_source | crates/hboard/tests/s1_app.rs (temp HBOARD_APP_DIR dist bundle) | pass |
 | embedded_placeholder_served_and_status_reports_app (bundle-independent via HB_APP_SOURCE) | crates/hboard/tests/s1_app.rs | pass |
+| pair_form_post_redirects_to_app_and_json_stays_token_once | crates/hboard/tests/s5_pair.rs (303 Location /app/ + cookie; JSON unchanged) | pass |

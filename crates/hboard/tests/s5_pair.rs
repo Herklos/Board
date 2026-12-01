@@ -283,6 +283,63 @@ async fn pair_post_rejects_role_token_and_foreign_origin() {
     assert_eq!(status, 200, "the code must survive the CSRF attempt");
 }
 
+/// W3-2: a successful /pair FORM post answers 303 to /app/ with the session
+/// cookie; the JSON branch is unchanged (token once, no redirect).
+#[tokio::test]
+async fn pair_form_post_redirects_to_app_and_json_stays_token_once() {
+    let (base, _state, _clock) = serve_real().await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let code = mint_code(&client, &base).await;
+    let resp = client
+        .post(format!("{}/pair", base))
+        .header("Origin", &base)
+        .form(&[("code", code.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 303);
+    assert_eq!(resp.headers().get("location").unwrap(), "/app/");
+    let sc = resp
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(sc.contains("hboard_ui="));
+    // The cookie works on an owner route immediately.
+    let token = sc
+        .split(';')
+        .next()
+        .unwrap()
+        .strip_prefix("hboard_ui=")
+        .unwrap()
+        .to_string();
+    let r = client
+        .get(format!("{}/v1/status", base))
+        .header("Cookie", format!("hboard_ui={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    // JSON branch unchanged: token once, no Location header.
+    let code2 = mint_code(&client, &base).await;
+    let resp = client
+        .post(format!("{}/pair", base))
+        .header("Origin", &base)
+        .json(&serde_json::json!({ "code": code2 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(resp.headers().get("location").is_none());
+    let v: serde_json::Value = resp.json().await.unwrap();
+    assert!(v["token"].is_string() && v["device_id"].is_string());
+}
+
 // ---------- device sessions on owner routes ----------
 
 #[tokio::test]

@@ -164,7 +164,8 @@ async fn login_form_urlencoded_sets_cookie_not_415() {
         .unwrap();
     assert_ne!(resp.status(), 415, "the old bug: form post got 415");
     assert_eq!(resp.status(), 303);
-    assert_eq!(resp.headers().get("location").unwrap(), "/");
+    // W3-2: form posts redirect to /app/ (the app bundle), not the legacy board.
+    assert_eq!(resp.headers().get("location").unwrap(), "/app/");
     let sc = resp
         .headers()
         .get("set-cookie")
