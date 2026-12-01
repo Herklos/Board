@@ -173,19 +173,64 @@ fn backup_database(
     path: &std::path::Path,
     source_version: i64,
 ) -> Result<Option<std::path::PathBuf>, StoreError> {
-    let bak = std::path::PathBuf::from(format!("{}.pre-v{}.bak", path.display(), source_version));
-    if bak.exists() {
-        return Ok(None);
+    use std::{fs, io::ErrorKind};
+
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".pre-v{source_version}.bak"));
+    let bak = std::path::PathBuf::from(name);
+    match fs::symlink_metadata(&bak) {
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(sql_err(e)),
     }
-    let bak_sql = bak.to_string_lossy().replace('\'', "''");
-    conn.execute_batch(&format!("VACUUM INTO '{}';", bak_sql))
-        .map_err(sql_err)?;
+
+    let (staging, file) = create_backup_staging_file(&bak).map_err(sql_err)?;
+    let result = (|| {
+        let filename = staging
+            .to_str()
+            .ok_or_else(|| sql_err("backup path is not UTF-8"))?;
+        conn.execute("VACUUM INTO ?1", [filename])
+            .map_err(sql_err)?;
+        file.sync_all().map_err(sql_err)?;
+        // Publish the completed image atomically, without replacing an
+        // existing backup if another process published it first.
+        match fs::hard_link(&staging, &bak) {
+            Ok(()) => Ok(Some(bak)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(None),
+            Err(e) => Err(sql_err(e)),
+        }
+    })();
+    drop(file);
+    let cleanup = fs::remove_file(&staging).map_err(sql_err);
+    result.and_then(|backup| cleanup.map(|()| backup))
+}
+
+fn create_backup_staging_file(
+    backup: &std::path::Path,
+) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        // SQLite can write into an existing empty file. Its contents are
+        // private from the first write, without changing the process umask.
+        options.mode(0o600);
     }
-    Ok(Some(bak))
+    loop {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let mut name = backup.as_os_str().to_os_string();
+        name.push(format!(".tmp-{}-{id}", std::process::id()));
+        let path = std::path::PathBuf::from(name);
+        match options.open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Apply migrations. A database with the v1 tables but no schema_migrations is
@@ -1959,6 +2004,20 @@ mod migration_tests {
             .query_row("SELECT count(*) FROM records", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_staging_file_is_private_at_creation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let backup = temp_db("bak-mode");
+        let (staging, file) = create_backup_staging_file(&backup).unwrap();
+        let metadata = file.metadata().unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_eq!(metadata.len(), 0);
+        drop(file);
+        std::fs::remove_file(staging).unwrap();
     }
 
     #[test]
