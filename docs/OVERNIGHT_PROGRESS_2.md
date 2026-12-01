@@ -21,3 +21,7 @@
 ## Blocked
 
 ## Surprises
+
+## Amendments
+
+- docs/WORK_ORDER_2_AMENDMENT_1.md (verbatim): S4 must also gate GET /v1/needs-you, /v1/board, /v1/records/{id}, /v1/events (401 no_ui_cookie / wrong_credential / 403 source_not_allowed); confirmed at a657ecd — none of the four handlers reads the headers. Bare-calling tests get a cookie header (input change only). /v1/events keeps no-store.
