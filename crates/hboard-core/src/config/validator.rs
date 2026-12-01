@@ -30,7 +30,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
         problems.push(Problem {
             file: "roles.yaml".into(),
             line: 1,
-            message: "no roles defined".into(),
+            message: "E-CFG-010: no roles defined".into(),
         });
     }
 
@@ -41,7 +41,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
             problems.push(Problem {
                 file: format!("workflows/{}.yaml", w.name),
                 line: 1,
-                message: format!("duplicate workflow name '{}'", w.name),
+                message: format!("E-CFG-011: duplicate workflow name '{}'", w.name),
             });
         }
     }
@@ -56,8 +56,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                         problems.push(Problem {
                             file: file.clone(),
                             line: 3,
-                            message: format!(
-                                "trigger '{}' is not 'created' and its cron expression is invalid",
+                            message: format!("E-CFG-013: trigger '{}' is not 'created' and its cron expression is invalid",
                                 wf.trigger
                             ),
                         });
@@ -67,7 +66,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                     file: file.clone(),
                     line: 3,
                     message: format!(
-                        "trigger '{}' must be 'created' or 'schedule: <cron>'",
+                        "E-CFG-012: trigger '{}' must be 'created' or 'schedule: <cron>'",
                         wf.trigger
                     ),
                 }),
@@ -78,7 +77,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
             problems.push(Problem {
                 file: file.clone(),
                 line: 1,
-                message: "flow is empty".into(),
+                message: "E-CFG-014: flow is empty".into(),
             });
             continue;
         }
@@ -94,7 +93,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                     problems.push(Problem {
                         file: file.clone(),
                         line,
-                        message: format!("duplicate step name '{}' in flow", s.step),
+                        message: format!("E-CFG-015: duplicate step name '{}' in flow", s.step),
                     });
                 }
             }
@@ -106,7 +105,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                         problems.push(Problem {
                             file: file.clone(),
                             line,
-                            message: format!("step references unknown role '{}'", role),
+                            message: format!("E-CFG-016: step references unknown role '{}'", role),
                         });
                     }
                     // max_loops is at least 1.
@@ -114,7 +113,10 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                         problems.push(Problem {
                             file: file.clone(),
                             line,
-                            message: format!("max_loops must be at least 1, got {}", s.max_loops),
+                            message: format!(
+                                "E-CFG-017: max_loops must be at least 1, got {}",
+                                s.max_loops
+                            ),
                         });
                     }
                     // on_exhausted is human or fail.
@@ -124,7 +126,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                                 file: file.clone(),
                                 line,
                                 message: format!(
-                                    "on_exhausted must be 'human' or 'fail', got '{}'",
+                                    "E-CFG-018: on_exhausted must be 'human' or 'fail', got '{}'",
                                     oe
                                 ),
                             });
@@ -136,7 +138,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             problems.push(Problem {
                                 file: file.clone(),
                                 line,
-                                message: format!("unknown guard '{}'", g),
+                                message: format!("E-CFG-019: unknown guard '{}'", g),
                             });
                         }
                     }
@@ -151,8 +153,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             problems.push(Problem {
                                 file: file.clone(),
                                 line,
-                                message: format!(
-                                    "requires '{}' but no earlier human.approve gate in this flow",
+                                message: format!("E-CFG-020: requires '{}' but no earlier human.approve gate in this flow",
                                     g
                                 ),
                             });
@@ -168,8 +169,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             problems.push(Problem {
                                 file: file.clone(),
                                 line,
-                                message: format!(
-                                    "requires '{}' but no verification stage precedes this entry",
+                                message: format!("E-CFG-021: requires '{}' but no verification stage precedes this entry",
                                     g
                                 ),
                             });
@@ -186,7 +186,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                                 file: file.clone(),
                                 line,
                                 message: format!(
-                                    "on_reject target '{}' is not a step in this flow",
+                                    "E-CFG-022: on_reject target '{}' is not a step in this flow",
                                     t
                                 ),
                             });
@@ -197,8 +197,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                                 _ => problems.push(Problem {
                                     file: file.clone(),
                                     line,
-                                    message: format!(
-                                        "on_reject '{}' must name the step entry immediately before this entry",
+                                    message: format!("E-CFG-023: on_reject '{}' must name the step entry immediately before this entry",
                                         t
                                     ),
                                 }),
@@ -209,7 +208,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             problems.push(Problem {
                                 file: file.clone(),
                                 line,
-                                message: "on_reject without on_exhausted makes an unbounded loop"
+                                message: "E-CFG-024: on_reject without on_exhausted makes an unbounded loop"
                                     .into(),
                             });
                         }
@@ -227,8 +226,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             _ => problems.push(Problem {
                                 file: file.clone(),
                                 line,
-                                message: format!(
-                                    "step '{}' has a role with independent_of but does not follow a step entry",
+                                message: format!("E-CFG-025: step '{}' has a role with independent_of but does not follow a step entry",
                                     s.step
                                 ),
                             }),
@@ -239,7 +237,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                         problems.push(Problem {
                             file: file.clone(),
                             line,
-                            message: "'uses' resources are not supported in v0".into(),
+                            message: "E-CFG-026: 'uses' resources are not supported in v0".into(),
                         });
                     }
                 }
@@ -248,7 +246,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                         problems.push(Problem {
                             file: file.clone(),
                             line,
-                            message: format!("unknown gate '{}'", g.gate),
+                            message: format!("E-CFG-027: unknown gate '{}'", g.gate),
                         });
                     }
                     if let Some(then) = &g.then {
@@ -256,7 +254,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             problems.push(Problem {
                                 file: file.clone(),
                                 line,
-                                message: "gate then.status must not be empty".into(),
+                                message: "E-CFG-028: gate then.status must not be empty".into(),
                             });
                         }
                     }
@@ -269,7 +267,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                         _ => problems.push(Problem {
                             file: file.clone(),
                             line,
-                            message: "a file entry must follow a step entry".into(),
+                            message: "E-CFG-029: a file entry must follow a step entry".into(),
                         }),
                     }
                     // Its into names an existing workflow whose applies_to equals
@@ -280,8 +278,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                                 problems.push(Problem {
                                     file: file.clone(),
                                     line,
-                                    message: format!(
-                                        "file into workflow '{}' applies to '{}', not '{}'",
+                                    message: format!("E-CFG-030: file into workflow '{}' applies to '{}', not '{}'",
                                         target.name, target.applies_to, f.file.kind
                                     ),
                                 });
@@ -295,8 +292,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                                 problems.push(Problem {
                                     file: file.clone(),
                                     line,
-                                    message: format!(
-                                        "file into workflow '{}' belongs to no team in teams.yaml",
+                                    message: format!("E-CFG-031: file into workflow '{}' belongs to no team in teams.yaml",
                                         target.name
                                     ),
                                 });
@@ -305,7 +301,10 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                         None => problems.push(Problem {
                             file: file.clone(),
                             line,
-                            message: format!("file into unknown workflow '{}'", f.file.into),
+                            message: format!(
+                                "E-CFG-032: file into unknown workflow '{}'",
+                                f.file.into
+                            ),
                         }),
                     }
                 }
@@ -314,7 +313,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                         problems.push(Problem {
                             file: file.clone(),
                             line,
-                            message: format!("land by unknown role '{}'", l.land.by),
+                            message: format!("E-CFG-033: land by unknown role '{}'", l.land.by),
                         });
                     }
                 }
@@ -332,7 +331,9 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                     problems.push(Problem {
                         file,
                         line: wf.flow.len() + 1,
-                        message: "flow does not end in a gate, land or loop-exhausted step".into(),
+                        message:
+                            "E-CFG-034: flow does not end in a gate, land or loop-exhausted step"
+                                .into(),
                     });
                 }
             }
@@ -346,7 +347,10 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                 problems.push(Problem {
                     file: "teams.yaml".into(),
                     line: 1,
-                    message: format!("team '{}' references unknown role '{}'", tname, r),
+                    message: format!(
+                        "E-CFG-035: team '{}' references unknown role '{}'",
+                        tname, r
+                    ),
                 });
             }
         }
@@ -355,7 +359,10 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                 problems.push(Problem {
                     file: "teams.yaml".into(),
                     line: 1,
-                    message: format!("team '{}' references unknown workflow '{}'", tname, w),
+                    message: format!(
+                        "E-CFG-036: team '{}' references unknown workflow '{}'",
+                        tname, w
+                    ),
                 });
             }
         }
@@ -368,14 +375,17 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                 problems.push(Problem {
                     file: "roles.yaml".into(),
                     line: 1,
-                    message: format!("role '{}' independent_of unknown role '{}'", rname, dep),
+                    message: format!(
+                        "E-CFG-037: role '{}' independent_of unknown role '{}'",
+                        rname, dep
+                    ),
                 });
             }
             if dep == rname {
                 problems.push(Problem {
                     file: "roles.yaml".into(),
                     line: 1,
-                    message: format!("role '{}' independent_of itself (cycle)", rname),
+                    message: format!("E-CFG-038: role '{}' independent_of itself (cycle)", rname),
                 });
             }
         }

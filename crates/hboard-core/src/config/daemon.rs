@@ -113,8 +113,9 @@ impl DaemonConfig {
         if !path.exists() {
             return Ok(DaemonConfig::default());
         }
-        let text =
-            std::fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
-        serde_yaml::from_str(&text).map_err(|e| format!("parse {}: {}", path.display(), e))
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("E-CFG-001: read {}: {}", path.display(), e))?;
+        serde_yaml::from_str(&text)
+            .map_err(|e| format!("E-CFG-002: parse {}: {}", path.display(), e))
     }
 }

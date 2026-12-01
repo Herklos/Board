@@ -1,0 +1,40 @@
+# CONFIG ERRORS — stable codes
+
+Every configuration error starts with a stable `E-CFG-nnn` code. The codes in
+`crates/hboard-core/src/config/{validator,workflows,daemon}.rs` and this table
+are checked to be the same set by `every_error_code_is_documented`
+(crates/hboard-core/tests/config_errors.rs).
+
+| Code | Cause | Fix |
+|---|---|---|
+| E-CFG-001 | A config file cannot be read or is not valid UTF-8 | Check the path and encoding; the message names the file |
+| E-CFG-002 | YAML parse error in roles.yaml, teams.yaml, a workflow, or daemon.yaml | The message names the file and the serde_yaml line/column |
+| E-CFG-010 | roles.yaml defines no roles | Add at least one role under `roles:` |
+| E-CFG-011 | Two workflow files declare the same `name:` | Rename one workflow (and its team references) |
+| E-CFG-012 | `trigger:` is neither `created` nor `schedule: <cron>` | Use `created` or `schedule: 0 9 * * mon` |
+| E-CFG-013 | `trigger: schedule:` cron expression the parser rejects | Five fields: minute hour day-of-month month day-of-week, UTC only |
+| E-CFG-014 | A workflow has an empty `flow:` | Add at least one step, gate, file or land entry |
+| E-CFG-015 | The same step name appears twice in one flow | Rename one; gates may repeat, steps may not |
+| E-CFG-016 | A step names a role that roles.yaml does not define | Add the role or fix the step's role prefix |
+| E-CFG-017 | `max_loops` is below 1 | Set `max_loops: 1` or more |
+| E-CFG-018 | `on_exhausted` is not `human` or `fail` | Use one of the two |
+| E-CFG-019 | `requires` names an unknown guard | See the guard table in docs/WORKFLOWS.md (spec_rows_approved, tests_pass, human.approve, verifier.accept) |
+| E-CFG-020 | `requires: [human.approve]` but no earlier human.approve gate in the flow | Add the gate before the requiring step |
+| E-CFG-021 | `requires: [verifier.accept]` but no verification stage precedes the entry | Add an independent-role step before it |
+| E-CFG-022 | `on_reject` names a step that is not in this flow | Name an existing step |
+| E-CFG-023 | `on_reject` does not name the entry immediately before | Make the loop target the previous step |
+| E-CFG-024 | `on_reject` without `on_exhausted` (unbounded loop) | Add `on_exhausted: human` (or `fail`) and `max_loops` |
+| E-CFG-025 | A step whose role has `independent_of` does not follow a step entry | Reorder the flow so it follows another step |
+| E-CFG-026 | A step uses `uses:` (resources) | Not supported in v0; remove it |
+| E-CFG-027 | A gate other than `human.approve` | Use `gate: human.approve` |
+| E-CFG-028 | Gate `then.status` is empty | Set a status, e.g. `approved` |
+| E-CFG-029 | A `file:` entry does not follow a step entry | Move it after a step |
+| E-CFG-030 | `file:` target workflow's `applies_to` differs from the entry's `kind` | Match the kinds |
+| E-CFG-031 | `file:` target workflow is listed by no team in teams.yaml | Add it to a team's `workflows:` |
+| E-CFG-032 | `file:` names an unknown workflow | Fix the `into:` name |
+| E-CFG-033 | `land:` names a role that does not exist | Add the role or fix `by:` |
+| E-CFG-034 | Flow ends on a plain step (no gate, land, or loop-exhausted step) | End with a gate/land, or give the last step `on_reject` + `on_exhausted` |
+| E-CFG-035 | A team references an unknown role | Fix the team's `roles:` list |
+| E-CFG-036 | A team references an unknown workflow | Fix the team's `workflows:` list |
+| E-CFG-037 | A role's `independent_of` names an unknown role | Fix the reference |
+| E-CFG-038 | A role's `independent_of` names itself | Point at a different role |

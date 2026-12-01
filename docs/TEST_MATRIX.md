@@ -79,3 +79,5 @@
 | seeded_invariants | crates/hboard/tests/invariants.rs (HBOARD_SEEDS=200 default, HBOARD_SEED=k, 2000-seed run done once) | pass |
 | validator_never_panics_seeded | crates/hboard-core/tests/b2_validator.rs (500 mutations, HBOARD_SEED) | pass |
 | validator_errors_name_file_and_path | crates/hboard-core/tests/b2_validator.rs | pass |
+| config_error_catalogue | crates/hboard-core/tests/config_errors.rs (32 bad configs, one per code) | pass |
+| every_error_code_is_documented | crates/hboard-core/tests/config_errors.rs | pass |

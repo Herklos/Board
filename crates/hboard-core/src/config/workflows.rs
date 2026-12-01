@@ -141,16 +141,16 @@ impl BoardConfig {
         let roles_path = dir.join("roles.yaml");
         if roles_path.exists() {
             let text = std::fs::read_to_string(&roles_path)
-                .map_err(|e| format!("{}: {}", roles_path.display(), e))?;
+                .map_err(|e| format!("E-CFG-001: {}: {}", roles_path.display(), e))?;
             cfg.roles = serde_yaml::from_str(&text)
-                .map_err(|e| format!("{}: {}", roles_path.display(), e))?;
+                .map_err(|e| format!("E-CFG-002: {}: {}", roles_path.display(), e))?;
         }
         let teams_path = dir.join("teams.yaml");
         if teams_path.exists() {
             let text = std::fs::read_to_string(&teams_path)
-                .map_err(|e| format!("{}: {}", teams_path.display(), e))?;
+                .map_err(|e| format!("E-CFG-001: {}: {}", teams_path.display(), e))?;
             cfg.teams = serde_yaml::from_str(&text)
-                .map_err(|e| format!("{}: {}", teams_path.display(), e))?;
+                .map_err(|e| format!("E-CFG-002: {}: {}", teams_path.display(), e))?;
         }
         let wf_dir = dir.join("workflows");
         if wf_dir.exists() {
@@ -159,9 +159,9 @@ impl BoardConfig {
                 let path = entry.path();
                 if path.extension().map(|e| e == "yaml").unwrap_or(false) {
                     let text = std::fs::read_to_string(&path)
-                        .map_err(|e| format!("{}: {}", path.display(), e))?;
+                        .map_err(|e| format!("E-CFG-001: {}: {}", path.display(), e))?;
                     let wf: WorkflowFile = serde_yaml::from_str(&text)
-                        .map_err(|e| format!("{}: {}", path.display(), e))?;
+                        .map_err(|e| format!("E-CFG-002: {}: {}", path.display(), e))?;
                     cfg.workflows.push(wf);
                 }
             }

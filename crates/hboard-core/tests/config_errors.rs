@@ -1,0 +1,360 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! B3: the config error catalogue. Every validator error carries a stable
+//! E-CFG-nnn code at the front of its message; docs/CONFIG_ERRORS.md lists
+//! cause and fix per code. This file holds at least one bad config per code,
+//! and every_error_code_is_documented checks the source codes and the doc
+//! are the same set.
+
+use hboard_core::config::daemon::DaemonConfig;
+use hboard_core::config::validator::validate_dir;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+const ROLES: &str = "roles:\n  builder:  { skill: build,  tools: [read] }\n  reviewer: { skill: verify, tools: [read], independent_of: builder }\n";
+const TEAMS: &str = "teams:\n  implementation: { roles: [builder, reviewer], workflows: [w] }\n";
+const WF: &str = "name: w\napplies_to: task\nflow:\n  - step: builder.implement\n  - gate: human.approve\n    then: { status: approved }\n";
+
+fn dir_with(roles: &str, teams: &str, workflows: &[(&str, &str)]) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let d = std::env::temp_dir().join(format!("hboard-b3-{}-{}", std::process::id(), n));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("workflows")).unwrap();
+    std::fs::write(d.join("roles.yaml"), roles).unwrap();
+    std::fs::write(d.join("teams.yaml"), teams).unwrap();
+    for (name, text) in workflows {
+        std::fs::write(d.join("workflows").join(name), text).unwrap();
+    }
+    d
+}
+
+/// Run validate_dir and return the joined "file:line: message" string.
+fn run(dir: &Path) -> String {
+    match validate_dir(dir) {
+        Ok(ps) => ps
+            .iter()
+            .map(|p| format!("{}:{}: {}", p.file, p.line, p.message))
+            .collect::<Vec<_>>()
+            .join(" | "),
+        Err(e) => format!("ERR {e}"),
+    }
+}
+
+/// One bad config, expecting `code` in the validator output.
+fn case(roles: &str, teams: &str, workflows: &[(&str, &str)], code: &str) {
+    let d = dir_with(roles, teams, workflows);
+    let out = run(&d);
+    assert!(
+        out.contains(code),
+        "expected {code}, got: {out}\nroles:\n{roles}\nteams:\n{teams}\nworkflows: {:?}",
+        workflows
+            .iter()
+            .map(|(n, _)| n.to_string())
+            .collect::<Vec<_>>()
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn config_error_catalogue() {
+    // E-CFG-001 / 002: load-level errors.
+    let d = dir_with(ROLES, TEAMS, &[("w.yaml", "name: [unclosed\n")]);
+    let out = run(&d);
+    assert!(out.contains("E-CFG-002"), "parse error code: {out}");
+    let _ = std::fs::remove_dir_all(&d);
+    let d = dir_with(ROLES, TEAMS, &[("w.yaml", WF)]);
+    std::fs::write(d.join("roles.yaml"), b"roles:\n  \xFF\xFE bad\n").unwrap();
+    let out = run(&d);
+    assert!(out.contains("E-CFG-001"), "utf8 error code: {out}");
+    let _ = std::fs::remove_dir_all(&d);
+    // Daemon file parse error.
+    let d = std::env::temp_dir().join(format!("hboard-b3d-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("daemon.yaml"), "listen: [unclosed\n").unwrap();
+    let e = DaemonConfig::load(&d.join("daemon.yaml")).unwrap_err();
+    assert!(e.contains("E-CFG-002"), "daemon parse code: {e}");
+    let _ = std::fs::remove_dir_all(&d);
+
+    // E-CFG-010: no roles.
+    case("roles: {}\n", TEAMS, &[("w.yaml", WF)], "E-CFG-010");
+    // E-CFG-011: duplicate workflow name in two files.
+    case(ROLES, TEAMS, &[("a.yaml", WF), ("b.yaml", WF)], "E-CFG-011");
+    // E-CFG-012: bad trigger.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\ntrigger: hourly\nflow:\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-012",
+    );
+    // E-CFG-013: invalid cron in trigger.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\ntrigger: 'schedule: * * *'\nflow:\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-013",
+    );
+    // E-CFG-014: empty flow.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow: []\n")],
+        "E-CFG-014",
+    );
+    // E-CFG-015: duplicate step name.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.implement\n  - step: builder.implement\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-015",
+    );
+    // E-CFG-016: unknown role in step.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: ghost.work\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-016",
+    );
+    // E-CFG-017: max_loops < 1.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n    max_loops: 0\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-017",
+    );
+    // E-CFG-018: bad on_exhausted.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n    on_reject: builder.a\n    on_exhausted: maybe\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-018",
+    );
+    // E-CFG-019: unknown guard.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n    requires: [no_such_guard]\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-019",
+    );
+    // E-CFG-020: human.approve required without an earlier gate.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n    requires: [human.approve]\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-020",
+    );
+    // E-CFG-021: verifier.accept without a verification stage.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n    requires: [verifier.accept]\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-021",
+    );
+    // E-CFG-022: on_reject target not in flow.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n    on_reject: builder.missing\n    on_exhausted: human\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-022",
+    );
+    // E-CFG-023: on_reject not the immediately preceding entry.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n  - step: builder.b\n  - step: builder.c\n    on_reject: builder.a\n    on_exhausted: human\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-023",
+    );
+    // E-CFG-024: on_reject without on_exhausted.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n    on_reject: builder.a\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-024",
+    );
+    // E-CFG-025: independent role step not after a step entry.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - gate: human.approve\n    then: { status: ok }\n  - step: reviewer.check\n")],
+        "E-CFG-025",
+    );
+    // E-CFG-026: uses not supported.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n    uses: db\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-026",
+    );
+    // E-CFG-027: unknown gate.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n  - gate: robot.approve\n    then: { status: ok }\n")],
+        "E-CFG-027",
+    );
+    // E-CFG-028: gate then.status empty.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n  - gate: human.approve\n    then: { status: \"\" }\n")],
+        "E-CFG-028",
+    );
+    // E-CFG-029: file entry not after a step.
+    case(
+        ROLES,
+        TEAMS,
+        &[
+            ("w.yaml", WF),
+            ("w2.yaml", "name: w\napplies_to: task\nflow:\n  - file: { kind: task, into: w }\n  - step: builder.a\n  - gate: human.approve\n    then: { status: ok }\n"),
+        ],
+        "E-CFG-029",
+    );
+    // E-CFG-030: file into workflow with wrong applies_to (target is team-listed).
+    case(
+        ROLES,
+        "teams:\n  implementation: { roles: [builder, reviewer], workflows: [w, sub] }\n",
+        &[
+            ("w.yaml", WF),
+            ("sub.yaml", "name: sub\napplies_to: spec_row\nflow:\n  - step: builder.a\n  - gate: human.approve\n    then: { status: ok }\n"),
+            ("w2.yaml", "name: w2\napplies_to: task\nflow:\n  - step: builder.a\n  - file: { kind: task, into: sub }\n  - gate: human.approve\n    then: { status: ok }\n"),
+        ],
+        "E-CFG-030",
+    );
+    // E-CFG-031: file into a workflow no team lists. (teams lists only w)
+    case(
+        ROLES,
+        TEAMS,
+        &[
+            ("w.yaml", WF),
+            ("sub.yaml", "name: sub\napplies_to: task\nflow:\n  - step: builder.a\n  - gate: human.approve\n    then: { status: ok }\n"),
+            ("w2.yaml", "name: w2\napplies_to: task\nflow:\n  - step: builder.a\n  - file: { kind: task, into: sub }\n  - gate: human.approve\n    then: { status: ok }\n"),
+        ],
+        "E-CFG-031",
+    );
+    // E-CFG-032: file into unknown workflow.
+    case(
+        ROLES,
+        TEAMS,
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n  - file: { kind: task, into: ghost }\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-032",
+    );
+    // E-CFG-033: land by unknown role.
+    case(
+        ROLES,
+        TEAMS,
+        &[(
+            "w.yaml",
+            "name: w\napplies_to: task\nflow:\n  - step: builder.a\n  - land: { by: ghost }\n",
+        )],
+        "E-CFG-033",
+    );
+    // E-CFG-034: flow ends on a plain step.
+    case(
+        ROLES,
+        TEAMS,
+        &[(
+            "w.yaml",
+            "name: w\napplies_to: task\nflow:\n  - step: builder.a\n",
+        )],
+        "E-CFG-034",
+    );
+    // E-CFG-035: team references unknown role.
+    case(
+        ROLES,
+        "teams:\n  t: { roles: [ghost], workflows: [w] }\n",
+        &[("w.yaml", WF)],
+        "E-CFG-035",
+    );
+    // E-CFG-036: team references unknown workflow.
+    case(
+        ROLES,
+        "teams:\n  t: { roles: [builder], workflows: [ghost] }\n",
+        &[("w.yaml", WF)],
+        "E-CFG-036",
+    );
+    // E-CFG-037: independent_of unknown role.
+    case(
+        "roles:\n  builder:  { skill: build,  tools: [read] }\n  reviewer: { skill: verify, tools: [read], independent_of: ghost }\n",
+        TEAMS,
+        &[("w.yaml", WF)],
+        "E-CFG-037",
+    );
+    // E-CFG-038: independent_of itself.
+    case(
+        "roles:\n  builder: { skill: build, tools: [read], independent_of: builder }\n",
+        "teams:\n  t: { roles: [builder], workflows: [w] }\n",
+        &[("w.yaml", "name: w\napplies_to: task\nflow:\n  - step: builder.a\n  - gate: human.approve\n    then: { status: ok }\n")],
+        "E-CFG-038",
+    );
+}
+
+/// The codes found in the sources must be exactly the codes in the doc.
+#[test]
+fn every_error_code_is_documented() {
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let mut src = String::new();
+    for f in [
+        "crates/hboard-core/src/config/validator.rs",
+        "crates/hboard-core/src/config/workflows.rs",
+        "crates/hboard-core/src/config/daemon.rs",
+    ] {
+        src.push_str(&std::fs::read_to_string(root.join(f)).unwrap());
+    }
+    let mut codes: Vec<String> = Vec::new();
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        if &bytes[i..i + 6] == b"E-CFG-" {
+            let mut j = i + 6;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j == i + 6 {
+                i += 1;
+                continue;
+            }
+            codes.push(src[i..j].to_string());
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    codes.sort();
+    codes.dedup();
+    assert!(
+        codes.len() >= 30,
+        "expected >= 30 codes in source, got {}",
+        codes.len()
+    );
+    let doc = std::fs::read_to_string(root.join("docs/CONFIG_ERRORS.md")).unwrap();
+    for c in &codes {
+        assert!(
+            doc.contains(c.as_str()),
+            "code {c} missing from docs/CONFIG_ERRORS.md"
+        );
+    }
+    // And the reverse: no documented code that is not in the source.
+    let mut doc_codes: Vec<String> = Vec::new();
+    let db = doc.as_bytes();
+    let mut i = 0;
+    while i + 8 <= db.len() {
+        if &db[i..i + 6] == b"E-CFG-" {
+            let mut j = i + 6;
+            while j < db.len() && db[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j == i + 6 {
+                i += 1;
+                continue;
+            }
+            doc_codes.push(doc[i..j].to_string());
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    for c in &doc_codes {
+        assert!(codes.contains(c), "doc code {c} not found in source");
+    }
+}
