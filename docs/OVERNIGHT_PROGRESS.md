@@ -28,6 +28,7 @@
 | 2026-12-01T01:52Z | B4 | 243d14c | 15 | 438 (227+211fp) | full UI journey on a real daemon; / redirects to /login when logged out; script fixture inert; headers asserted |
 | 2026-12-01T01:50Z | H9 | 91230e8 | 8 | 438 | THREAT_MODEL.md 16 rows; KC12 logged |
 | 2026-12-01T01:58Z | H11 | 90316e5 | 10 | 443 (230+213fp) | build.rs sha/schema; --version both binaries; CHANGELOG.md; docs/RELEASE.md |
+| 2026-12-01T02:05Z | B8 | 54dfb66 | 25 | 449 (233+216fp) | REAL BUG found: only join checked the token; now every /v1/call authenticates (bad_token on next call after revoke/rotate); token list/rotate added; lease of revoked token not freed at once (pinned) |
 
 ## Decisions (DN-n)
 
