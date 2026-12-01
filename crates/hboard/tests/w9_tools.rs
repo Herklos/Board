@@ -4,10 +4,11 @@
     reason = "integration tests use panics as assertions"
 )]
 //! W9: the shim's tools/list and the generated grants share one source
-//! (hboard_mcp::tools::TOOLS). This test fails if a board_tools_for tool is
+//! (`hboard_mcp::tools::TOOLS`). This test fails if a `board_tools_for` tool is
 //! missing from tools/list, or a tools/list tool is missing from the table.
 
 use hboard::board_tools_for;
+use hboard::JsonField;
 use hboard_mcp::tools::{listed_tool_names, tool_names};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -41,11 +42,12 @@ fn shim_tool_names() -> Vec<String> {
         .find(|l| l.contains("\"id\":2"))
         .expect("tools/list reply");
     let v: serde_json::Value = serde_json::from_str(line).unwrap();
-    v["result"]["tools"]
+    v.json_field("result")
+        .json_field("tools")
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| t["name"].as_str().unwrap().to_string())
+        .map(|t| t.json_field("name").as_str().unwrap().to_string())
         .collect()
 }
 
@@ -81,9 +83,7 @@ fn every_granted_tool_is_in_tools_list() {
         for tool in board_tools_for(role) {
             assert!(
                 listed.contains(&tool),
-                "role {} is granted {} but tools/list does not list it",
-                role_name,
-                tool
+                "role {role_name} is granted {tool} but tools/list does not list it"
             );
         }
     }
@@ -92,8 +92,7 @@ fn every_granted_tool_is_in_tools_list() {
     for name in &listed {
         assert!(
             tool_names().contains(&name.as_str()),
-            "tools/list has {} which is not in hboard_mcp::tools::TOOLS",
-            name
+            "tools/list has {name} which is not in hboard_mcp::tools::TOOLS"
         );
     }
 }

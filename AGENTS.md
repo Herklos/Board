@@ -6,6 +6,7 @@ A Rust change is done when these passed and the output is the evidence:
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo clippy -p hboard --all-targets --features failpoints -- -D warnings`
 - `cargo test --workspace`
 
 `bash scripts/verify.sh` is the full gate. It also builds the failpoints feature, checks the dependency rules, and probes a daemon. Do not weaken that script, `[workspace.lints]`, `rustfmt.toml`, or `rust-toolchain.toml` to make a change pass.
@@ -16,7 +17,7 @@ An outer `#[allow]` is a hard error. The exception form is `#[expect(lint, reaso
 
 ## Panic policy
 
-`unwrap` and `expect` are denied in library and application code, including inline `#[cfg(test)]` modules. Integration tests may panic. That exception is the attribute already at the top of those files. Do not copy it into `src/`.
+`unwrap` and `expect` are denied in library and application code. Inline `#[cfg(test)]` modules may `unwrap` (`allow-unwrap-in-tests` in `clippy.toml`). `expect` stays denied there. Integration tests under `tests/` may panic. That exception is the attribute already at the top of those files. Do not copy it into `src/`.
 
 Panic only for a broken invariant, and say which one. Fallible work returns `Result` and propagates with `?`.
 

@@ -6,7 +6,7 @@
 //! H3 (order numbering; prompt 3 "Graceful shutdown and a single daemon per
 //! database"): SIGTERM/SIGINT drains and exits 0 after checkpointing every
 //! database; a <db>.lock file makes a second daemon on the same database exit
-//! 3 naming the holder; a SIGKILLed daemon's lock is taken over. All against
+//! 3 naming the holder; a `SIGKILLed` daemon's lock is taken over. All against
 //! the real binary with a temp HOME and port 0.
 
 use std::io::{BufRead, BufReader};
@@ -58,8 +58,8 @@ impl Drop for Daemon {
 /// Spawn the real daemon with a temp HOME and port 0; return it with the
 /// resolved address read from the first stdout line.
 fn spawn_daemon(tag: &str) -> Daemon {
-    let home = temp_dir(&format!("{}-home", tag));
-    let proj = temp_dir(&format!("{}-proj", tag));
+    let home = temp_dir(&format!("{tag}-home"));
+    let proj = temp_dir(&format!("{tag}-proj"));
     copy_dir(&repo_root().join(".hboard"), &proj.join(".hboard"));
     let db = proj.join("board.db");
     std::fs::create_dir_all(home.join(".hboard")).unwrap();
@@ -87,8 +87,7 @@ fn spawn_daemon(tag: &str) -> Daemon {
     reader.read_line(&mut line).unwrap();
     assert!(
         line.starts_with("listening on "),
-        "first stdout line: {:?}",
-        line
+        "first stdout line: {line:?}"
     );
     Daemon {
         child,
@@ -107,17 +106,19 @@ fn sig(pid: u32, name: &str) {
         .args([name, &pid.to_string()])
         .output()
         .unwrap();
-    assert!(out.status.success(), "kill failed: {:?}", out);
+    assert!(out.status.success(), "kill failed: {out:?}");
 }
 
 #[test]
 fn sigterm_exits_zero_and_checkpoints_wal() {
+    use hboard_core::store::Store;
+
     let mut d = spawn_daemon("term");
     let db = d.proj.join("board.db");
     let pid = d.child.id();
     sig(pid, "-TERM");
     let status = d.child.wait().unwrap();
-    assert!(status.success(), "exit status: {:?}", status);
+    assert!(status.success(), "exit status: {status:?}");
     // WAL checkpointed: the -wal file is absent or zero bytes.
     let wal = std::path::PathBuf::from(format!("{}-wal", db.display()));
     if wal.exists() {
@@ -129,7 +130,6 @@ fn sigterm_exits_zero_and_checkpoints_wal() {
     }
     // The database still opens and answers.
     let store = hboard_sqlite::SqliteStore::open(db.to_str().unwrap()).unwrap();
-    use hboard_core::store::Store;
     let _ = store
         .list_records(&hboard_core::store::RecordFilter::default())
         .unwrap();
@@ -176,12 +176,10 @@ fn second_daemon_on_same_db_exits_3_naming_holder() {
         .unwrap();
     assert_eq!(out.status.code(), Some(3), "status: {:?}", out.status);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("lock"), "stderr: {}", stderr);
+    assert!(stderr.contains("lock"), "stderr: {stderr}");
     assert!(
         stderr.contains(&holder_pid.to_string()),
-        "stderr names holder pid {}: {}",
-        holder_pid,
-        stderr
+        "stderr names holder pid {holder_pid}: {stderr}"
     );
 }
 
@@ -209,14 +207,14 @@ async fn sigterm_during_requests_completes_and_exits_zero() {
     let mut handles = vec![];
     for i in 0..20 {
         let base = base.clone();
-        let signalled = signalled.clone();
+        let signalled = std::sync::Arc::<std::sync::atomic::AtomicBool>::clone(&signalled);
         handles.push(tokio::spawn(async move {
             let started_before_signal = !signalled.load(Ordering::SeqCst);
             let client = reqwest::Client::new();
             let r = client
-                .post(format!("{}/v1/call/join", base))
+                .post(format!("{base}/v1/call/join"))
                 .header("Authorization", "Bearer nope")
-                .header("Idempotency-Key", format!("d{}", i))
+                .header("Idempotency-Key", format!("d{i}"))
                 .json(&serde_json::json!({}))
                 .send()
                 .await;
@@ -242,7 +240,7 @@ async fn sigterm_during_requests_completes_and_exits_zero() {
             // Any well-formed response is fine (the call itself is refused:
             // bad token); what matters is no connection was cut mid-response.
             let v: serde_json::Value = resp.json().await.unwrap();
-            assert!(v.get("ok").is_some(), "malformed response: {}", v);
+            assert!(v.get("ok").is_some(), "malformed response: {v}");
             if was_started {
                 ok += 1;
             }
@@ -252,9 +250,9 @@ async fn sigterm_during_requests_completes_and_exits_zero() {
         started_before >= 1,
         "no request had started before the signal"
     );
-    assert!(ok >= 1, "no pre-signal request completed: {}", ok);
+    assert!(ok >= 1, "no pre-signal request completed: {ok}");
     let status = d.child.wait().unwrap();
-    assert!(status.success(), "exit status: {:?}", status);
+    assert!(status.success(), "exit status: {status:?}");
 }
 
 #[test]
@@ -264,14 +262,12 @@ fn sigterm_right_after_listening_line_exits_zero() {
     // its first stdout line has been read; all 20 must drain and exit 0
     // (the old code died by signal 15 in this window).
     for i in 0..20 {
-        let mut d = spawn_daemon(&format!("race{}", i));
+        let mut d = spawn_daemon(&format!("race{i}"));
         sig(d.child.id(), "-TERM");
         let status = d.child.wait().unwrap();
         assert!(
             status.success(),
-            "daemon {} died by signal in the post-listening window: {:?}",
-            i,
-            status
+            "daemon {i} died by signal in the post-listening window: {status:?}"
         );
     }
 }

@@ -3,14 +3,15 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
-//! W4-1: on a wildcard listen (0.0.0.0/::) the Origin/Host check also accepts
-//! the loopback names on the same port (127.0.0.1, localhost, [::1]), so a
+//! W4-1: on a wildcard listen (`0.0.0.0/::`) the Origin/Host check also accepts
+//! the loopback names on the same port (127.0.0.1, localhost, [`::1`]), so a
 //! loopback browser or `hboard pair` on the daemon host works even though the
 //! bound address is 0.0.0.0:<port>. Every other host stays refused (DNS
 //! rebinding keeps the attacker's name in Host), and non-loopback,
-//! non-tailnet peers still get 403 source_not_allowed from the peer check.
+//! non-tailnet peers still get 403 `source_not_allowed` from the peer check.
 
 use hboard::api::server::{router, ApiState};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -58,7 +59,7 @@ async fn serve_with_own_addr(own_addr: &str, public_url: Option<&str>) -> String
     let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
     let engine = Arc::new(Engine::new(
         store,
-        clock.clone(),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -67,7 +68,7 @@ async fn serve_with_own_addr(own_addr: &str, public_url: Option<&str>) -> String
     ));
     let mut state = ApiState::single(engine, clock, SECRET.to_string());
     state.own_addr = own_addr.to_string();
-    state.public_url = public_url.map(|s| s.to_string());
+    state.public_url = public_url.map(std::string::ToString::to_string);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = router(Arc::new(state));
@@ -77,9 +78,9 @@ async fn serve_with_own_addr(own_addr: &str, public_url: Option<&str>) -> String
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
-    format!("http://{}", addr)
+    format!("http://{addr}")
 }
 
 async fn login_with(
@@ -89,7 +90,7 @@ async fn login_with(
     origin: Option<&str>,
 ) -> reqwest::Response {
     let mut req = client
-        .post(format!("{}/login", base))
+        .post(format!("{base}/login"))
         .json(&json!({"secret": SECRET}));
     if let Some(h) = host {
         req = req.header(reqwest::header::HOST, h);
@@ -128,13 +129,21 @@ async fn w4_1_wildcard_listen_accepts_loopback_names_on_same_port() {
         let r = login_with(&client, &base, Some(h), None).await;
         assert_eq!(r.status(), 403, "Host {h}");
         let v: Value = r.json().await.unwrap();
-        assert_eq!(v["error"]["code"], "foreign_origin", "Host {h}: {v}");
+        assert_eq!(
+            v.json_field("error").json_field("code"),
+            "foreign_origin",
+            "Host {h}: {v}"
+        );
     }
     for o in ["http://evil.example", "http://127.0.0.1:9999"] {
         let r = login_with(&client, &base, None, Some(o)).await;
         assert_eq!(r.status(), 403, "Origin {o}");
         let v: Value = r.json().await.unwrap();
-        assert_eq!(v["error"]["code"], "foreign_origin", "Origin {o}: {v}");
+        assert_eq!(
+            v.json_field("error").json_field("code"),
+            "foreign_origin",
+            "Origin {o}: {v}"
+        );
     }
 }
 
@@ -153,7 +162,7 @@ async fn w4_1_non_wildcard_listen_does_not_gain_loopback_alias() {
         "loopback alias must not apply off-wildcard"
     );
     let v: Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "foreign_origin");
+    assert_eq!(v.json_field("error").json_field("code"), "foreign_origin");
 }
 
 // ---------- real process: wildcard daemon ----------
@@ -164,11 +173,11 @@ struct Daemon {
     child: tokio::process::Child,
 }
 
-/// Start the real daemon on a wildcard listen with listen_all_interfaces and a
-/// tailnet public_url; returns the bound port and a kill-on-drop child.
+/// Start the real daemon on a wildcard listen with `listen_all_interfaces` and a
+/// tailnet `public_url`; returns the bound port and a kill-on-drop child.
 async fn start_wildcard_daemon(tag: &str) -> Daemon {
     let home = temp_dir(tag);
-    let project = temp_dir(&format!("{}-proj", tag));
+    let project = temp_dir(&format!("{tag}-proj"));
     copy_dir(&repo_root().join(".hboard"), &project.join(".hboard"));
     let db_path = project.join("board.db");
     std::fs::create_dir_all(home.join(".hboard")).unwrap();
@@ -207,7 +216,7 @@ async fn start_wildcard_daemon(tag: &str) -> Daemon {
         loop {
             match reader.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(_) => continue,
+                Ok(_) => {}
             }
         }
     });
@@ -264,7 +273,7 @@ async fn w4_1_real_wildcard_daemon_loopback_pair_login_and_refusals() {
     let client = reqwest::Client::new();
     let secret = ui_secret(&d.home);
     let r = client
-        .post(format!("{}/login", loopback))
+        .post(format!("{loopback}/login"))
         .json(&json!({"secret": secret}))
         .send()
         .await
@@ -273,7 +282,7 @@ async fn w4_1_real_wildcard_daemon_loopback_pair_login_and_refusals() {
     assert!(r.headers().get("set-cookie").is_some());
     // (a3) a POST with a foreign Origin is refused.
     let r = client
-        .post(format!("{}/login", loopback))
+        .post(format!("{loopback}/login"))
         .json(&json!({"secret": secret}))
         .header(reqwest::header::ORIGIN, "http://evil.example")
         .send()
@@ -281,10 +290,14 @@ async fn w4_1_real_wildcard_daemon_loopback_pair_login_and_refusals() {
         .unwrap();
     assert_eq!(r.status(), 403, "evil Origin");
     let v: Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "foreign_origin", "{v}");
+    assert_eq!(
+        v.json_field("error").json_field("code"),
+        "foreign_origin",
+        "{v}"
+    );
     // (a4) a foreign Host (no Origin) is refused.
     let r = client
-        .post(format!("{}/login", loopback))
+        .post(format!("{loopback}/login"))
         .json(&json!({"secret": secret}))
         .header(reqwest::header::HOST, format!("evil.example:{}", d.port))
         .send()
@@ -292,7 +305,11 @@ async fn w4_1_real_wildcard_daemon_loopback_pair_login_and_refusals() {
         .unwrap();
     assert_eq!(r.status(), 403, "evil Host");
     let v: Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "foreign_origin", "{v}");
+    assert_eq!(
+        v.json_field("error").json_field("code"),
+        "foreign_origin",
+        "{v}"
+    );
     let _ = child.kill().await;
 }
 
@@ -304,13 +321,14 @@ async fn w4_1_real_non_loopback_peer_gets_source_not_allowed() {
         s.connect("192.0.2.1:80").unwrap();
         match s.local_addr().unwrap().ip() {
             IpAddr::V4(v4) => v4,
-            other => panic!("no IPv4 route: {other}"),
+            other @ IpAddr::V6(_) => panic!("no IPv4 route: {other}"),
         }
     };
     assert!(!lan.is_loopback(), "test needs a non-loopback address");
     let o = lan.octets();
     assert!(
-        !(o[0] == 100 && (o[1] & 0xC0) == 0x40),
+        !(o.first().copied().expect("in range") == 100
+            && (o.get(1).copied().expect("in range") & 0xC0) == 0x40),
         "test needs a non-tailnet address, got {lan}"
     );
     let d = start_wildcard_daemon("real-b").await;
@@ -324,21 +342,29 @@ async fn w4_1_real_non_loopback_peer_gets_source_not_allowed() {
         .unwrap();
     let secret = ui_secret(&d.home);
     let r = client
-        .post(format!("{}/login", url))
+        .post(format!("{url}/login"))
         .json(&json!({"secret": secret}))
         .send()
         .await
         .unwrap();
     assert_eq!(r.status(), 403, "non-loopback login: {:?}", r.status());
     let v: Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "source_not_allowed", "{v}");
+    assert_eq!(
+        v.json_field("error").json_field("code"),
+        "source_not_allowed",
+        "{v}"
+    );
     let r = client
-        .get(format!("{}/v1/needs-you", url))
+        .get(format!("{url}/v1/needs-you"))
         .send()
         .await
         .unwrap();
     assert_eq!(r.status(), 403, "non-loopback needs-you");
     let v: Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "source_not_allowed", "{v}");
+    assert_eq!(
+        v.json_field("error").json_field("code"),
+        "source_not_allowed",
+        "{v}"
+    );
     let _ = child.kill().await;
 }

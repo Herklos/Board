@@ -13,14 +13,19 @@ use sha2::{Digest, Sha256};
 pub enum TokenError {
     /// role/machine already has an active token
     Exists,
+    /// The role is not listed in `roles.yaml`. The string is the role name.
     UnknownRole(String),
     /// no project given and several projects are configured
     ProjectRequired,
+    /// The project is not listed in `daemon.yaml`. The string is the project name.
     UnknownProject(String),
+    /// A store call failed. The string is the store error text.
     Store(String),
 }
 
 impl TokenError {
+    /// Returns the stable code: `exists`, `unknown_role`, `project_required`, `unknown_project`, or `store`.
+    #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
             TokenError::Exists => "exists",
@@ -30,6 +35,8 @@ impl TokenError {
             TokenError::Store(_) => "store",
         }
     }
+    /// Returns the message shown to the operator.
+    #[must_use]
     pub fn message(&self) -> String {
         match self {
             TokenError::Exists => "a token already exists for this role/machine".into(),
@@ -51,6 +58,8 @@ impl From<StoreError> for TokenError {
     }
 }
 
+/// Returns the SHA-256 hex digest stored for `token`. The plaintext is not stored.
+#[must_use]
 pub fn hash_token(token: &str) -> String {
     let mut h = Sha256::new();
     h.update(token.as_bytes());
@@ -62,7 +71,7 @@ fn new_token(role: &str) -> String {
 }
 
 fn agent_id(role: &str, machine: &str) -> String {
-    format!("{}-{}", role, machine)
+    format!("{role}-{machine}")
 }
 
 fn make_agent(
@@ -88,6 +97,12 @@ fn make_agent(
 /// Err(Exists) when an active token for the same role/machine already exists.
 /// The insert runs in one transaction with a purge of any revoked row of the
 /// same id, so re-enrolling after a revoke works.
+///
+/// # Errors
+///
+/// Returns `TokenError::Exists` when an active token for this role and machine
+/// already exists, and `TokenError::Store` when listing agents or the insert
+/// transaction fails.
 pub fn create_token(
     store: &dyn Store,
     role: &str,
@@ -130,7 +145,11 @@ pub fn create_token(
 }
 
 /// Revoke: soft delete at time `at`. The token is refused on its next call
-/// (bad_token); a lease it holds is NOT freed at once — it expires normally.
+/// (`bad_token`); a lease it holds is NOT freed at once — it expires normally.
+///
+/// # Errors
+///
+/// Returns `TokenError::Store` when the revoke cannot be written.
 pub fn revoke_token(
     store: &dyn Store,
     role: &str,
@@ -141,6 +160,10 @@ pub fn revoke_token(
 }
 
 /// Rotate in one transaction: purge the old row, insert the new one.
+///
+/// # Errors
+///
+/// Returns `TokenError::Store` when the purge-and-insert transaction fails.
 pub fn rotate_token(
     store: &dyn Store,
     role: &str,
@@ -171,11 +194,19 @@ pub fn rotate_token(
 }
 
 /// Active agents; never a token, never a hash.
+///
+/// # Errors
+///
+/// Returns `TokenError::Store` when the store cannot list agents.
 pub fn list_tokens(store: &dyn Store) -> Result<Vec<Agent>, TokenError> {
     Ok(store.list_agents()?)
 }
 
 /// Every agent including revoked ones, for the owner list route.
+///
+/// # Errors
+///
+/// Returns `TokenError::Store` when the store cannot list agents.
 pub fn list_tokens_with_revoked(store: &dyn Store) -> Result<Vec<Agent>, TokenError> {
     Ok(store.list_agents_with_revoked()?)
 }

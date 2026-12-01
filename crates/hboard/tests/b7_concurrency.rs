@@ -6,10 +6,11 @@
 //! B7: concurrency stress through the real HTTP call path. Eight workers
 //! (two role tokens, i.e. two "shims" with the same token) against 200 records:
 //! every record is claimed exactly once; two simultaneous approvals of the
-//! same item give one winner and one typed conflict; SQLITE_BUSY never reaches
+//! same item give one winner and one typed conflict; `SQLITE_BUSY` never reaches
 //! a client. Run five times in a row (done in the commit evidence).
 
 use hboard::api::server::{router, summary_hash, ApiState};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -60,8 +61,8 @@ async fn start(tag: &str, n_records: usize) -> S {
         ..hboard_core::config::LimitsConfig::default()
     };
     let engine = Arc::new(Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -89,11 +90,11 @@ async fn start(tag: &str, n_records: usize) -> S {
             .file_record(
                 "task",
                 "coding-task",
-                &format!("T{}", i),
+                &format!("T{i}"),
                 "[test] x",
                 &[],
                 "default#src",
-                &format!("seed{}", i),
+                &format!("seed{i}"),
             )
             .unwrap();
     }
@@ -109,10 +110,10 @@ async fn start(tag: &str, n_records: usize) -> S {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
     S {
-        base: format!("http://{}", addr),
+        base: format!("http://{addr}"),
         store,
         ui_secret,
     }
@@ -132,7 +133,7 @@ async fn call(
     loop {
         let resp = client
             .post(format!("{}/v1/call/{}", s.base, tool))
-            .header("Authorization", format!("Bearer {}", token))
+            .header("Authorization", format!("Bearer {token}"))
             .header("Idempotency-Key", key)
             .json(&body)
             .send()
@@ -140,9 +141,16 @@ async fn call(
             .unwrap();
         let status = resp.status();
         let v: serde_json::Value = resp.json().await.unwrap();
-        if status == 429 && v["error"]["code"] == "rate_limited" && retries < 50 {
+        if status == 429
+            && v.json_field("error").json_field("code") == "rate_limited"
+            && retries < 50
+        {
             retries += 1;
-            let ms = v["error"]["retry_after_ms"].as_u64().unwrap_or(20);
+            let ms = v
+                .json_field("error")
+                .json_field("retry_after_ms")
+                .as_u64()
+                .unwrap_or(20);
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
             continue;
         }
@@ -160,49 +168,53 @@ async fn claim_exactly_once_under_contention() {
     let mut handles = vec![];
     for w in 0..8 {
         let client = client.clone();
-        let claimed = claimed.clone();
-        let errors = errors.clone();
+        let claimed =
+            std::sync::Arc::<std::sync::Mutex<std::vec::Vec<(usize, std::string::String)>>>::clone(
+                &claimed,
+            );
+        let errors =
+            std::sync::Arc::<std::sync::Mutex<std::vec::Vec<std::string::String>>>::clone(&errors);
         let s = S {
             base: s.base.clone(),
-            store: s.store.clone(),
+            store: std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&s.store),
             ui_secret: s.ui_secret.clone(),
         };
         handles.push(tokio::spawn(async move {
             // Both "shims" share one role token on purpose (B7).
             let token = "b-tok";
-            let (_, v) = call(&client, &s, "join", token, &format!("j{}", w), serde_json::json!({
+            let (_, v) = call(&client, &s, "join", token, &format!("j{w}"), serde_json::json!({
                 "harness": "t", "model": "claude-sonnet", "team": "implementation", "role": "builder"
             })).await;
-            let sid = v["result"]["session_id"]
+            let sid = v.json_field("result").json_field("session_id")
                 .as_str()
-                .unwrap_or_else(|| panic!("w{}: join failed: {}", w, v))
+                .unwrap_or_else(|| panic!("w{w}: join failed: {v}"))
                 .to_string();
             loop {
                 let key = format!("w{}-c{}", w, rand::random::<u64>());
                 let (status, v) = call(&client, &s, "claim_next", token, &key, serde_json::json!({"session_id": sid})).await;
-                if status == 200 && v["ok"] == true && v["result"]["step_id"].is_string() {
-                    let rec = v["result"]["record_id"].as_str()
-                        .unwrap_or_else(|| panic!("w{}: claim result shape: {}", w, v)).to_string();
-                    let step = v["result"]["step_id"].as_str().unwrap().to_string();
+                if status == 200 && v.json_field("ok") == true && v.json_field("result").json_field("step_id").is_string() {
+                    let rec = v.json_field("result").json_field("record_id").as_str()
+                        .unwrap_or_else(|| panic!("w{w}: claim result shape: {v}")).to_string();
+                    let step = v.json_field("result").json_field("step_id").as_str().unwrap().to_string();
                     claimed.lock().unwrap().push((w, rec.clone()));
                     // Submit frees the lease so the worker can claim again.
                     let skey = format!("w{}-s{}", w, rand::random::<u64>());
-                    let (sstatus, sv) = call(&client, &s, "submit", token, &skey, serde_json::json!({
+                    let (submit_status, sv) = call(&client, &s, "submit", token, &skey, serde_json::json!({
                         "session_id": sid, "step_id": step, "commit": "c1",
                         "evidence": r#"{"check":"cargo test","exit_code":0}"#
                     })).await;
-                    if sstatus != 200 || sv["ok"] != true {
+                    if submit_status != 200 || sv.json_field("ok") != true {
                         errors.lock().unwrap().push(format!(
-                            "w{}: submit {} {:?}", w, sstatus, sv["error"]));
+                            "w{}: submit {} {:?}", w, submit_status, sv.json_field("error")));
                         break;
                     }
-                } else if status == 200 && v["ok"] == true {
+                } else if status == 200 && v.json_field("ok") == true {
                     // ok with step_id null: nothing left to claim.
                     break;
                 } else {
-                    let code = v["error"]["code"].as_str().unwrap_or("?").to_string();
+                    let code = v.json_field("error").json_field("code").as_str().unwrap_or("?").to_string();
                     if code != "nothing_to_claim" && code != "no_claimable" {
-                        errors.lock().unwrap().push(format!("w{}: {} {}", w, code, v["error"]["rule"]));
+                        errors.lock().unwrap().push(format!("w{}: {} {}", w, code, v.json_field("error").json_field("rule")));
                     }
                     break;
                 }
@@ -216,12 +228,12 @@ async fn claim_exactly_once_under_contention() {
     assert!(
         errs.is_empty(),
         "unexpected errors: {:?}",
-        &errs[..errs.len().min(5)]
+        errs.get(..errs.len().min(5)).expect("in range")
     );
     let list = claimed.lock().unwrap();
     let mut seen: HashSet<&str> = HashSet::new();
     for (_, rec) in list.iter() {
-        assert!(seen.insert(rec.as_str()), "record claimed twice: {}", rec);
+        assert!(seen.insert(rec.as_str()), "record claimed twice: {rec}");
     }
     assert_eq!(seen.len(), 200, "claimed {} distinct records", seen.len());
 }
@@ -238,7 +250,7 @@ async fn double_approve_one_winner() {
         .remove(0);
     let step = Step {
         id: "st-1".into(),
-        run_id: rec.run_id.clone().unwrap_or("run-x".into()),
+        run_id: rec.run_id.clone().unwrap_or_else(|| "run-x".into()),
         record_id: rec.id.clone(),
         flow_index: 0,
         name: "builder.implement".into(),
@@ -277,7 +289,7 @@ async fn double_approve_one_winner() {
         let cookie = format!("hboard_ui={}", s.ui_secret);
         handles.push(tokio::spawn(async move {
             client
-                .post(format!("{}/v1/approvals/ap-1/decide", base))
+                .post(format!("{base}/v1/approvals/ap-1/decide"))
                 .header("Cookie", cookie)
                 .json(&serde_json::json!({"decision": "approve", "summary_hash": summary_hash(summary), "note": format!("n{}", i)}))
                 .send()
@@ -292,13 +304,13 @@ async fn double_approve_one_winner() {
         statuses.push(r.status());
         bodies.push(r.json::<serde_json::Value>().await.unwrap());
     }
-    let winners = bodies.iter().filter(|b| b["ok"] == true).count();
+    let winners = bodies.iter().filter(|b| b.json_field("ok") == true).count();
     let conflicts = bodies
         .iter()
-        .filter(|b| b["error"]["code"] == "already_decided")
+        .filter(|b| b.json_field("error").json_field("code") == "already_decided")
         .count();
-    assert_eq!(winners, 1, "bodies: {:?}", bodies);
-    assert_eq!(conflicts, 1, "bodies: {:?}", bodies);
+    assert_eq!(winners, 1, "bodies: {bodies:?}");
+    assert_eq!(conflicts, 1, "bodies: {bodies:?}");
     assert!(statuses.contains(&reqwest::StatusCode::CONFLICT));
     let appr = s.store.get_approval("ap-1").unwrap();
     assert_eq!(appr.state, "approved");
@@ -310,14 +322,15 @@ async fn no_busy_errors_reach_clients() {
     let client = reqwest::Client::new();
     let busy: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![]));
     let base0 = s.base.clone();
-    let store0 = s.store.clone();
+    let store0 = std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&s.store);
     let secret0 = s.ui_secret.clone();
     let mut handles = vec![];
     for w in 0..8 {
         let client = client.clone();
-        let busy = busy.clone();
+        let busy =
+            std::sync::Arc::<std::sync::Mutex<std::vec::Vec<std::string::String>>>::clone(&busy);
         let base = base0.clone();
-        let store = store0.clone();
+        let store = std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store0);
         let secret = secret0.clone();
         handles.push(tokio::spawn(async move {
             let token = if w % 2 == 0 { "b-tok" } else { "r-tok" };
@@ -325,7 +338,7 @@ async fn no_busy_errors_reach_clients() {
             let model = if w % 2 == 0 { "claude-sonnet" } else { "gpt-5" };
             let mk = |base: &str, store: &Arc<SqliteStore>, secret: &str| S {
                 base: base.to_string(),
-                store: store.clone(),
+                store: std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(store),
                 ui_secret: secret.to_string(),
             };
             let (_, v) = call(
@@ -333,15 +346,20 @@ async fn no_busy_errors_reach_clients() {
                 &mk(&base, &store, &secret),
                 "join",
                 token,
-                &format!("bj{}", w),
+                &format!("bj{w}"),
                 serde_json::json!({
                     "harness": "t", "model": model, "team": "implementation", "role": role
                 }),
             )
             .await;
-            let sid = v["result"]["session_id"].as_str().unwrap_or("").to_string();
+            let sid = v
+                .json_field("result")
+                .json_field("session_id")
+                .as_str()
+                .unwrap_or("")
+                .to_string();
             for i in 0..25 {
-                let key = format!("bw{}-{}", w, i);
+                let key = format!("bw{w}-{i}");
                 let (status, v) = call(
                     &client,
                     &mk(&base, &store, &secret),
@@ -367,7 +385,7 @@ async fn no_busy_errors_reach_clients() {
     assert!(
         b.is_empty(),
         "busy errors reached clients: {:?}",
-        &b[..b.len().min(3)]
+        b.get(..b.len().min(3)).expect("in range")
     );
     // Sanity: the events table is consistent (every event has a key).
     let evs = s.store.list_events_since("default", 0).unwrap();

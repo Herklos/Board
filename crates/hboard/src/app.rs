@@ -1,7 +1,7 @@
 //! S1: the embedded static app bundle, served under `/app/` without a login
 //! (the app must load before it can ask for one, so the bundle contains no
 //! data and no secret, ever). The bundle itself is embedded by build.rs into
-//! APP_FILES; `HBOARD_APP_DIR` overrides the folder at start-up and files are
+//! `APP_FILES`; `HBOARD_APP_DIR` overrides the folder at start-up and files are
 //! then read from disk on every request.
 
 use axum::{
@@ -18,6 +18,7 @@ use crate::api::ApiState;
 
 include!(concat!(env!("OUT_DIR"), "/app_bundle.rs"));
 
+/// Where the embedded app bundle came from (`dist` or `placeholder`).
 pub const EMBEDDED_SOURCE: &str = env!("HB_APP_SOURCE");
 
 /// S1 CSP for `/app/`: self-contained scripts/styles only. S6 (the Exact
@@ -25,8 +26,9 @@ pub const EMBEDDED_SOURCE: &str = env!("HB_APP_SOURCE");
 pub const APP_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 /// What `/v1/status` reports under `app`, computed once at start-up.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct AppInfo {
+    /// Bundle origin: `dist`, `placeholder`, or `dir` when `HBOARD_APP_DIR` is set.
     pub source: String,
     /// First 16 hex chars of the SHA-256 over sorted (path, bytes).
     pub hash: String,
@@ -34,6 +36,7 @@ pub struct AppInfo {
 
 impl AppInfo {
     /// The embedded bundle (source from build.rs: "dist" or "placeholder").
+    #[must_use]
     pub fn embedded() -> Self {
         AppInfo {
             source: EMBEDDED_SOURCE.to_string(),
@@ -55,16 +58,20 @@ pub fn hash_files<'a>(files: impl Iterator<Item = (&'a str, &'a [u8])>) -> Strin
     full[..16].to_string()
 }
 
-/// Start-up resolution of the bundle: HBOARD_APP_DIR when set (refuses to
+/// Start-up resolution of the bundle: `HBOARD_APP_DIR` when set (refuses to
 /// start without an index.html in it, E-CFG-041), else the embedded bundle.
+///
+/// # Errors
+///
+/// Returns a message prefixed with `E-CFG-041` when `HBOARD_APP_DIR` is set
+/// but contains no `index.html`, or when a file in that directory cannot be read.
 pub fn startup_app() -> Result<(AppInfo, Option<PathBuf>), String> {
     match std::env::var("HBOARD_APP_DIR") {
         Ok(dir) if !dir.is_empty() => {
             let root = PathBuf::from(&dir);
             if !root.join("index.html").is_file() {
                 return Err(format!(
-                    "E-CFG-041: HBOARD_APP_DIR={} has no index.html; refusing to start (unset HBOARD_APP_DIR to serve the embedded bundle)",
-                    dir
+                    "E-CFG-041: HBOARD_APP_DIR={dir} has no index.html; refusing to start (unset HBOARD_APP_DIR to serve the embedded bundle)"
                 ));
             }
             let mut files: Vec<(String, Vec<u8>)> = vec![];
@@ -102,7 +109,7 @@ fn walk_dir(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     for e in entries {
         let p = e.path();
         if p.is_dir() {
@@ -110,7 +117,7 @@ fn walk_dir(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result
         } else {
             let rel = p
                 .strip_prefix(root)
-                .map_err(|_| "E-CFG-041: HBOARD_APP_DIR path escapes the folder".to_string())?
+                .map_err(|_err| "E-CFG-041: HBOARD_APP_DIR path escapes the folder".to_string())?
                 .to_str()
                 .ok_or_else(|| "E-CFG-041: non-utf8 path in HBOARD_APP_DIR".to_string())?
                 .replace('\\', "/");
@@ -128,6 +135,7 @@ fn walk_dir(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result
 }
 
 /// One in-tree content-type table.
+#[must_use]
 pub fn content_type(path: &str) -> &'static str {
     let ext = match path.rsplit_once('.') {
         Some((_, e)) => e.to_ascii_lowercase(),
@@ -153,6 +161,7 @@ pub fn content_type(path: &str) -> &'static str {
 
 /// A file name carrying a hash of 8+ hex chars before the extension gets
 /// immutable caching.
+#[must_use]
 pub fn is_hashed_name(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     let stem = match name.rsplit_once('.') {
@@ -161,7 +170,7 @@ pub fn is_hashed_name(path: &str) -> bool {
     };
     stem.chars()
         .rev()
-        .take_while(|c| c.is_ascii_hexdigit())
+        .take_while(char::is_ascii_hexdigit)
         .count()
         >= 8
 }
@@ -175,25 +184,26 @@ fn hexval(b: u8) -> Option<u8> {
     }
 }
 
-fn pct_decode(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' {
-            if i + 2 >= b.len() {
+fn pct_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let current = bytes.get(index)?;
+        if *current == b'%' {
+            if index + 2 >= bytes.len() {
                 return None;
             }
-            let h = hexval(b[i + 1])?;
-            let l = hexval(b[i + 2])?;
-            out.push(h * 16 + l);
-            i += 3;
+            let high = hexval(*bytes.get(index + 1)?)?;
+            let low = hexval(*bytes.get(index + 2)?)?;
+            decoded.push(high * 16 + low);
+            index += 3;
         } else {
-            out.push(b[i]);
-            i += 1;
+            decoded.push(*current);
+            index += 1;
         }
     }
-    String::from_utf8(out).ok()
+    String::from_utf8(decoded).ok()
 }
 
 fn path_ok(p: &str) -> bool {
@@ -206,6 +216,7 @@ fn path_ok(p: &str) -> bool {
 /// S1 path safety: raw `/app/...` URI path -> safe relative path, checked
 /// after one round AND after a second round of percent-decoding. None means
 /// 404 — never 400, and never a hint why.
+#[must_use]
 pub fn safe_rel_path(raw: &str) -> Option<String> {
     let rest = raw.strip_prefix("/app/")?;
     if rest.is_empty() {
@@ -264,18 +275,17 @@ pub async fn app_file(State(state): State<Arc<ApiState>>, req: Request) -> Respo
     let Some(rel) = safe_rel_path(&raw) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let (bytes, ctype) = match resolve_file(&state, &rel) {
-        Some(f) => f,
-        None => {
-            // A path with an extension that is not a file is 404; a path
-            // without an extension serves index.html (the SPA fallback).
-            if has_extension(&rel) {
-                return StatusCode::NOT_FOUND.into_response();
-            }
-            match resolve_file(&state, "index.html") {
-                Some(f) => f,
-                None => return StatusCode::NOT_FOUND.into_response(),
-            }
+    let (bytes, ctype) = if let Some(f) = resolve_file(&state, &rel) {
+        f
+    } else {
+        // A path with an extension that is not a file is 404; a path
+        // without an extension serves index.html (the SPA fallback).
+        if has_extension(&rel) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        match resolve_file(&state, "index.html") {
+            Some(f) => f,
+            None => return StatusCode::NOT_FOUND.into_response(),
         }
     };
     let hashed = is_hashed_name(&rel);
@@ -289,7 +299,7 @@ pub async fn app_file(State(state): State<Arc<ApiState>>, req: Request) -> Respo
         .headers()
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+        .map(std::string::ToString::to_string);
     let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, ctype)

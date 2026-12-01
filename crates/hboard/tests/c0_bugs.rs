@@ -3,8 +3,10 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! C0: regression tests for bugs B1 and B2 (reproduced on ece3691).
 
+use hboard::JsonField;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
 use hboard_core::store::{Agent, Record, Step, Store};
@@ -28,7 +30,7 @@ struct Fixture {
     clock: Arc<FakeClock>,
 }
 
-fn make_record(id: &str, title: &str, cited: serde_json::Value) -> Record {
+fn make_record(id: &str, title: &str, cited: &serde_json::Value) -> Record {
     Record {
         id: id.into(),
         project: "default".into(),
@@ -72,7 +74,11 @@ fn make_step(id: &str, record_id: &str, role: &str) -> Step {
 fn fixture() -> Fixture {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let engine = Engine::new(store.clone(), clock.clone(), EngineConfig::default());
+    let engine = Engine::new(
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        EngineConfig::default(),
+    );
     for (id, token, role) in [
         ("builder-laptop", "builder-token", "builder"),
         ("reviewer-laptop", "reviewer-token", "reviewer"),
@@ -106,19 +112,20 @@ fn join(engine: &Engine, token: &str, model: &str, role: &str) -> String {
             None,
             "implementation",
             role,
-            &format!("join-{}-{}", role, model),
+            &format!("join-{role}-{model}"),
         )
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string()
 }
 
-/// Drive a builder step to verifying; return (builder, reviewer, step_id).
+/// Drive a builder step to verifying; return (builder, reviewer, `step_id`).
 fn to_verifying(f: &Fixture) -> (String, String, String) {
     let builder = join(&f.engine, "builder-token", "claude-sonnet", "builder");
     let claim = f.engine.claim_next(&builder, None, "c-claim").unwrap();
-    let step_id = claim["step_id"].as_str().unwrap().to_string();
+    let step_id = claim.json_field("step_id").as_str().unwrap().to_string();
     f.engine
         .submit(&builder, &step_id, "abc123", "tests passed", "c-sub")
         .unwrap();
@@ -130,7 +137,7 @@ fn to_verifying(f: &Fixture) -> (String, String, String) {
 fn verify_reject_without_clause_leaves_no_verdict() {
     let f = fixture();
     f.store
-        .create_record(&make_record("default#1", "t", serde_json::json!([])))
+        .create_record(&make_record("default#1", "t", &serde_json::json!([])))
         .unwrap();
     f.store
         .create_step(&make_step("step-build", "default#1", "builder"))
@@ -142,7 +149,7 @@ fn verify_reject_without_clause_leaves_no_verdict() {
     assert!(r.is_err());
     let e = match r.unwrap_err() {
         hboard_core::engine::machine::EngineError::Tool(t) => t.code,
-        x => format!("{:?}", x),
+        x @ hboard_core::engine::machine::EngineError::Store(_) => format!("{x:?}"),
     };
     assert!(e.contains("no_failing_clause"), "{}", e);
     assert!(
@@ -158,7 +165,7 @@ fn verify_reject_without_clause_leaves_no_verdict() {
 fn verify_unknown_decision_leaves_no_verdict() {
     let f = fixture();
     f.store
-        .create_record(&make_record("default#1", "t", serde_json::json!([])))
+        .create_record(&make_record("default#1", "t", &serde_json::json!([])))
         .unwrap();
     f.store
         .create_step(&make_step("step-build", "default#1", "builder"))
@@ -182,17 +189,16 @@ fn verify_unknown_decision_leaves_no_verdict() {
 fn verify_corrected_retry_after_invalid_applies() {
     let f = fixture();
     f.store
-        .create_record(&make_record("default#1", "t", serde_json::json!([])))
+        .create_record(&make_record("default#1", "t", &serde_json::json!([])))
         .unwrap();
     f.store
         .create_step(&make_step("step-build", "default#1", "builder"))
         .unwrap();
     let (_b, reviewer, step_id) = to_verifying(&f);
     // Invalid first (no clause): error, nothing stored.
-    assert!(f
-        .engine
+    f.engine
         .verify(&reviewer, &step_id, "reject", None, None, None, "v1")
-        .is_err());
+        .unwrap_err();
     // Corrected retry with a new key: applies.
     let v = f
         .engine
@@ -206,21 +212,28 @@ fn verify_corrected_retry_after_invalid_applies() {
             "v2",
         )
         .unwrap();
-    assert_eq!(v["state"], "queued");
+    assert_eq!(v.json_field("state"), "queued");
     let verdicts = f.store.list_verdicts_for_record("default#1").unwrap();
     assert_eq!(
         verdicts.len(),
         1,
         "exactly one verdict after corrected retry"
     );
-    assert_eq!(verdicts[0].failing_clause.as_deref(), Some("clause 2"));
+    assert_eq!(
+        verdicts
+            .first()
+            .expect("in range")
+            .failing_clause
+            .as_deref(),
+        Some("clause 2")
+    );
 }
 
 #[test]
 fn claim_skips_blocked_step_and_claims_next() {
     let f = fixture();
     // Draft spec row.
-    let mut spec = make_record("default#spec1", "spec", serde_json::json!([]));
+    let mut spec = make_record("default#spec1", "spec", &serde_json::json!([]));
     spec.kind = "spec_row".into();
     spec.status = "draft".into();
     f.store.create_record(&spec).unwrap();
@@ -229,11 +242,11 @@ fn claim_skips_blocked_step_and_claims_next() {
         .create_record(&make_record(
             "default#a",
             "A",
-            serde_json::json!(["default#spec1"]),
+            &serde_json::json!(["default#spec1"]),
         ))
         .unwrap();
     f.store
-        .create_record(&make_record("default#b", "B", serde_json::json!([])))
+        .create_record(&make_record("default#b", "B", &serde_json::json!([])))
         .unwrap();
     f.store
         .create_step(&make_step("step-a", "default#a", "builder"))
@@ -244,7 +257,7 @@ fn claim_skips_blocked_step_and_claims_next() {
     let builder = join(&f.engine, "builder-token", "claude-sonnet", "builder");
     let claim = f.engine.claim_next(&builder, None, "c-b2").unwrap();
     assert_eq!(
-        claim["step_id"].as_str().unwrap(),
+        claim.json_field("step_id").as_str().unwrap(),
         "step-b",
         "blocked step must be skipped, not fatal (B2)"
     );
@@ -253,7 +266,7 @@ fn claim_skips_blocked_step_and_claims_next() {
 #[test]
 fn claim_reports_unapproved_spec_when_nothing_else_claimable() {
     let f = fixture();
-    let mut spec = make_record("default#spec1", "spec", serde_json::json!([]));
+    let mut spec = make_record("default#spec1", "spec", &serde_json::json!([]));
     spec.kind = "spec_row".into();
     spec.status = "draft".into();
     f.store.create_record(&spec).unwrap();
@@ -261,7 +274,7 @@ fn claim_reports_unapproved_spec_when_nothing_else_claimable() {
         .create_record(&make_record(
             "default#a",
             "A",
-            serde_json::json!(["default#spec1"]),
+            &serde_json::json!(["default#spec1"]),
         ))
         .unwrap();
     f.store

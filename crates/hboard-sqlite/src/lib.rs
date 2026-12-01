@@ -3,14 +3,17 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
-use hboard_core::store::*;
+use hboard_core::store::{
+    Agent, Approval, Event, Fact, Hold, LandingLease, Record, RecordFilter, ResourceLease, Run,
+    Schedule, Session, Step, Store, StoreError, Verdict,
+};
 
-/// Convert any backend error into a StoreError.
+/// Convert any backend error into a `StoreError`.
 fn sql_err<E: std::fmt::Display>(e: E) -> StoreError {
     StoreError::Backend(e.to_string())
 }
 
-const SCHEMA: &str = r#"
+const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS records (
   id TEXT PRIMARY KEY, project TEXT NOT NULL, kind TEXT NOT NULL,
   status TEXT NOT NULL, fields_json TEXT NOT NULL, links_json TEXT NOT NULL DEFAULT '[]',
@@ -54,9 +57,9 @@ CREATE TABLE IF NOT EXISTS facts (id TEXT PRIMARY KEY, record_id TEXT NOT NULL, 
   text TEXT NOT NULL, supersedes TEXT, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS landing_leases (project TEXT NOT NULL, trunk TEXT NOT NULL, holder_session TEXT,
   lease_expires_at TEXT, PRIMARY KEY (project, trunk));
-"#;
+";
 
-/// The v1 schema (the schema of commit ece3691), without schema_migrations.
+/// The v1 schema (the schema of commit ece3691), without `schema_migrations`.
 const V1_SCHEMA: &str = SCHEMA;
 
 const MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);";
@@ -103,6 +106,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
 pub const SCHEMA_VERSION: i64 = 7;
 
 /// The v1 schema SQL, exposed for migration tests.
+#[must_use]
 pub fn debug_v1_schema() -> &'static str {
     V1_SCHEMA
 }
@@ -127,10 +131,19 @@ const LEGACY_TABLES: &[&str] = &[
 pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
     in_tx: std::sync::atomic::AtomicBool,
-    /// W4-2: the pre-migration backup written when this open() migrated an
+    /// W4-2: the pre-migration backup written when this `open()` migrated an
     /// existing database (None for fresh/in-memory databases or when the copy
     /// already existed and was skipped).
     pre_migration_backup: Option<std::path::PathBuf>,
+}
+
+impl std::fmt::Debug for SqliteStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqliteStore")
+            .field("in_tx", &self.in_tx)
+            .field("pre_migration_backup", &self.pre_migration_backup)
+            .finish_non_exhaustive()
+    }
 }
 
 fn table_exists(conn: &Connection, name: &str) -> Result<bool, StoreError> {
@@ -149,7 +162,7 @@ fn table_has_rows(conn: &Connection, name: &str) -> Result<bool, StoreError> {
         return Ok(false);
     }
     let n: i64 = conn
-        .query_row(&format!("SELECT count(*) FROM {}", name), [], |r| r.get(0))
+        .query_row(&format!("SELECT count(*) FROM {name}"), [], |r| r.get(0))
         .map_err(sql_err)?;
     Ok(n > 0)
 }
@@ -233,7 +246,7 @@ fn create_backup_staging_file(
     }
 }
 
-/// Apply migrations. A database with the v1 tables but no schema_migrations is
+/// Apply migrations. A database with the v1 tables but no `schema_migrations` is
 /// legacy: verify the expected tables, record version 1, continue. A database
 /// newer than the binary is refused. Returns the W4-2 pre-migration backup
 /// path when one was written.
@@ -257,8 +270,7 @@ fn run_migrations(
         for t in LEGACY_TABLES {
             if !table_exists(conn, t)? {
                 return Err(StoreError::Backend(format!(
-                    "legacy database is missing table {}; refusing to open",
-                    t
+                    "legacy database is missing table {t}; refusing to open"
                 )));
             }
         }
@@ -283,8 +295,7 @@ fn run_migrations(
     };
     if max_applied > max_known {
         return Err(StoreError::Backend(format!(
-            "database_newer_than_binary: schema version {} > binary {}",
-            max_applied, max_known
+            "database_newer_than_binary: schema version {max_applied} > binary {max_known}"
         )));
     }
     // W4-2: one consistent copy before the first migration runs, named after
@@ -303,7 +314,7 @@ fn run_migrations(
             continue;
         }
         conn.execute_batch("BEGIN IMMEDIATE;").map_err(sql_err)?;
-        let r = conn.execute_batch(sql).map_err(sql_err).and_then(|_| {
+        let r = conn.execute_batch(sql).map_err(sql_err).and_then(|()| {
             conn.execute_batch(MIGRATIONS_TABLE).map_err(sql_err)?;
             conn.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, '')",
@@ -325,6 +336,11 @@ fn run_migrations(
 
 impl SqliteStore {
     /// Open (and create if needed) a SQLite database at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Backend`] when the file cannot be opened or the
+    /// schema migration fails.
     pub fn open(path: &str) -> Result<Self, StoreError> {
         let conn = Connection::open(path).map_err(sql_err)?;
         conn.execute_batch(
@@ -354,23 +370,33 @@ impl SqliteStore {
         })
     }
 
-    /// W4-2: the pre-migration backup written by this open(), if any.
+    /// W4-2: the pre-migration backup written by this `open()`, if any.
     pub fn pre_migration_backup(&self) -> Option<&std::path::Path> {
         self.pre_migration_backup.as_deref()
     }
 
     /// H3: checkpoint the WAL and truncate it (used on graceful shutdown).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Backend`] when the lock is poisoned or the
+    /// checkpoint fails.
     pub fn checkpoint_truncate(&self) -> Result<(), StoreError> {
         let conn = self
             .conn
             .lock()
-            .map_err(|_| StoreError::Backend("lock poisoned".into()))?;
+            .map_err(|_err| StoreError::Backend("lock poisoned".into()))?;
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
             .map_err(sql_err)?;
         Ok(())
     }
 
     /// Current schema version of the open database.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Conflict`] when the lock is poisoned and
+    /// [`StoreError::Backend`] when the query fails.
     pub fn debug_schema_version(&self) -> Result<i64, StoreError> {
         let c = self.lock()?;
         c.query_row(
@@ -382,6 +408,10 @@ impl SqliteStore {
     }
 
     /// Observe SQL statements executed by this store in integration tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Conflict`] when the connection lock is poisoned.
     #[cfg(feature = "testing")]
     pub fn trace_statements(&self, trace: Option<fn(&str)>) -> Result<(), StoreError> {
         self.lock()?.trace(trace);
@@ -389,6 +419,11 @@ impl SqliteStore {
     }
 
     /// In-memory store for tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Backend`] when the in-memory database cannot be
+    /// created or migrated.
     pub fn in_memory() -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory().map_err(sql_err)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
@@ -443,16 +478,21 @@ fn row_to_step(r: &rusqlite::Row) -> rusqlite::Result<Step> {
 }
 
 impl SqliteStore {
-    /// Lock the connection, turning a poisoned mutex into a StoreError.
+    /// Lock the connection, turning a poisoned mutex into a `StoreError`.
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, StoreError> {
         self.conn
             .lock()
-            .map_err(|_| StoreError::Conflict("mutex poisoned".into()))
+            .map_err(|_err| StoreError::Conflict("mutex poisoned".into()))
     }
 
-    /// H1: PRAGMA integrity_check (fast_check on big databases is not needed
+    /// H1: PRAGMA `integrity_check` (`fast_check` on big databases is not needed
     /// here; test databases are small). Inherent, not on the Store trait, so
     /// other adapters are not forced to expose raw SQL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Conflict`] when the lock is poisoned and
+    /// [`StoreError::Backend`] when the pragma fails.
     pub fn integrity_check(&self) -> Result<String, StoreError> {
         let guard = self.lock()?;
         guard
@@ -461,6 +501,11 @@ impl SqliteStore {
     }
 
     /// H10: the current schema version (max applied migration), 0 if none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Conflict`] when the lock is poisoned and
+    /// [`StoreError::Backend`] when the query fails.
     pub fn schema_version(&self) -> Result<i64, StoreError> {
         let guard = self.lock()?;
         guard
@@ -475,7 +520,13 @@ impl SqliteStore {
     /// H6: consistent backup via VACUUM INTO — safe while the daemon is
     /// writing (the source connection is only read). Refuses to overwrite an
     /// existing file. Returns (sha256 of the backup, schema version).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Conflict`] when `out` already exists and
+    /// [`StoreError::Backend`] when the copy or the hash fails.
     pub fn backup(&self, out: &std::path::Path) -> Result<(String, i64), StoreError> {
+        use sha2::Digest as _;
         if out.exists() {
             return Err(StoreError::Conflict(format!(
                 "backup target {} already exists (refusing to overwrite)",
@@ -501,7 +552,6 @@ impl SqliteStore {
                 .map_err(|e| StoreError::Backend(e.to_string()))?;
         }
         let bytes = std::fs::read(out).map_err(|e| StoreError::Backend(e.to_string()))?;
-        use sha2::Digest as _;
         let mut h = sha2::Sha256::new();
         h.update(&bytes);
         let digest = hex::encode(h.finalize());
@@ -512,9 +562,14 @@ impl SqliteStore {
 
 /// H6: restore `backup` over `db_path`. Refuses when the daemon holds the
 /// `<db>.lock` file (unless `force`), refuses a backup whose schema is newer
-/// than this binary, runs PRAGMA integrity_check on the backup first, moves
+/// than this binary, runs PRAGMA `integrity_check` on the backup first, moves
 /// the current database to `<db>.before-restore-<UTC>` and copies the backup
 /// in with mode 0600.
+///
+/// # Errors
+///
+/// Returns an error when the backup is missing, the daemon holds the lock,
+/// the schema is newer than this binary, or the integrity check fails.
 pub fn restore(
     db_path: &std::path::Path,
     backup: &std::path::Path,
@@ -530,20 +585,19 @@ pub fn restore(
         .read(true)
         .write(true)
         .open(&lock_path)
-        .map_err(|e| format!("open {}: {}", lock_path, e))?;
+        .map_err(|e| format!("open {lock_path}: {e}"))?;
     if lock.try_lock().is_err() && !force {
         return Err(format!(
-            "a daemon holds {} (pid inside); stop it first or pass --force",
-            lock_path
+            "a daemon holds {lock_path} (pid inside); stop it first or pass --force"
         ));
     }
     // Integrity-check the backup on its own connection.
-    let bconn = Connection::open(backup).map_err(|e| format!("open backup: {}", e))?;
+    let bconn = Connection::open(backup).map_err(|e| format!("open backup: {e}"))?;
     let ic: String = bconn
         .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
-        .map_err(|e| format!("integrity_check on backup: {}", e))?;
+        .map_err(|e| format!("integrity_check on backup: {e}"))?;
     if ic != "ok" {
-        return Err(format!("backup fails integrity_check: {}", ic));
+        return Err(format!("backup fails integrity_check: {ic}"));
     }
     let bver: i64 = bconn
         .query_row(
@@ -554,21 +608,19 @@ pub fn restore(
         .unwrap_or(0);
     if bver > SCHEMA_VERSION {
         return Err(format!(
-            "backup schema version {} is newer than this binary ({})",
-            bver, SCHEMA_VERSION
+            "backup schema version {bver} is newer than this binary ({SCHEMA_VERSION})"
         ));
     }
     drop(bconn);
     if db_path.exists() {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs());
         let aside =
             std::path::PathBuf::from(format!("{}.before-restore-{}", db_path.display(), ts));
-        std::fs::rename(db_path, &aside).map_err(|e| format!("move current db aside: {}", e))?;
+        std::fs::rename(db_path, &aside).map_err(|e| format!("move current db aside: {e}"))?;
     }
-    std::fs::copy(backup, db_path).map_err(|e| format!("copy backup in: {}", e))?;
+    std::fs::copy(backup, db_path).map_err(|e| format!("copy backup in: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -651,9 +703,9 @@ impl Store for SqliteStore {
         update_step(&c, s)
     }
 
-    fn list_steps_by_state(&self, _project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
+    fn list_steps_by_state(&self, project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
         let c = self.lock()?;
-        list_steps_by_state(&c, _project, state)
+        list_steps_by_state(&c, project, state)
     }
 
     fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
@@ -663,12 +715,12 @@ impl Store for SqliteStore {
 
     fn list_queued_steps(
         &self,
-        _project: &str,
+        project: &str,
         role: &str,
         team: &str,
     ) -> Result<Vec<Step>, StoreError> {
         let c = self.lock()?;
-        list_queued_steps(&c, _project, role, team)
+        list_queued_steps(&c, project, role, team)
     }
 
     fn create_verdict(&self, v: &Verdict) -> Result<(), StoreError> {
@@ -726,9 +778,9 @@ impl Store for SqliteStore {
         update_approval(&c, a)
     }
 
-    fn list_pending_approvals(&self, _project: &str) -> Result<Vec<Approval>, StoreError> {
+    fn list_pending_approvals(&self, project: &str) -> Result<Vec<Approval>, StoreError> {
         let c = self.lock()?;
-        list_pending_approvals(&c, _project)
+        list_pending_approvals(&c, project)
     }
 
     fn list_all_approvals(&self) -> Result<Vec<Approval>, StoreError> {
@@ -931,6 +983,10 @@ pub(crate) fn create_record(c: &Connection, rec: &Record) -> Result<(), StoreErr
     Ok(())
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "every rusqlite error except a missing row is a backend failure"
+)]
 pub(crate) fn get_record(c: &Connection, id: &str) -> Result<Record, StoreError> {
     c.query_row(
         "SELECT * FROM records WHERE id=?1",
@@ -938,8 +994,8 @@ pub(crate) fn get_record(c: &Connection, id: &str) -> Result<Record, StoreError>
         row_to_record,
     )
     .map_err(|e| match e {
-        rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("record {}", id)),
-        _ => StoreError::Backend(e.to_string()),
+        rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("record {id}")),
+        other => StoreError::Backend(other.to_string()),
     })
 }
 
@@ -968,9 +1024,11 @@ pub(crate) fn list_records(c: &Connection, f: &RecordFilter) -> Result<Vec<Recor
     }
     sql.push_str(" ORDER BY created_at ASC");
     if let Some(l) = f.limit {
-        sql.push_str(&format!(" LIMIT {}", l));
+        sql.push_str(" LIMIT ");
+        sql.push_str(&l.to_string());
     }
-    let refs: Vec<&dyn rusqlite::types::ToSql> = args.iter().map(|a| a.as_ref()).collect();
+    let refs: Vec<&dyn rusqlite::types::ToSql> =
+        args.iter().map(std::convert::AsRef::as_ref).collect();
     let mut stmt = c.prepare(&sql).map_err(sql_err)?;
     let rows = stmt
         .query_map(refs.as_slice(), row_to_record)
@@ -1013,10 +1071,14 @@ pub(crate) fn create_run(c: &Connection, run: &Run) -> Result<(), StoreError> {
     Ok(())
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "every rusqlite error except a missing row is a backend failure"
+)]
 pub(crate) fn get_run(c: &Connection, id: &str) -> Result<Run, StoreError> {
     c.query_row("SELECT id, record_id, workflow, yaml_snapshot, yaml_hash, state, created_at FROM runs WHERE id=?1", params![id],
             |r| Ok(Run { id: r.get(0)?, record_id: r.get(1)?, workflow: r.get(2)?, yaml_snapshot: r.get(3)?, yaml_hash: r.get(4)?, state: r.get(5)?, created_at: r.get(6)? }))
-            .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("run {}", id)), _ => StoreError::Backend(e.to_string()) })
+            .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("run {id}")), other => StoreError::Backend(other.to_string()) })
 }
 
 pub(crate) fn update_run_state(c: &Connection, id: &str, state: &str) -> Result<(), StoreError> {
@@ -1034,11 +1096,15 @@ pub(crate) fn create_step(c: &Connection, s: &Step) -> Result<(), StoreError> {
     Ok(())
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "every rusqlite error except a missing row is a backend failure"
+)]
 pub(crate) fn get_step(c: &Connection, id: &str) -> Result<Step, StoreError> {
     c.query_row("SELECT * FROM steps WHERE id=?1", params![id], row_to_step)
         .map_err(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("step {}", id)),
-            _ => StoreError::Backend(e.to_string()),
+            rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("step {id}")),
+            other => StoreError::Backend(other.to_string()),
         })
 }
 
@@ -1241,6 +1307,10 @@ pub(crate) fn create_approval(c: &Connection, a: &Approval) -> Result<(), StoreE
     Ok(())
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "every rusqlite error except a missing row is a backend failure"
+)]
 pub(crate) fn get_approval(c: &Connection, id: &str) -> Result<Approval, StoreError> {
     c.query_row(
         &format!("SELECT {APPROVAL_COLS} FROM approvals WHERE id=?1"),
@@ -1248,8 +1318,8 @@ pub(crate) fn get_approval(c: &Connection, id: &str) -> Result<Approval, StoreEr
         row_to_approval,
     )
     .map_err(|e| match e {
-        rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("approval {}", id)),
-        _ => StoreError::Backend(e.to_string()),
+        rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("approval {id}")),
+        other => StoreError::Backend(other.to_string()),
     })
 }
 
@@ -1423,7 +1493,7 @@ pub(crate) fn delete_expired_resource_leases(c: &Connection, now: &str) -> Resul
             params![now],
         )
         .map_err(sql_err)?;
-    Ok(n as u64)
+    Ok(u64::try_from(n).unwrap_or(u64::MAX))
 }
 
 pub(crate) fn delete_agent(c: &Connection, role: &str, machine: &str) -> Result<(), StoreError> {
@@ -1452,10 +1522,14 @@ pub(crate) fn create_session(c: &Connection, s: &Session) -> Result<(), StoreErr
     Ok(())
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "every rusqlite error except a missing row is a backend failure"
+)]
 pub(crate) fn get_session(c: &Connection, id: &str) -> Result<Session, StoreError> {
     c.query_row("SELECT id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at FROM sessions WHERE id=?1", params![id],
             |r| Ok(Session { id: r.get(0)?, agent_id: r.get(1)?, role: r.get(2)?, team: r.get(3)?, harness: r.get(4)?, model: r.get(5)?, model_family: r.get(6)?, machine: r.get(7)?, joined_at: r.get(8)?, last_call_at: r.get(9)? }))
-            .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("session {}", id)), _ => StoreError::Backend(e.to_string()) })
+            .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("session {id}")), other => StoreError::Backend(other.to_string()) })
 }
 
 pub(crate) fn update_session_activity(
@@ -1640,10 +1714,18 @@ pub(crate) fn set_landing_lease(c: &Connection, l: &LandingLease) -> Result<(), 
 /// free functions on the transaction's connection.
 struct TxView<'a>(&'a Connection);
 
+#[expect(
+    unsafe_code,
+    reason = "rusqlite::Connection is !Send; the mutex around transact is the bound"
+)]
 // SAFETY: a TxView is only constructed inside `transact`, which holds the
 // connection's mutex for the whole closure, so no other thread can reach
 // this connection. Send follows from that exclusive access.
 unsafe impl Send for TxView<'_> {}
+#[expect(
+    unsafe_code,
+    reason = "rusqlite::Connection is !Sync; the mutex around transact is the bound"
+)]
 // SAFETY: same exclusive access as the Send impl. The mutex still
 // serializes every use of the connection, so sharing the view is sound.
 unsafe impl Sync for TxView<'_> {}
@@ -1698,8 +1780,8 @@ impl Store for TxView<'_> {
         update_step(self.0, s)
     }
 
-    fn list_steps_by_state(&self, _project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
-        list_steps_by_state(self.0, _project, state)
+    fn list_steps_by_state(&self, project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
+        list_steps_by_state(self.0, project, state)
     }
 
     fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
@@ -1708,11 +1790,11 @@ impl Store for TxView<'_> {
 
     fn list_queued_steps(
         &self,
-        _project: &str,
+        project: &str,
         role: &str,
         team: &str,
     ) -> Result<Vec<Step>, StoreError> {
-        list_queued_steps(self.0, _project, role, team)
+        list_queued_steps(self.0, project, role, team)
     }
 
     fn create_verdict(&self, v: &Verdict) -> Result<(), StoreError> {
@@ -1761,8 +1843,8 @@ impl Store for TxView<'_> {
         update_approval(self.0, a)
     }
 
-    fn list_pending_approvals(&self, _project: &str) -> Result<Vec<Approval>, StoreError> {
-        list_pending_approvals(self.0, _project)
+    fn list_pending_approvals(&self, project: &str) -> Result<Vec<Approval>, StoreError> {
+        list_pending_approvals(self.0, project)
     }
 
     fn list_all_approvals(&self) -> Result<Vec<Approval>, StoreError> {
@@ -1969,7 +2051,6 @@ pub(crate) fn list_runs(c: &Connection) -> Result<Vec<Run>, StoreError> {
     Ok(out)
 }
 #[cfg(test)]
-#[expect(clippy::unwrap_used, reason = "unit tests use panics as assertions")]
 mod migration_tests {
     use super::*;
 
@@ -1991,7 +2072,7 @@ mod migration_tests {
             (2, "broken", "THIS IS NOT SQL;"),
         ];
         let r = run_migrations(&conn, Some(&path), bad, 2);
-        assert!(r.is_err());
+        r.unwrap_err();
         // W4-2: the consistent copy exists even though the migration failed.
         assert!(std::path::PathBuf::from(format!("{}.pre-v1.bak", path.display())).exists());
         let v: i64 = conn
@@ -2056,14 +2137,14 @@ mod migration_tests {
                 .unwrap();
             assert_eq!(n, 1, "backup carries the data");
             // The backup predates migration 2: no extra column.
-            assert!(
+            assert_eq!(
                 b.query_row(
                     "SELECT count(*) FROM pragma_table_info('records') WHERE name='extra'",
                     [],
                     |r| r.get::<_, i64>(0)
                 )
-                .unwrap()
-                    == 0
+                .unwrap(),
+                0
             );
         }
         #[cfg(unix)]

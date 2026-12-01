@@ -3,6 +3,7 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! Work order 7, E3: volume and speed (reality scenario E). Seeds one project
 //! with 10 000 records, 100 000 events, 5 000 approvals and 300 holds in one
 //! transaction, starts the REAL daemon on that database file, and measures
@@ -10,6 +11,7 @@
 //! read route. Marked #[ignore] because seeding + measuring exceeds the gate's
 //! 60 s budget; run it with `bash scripts/e2e.sh`.
 
+use hboard::JsonField;
 use hboard_core::store::{Approval, Event, Hold, Record, Store};
 use hboard_sqlite::SqliteStore;
 use serde_json::{json, Value};
@@ -127,12 +129,58 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
+    // f64 has no TryFrom. The bench lengths stay inside the exact integer range.
+    #[expect(clippy::as_conversions, reason = "percentile ranks use real division")]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "bench lengths fit the f64 mantissa"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the rank is clamped into the slice"
+    )]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "ceil of a non-negative length times p"
+    )]
     let idx = ((sorted.len() as f64) * p).ceil() as usize;
-    sorted[idx.saturating_sub(1)]
+    sorted.get(idx.saturating_sub(1)).copied().unwrap_or(0.0)
+}
+
+async fn sample_n(
+    client: &reqwest::Client,
+    cookie: &str,
+    base: &str,
+    path: &str,
+    n: usize,
+) -> Vec<f64> {
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let t = std::time::Instant::now();
+        let r = client
+            .get(format!("{base}{path}"))
+            .header(reqwest::header::COOKIE, cookie)
+            .send()
+            .await
+            .unwrap();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(r.status(), 200, "GET {path}: {:?}", r.status());
+        let _: Value = r.json().await.unwrap();
+        out.push(ms);
+    }
+    out
 }
 
 #[tokio::test]
 #[ignore = "E3 volume: seeding 100k events + measuring exceeds the 60 s gate budget; run with scripts/e2e.sh"]
+#[expect(
+    clippy::print_stdout,
+    reason = "the volume table is the only record of the timings"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the volume bench is one scripted sequence"
+)]
 async fn e3_volume_read_routes_p95_under_200ms() {
     tokio::time::timeout(std::time::Duration::from_secs(600), async {
         let home = temp_dir("vol-home");
@@ -176,7 +224,7 @@ async fn e3_volume_read_routes_p95_under_200ms() {
             loop {
                 match reader.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => continue,
+                    Ok(_) => {},
                 }
             }
         });
@@ -193,7 +241,7 @@ async fn e3_volume_read_routes_p95_under_200ms() {
         }
         let client = reqwest::Client::new();
         let r = client
-            .post(format!("{}/login", base))
+            .post(format!("{base}/login"))
             .json(&json!({"secret": secret}))
             .send()
             .await
@@ -209,30 +257,6 @@ async fn e3_volume_read_routes_p95_under_200ms() {
             .next()
             .unwrap()
             .to_string();
-
-        async fn sample_n(
-            client: &reqwest::Client,
-            cookie: &str,
-            base: &str,
-            path: &str,
-            n: usize,
-        ) -> Vec<f64> {
-            let mut out = Vec::with_capacity(n);
-            for _ in 0..n {
-                let t = std::time::Instant::now();
-                let r = client
-                    .get(format!("{}{}", base, path))
-                    .header(reqwest::header::COOKIE, cookie)
-                    .send()
-                    .await
-                    .unwrap();
-                let ms = t.elapsed().as_secs_f64() * 1000.0;
-                assert_eq!(r.status(), 200, "GET {path}: {:?}", r.status());
-                let _: Value = r.json().await.unwrap();
-                out.push(ms);
-            }
-            out
-        }
 
         let n = 50;
         let routes = [
@@ -269,7 +293,7 @@ async fn e3_volume_read_routes_p95_under_200ms() {
             assert_eq!(r.status(), 200);
             let v: Value = r.json().await.unwrap();
             pages += 1;
-            after = v["next_after"].as_str().map(|s| s.to_string());
+            after = v.json_field("next_after").as_str().map(std::string::ToString::to_string);
             if after.is_none() {
                 break;
             }
@@ -278,9 +302,8 @@ async fn e3_volume_read_routes_p95_under_200ms() {
         assert!(worst <= 200.0, "board page p95/worst {worst:.1} ms > 200 ms");
         // WAL / db size after the run.
         let wal = std::fs::metadata(format!("{}-wal", db_path.display()))
-            .map(|m| m.len())
-            .unwrap_or(0);
-        println!("E3 db {} bytes, wal {} bytes", db_size, wal);
+            .map_or(0, |m| m.len());
+        println!("E3 db {db_size} bytes, wal {wal} bytes");
         let _ = child.kill().await;
         let _ = child.wait().await;
     })

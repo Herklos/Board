@@ -3,8 +3,9 @@
 //! load (in-flight requests finish or fail cleanly, exit 0, committed writes
 //! survive), SIGTERM during start, 20 start-stop cycles. Clock jumps
 //! themselves (scenario G) are covered by the injected-clock tests in
-//! b6_clock; the system clock cannot be moved here (noted in the report).
+//! `b6_clock`; the system clock cannot be moved here (noted in the report).
 
+use hboard::JsonField;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,8 +46,8 @@ fn copy_dir(src: &Path, dst: &Path) {
 }
 
 fn make_home(tag: &str) -> (PathBuf, PathBuf) {
-    let home = temp_dir(&format!("{}-home", tag));
-    let project = temp_dir(&format!("{}-proj", tag));
+    let home = temp_dir(&format!("{tag}-home"));
+    let project = temp_dir(&format!("{tag}-proj"));
     copy_dir(
         &repo_root().join("examples/hboard"),
         &project.join(".hboard"),
@@ -94,7 +95,7 @@ async fn spawn_daemon(home: &Path, project: &Path) -> (tokio::process::Child, St
         loop {
             match reader.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(_) => continue,
+                Ok(_) => {}
             }
         }
     });
@@ -147,8 +148,8 @@ async fn e10_sigterm_under_load_then_restart_consistent() {
             let tok = tok.clone();
             handles.push(tokio::spawn(async move {
                 let r = client
-                    .post(format!("{}/v1/call/join", base))
-                    .header("Authorization", format!("Bearer {}", tok))
+                    .post(format!("{base}/v1/call/join"))
+                    .header("Authorization", format!("Bearer {tok}"))
                     .header("Idempotency-Key", format!("load-{i}"))
                     .json(&json!({"harness":"claude-code","model":"claude-sonnet-4","team":"implementation","role":"builder"}))
                     .send()
@@ -164,8 +165,8 @@ async fn e10_sigterm_under_load_then_restart_consistent() {
         for h in handles {
             match h.await.unwrap() {
                 Ok(200) => any_ok += 1,
-                Ok(_) => any_err += 1, // failed cleanly with a status, not a hang
-                Err(_) => any_err += 1, // connection closed mid-flight: acceptable
+                Ok(_) | Err(_) => any_err += 1, // failed cleanly with a status, not a hang
+                // connection closed mid-flight: acceptable
             }
         }
         // graceful shutdown: exit code 0
@@ -188,17 +189,17 @@ async fn e10_sigterm_under_load_then_restart_consistent() {
             .unwrap();
         assert_eq!(r.status().as_u16(), 200, "committed write survived SIGTERM");
         let v: Value = r.json().await.unwrap();
-        assert_eq!(v["record"]["id"], rec);
+        assert_eq!(*v.json_field("record").json_field("id"), rec);
         let r = client
-            .get(format!("{}/v1/events?project=default&limit=100000", base2))
+            .get(format!("{base2}/v1/events?project=default&limit=100000"))
             .header(reqwest::header::COOKIE, format!("hboard_ui={}", secret.trim()))
             .send()
             .await
             .unwrap();
         let ev = r.json::<Value>().await.unwrap();
-        let seqs: Vec<i64> = ev["events"].as_array().unwrap().iter().map(|e| e["seq"].as_i64().unwrap()).collect();
+        let seqs: Vec<i64> = ev.json_field("events").as_array().unwrap().iter().map(|e| e.json_field("seq").as_i64().unwrap()).collect();
         let mut sorted = seqs.clone();
-        sorted.sort();
+        sorted.sort_unstable();
         assert_eq!(seqs, sorted, "event seq monotonic after restart");
         let _ = child2.kill().await;
         let _ = child2.wait().await;

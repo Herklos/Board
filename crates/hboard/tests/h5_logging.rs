@@ -9,6 +9,7 @@
 
 use hboard::api::server::{router, ApiState};
 use hboard::log::{set_sink_for_test, Level};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -30,6 +31,10 @@ fn hash_token(token: &str) -> String {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the secret canary is one scripted sequence"
+)]
 fn logs_never_contain_secrets() {
     let dir = std::env::temp_dir().join(format!("hboard-h5-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -45,8 +50,8 @@ fn logs_never_contain_secrets() {
     )
     .unwrap();
     let engine = Arc::new(Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -83,46 +88,46 @@ fn logs_never_contain_secrets() {
         tokio::spawn(async move { axum::serve(
             listener,
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        ).await.unwrap() });
-        let base = format!("http://{}", addr);
+        ).await.unwrap(); });
+        let base = format!("http://{addr}");
         let client = reqwest::Client::new();
         // join with the canary token
         let v: serde_json::Value = client
-            .post(format!("{}/v1/call/join", base))
-            .header("Authorization", format!("Bearer {}", CANARY_TOKEN))
+            .post(format!("{base}/v1/call/join"))
+            .header("Authorization", format!("Bearer {CANARY_TOKEN}"))
             .header("Idempotency-Key", "lj1")
             .json(&serde_json::json!({"harness":"t","model":"claude-sonnet","team":"implementation","role":"builder"}))
             .send().await.unwrap().json().await.unwrap();
-        assert_eq!(v["ok"], true);
-        let sid = v["result"]["session_id"].as_str().unwrap().to_string();
+        assert_eq!(v.json_field("ok"), true);
+        let sid = v.json_field("result").json_field("session_id").as_str().unwrap().to_string();
         // login with the canary secret
         let _: serde_json::Value = client
-            .post(format!("{}/login", base))
+            .post(format!("{base}/login"))
             .json(&serde_json::json!({"secret": CANARY_SECRET}))
             .send().await.unwrap().json().await.unwrap();
         // file + claim + submit with canary evidence; then request approval with canary summary
         let r: serde_json::Value = client
-            .post(format!("{}/v1/records", base))
-            .header("Cookie", format!("hboard_ui={}", CANARY_SECRET))
+            .post(format!("{base}/v1/records"))
+            .header("Cookie", format!("hboard_ui={CANARY_SECRET}"))
             .json(&serde_json::json!({"kind":"task","title":"t","criterion":"[test] x","workflow":"coding-task"}))
             .send().await.unwrap().json().await.unwrap();
-        let rec = r["result"]["record_id"].as_str().unwrap().to_string();
-        let step = r["result"]["step_id"].as_str().unwrap().to_string();
+        let rec = r.json_field("result").json_field("record_id").as_str().unwrap().to_string();
+        let step = r.json_field("result").json_field("step_id").as_str().unwrap().to_string();
         let _: serde_json::Value = client
-            .post(format!("{}/v1/call/claim_next", base))
-            .header("Authorization", format!("Bearer {}", CANARY_TOKEN))
+            .post(format!("{base}/v1/call/claim_next"))
+            .header("Authorization", format!("Bearer {CANARY_TOKEN}"))
             .header("Idempotency-Key", "lc1")
             .json(&serde_json::json!({"session_id": sid, "record_id": rec}))
             .send().await.unwrap().json().await.unwrap();
         let _: serde_json::Value = client
-            .post(format!("{}/v1/call/submit", base))
-            .header("Authorization", format!("Bearer {}", CANARY_TOKEN))
+            .post(format!("{base}/v1/call/submit"))
+            .header("Authorization", format!("Bearer {CANARY_TOKEN}"))
             .header("Idempotency-Key", "ls1")
             .json(&serde_json::json!({"session_id": sid, "step_id": step, "commit": "abc", "evidence": format!("{{\"check\":\"cargo test\",\"exit_code\":0,\"note\":\"{}\"}}", CANARY_EVIDENCE)}))
             .send().await.unwrap().json().await.unwrap();
         let _: serde_json::Value = client
-            .post(format!("{}/v1/call/request_approval", base))
-            .header("Authorization", format!("Bearer {}", CANARY_TOKEN))
+            .post(format!("{base}/v1/call/request_approval"))
+            .header("Authorization", format!("Bearer {CANARY_TOKEN}"))
             .header("Idempotency-Key", "la1")
             .json(&serde_json::json!({"session_id": sid, "step_id": step, "summary": CANARY_SUMMARY}))
             .send().await.unwrap().json().await.unwrap();
@@ -131,21 +136,21 @@ fn logs_never_contain_secrets() {
         // refused. Neither the enrolled token nor the canary token may land
         // in the log.
         let v: serde_json::Value = client
-            .post(format!("{}/v1/owner/tokens", base))
-            .header("Cookie", format!("hboard_ui={}", CANARY_SECRET))
+            .post(format!("{base}/v1/owner/tokens"))
+            .header("Cookie", format!("hboard_ui={CANARY_SECRET}"))
             .json(&serde_json::json!({"role": "reviewer", "machine": "canary"}))
             .send().await.unwrap().json().await.unwrap();
-        assert_eq!(v["ok"], true, "owner create: {}", v);
-        enrolled = v["result"]["token"].as_str().unwrap().to_string();
+        assert_eq!(v.json_field("ok"), true, "owner create: {v}");
+        enrolled = v.json_field("result").json_field("token").as_str().unwrap().to_string();
         let r = client
-            .get(format!("{}/v1/owner/tokens", base))
-            .header("Cookie", format!("hboard_ui={}", CANARY_SECRET))
-            .header("Authorization", format!("Bearer {}", CANARY_ENROLLED))
+            .get(format!("{base}/v1/owner/tokens"))
+            .header("Cookie", format!("hboard_ui={CANARY_SECRET}"))
+            .header("Authorization", format!("Bearer {CANARY_ENROLLED}"))
             .send().await.unwrap();
         assert_eq!(r.status(), 403);
         let r = client
-            .get(format!("{}/v1/owner/tokens", base))
-            .header("Cookie", format!("hboard_ui={}", CANARY_SECRET))
+            .get(format!("{base}/v1/owner/tokens"))
+            .header("Cookie", format!("hboard_ui={CANARY_SECRET}"))
             .send().await.unwrap();
         assert_eq!(r.status(), 200);
         let body = r.text().await.unwrap();
@@ -154,25 +159,25 @@ fn logs_never_contain_secrets() {
         // neither the code, nor the token, nor the "?code=" query string may
         // land in the log (the GET /pair page carries the code in the URL).
         let v: serde_json::Value = client
-            .post(format!("{}/v1/owner/pair-codes", base))
-            .header("Cookie", format!("hboard_ui={}", CANARY_SECRET))
+            .post(format!("{base}/v1/owner/pair-codes"))
+            .header("Cookie", format!("hboard_ui={CANARY_SECRET}"))
             .json(&serde_json::json!({"label": "canary-phone"}))
             .send().await.unwrap().json().await.unwrap();
-        assert_eq!(v["ok"], true);
-        pair_code = v["code"].as_str().unwrap().to_string();
+        assert_eq!(v.json_field("ok"), true);
+        pair_code = v.json_field("code").as_str().unwrap().to_string();
         let r = client
-            .get(format!("{}/pair?code={}", base, pair_code))
+            .get(format!("{base}/pair?code={pair_code}"))
             .send().await.unwrap();
         assert_eq!(r.status(), 200);
         let v: serde_json::Value = client
-            .post(format!("{}/pair", base))
+            .post(format!("{base}/pair"))
             .json(&serde_json::json!({"code": pair_code}))
             .send().await.unwrap().json().await.unwrap();
-        assert_eq!(v["ok"], true);
-        device_token = v["token"].as_str().unwrap().to_string();
+        assert_eq!(v.json_field("ok"), true);
+        device_token = v.json_field("token").as_str().unwrap().to_string();
         let r = client
-            .get(format!("{}/v1/owner/devices", base))
-            .header("Cookie", format!("hboard_ui={}", device_token))
+            .get(format!("{base}/v1/owner/devices"))
+            .header("Cookie", format!("hboard_ui={device_token}"))
             .send().await.unwrap();
         assert_eq!(r.status(), 200, "device token must work as cookie");
     });
@@ -181,8 +186,12 @@ fn logs_never_contain_secrets() {
     assert!(!log.is_empty(), "log file is empty");
     for line in log.lines() {
         let v: serde_json::Value =
-            serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON: {:?} ({})", line, e));
-        assert!(v["ts"].is_string() && v["level"].is_string() && v["msg"].is_string());
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON: {line:?} ({e})"));
+        assert!(
+            v.json_field("ts").is_string()
+                && v.json_field("level").is_string()
+                && v.json_field("msg").is_string()
+        );
     }
     // One info line per tool call, with the tool name.
     assert!(log.contains("\"tool_call\""));
@@ -195,31 +204,24 @@ fn logs_never_contain_secrets() {
         CANARY_SUMMARY,
         CANARY_ENROLLED,
     ] {
-        assert!(!log.contains(canary), "log contains {}: {}", canary, log);
+        assert!(!log.contains(canary), "log contains {canary}: {log}");
     }
-    assert!(!enrolled.is_empty());
+    assert_ne!(enrolled, "");
     assert!(
         !log.contains(&enrolled),
-        "log contains the enrolled token: {}",
-        log
+        "log contains the enrolled token: {log}"
     );
     // S5: the pair code, the device token and the query string never appear.
     assert!(!pair_code.is_empty() && !device_token.is_empty());
     assert!(
         !log.contains(&pair_code),
-        "log contains the pair code: {}",
-        log
+        "log contains the pair code: {log}"
     );
     assert!(
         !log.contains(&device_token),
-        "log contains the device token: {}",
-        log
+        "log contains the device token: {log}"
     );
-    assert!(
-        !log.contains("code="),
-        "log contains a query string: {}",
-        log
-    );
+    assert!(!log.contains("code="), "log contains a query string: {log}");
     // File mode is 0600.
     #[cfg(unix)]
     {

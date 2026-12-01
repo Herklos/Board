@@ -5,13 +5,14 @@
 )]
 //! S4: the real peer address on every owner/UI route, `public_url`, the
 //! listen rule, and the failed-login limiter. The route-table tests run the
-//! real router twice: once on a loopback listener (into_make_service_with_
-//! connect_info), once behind a test-only middleware that forges the peer
+//! real router twice: once on a loopback listener (`into_make_service_with`_
+//! `connect_info`), once behind a test-only middleware that forges the peer
 //! address (so 8.8.8.8 etc. can be exercised without binding anything).
 
 use hboard::api::server::{
     check_listen, peer_allowed, router, ApiState, LoginLimiter, OWNER_ROUTES,
 };
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -54,14 +55,18 @@ fn mk_state(public_url: Option<String>) -> (ApiState, Arc<FakeClock>) {
     let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
     let engine = Arc::new(Engine::new(
         store,
-        clock.clone(),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
             ..EngineConfig::default()
         },
     ));
-    let mut state = ApiState::single(engine, clock.clone(), "test-ui-secret".to_string());
+    let mut state = ApiState::single(
+        engine,
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        "test-ui-secret".to_string(),
+    );
     state.public_url = public_url;
     (state, clock)
 }
@@ -73,39 +78,41 @@ async fn serve_real(public_url: Option<String>) -> (String, Arc<ApiState>, Arc<F
     let addr = listener.local_addr().unwrap();
     state.own_addr = addr.to_string();
     let state = Arc::new(state);
-    let app = router(state.clone());
+    let app = router(std::sync::Arc::<hboard::api::ApiState>::clone(&state));
     tokio::spawn(async move {
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
-    (format!("http://{}", addr), state, clock)
+    (format!("http://{addr}"), state, clock)
 }
 
 /// Serve the real router behind a middleware that forges the peer address.
-/// Test-only: prod serves with into_make_service_with_connect_info.
+/// Test-only: prod serves with `into_make_service_with_connect_info`.
 async fn serve_forged(peer: IpAddr) -> (String, Arc<ApiState>) {
     let (mut state, _clock) = mk_state(None);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     state.own_addr = addr.to_string();
     let state = Arc::new(state);
-    let app = router(state.clone()).layer(axum::middleware::from_fn(
-        move |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
-            req.extensions_mut()
-                .insert(axum::extract::ConnectInfo(SocketAddr::new(peer, 40000)));
-            next.run(req).await
-        },
-    ));
+    let app = router(std::sync::Arc::<hboard::api::ApiState>::clone(&state)).layer(
+        axum::middleware::from_fn(
+            move |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                req.extensions_mut()
+                    .insert(axum::extract::ConnectInfo(SocketAddr::new(peer, 40000)));
+                next.run(req).await
+            },
+        ),
+    );
     tokio::spawn(async move {
         axum::serve(listener, app.into_make_service())
             .await
-            .unwrap()
+            .unwrap();
     });
-    (format!("http://{}", addr), state)
+    (format!("http://{addr}"), state)
 }
 
 fn cookie_of(_state: &ApiState) -> String {
@@ -129,7 +136,7 @@ fn peer_allowed_boundaries() {
         "::ffff:100.64.1.2".parse().unwrap(),
     ];
     for ip in yes {
-        assert!(peer_allowed(ip), "{} must be allowed", ip);
+        assert!(peer_allowed(ip), "{ip} must be allowed");
     }
     let no: Vec<IpAddr> = vec![
         "8.8.8.8".parse().unwrap(),
@@ -141,17 +148,17 @@ fn peer_allowed_boundaries() {
         "0.0.0.0".parse().unwrap(),
     ];
     for ip in no {
-        assert!(!peer_allowed(ip), "{} must be refused", ip);
+        assert!(!peer_allowed(ip), "{ip} must be refused");
     }
 }
 
 #[test]
 fn check_listen_rule() {
-    assert!(check_listen("127.0.0.1:7878", false).is_ok());
-    assert!(check_listen("[::1]:7878", false).is_ok());
-    assert!(check_listen("localhost:7878", false).is_ok());
-    assert!(check_listen("100.64.1.2:7878", false).is_ok());
-    assert!(check_listen("[fd7a:115c:a1e0::1]:7878", false).is_ok());
+    check_listen("127.0.0.1:7878", false).unwrap();
+    check_listen("[::1]:7878", false).unwrap();
+    check_listen("localhost:7878", false).unwrap();
+    check_listen("100.64.1.2:7878", false).unwrap();
+    check_listen("[fd7a:115c:a1e0::1]:7878", false).unwrap();
     // 0.0.0.0 / :: refused without the flag, accepted with it.
     let e = check_listen("0.0.0.0:0", false).unwrap_err();
     assert!(
@@ -159,13 +166,13 @@ fn check_listen_rule() {
         "{}",
         e
     );
-    assert!(check_listen("0.0.0.0:0", true).is_ok());
+    check_listen("0.0.0.0:0", true).unwrap();
     assert!(check_listen("::", false).is_err());
-    assert!(check_listen("::", true).is_ok());
+    check_listen("::", true).unwrap();
     // A private LAN address is refused either way? No: with the flag it is allowed.
     let e = check_listen("192.168.1.5:7878", false).unwrap_err();
     assert!(e.contains("listen_not_private"));
-    assert!(check_listen("192.168.1.5:7878", true).is_ok());
+    check_listen("192.168.1.5:7878", true).unwrap();
 }
 
 #[test]
@@ -174,19 +181,22 @@ fn no_ui_authed_call_passes_none() {
     // and this grep keeps it from coming back.
     let src = std::fs::read_to_string(repo_root().join("crates/hboard/src/api/server.rs")).unwrap();
     for (i, line) in src.lines().enumerate() {
-        if line.contains("ui_authed(") && line.contains("None") {
-            panic!("ui_authed with None at server.rs:{}: {}", i + 1, line);
-        }
+        assert!(
+            !(line.contains("ui_authed(") && line.contains("None")),
+            "ui_authed with None at server.rs:{}: {}",
+            i + 1,
+            line
+        );
     }
     // Every gated route handler calls the gate or the peer check.
     for needle in ["gate(&state", "peer_allowed(peer.ip())"] {
-        assert!(src.contains(needle), "missing {}", needle);
+        assert!(src.contains(needle), "missing {needle}");
     }
 }
 
 // ---------- route table over HTTP ----------
 
-/// One request per OWNER_ROUTES entry, from the given peer, with the given
+/// One request per `OWNER_ROUTES` entry, from the given peer, with the given
 /// headers; returns (method, path, status, body).
 async fn probe_all_routes(
     base: &str,
@@ -241,10 +251,7 @@ async fn route_table_from_loopback_passes_and_gates_credentials() {
     for (m, p, status, body) in &res {
         assert!(
             !(status.as_u16() == 403 && body.contains("source_not_allowed")),
-            "{} {} got 403 source_not_allowed from loopback: {}",
-            m,
-            p,
-            body
+            "{m} {p} got 403 source_not_allowed from loopback: {body}"
         );
     }
     // Without a cookie: the API/owner routes answer 401 no_ui_cookie;
@@ -252,15 +259,15 @@ async fn route_table_from_loopback_passes_and_gates_credentials() {
     let res = probe_all_routes(&base, "loopback+nocookie", &[]).await;
     for (m, p, status, body) in &res {
         if p == "/" || p == "/legacy" {
-            assert_eq!(status.as_u16(), 303, "{}: {}", p, body);
+            assert_eq!(status.as_u16(), 303, "{p}: {body}");
         } else if p == "/login" && m == "GET" {
-            assert_eq!(status.as_u16(), 200, "{}: {}", p, body);
+            assert_eq!(status.as_u16(), 200, "{p}: {body}");
         } else if m == "GET" || (p == "/login" && m == "POST") {
             // /login POST without a secret is a 401 bad_secret, which is fine;
             // every other route must be 401 no_ui_cookie.
             if !(p == "/login" && m == "POST") {
-                assert_eq!(status.as_u16(), 401, "{}: {} -> {}", p, status, body);
-                assert!(body.contains("no_ui_cookie"), "{}: {}", p, body);
+                assert_eq!(status.as_u16(), 401, "{p}: {status} -> {body}");
+                assert!(body.contains("no_ui_cookie"), "{p}: {body}");
             }
         }
     }
@@ -278,8 +285,8 @@ async fn route_table_from_loopback_passes_and_gates_credentials() {
         if p == "/" || p == "/legacy" || (p == "/login" && m == "GET") {
             continue; // page routes do not take a role token
         }
-        assert_eq!(status.as_u16(), 403, "{}: {}", p, body);
-        assert!(body.contains("wrong_credential"), "{}: {}", p, body);
+        assert_eq!(status.as_u16(), 403, "{p}: {body}");
+        assert!(body.contains("wrong_credential"), "{p}: {body}");
         let _ = m;
     }
 }
@@ -293,18 +300,10 @@ async fn route_table_from_refused_peers_gets_403_source_not_allowed() {
     ] {
         let (base, state) = serve_forged(peer).await;
         let cookie = cookie_of(&state);
-        let res = probe_all_routes(&base, &format!("{}", peer), &[("Cookie".into(), cookie)]).await;
+        let res = probe_all_routes(&base, &format!("{peer}"), &[("Cookie".into(), cookie)]).await;
         for (_m, p, status, body) in &res {
-            assert_eq!(
-                status.as_u16(),
-                403,
-                "{} from {}: {} -> {}",
-                p,
-                peer,
-                status,
-                body
-            );
-            assert!(body.contains("source_not_allowed"), "{}: {}", p, body);
+            assert_eq!(status.as_u16(), 403, "{p} from {peer}: {status} -> {body}");
+            assert!(body.contains("source_not_allowed"), "{p}: {body}");
         }
     }
 }
@@ -318,14 +317,11 @@ async fn route_table_from_tailnet_peers_passes() {
     ] {
         let (base, state) = serve_forged(peer).await;
         let cookie = cookie_of(&state);
-        let res = probe_all_routes(&base, &format!("{}", peer), &[("Cookie".into(), cookie)]).await;
+        let res = probe_all_routes(&base, &format!("{peer}"), &[("Cookie".into(), cookie)]).await;
         for (_m, p, status, body) in &res {
             assert!(
                 !(status.as_u16() == 403 && body.contains("source_not_allowed")),
-                "{} from {} refused: {}",
-                p,
-                peer,
-                body
+                "{p} from {peer} refused: {body}"
             );
         }
     }
@@ -337,22 +333,22 @@ async fn ui_cookie_on_v1_call_is_wrong_credential_from_any_peer() {
     let client = reqwest::Client::new();
     for peer_note in ["loopback"] {
         let resp = client
-            .post(format!("{}/v1/call/join", base))
+            .post(format!("{base}/v1/call/join"))
             .header("Cookie", cookie_of(&state))
             .header("Content-Type", "application/json")
             .body("{}")
             .send()
             .await
             .unwrap();
-        assert_eq!(resp.status(), 403, "{}", peer_note);
+        assert_eq!(resp.status(), 403, "{peer_note}");
         let v: serde_json::Value = resp.json().await.unwrap();
-        assert_eq!(v["error"]["code"], "wrong_credential");
+        assert_eq!(v.json_field("error").json_field("code"), "wrong_credential");
     }
     // From a refused peer, /v1/call is NOT peer-gated: the token path runs
     // (here: bad_json/bad_token, never source_not_allowed).
     let (fbase, fstate) = serve_forged("8.8.8.8".parse().unwrap()).await;
     let resp = client
-        .post(format!("{}/v1/call/join", fbase))
+        .post(format!("{fbase}/v1/call/join"))
         .header("Cookie", cookie_of(&fstate))
         .header("Content-Type", "application/json")
         .body("{}")
@@ -360,8 +356,12 @@ async fn ui_cookie_on_v1_call_is_wrong_credential_from_any_peer() {
         .await
         .unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_ne!(v["error"]["code"], "source_not_allowed", "v: {}", v);
-    assert_eq!(v["error"]["code"], "wrong_credential");
+    assert_ne!(
+        v.json_field("error").json_field("code"),
+        "source_not_allowed",
+        "v: {v}"
+    );
+    assert_eq!(v.json_field("error").json_field("code"), "wrong_credential");
 }
 
 // ---------- public_url / Origin ----------
@@ -381,7 +381,7 @@ async fn origin_check_accepts_own_addr_and_public_url_host_only() {
         let origin = origin.to_string();
         async move {
             client
-                .post(format!("{}/v1/owner/tokens", base))
+                .post(format!("{base}/v1/owner/tokens"))
                 .header("Cookie", cookie)
                 .header("Origin", origin)
                 .header("Content-Type", "application/json")
@@ -429,7 +429,7 @@ async fn secure_cookie_only_with_https_public_url() {
         .build()
         .unwrap();
     let resp = client
-        .post(format!("{}/login", base))
+        .post(format!("{base}/login"))
         .header("Origin", &base)
         .header("Content-Type", "application/json")
         .body(r#"{"secret":"test-ui-secret"}"#)
@@ -444,11 +444,11 @@ async fn secure_cookie_only_with_https_public_url() {
         .to_str()
         .unwrap()
         .to_string();
-    assert!(set_cookie.contains("Secure"), "cookie: {}", set_cookie);
+    assert!(set_cookie.contains("Secure"), "cookie: {set_cookie}");
     // No public_url -> no Secure.
     let (base2, _state2, _c2) = serve_real(None).await;
     let resp = client
-        .post(format!("{}/login", base2))
+        .post(format!("{base2}/login"))
         .header("Origin", &base2)
         .header("Content-Type", "application/json")
         .body(r#"{"secret":"test-ui-secret"}"#)
@@ -463,7 +463,7 @@ async fn secure_cookie_only_with_https_public_url() {
         .to_str()
         .unwrap()
         .to_string();
-    assert!(!set_cookie.contains("Secure"), "cookie: {}", set_cookie);
+    assert!(!set_cookie.contains("Secure"), "cookie: {set_cookie}");
     let _ = state;
 }
 
@@ -481,7 +481,7 @@ async fn five_bad_logins_then_429_then_window_resets_and_success_resets() {
         let base = &base;
         async move {
             client
-                .post(format!("{}/login", base))
+                .post(format!("{base}/login"))
                 .header("Origin", base)
                 .header("Content-Type", "application/json")
                 .body(r#"{"secret":"wrong"}"#)
@@ -505,9 +505,9 @@ async fn five_bad_logins_then_429_then_window_resets_and_success_resets() {
         .to_str()
         .unwrap()
         .to_string();
-    assert!(retry.parse::<i64>().unwrap() > 0, "retry-after: {}", retry);
+    assert!(retry.parse::<i64>().unwrap() > 0, "retry-after: {retry}");
     let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "rate_limited");
+    assert_eq!(v.json_field("error").json_field("code"), "rate_limited");
     // After the clock advances 60 s the attempt is processed again (401).
     clock.advance(60);
     let r = bad().await;
@@ -518,7 +518,7 @@ async fn five_bad_logins_then_429_then_window_resets_and_success_resets() {
         assert_eq!(bad().await.status(), 401);
     }
     let r = client
-        .post(format!("{}/login", base))
+        .post(format!("{base}/login"))
         .header("Origin", &base)
         .header("Content-Type", "application/json")
         .body(r#"{"secret":"test-ui-secret"}"#)
@@ -579,10 +579,10 @@ async fn daemon_refuses_wildcard_listen_before_binding() {
         let code = out.status.code().unwrap_or(-1);
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert_ne!(code, 0, "must exit non-zero: {}", stdout);
-        assert!(stderr.contains("listen_not_private"), "stderr: {}", stderr);
-        assert!(stderr.contains("E-CFG-043"), "stderr: {}", stderr);
-        assert!(!stdout.contains("listening on"), "must not bind: {}", stdout);
+        assert_ne!(code, 0, "must exit non-zero: {stdout}");
+        assert!(stderr.contains("listen_not_private"), "stderr: {stderr}");
+        assert!(stderr.contains("E-CFG-043"), "stderr: {stderr}");
+        assert!(!stdout.contains("listening on"), "must not bind: {stdout}");
     })
     .await
     .unwrap();

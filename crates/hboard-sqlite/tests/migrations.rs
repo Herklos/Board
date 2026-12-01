@@ -26,7 +26,11 @@ fn database_at(tag: &str, version: i64) -> (std::path::PathBuf, rusqlite::Connec
         "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);",
     )
     .unwrap();
-    for (number, name, sql) in &hboard_sqlite::MIGRATIONS[..version as usize] {
+    let end = usize::try_from(version).expect("schema version fits");
+    let migrations = hboard_sqlite::MIGRATIONS
+        .get(..end)
+        .expect("version is in range");
+    for (number, name, sql) in migrations {
         conn.execute_batch(sql).unwrap();
         conn.execute(
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, '')",
@@ -86,7 +90,10 @@ fn v4_database_upgrades_to_agent_created_revoked() {
     assert!(store.get_agent_by_token_hash("cafe").unwrap().is_none());
     let all = store.list_agents_with_revoked().unwrap();
     assert_eq!(all.len(), 1);
-    assert_eq!(all[0].revoked_at.as_deref(), Some("1700000000"));
+    assert_eq!(
+        all.first().expect("one agent").revoked_at.as_deref(),
+        Some("1700000000")
+    );
     assert!(store.list_agents().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
@@ -108,8 +115,7 @@ fn newer_database_is_refused() {
     assert!(r.is_err());
     assert!(
         r.err()
-            .map(|e| e.to_string())
-            .unwrap_or_default()
+            .map_or_default(|e| e.to_string())
             .contains("database_newer_than_binary"),
         "must refuse with database_newer_than_binary"
     );
@@ -273,12 +279,13 @@ fn e7_every_historical_version_upgrades_with_one_own_version_backup() {
             .unwrap()
             .flatten()
             .filter(|e| {
-                let n = e.file_name().to_string_lossy().into_owned();
-                n.ends_with(".bak")
+                e.path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bak"))
             })
             .collect();
         assert_eq!(baks.len(), 1, "v{v}: exactly one .bak: {baks:?}");
-        let bak = baks[0].path();
+        let bak = baks.first().expect("one backup").path();
         let expect = format!("board.db.pre-v{v}.bak");
         assert_eq!(bak.file_name().unwrap().to_string_lossy(), expect, "v{v}");
         // the backup opens at its own version and carries the data

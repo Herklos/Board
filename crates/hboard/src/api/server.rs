@@ -22,15 +22,19 @@ use crate::hlog;
 /// Shared API state. `engine` is the default (first) project; `engines` holds
 /// every hosted project in config order (C8).
 pub struct ApiState {
+    /// Default engine, the first hosted project.
     pub engine: Arc<Engine>,
+    /// Hosted project engines in config order.
     pub engines: Vec<Arc<Engine>>,
+    /// Clock shared by the daemon and its engines.
     pub clock: SharedClock,
+    /// UI file secret checked against the login form.
     pub ui_secret: String,
     /// H2: per-token rate buckets (token hash -> (last epoch second, tokens)).
     pub rate: std::sync::Mutex<HashMap<String, (i64, f64)>>,
     /// B7: per-request sequence for decide keys, so two concurrent decides on
     /// the same approval are distinct operations: one wins, one gets a typed
-    /// already_decided conflict instead of an idempotent replay.
+    /// `already_decided` conflict instead of an idempotent replay.
     pub decide_seq: std::sync::atomic::AtomicU64,
     /// B5: daemon start epoch (uptime on /v1/status).
     pub started_at: i64,
@@ -43,7 +47,7 @@ pub struct ApiState {
     pub own_addr: String,
     /// S1: the /app/ bundle info reported by /v1/status.
     pub app: crate::app::AppInfo,
-    /// S1: HBOARD_APP_DIR override folder, read from disk per request.
+    /// S1: `HBOARD_APP_DIR` override folder, read from disk per request.
     pub app_dir: Option<std::path::PathBuf>,
     /// S4: optional public URL (daemon.yaml `public_url`); its host is also
     /// accepted by the Origin/Host check, and https makes the cookie Secure.
@@ -60,10 +64,37 @@ pub struct ApiState {
     pub device_idle_secs: i64,
 }
 
+impl std::fmt::Debug for ApiState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiState")
+            .field("engine", &self.engine)
+            .field("engines", &self.engines)
+            .field("ui_secret", &self.ui_secret)
+            .field("rate", &self.rate)
+            .field("decide_seq", &self.decide_seq)
+            .field("started_at", &self.started_at)
+            .field("last_sweep", &self.last_sweep)
+            .field("db_paths", &self.db_paths)
+            .field("own_addr", &self.own_addr)
+            .field("app", &(self.app.source.as_str(), self.app.hash.as_str()))
+            .field("app_dir", &self.app_dir)
+            .field("public_url", &self.public_url)
+            .field("login_attempts", &self.login_attempts)
+            .field("active_devices", &self.active_devices)
+            .field("device_idle_secs", &self.device_idle_secs)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ApiState {
+    /// Builds one-project API state with an in-memory device store.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the in-memory devices database cannot be opened.
     pub fn single(engine: Arc<Engine>, clock: SharedClock, ui_secret: String) -> Self {
         ApiState {
-            engines: vec![engine.clone()],
+            engines: vec![Arc::clone(&engine)],
             engine,
             clock,
             ui_secret,
@@ -86,14 +117,14 @@ impl ApiState {
         }
     }
 
-    /// S4: the UI cookie carries Secure when public_url is https.
+    /// S4: the UI cookie carries Secure when `public_url` is https.
     pub fn secure_cookie(&self) -> bool {
         self.public_url
             .as_deref()
-            .map(|u| u.starts_with("https://"))
-            .unwrap_or(false)
+            .is_some_and(|u| u.starts_with("https://"))
     }
 
+    /// Returns hosted project names in config order.
     pub fn project_names(&self) -> Vec<String> {
         self.engines
             .iter()
@@ -103,13 +134,19 @@ impl ApiState {
 
     /// API resolution (C8): X-HBoard-Project header names the project; with no
     /// header and exactly one project that project is used, otherwise the
-    /// error is project_required.
+    /// error is `project_required`.
+    ///
+    /// # Errors
+    ///
+    /// Returns 404 `unknown_project` when `header` names a project that is not
+    /// hosted, and 400 `project_required` when `header` is absent and the
+    /// daemon does not host exactly one project.
     pub fn resolve_header(
         &self,
         header: Option<&str>,
     ) -> Result<Arc<Engine>, (StatusCode, Json<Value>)> {
-        match header {
-            Some(name) => self
+        if let Some(name) = header {
+            return self
                 .engines
                 .iter()
                 .find(|e| e.config.project == name)
@@ -119,18 +156,19 @@ impl ApiState {
                         StatusCode::NOT_FOUND,
                         Json(json!({ "ok": false, "error": { "code": "unknown_project", "rule": format!("No project named '{}' is hosted.", name), "next": "Check the projects in daemon.yaml." } })),
                     )
-                }),
-            None => {
-                if self.engines.len() == 1 {
-                    Ok(self.engines[0].clone())
-                } else {
-                    Err((
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({ "ok": false, "error": { "code": "project_required", "rule": "This daemon hosts several projects; send X-HBoard-Project (HBOARD_PROJECT in the shim).", "next": format!("Set HBOARD_PROJECT to one of: {}", self.project_names().join(", ")) } })),
-                    ))
-                }
+                });
+        }
+        if self.engines.len() == 1 {
+            if let Some(engine) = self.engines.first() {
+                return Ok(Arc::clone(engine));
             }
         }
+        Err((
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({ "ok": false, "error": { "code": "project_required", "rule": "This daemon hosts several projects; send X-HBoard-Project (HBOARD_PROJECT in the shim).", "next": format!("Set HBOARD_PROJECT to one of: {}", self.project_names().join(", ")) } }),
+            ),
+        ))
     }
 
     /// UI resolution (C8): ?project= selects the project, default the first.
@@ -141,8 +179,8 @@ impl ApiState {
                 .iter()
                 .find(|e| e.config.project == name)
                 .cloned()
-                .unwrap_or_else(|| self.engine.clone()),
-            None => self.engine.clone(),
+                .unwrap_or_else(|| Arc::clone(&self.engine)),
+            None => Arc::clone(&self.engine),
         }
     }
 }
@@ -152,7 +190,7 @@ impl ApiState {
 /// gate — one table, used to build the router and by the route-table test.
 /// `/app/` is excluded (static, public); `/v1/call/{tool}` is excluded (role
 /// tokens only, not peer-gated — the listen rule keeps it on private
-/// networks; see docs/THREAT_MODEL.md).
+/// networks; see `docs/THREAT_MODEL.md`).
 pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/", &["GET"]),
     ("/legacy", &["GET"]),
@@ -177,7 +215,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/owner/devices/{id}/revoke", &["POST"]),
 ];
 
-/// The MethodRouter for one (path, method) entry of OWNER_ROUTES.
+/// The `MethodRouter` for one (path, method) entry of `OWNER_ROUTES`.
 fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> {
     match (path, method) {
         ("/", "GET") => get(root),
@@ -206,6 +244,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
     }
 }
 
+/// Builds the axum router for call, app, owner, and pair routes.
 pub fn router(state: Arc<ApiState>) -> Router {
     let mut r = Router::new()
         // Role-token endpoint: not peer-gated (S4), never the UI cookie.
@@ -216,8 +255,11 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/app/{*path}", get(crate::app::app_file));
     // S4: owner/UI routes come from the OWNER_ROUTES table.
     for (path, methods) in OWNER_ROUTES {
-        let mut mr: MethodRouter<Arc<ApiState>> = owner_method_router(path, methods[0]);
-        for m in &methods[1..] {
+        let Some((first, rest)) = methods.split_first() else {
+            continue;
+        };
+        let mut mr: MethodRouter<Arc<ApiState>> = owner_method_router(path, first);
+        for m in rest {
             mr = mr.merge(owner_method_router(path, m));
         }
         r = r.route(path, mr);
@@ -328,14 +370,10 @@ fn origin_ok(state: &ApiState, headers: &HeaderMap) -> bool {
     let candidates = |v: &str| {
         let (h, p) = host_port_of(v);
         (h == own_host && p == own_port)
-            || state
-                .public_url
-                .as_deref()
-                .map(|pu| {
-                    let (ph, pp) = host_port_of(pu);
-                    h == ph && p == pp
-                })
-                .unwrap_or(false)
+            || state.public_url.as_deref().is_some_and(|pu| {
+                let (ph, pp) = host_port_of(pu);
+                h == ph && p == pp
+            })
             || wildcard_loopback_ok(&own_host, own_port, &h, p)
     };
     match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
@@ -343,8 +381,7 @@ fn origin_ok(state: &ApiState, headers: &HeaderMap) -> bool {
         None => headers
             .get(header::HOST)
             .and_then(|v| v.to_str().ok())
-            .map(candidates)
-            .unwrap_or(false),
+            .is_some_and(candidates),
     }
 }
 
@@ -357,16 +394,17 @@ fn foreign_origin() -> Response {
 }
 
 /// S4: the source-address check for every owner/UI route. Canonicalise
-/// IPv4-mapped IPv6 first, so ::ffff:127.0.0.1 is loopback and
-/// ::ffff:8.8.8.8 is not. Loopback (all of 127.0.0.0/8 and ::1), tailnet
-/// 100.64.0.0/10 and tailnet fd7a:115c:a1e0::/48 pass; everything else does not.
+/// IPv4-mapped IPv6 first, so `::ffff:127.0.0.1` is loopback and
+/// `::ffff:8.8.8.8` is not. Loopback (all of 127.0.0.0/8 and `::1`), tailnet
+/// 100.64.0.0/10 and tailnet `fd7a:115c:a1e0::/48` pass; everything else does not.
+#[must_use]
 pub fn peer_allowed(ip: IpAddr) -> bool {
     let ip = match ip {
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => IpAddr::V4(v4),
             None => IpAddr::V6(v6),
         },
-        other => other,
+        IpAddr::V4(v4) => IpAddr::V4(v4),
     };
     match ip {
         IpAddr::V4(v4) => {
@@ -388,8 +426,9 @@ pub fn peer_allowed(ip: IpAddr) -> bool {
     }
 }
 
-/// Loopback or tailnet range (100.64.0.0/10, fd7a:115c:a1e0::/48), string
+/// Loopback or tailnet range (100.64.0.0/10, `fd7a:115c:a1e0::/48`), string
 /// form; kept for the M6/F1 tests. Names count as loopback.
+#[must_use]
 pub fn is_loopback_or_tailnet(addr: &str) -> bool {
     if addr == "localhost" {
         return true;
@@ -407,9 +446,14 @@ pub fn is_loopback_or_tailnet(addr: &str) -> bool {
 }
 
 /// S4: the listen rule, decided before binding. Loopback or tailnet
-/// addresses are accepted; 0.0.0.0/:: and any other address need
+/// addresses are accepted; `0.0.0.0/::` and any other address need
 /// `listen_all_interfaces: true`. The error carries the catalogue code
-/// E-CFG-043 (listen_not_private).
+/// E-CFG-043 (`listen_not_private`).
+///
+/// # Errors
+///
+/// Returns `E-CFG-043` `listen_not_private` when `allow_all` is false and
+/// `addr` is not a loopback or tailnet address.
 pub fn check_listen(addr: &str, allow_all: bool) -> Result<(), String> {
     if allow_all {
         return Ok(());
@@ -420,15 +464,13 @@ pub fn check_listen(addr: &str, allow_all: bool) -> Result<(), String> {
     }
     if host == "0.0.0.0" || host == "::" || host.is_empty() {
         return Err(format!(
-            "E-CFG-043 listen_not_private: '{}' binds every interface; set listen_all_interfaces: true in daemon.yaml to accept that, or listen on a loopback/tailnet address",
-            addr
+            "E-CFG-043 listen_not_private: '{addr}' binds every interface; set listen_all_interfaces: true in daemon.yaml to accept that, or listen on a loopback/tailnet address"
         ));
     }
     match host.parse::<IpAddr>() {
         Ok(ip) if peer_allowed(ip) => Ok(()),
         _ => Err(format!(
-            "E-CFG-043 listen_not_private: '{}' is not a loopback or tailnet address; set listen_all_interfaces: true in daemon.yaml to accept that, or listen on 127.0.0.0, ::1, 100.64.0.0/10 or fd7a:115c:a1e0::/48",
-            addr
+            "E-CFG-043 listen_not_private: '{addr}' is not a loopback or tailnet address; set listen_all_interfaces: true in daemon.yaml to accept that, or listen on 127.0.0.0, ::1, 100.64.0.0/10 or fd7a:115c:a1e0::/48"
         )),
     }
 }
@@ -451,7 +493,9 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 /// peers only (DN-25: a tailnet peer must pair instead).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Owner {
+    /// Paired device, carrying its device id.
     Device(String),
+    /// File secret presented by a loopback peer.
     FileSecret,
 }
 
@@ -463,64 +507,58 @@ enum DeviceFail {
 /// S5: resolve a device token hash to an active device. Refuses a revoked or
 /// idle-expired device; records activity at most once per 60 s per device.
 /// On an in-memory miss the store is consulted once, so a revoked device is
-/// reported as Expired (403 device_expired) and not as a wrong credential.
+/// reported as Expired (403 `device_expired`) and not as a wrong credential.
 fn device_session(state: &ApiState, hash: &str) -> Result<String, DeviceFail> {
     let now = state.clock.now_epoch();
-    let mut map = match state.active_devices.lock() {
-        Ok(m) => m,
-        Err(_) => return Err(DeviceFail::Unknown),
+    let Ok(mut map) = state.active_devices.lock() else {
+        return Err(DeviceFail::Unknown);
     };
-    match map.get(hash).cloned() {
-        Some((id, last_seen)) => {
-            if now - last_seen > state.device_idle_secs {
-                map.remove(hash);
-                return Err(DeviceFail::Expired);
-            }
-            if now - last_seen >= 60 {
-                map.insert(hash.to_string(), (id.clone(), now));
-                let at = hboard_core::engine::clock::format_epoch(now);
-                let _ = state.devices.touch_device(&id, &at);
-            }
-            Ok(id)
+    if let Some((id, last_seen)) = map.get(hash).cloned() {
+        if now - last_seen > state.device_idle_secs {
+            map.remove(hash);
+            return Err(DeviceFail::Expired);
         }
-        None => {
-            drop(map);
-            match state.devices.get_device_by_token_hash(hash) {
-                Ok(Some(d)) => {
-                    // Revoked (get_device_by_token_hash only matches active
-                    // rows, so a Some here is an active row the map missed —
-                    // re-add it); a revoked row returns None below.
-                    if let Ok(mut m) = state.active_devices.lock() {
-                        m.insert(
-                            hash.to_string(),
-                            (
-                                d.id.clone(),
-                                d.last_seen
-                                    .as_deref()
-                                    .map(parse_epoch)
-                                    .unwrap_or_else(|| parse_epoch(&d.created_at)),
-                            ),
-                        );
-                    }
-                    Ok(d.id)
+        if now - last_seen >= 60 {
+            map.insert(hash.to_string(), (id.clone(), now));
+            let at = hboard_core::engine::clock::format_epoch(now);
+            let _ = state.devices.touch_device(&id, &at);
+        }
+        Ok(id)
+    } else {
+        drop(map);
+        match state.devices.get_device_by_token_hash(hash) {
+            Ok(Some(d)) => {
+                // Revoked (get_device_by_token_hash only matches active
+                // rows, so a Some here is an active row the map missed —
+                // re-add it); a revoked row returns None below.
+                if let Ok(mut m) = state.active_devices.lock() {
+                    m.insert(
+                        hash.to_string(),
+                        (
+                            d.id.clone(),
+                            d.last_seen
+                                .as_deref()
+                                .map_or_else(|| parse_epoch(&d.created_at), parse_epoch),
+                        ),
+                    );
                 }
-                Ok(None) => {
-                    // Either never issued, or revoked: both are refused; the
-                    // caller maps Unknown to wrong_credential (bearer) or
-                    // no_ui_cookie (cookie), Expired to device_expired.
-                    if state
-                        .devices
-                        .list_devices()
-                        .map(|l| l.iter().any(|x| x.token_hash == hash))
-                        .unwrap_or(false)
-                    {
-                        Err(DeviceFail::Expired)
-                    } else {
-                        Err(DeviceFail::Unknown)
-                    }
-                }
-                Err(_) => Err(DeviceFail::Unknown),
+                Ok(d.id)
             }
+            Ok(None) => {
+                // Either never issued, or revoked: both are refused; the
+                // caller maps Unknown to wrong_credential (bearer) or
+                // no_ui_cookie (cookie), Expired to device_expired.
+                if state
+                    .devices
+                    .list_devices()
+                    .is_ok_and(|l| l.iter().any(|x| x.token_hash == hash))
+                {
+                    Err(DeviceFail::Expired)
+                } else {
+                    Err(DeviceFail::Unknown)
+                }
+            }
+            Err(_) => Err(DeviceFail::Unknown),
         }
     }
 }
@@ -535,7 +573,7 @@ fn device_expired() -> Response {
 
 /// S5: resolve the owner credential of a request. `Authorization` always
 /// means a device token here (role tokens are rejected with
-/// wrong_credential); without it the UI cookie carries either a device token
+/// `wrong_credential`); without it the UI cookie carries either a device token
 /// or, from loopback only, the file secret.
 fn owner_auth(state: &ApiState, headers: &HeaderMap, peer: IpAddr) -> Result<Owner, Box<Response>> {
     if let Some(a) = headers
@@ -594,9 +632,9 @@ fn source_not_allowed() -> Response {
 }
 
 /// S4+S5: the shared gate for every owner/UI route: a refused peer gets 403
-/// source_not_allowed, a role token gets 403 wrong_credential, a revoked or
-/// idle-expired device gets 403 device_expired, no credential gets 401
-/// no_ui_cookie. Checked in this order (DN-21).
+/// `source_not_allowed`, a role token gets 403 `wrong_credential`, a revoked or
+/// idle-expired device gets 403 `device_expired`, no credential gets 401
+/// `no_ui_cookie`. Checked in this order (DN-21).
 fn gate(state: &ApiState, headers: &HeaderMap, peer: IpAddr) -> Option<Response> {
     if !peer_allowed(peer) {
         return Some(source_not_allowed());
@@ -609,7 +647,7 @@ fn gate(state: &ApiState, headers: &HeaderMap, peer: IpAddr) -> Option<Response>
 /// addresses, evicting the one with the oldest attempt. Uses the injected
 /// clock (DN-22: the H2 token-bucket limiter does not fit a sliding window
 /// with reset-on-success, so this is a small dedicated table).
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct LoginLimiter {
     map: std::sync::Mutex<std::collections::BTreeMap<IpAddr, std::collections::VecDeque<i64>>>,
 }
@@ -619,16 +657,12 @@ impl LoginLimiter {
     const MAX_FAILS: usize = 5;
     const MAX_PEERS: usize = 1024;
 
-    /// A failed attempt at `now`: None to record it (401), Some(retry_after)
+    /// A failed attempt at `now`: None to record it (401), `Some(retry_after)`
     /// when the peer is already over the limit (429).
     pub fn failed(&self, peer: IpAddr, now: i64) -> Option<i64> {
         let mut map = self.map.lock().ok()?;
         let entry = map.entry(peer).or_default();
-        while entry
-            .front()
-            .map(|t| now - t >= Self::WINDOW_SECS)
-            .unwrap_or(false)
-        {
+        while entry.front().is_some_and(|t| now - t >= Self::WINDOW_SECS) {
             entry.pop_front();
         }
         if entry.len() >= Self::MAX_FAILS {
@@ -658,10 +692,12 @@ impl LoginLimiter {
         }
     }
 
+    /// Returns the number of tracked peer addresses.
     pub fn len(&self) -> usize {
-        self.map.lock().map(|m| m.len()).unwrap_or(0)
+        self.map.lock().map_or(0, |m| m.len())
     }
 
+    /// Returns true when no peer addresses are tracked.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -687,11 +723,10 @@ pub fn load_active_devices(
     if let Ok(list) = devices.list_devices() {
         for d in list {
             if d.revoked_at.is_none() {
-                let seen = d
-                    .last_seen
-                    .as_deref()
-                    .map(hboard_core::engine::clock::parse_epoch)
-                    .unwrap_or_else(|| hboard_core::engine::clock::parse_epoch(&d.created_at));
+                let seen = d.last_seen.as_deref().map_or_else(
+                    || hboard_core::engine::clock::parse_epoch(&d.created_at),
+                    hboard_core::engine::clock::parse_epoch,
+                );
                 map.insert(d.token_hash, (d.id, seen));
             }
         }
@@ -729,7 +764,7 @@ fn create_device_session(
         ));
     }
     if let Ok(mut map) = state.active_devices.lock() {
-        map.insert(hash, (id.clone(), now));
+        map.insert(hash, (id, now));
     }
     Ok((dev, token))
 }
@@ -753,6 +788,10 @@ fn esc(s: &str) -> String {
 }
 
 /// The one session endpoint: POST /v1/call/<tool>. Role tokens only.
+#[expect(
+    clippy::too_many_lines,
+    reason = "rate-limit casts stay inline beside the token bucket"
+)]
 async fn call_tool(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
@@ -801,19 +840,55 @@ async fn call_tool(
         let th = hex::encode(h.finalize());
         let lim = &state.engine.config.limits;
         let now = state.clock.now_epoch();
-        let mut rate = match state.rate.lock() {
-            Ok(g) => g,
-            Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":{"code":"store","rule":"rate lock poisoned","next":"Retry."}}))).into_response(),
+        let Ok(mut rate) = state.rate.lock() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":{"code":"store","rule":"rate lock poisoned","next":"Retry."}})),
+            )
+                .into_response();
         };
         let entry = rate.entry(th).or_insert((now, lim.rate_limit_burst));
+        #[expect(
+            clippy::as_conversions,
+            reason = "elapsed seconds is a small non-negative rate-limit quantity"
+        )]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "elapsed seconds is a small non-negative rate-limit quantity"
+        )]
         let elapsed = (now - entry.0).max(0) as f64;
         entry.1 = (entry.1 + elapsed * lim.rate_limit_rps).min(lim.rate_limit_burst);
         entry.0 = now;
         if entry.1 < 1.0 {
+            #[expect(
+                clippy::as_conversions,
+                reason = "retry delay is a small non-negative rate-limit quantity"
+            )]
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "retry delay is a small non-negative rate-limit quantity"
+            )]
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "retry delay is a small non-negative rate-limit quantity"
+            )]
             let retry_after_ms = ((1.0 - entry.1) / lim.rate_limit_rps * 1000.0).ceil() as u64;
+            #[expect(
+                clippy::as_conversions,
+                reason = "burst size is a small non-negative rate-limit quantity"
+            )]
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "burst size is a small non-negative rate-limit quantity"
+            )]
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "burst size is a small non-negative rate-limit quantity"
+            )]
+            let burst = lim.rate_limit_burst as u64;
             return (
                 StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({ "ok": false, "error": { "code": "rate_limited", "rule": format!("Over {} requests/second for this token (burst {}).", lim.rate_limit_rps, lim.rate_limit_burst as u64), "next": "Slow down.", "retry_after_ms": retry_after_ms } })),
+                Json(json!({ "ok": false, "error": { "code": "rate_limited", "rule": format!("Over {} requests/second for this token (burst {}).", lim.rate_limit_rps, burst), "next": "Slow down.", "retry_after_ms": retry_after_ms } })),
             )
                 .into_response();
         }
@@ -822,8 +897,10 @@ async fn call_tool(
     let idem = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| rand::random::<u64>().to_string());
+        .map_or_else(
+            || rand::random::<u64>().to_string(),
+            std::string::ToString::to_string,
+        );
 
     // C8: resolve the project from the X-HBoard-Project header.
     let header_project = headers
@@ -847,7 +924,7 @@ async fn call_tool(
     crate::hlog!(
         Info,
         "tool_call",
-        json!({ "tool": tool, "project": engine.config.project, "code": code, "ok": ok, "duration_ms": started.elapsed().as_millis() as u64 })
+        json!({ "tool": tool, "project": engine.config.project, "code": code, "ok": ok, "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX) })
     );
     match result {
         Ok(v) => (StatusCode::OK, Json(json!({ "ok": true, "result": v }))).into_response(),
@@ -943,7 +1020,7 @@ fn dispatch(
             body.get("kind").and_then(|v| v.as_str()),
             body.get("status").and_then(|v| v.as_str()),
             body.get("team").and_then(|v| v.as_str()),
-            body.get("limit").and_then(|v| v.as_i64()),
+            body.get("limit").and_then(serde_json::Value::as_i64),
         ),
         "landing_acquire" => engine.landing_acquire(
             sid,
@@ -962,9 +1039,15 @@ fn dispatch(
         ),
         _ => Err(EngineError::Tool(hboard_core::engine::machine::ToolError {
             code: "unknown_tool".into(),
-            rule: format!("No tool named '{}'.", tool),
+            rule: format!("No tool named '{tool}'."),
             next: "Call join to see the tools your role is granted.".into(),
         })),
+    }
+}
+
+fn insert_field(value: &mut Value, key: &str, field: Value) {
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(key.to_string(), field);
     }
 }
 
@@ -972,11 +1055,11 @@ fn dispatch(
 fn slim_record(rec: &Record) -> Value {
     let mut v = json!({ "id": rec.id, "kind": rec.kind, "status": rec.status });
     if let Some(w) = &rec.workflow {
-        v["workflow"] = json!(w);
+        insert_field(&mut v, "workflow", json!(w));
     }
     if let Ok(fields) = serde_json::from_str::<Value>(&rec.fields_json) {
         if let Some(t) = fields.get("title").and_then(Value::as_str) {
-            v["title"] = json!(t);
+            insert_field(&mut v, "title", json!(t));
         }
     }
     v
@@ -1002,7 +1085,7 @@ async fn needs_you(
     if let Some(r) = gate(&state, &headers, peer.ip()) {
         return r;
     }
-    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
     let project = engine.config.project.clone();
     let approvals = engine
         .store
@@ -1016,7 +1099,7 @@ async fn needs_you(
     // G3: a record hold expands with the record identified by the project and
     // ID in target; team holds and unresolved targets omit "record" and keep
     // the original target for hold actions.
-    let prefix = format!("{}#", project);
+    let prefix = format!("{project}#");
     let holds: Vec<Value> = engine
         .store
         .list_holds()
@@ -1029,7 +1112,7 @@ async fn needs_you(
             if h.target.starts_with(&prefix) {
                 if let Ok(rec) = engine.store.get_record(&h.target) {
                     if rec.project == project {
-                        v["record"] = slim_record(&rec);
+                        insert_field(&mut v, "record", slim_record(&rec));
                     }
                 }
             }
@@ -1055,10 +1138,10 @@ async fn needs_you(
         .map(|a| {
             let mut v = serde_json::to_value(a).unwrap_or_else(|_| json!({}));
             if let Ok(step) = engine.store.get_step(&a.step_id) {
-                v["step"] = slim_step(&step);
+                insert_field(&mut v, "step", slim_step(&step));
                 if let Ok(rec) = engine.store.get_record(&step.record_id) {
                     if rec.project == project {
-                        v["record"] = slim_record(&rec);
+                        insert_field(&mut v, "record", slim_record(&rec));
                     }
                 }
             }
@@ -1087,9 +1170,8 @@ async fn hold_release(
             action: "release",
             is_form: body.is_form,
         },
-        |e, t, key| e.release(t, key),
+        hboard_core::engine::Engine::release,
     )
-    .await
 }
 
 /// POST /v1/holds/{target}/reopen — reopen a held record. UI cookie only.
@@ -1106,8 +1188,7 @@ async fn hold_reopen(
         .json
         .get("reason")
         .and_then(|r| r.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_default();
+        .map_or_default(std::string::ToString::to_string);
     hold_action(
         HoldReq {
             state,
@@ -1120,7 +1201,6 @@ async fn hold_reopen(
         },
         |e, t, key| e.reopen(t, &reason, key),
     )
-    .await
 }
 
 /// POST /v1/holds/{target}/withdraw — withdraw a held record. UI cookie only.
@@ -1137,8 +1217,7 @@ async fn hold_withdraw(
         .json
         .get("reason")
         .and_then(|r| r.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_default();
+        .map_or_default(std::string::ToString::to_string);
     hold_action(
         HoldReq {
             state,
@@ -1151,7 +1230,6 @@ async fn hold_withdraw(
         },
         |e, t, key| e.withdraw(t, &reason, key),
     )
-    .await
 }
 
 /// The shared body of the three hold POST routes (bundled to stay under the
@@ -1166,7 +1244,7 @@ struct HoldReq {
     is_form: bool,
 }
 
-async fn hold_action<F>(req: HoldReq, f: F) -> Response
+fn hold_action<F>(req: HoldReq, f: F) -> Response
 where
     F: FnOnce(&Engine, &str, &str) -> Result<Value, EngineError>,
 {
@@ -1186,13 +1264,13 @@ where
     if !origin_ok(&state, &headers) {
         return foreign_origin();
     }
-    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
     let project = engine.config.project.clone();
-    let key = format!("ui-hold:{}:{}", action, target);
+    let key = format!("ui-hold:{action}:{target}");
     match f(&engine, &target, &key) {
         Ok(result) => maybe_redirect(
             is_form,
-            &format!("/legacy?project={}", project),
+            &format!("/legacy?project={project}"),
             Json(json!({ "ok": true, "action": action, "target": target, "result": result }))
                 .into_response(),
         ),
@@ -1266,7 +1344,7 @@ impl<'a> Pagination<'a> {
         };
         let mut body = json!({ key: rows });
         if self.is_requested() {
-            body["next_after"] = json!(next_after);
+            insert_field(&mut body, "next_after", json!(next_after));
         }
         Json(body).into_response()
     }
@@ -1301,7 +1379,7 @@ fn board_cursor_id<'a>(cursor: &'a str, project: &str) -> Result<&'a str, Box<Re
         let (owner, id) = encoded
             .split_once(':')
             .ok_or_else(|| Box::new(bad_cursor("board")))?;
-        let owner = hex::decode(owner).map_err(|_| Box::new(bad_cursor("board")))?;
+        let owner = hex::decode(owner).map_err(|_err| Box::new(bad_cursor("board")))?;
         (owner == project.as_bytes(), id)
     } else {
         // Accept cursors issued before project names were encoded.
@@ -1378,8 +1456,11 @@ async fn board(
 /// tests) and `application/x-www-form-urlencoded` (browser forms, which the
 /// served HTML uses). `is_form` tells the handler to answer a form post with
 /// a 303 redirect back to the board instead of a JSON body.
+#[derive(Debug)]
 pub struct UiBody {
+    /// Decoded body as a JSON object.
     pub json: Value,
+    /// Whether the request was an HTML form post.
     pub is_form: bool,
 }
 
@@ -1395,7 +1476,7 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for UiBody {
             .contains("application/x-www-form-urlencoded");
         let bytes = axum::body::Bytes::from_request(req, state)
             .await
-            .map_err(|r| r.into_response())?;
+            .map_err(axum::response::IntoResponse::into_response)?;
         let json = if bytes.is_empty() {
             json!({})
         } else if is_form {
@@ -1406,7 +1487,7 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for UiBody {
                     .collect(),
             )
         } else {
-            serde_json::from_slice(&bytes).map_err(|_| {
+            serde_json::from_slice(&bytes).map_err(|_err| {
                 (
                     StatusCode::UNSUPPORTED_MEDIA_TYPE,
                     Json(json!({ "ok": false, "error": { "code": "bad_json", "rule": "Body must be JSON or a urlencoded form.", "next": "Send application/json or application/x-www-form-urlencoded." } })),
@@ -1439,26 +1520,29 @@ fn parse_urlencoded(body: &[u8]) -> HashMap<String, String> {
         let mut out = Vec::with_capacity(bytes.len());
         let mut i = 0;
         while i < bytes.len() {
-            match bytes[i] {
+            let Some(byte) = bytes.get(i).copied() else {
+                break;
+            };
+            match byte {
                 b'+' => {
                     out.push(b' ');
                     i += 1;
                 }
                 b'%' if i + 2 < bytes.len() => {
-                    let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-                    match u8::from_str_radix(hex, 16) {
-                        Ok(b) => {
-                            out.push(b);
-                            i += 3;
-                        }
-                        Err(_) => {
-                            out.push(b'%');
-                            i += 1;
-                        }
+                    let hex = bytes
+                        .get(i + 1..i + 3)
+                        .and_then(|slice| std::str::from_utf8(slice).ok())
+                        .unwrap_or("");
+                    if let Ok(b) = u8::from_str_radix(hex, 16) {
+                        out.push(b);
+                        i += 3;
+                    } else {
+                        out.push(b'%');
+                        i += 1;
                     }
                 }
-                b => {
-                    out.push(b);
+                other => {
+                    out.push(other);
                     i += 1;
                 }
             }
@@ -1501,12 +1585,13 @@ async fn create_record(
                 (
                     k.clone(),
                     v.as_str()
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| v.to_string()),
+                        .map_or_else(|| v.to_string(), std::string::ToString::to_string),
                 )
             })
             .collect(),
-        _ => HashMap::new(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            HashMap::new()
+        }
     };
     let get = |k: &str| fields.get(k).cloned().unwrap_or_default();
     let kind = get("kind");
@@ -1529,15 +1614,17 @@ async fn create_record(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
     let project = engine.config.project.clone();
     // H1: a client-supplied Idempotency-Key makes a retried file a replay;
     // browser forms send none and get a fresh key per post.
     let key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("ui-file:{}", rand::random::<u64>()));
+        .map_or_else(
+            || format!("ui-file:{}", rand::random::<u64>()),
+            std::string::ToString::to_string,
+        );
     match engine.file_record(
         &kind,
         &get("workflow"),
@@ -1551,7 +1638,7 @@ async fn create_record(
             if is_form {
                 (
                     StatusCode::SEE_OTHER,
-                    [(header::LOCATION, format!("/legacy?project={}", project))],
+                    [(header::LOCATION, format!("/legacy?project={project}"))],
                 )
                     .into_response()
             } else {
@@ -1587,7 +1674,7 @@ async fn record_detail(
     if let Some(r) = gate(&state, &headers, peer.ip()) {
         return r;
     }
-    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
     match engine.store.get_record(&id) {
         Ok(rec) => {
             let verdicts = engine
@@ -1615,7 +1702,7 @@ async fn decide_approval(
     if let Some(r) = gate(&state, &headers, peer.ip()) {
         return r;
     }
-    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
     let project = engine.config.project.clone();
     let is_form = body.is_form;
     let body = body.json;
@@ -1629,15 +1716,12 @@ async fn decide_approval(
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": { "code": "bad_decision", "rule": "decision must be approve or decline.", "next": "Send approve or decline." } }))).into_response();
     }
     // Summary hash check: refuse if the summary changed since shown.
-    let appr = match engine.store.get_approval(&id) {
-        Ok(a) => a,
-        Err(_) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({"ok":false,"error":{"code":"no_approval"}})),
-            )
-                .into_response()
-        }
+    let Ok(appr) = engine.store.get_approval(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"ok":false,"error":{"code":"no_approval"}})),
+        )
+            .into_response();
     };
     if appr.state != "pending" {
         return (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": { "code": "already_decided", "rule": "This approval was already decided.", "next": "Check the needs-you list." } }))).into_response();
@@ -1657,12 +1741,12 @@ async fn decide_approval(
     let seq = state
         .decide_seq
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let key = format!("ui-decide:{}:{}", id, seq);
+    let key = format!("ui-decide:{id}:{seq}");
     match engine.decide_approval(&id, decision, note, &key) {
         Ok(result) => maybe_redirect(
             is_form,
-            &format!("/legacy?project={}", project),
-            Json(json!({ "ok": true, "approval_id": id, "state": result["state"], "step_state": result["step_state"] })).into_response(),
+            &format!("/legacy?project={project}"),
+            Json(json!({ "ok": true, "approval_id": id, "state": result.get("state").cloned().unwrap_or(Value::Null), "step_state": result.get("step_state").cloned().unwrap_or(Value::Null) })).into_response(),
         ),
         Err(hboard_core::engine::machine::EngineError::Tool(t)) => (
             StatusCode::CONFLICT,
@@ -1734,7 +1818,7 @@ fn owner_gate(
     None
 }
 
-fn token_err(e: crate::tokens::TokenError) -> Response {
+fn token_err(e: &crate::tokens::TokenError) -> Response {
     let status = match e.code() {
         "exists" => StatusCode::CONFLICT,
         "unknown_role" | "project_required" => StatusCode::BAD_REQUEST,
@@ -1749,27 +1833,31 @@ fn token_err(e: crate::tokens::TokenError) -> Response {
 }
 
 /// S3: resolve the project for a token operation — an explicit project name,
-/// else the only hosted project, else 400 project_required.
+/// else the only hosted project, else 400 `project_required`.
 fn owner_token_engine(
     state: &ApiState,
     project: Option<&str>,
 ) -> Result<Arc<Engine>, Box<Response>> {
-    match project {
-        Some(name) => state
+    if let Some(name) = project {
+        return state
             .engines
             .iter()
             .find(|e| e.config.project == name)
             .cloned()
             .ok_or_else(|| {
-                Box::new(token_err(crate::tokens::TokenError::UnknownProject(
+                Box::new(token_err(&crate::tokens::TokenError::UnknownProject(
                     name.to_string(),
                 )))
-            }),
-        None if state.engines.len() == 1 => Ok(state.engines[0].clone()),
-        None => Err(Box::new(token_err(
-            crate::tokens::TokenError::ProjectRequired,
-        ))),
+            });
     }
+    if state.engines.len() == 1 {
+        if let Some(engine) = state.engines.first() {
+            return Ok(Arc::clone(engine));
+        }
+    }
+    Err(Box::new(token_err(
+        &crate::tokens::TokenError::ProjectRequired,
+    )))
 }
 
 fn owner_now(state: &ApiState) -> String {
@@ -1787,8 +1875,8 @@ async fn owner_create_token(
     if let Some(r) = owner_gate(&state, &headers, peer.ip(), true) {
         return r;
     }
-    let role = body["role"].as_str().unwrap_or("");
-    let machine = body["machine"].as_str().unwrap_or("");
+    let role = body.get("role").and_then(Value::as_str).unwrap_or("");
+    let machine = body.get("machine").and_then(Value::as_str).unwrap_or("");
     if role.is_empty() || machine.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -1796,12 +1884,12 @@ async fn owner_create_token(
         )
             .into_response();
     }
-    let engine = match owner_token_engine(&state, body["project"].as_str()) {
+    let engine = match owner_token_engine(&state, body.get("project").and_then(Value::as_str)) {
         Ok(e) => e,
         Err(r) => return *r,
     };
     if !engine.config.board.roles.roles.contains_key(role) {
-        return token_err(crate::tokens::TokenError::UnknownRole(role.to_string()));
+        return token_err(&crate::tokens::TokenError::UnknownRole(role.to_string()));
     }
     match crate::tokens::create_token(
         &*engine.store,
@@ -1815,7 +1903,7 @@ async fn owner_create_token(
             Json(json!({ "ok": true, "result": { "token": token, "role": a.role, "machine": a.machine, "project": a.project } })),
         )
             .into_response(),
-        Err(e) => token_err(e),
+        Err(e) => token_err(&e),
     }
 }
 
@@ -1830,10 +1918,10 @@ async fn owner_list_tokens(
     if let Some(r) = owner_gate(&state, &headers, peer.ip(), false) {
         return r;
     }
-    let engines: Vec<Arc<Engine>> = match q.get("project").map(|s| s.as_str()) {
+    let engines: Vec<Arc<Engine>> = match q.get("project").map(std::string::String::as_str) {
         Some(name) => match state.engines.iter().find(|e| e.config.project == name) {
-            Some(e) => vec![e.clone()],
-            None => return token_err(crate::tokens::TokenError::UnknownProject(name.to_string())),
+            Some(e) => vec![Arc::clone(e)],
+            None => return token_err(&crate::tokens::TokenError::UnknownProject(name.to_string())),
         },
         None => state.engines.clone(),
     };
@@ -1853,7 +1941,7 @@ async fn owner_list_tokens(
                     }));
                 }
             }
-            Err(e) => return token_err(e),
+            Err(e) => return token_err(&e),
         }
     }
     (StatusCode::OK, Json(json!({ "ok": true, "result": out }))).into_response()
@@ -1871,8 +1959,8 @@ async fn owner_revoke_token(
     if let Some(r) = owner_gate(&state, &headers, peer.ip(), true) {
         return r;
     }
-    let role = body["role"].as_str().unwrap_or("");
-    let machine = body["machine"].as_str().unwrap_or("");
+    let role = body.get("role").and_then(Value::as_str).unwrap_or("");
+    let machine = body.get("machine").and_then(Value::as_str).unwrap_or("");
     if role.is_empty() || machine.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -1880,17 +1968,17 @@ async fn owner_revoke_token(
         )
             .into_response();
     }
-    let engines: Vec<Arc<Engine>> = match body["project"].as_str() {
+    let engines: Vec<Arc<Engine>> = match body.get("project").and_then(Value::as_str) {
         Some(name) => match state.engines.iter().find(|e| e.config.project == name) {
-            Some(e) => vec![e.clone()],
-            None => return token_err(crate::tokens::TokenError::UnknownProject(name.to_string())),
+            Some(e) => vec![Arc::clone(e)],
+            None => return token_err(&crate::tokens::TokenError::UnknownProject(name.to_string())),
         },
         None => state.engines.clone(),
     };
     let at = owner_now(&state);
     for e in &engines {
         if let Err(err) = crate::tokens::revoke_token(&*e.store, role, machine, &at) {
-            return token_err(err);
+            return token_err(&err);
         }
     }
     (
@@ -1911,8 +1999,8 @@ async fn owner_rotate_token(
     if let Some(r) = owner_gate(&state, &headers, peer.ip(), true) {
         return r;
     }
-    let role = body["role"].as_str().unwrap_or("");
-    let machine = body["machine"].as_str().unwrap_or("");
+    let role = body.get("role").and_then(Value::as_str).unwrap_or("");
+    let machine = body.get("machine").and_then(Value::as_str).unwrap_or("");
     if role.is_empty() || machine.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -1920,12 +2008,12 @@ async fn owner_rotate_token(
         )
             .into_response();
     }
-    let engine = match owner_token_engine(&state, body["project"].as_str()) {
+    let engine = match owner_token_engine(&state, body.get("project").and_then(Value::as_str)) {
         Ok(e) => e,
         Err(r) => return *r,
     };
     if !engine.config.board.roles.roles.contains_key(role) {
-        return token_err(crate::tokens::TokenError::UnknownRole(role.to_string()));
+        return token_err(&crate::tokens::TokenError::UnknownRole(role.to_string()));
     }
     match crate::tokens::rotate_token(
         &*engine.store,
@@ -1939,7 +2027,7 @@ async fn owner_rotate_token(
             Json(json!({ "ok": true, "result": { "token": token, "role": role, "machine": machine, "project": engine.config.project } })),
         )
             .into_response(),
-        Err(e) => token_err(e),
+        Err(e) => token_err(&e),
     }
 }
 
@@ -1977,14 +2065,16 @@ async fn status(
             for r in &recs {
                 *by_status.entry(r.status.clone()).or_insert(0) += 1;
             }
-            let approvals = e
-                .store
-                .list_pending_approvals(&p)
-                .unwrap_or_default()
-                .len() as i64;
+            let approvals = i64::try_from(
+                e.store
+                    .list_pending_approvals(&p)
+                    .unwrap_or_default()
+                    .len(),
+            )
+            .unwrap_or(i64::MAX);
             // Same project filter as needs_you (C9): record ids carry the
             // project prefix, team holds start with "team:".
-            let prefix = format!("{}#", p);
+            let prefix = format!("{p}#");
             let holds: Vec<Value> = e
                 .store
                 .list_holds()
@@ -2001,7 +2091,7 @@ async fn status(
                 .unwrap_or_default()
                 .iter()
                 .map(|s| {
-                    let started = s.last_activity_at.as_deref().map(parse_epoch).unwrap_or(0);
+                    let started = s.last_activity_at.as_deref().map_or(0, parse_epoch);
                     json!({
                         "step_id": s.id,
                         "holder": s.lease_owner,
@@ -2158,10 +2248,7 @@ async fn logout(
         StatusCode::OK,
         [(
             header::SET_COOKIE,
-            format!(
-                "hboard_ui=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
-                secure
-            ),
+            format!("hboard_ui=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{secure}"),
         )],
         Json(json!({"ok":true})),
     )
@@ -2288,8 +2375,7 @@ async fn pair_submit(
         || headers
             .get(header::ACCEPT)
             .and_then(|v| v.to_str().ok())
-            .map(|a| a.contains("text/html"))
-            .unwrap_or(false);
+            .is_some_and(|a| a.contains("text/html"));
     if wants_html {
         signed_in_redirect(device_cookie(&state, &token))
     } else {
@@ -2470,7 +2556,7 @@ fn legacy_page(state: &ApiState, headers: &HeaderMap, uri: &Uri) -> Response {
         Ok(Query(q)) => q,
         Err(e) => return e.into_response(),
     };
-    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
     let approvals = engine
         .store
         .list_pending_approvals(&engine.config.project)
@@ -2484,7 +2570,7 @@ fn legacy_page(state: &ApiState, headers: &HeaderMap, uri: &Uri) -> Response {
         .list_records(&hboard_core::store::RecordFilter::default())
         .unwrap_or_default();
     let project = engine.config.project.clone();
-    let prefix = format!("{}#", project);
+    let prefix = format!("{project}#");
     let holds = engine
         .store
         .list_holds()
@@ -2510,6 +2596,7 @@ fn legacy_page(state: &ApiState, headers: &HeaderMap, uri: &Uri) -> Response {
 }
 
 /// Helper for tests: hash a summary.
+#[must_use]
 pub fn summary_hash(summary: &str) -> String {
     let mut h = Sha256::new();
     h.update(summary.as_bytes());

@@ -1,0 +1,3 @@
+# #[cfg(test)] modules inside a library may use unwrap. This does not
+# cover integration tests under tests/, examples, or build scripts.
+allow-unwrap-in-tests = true

@@ -9,6 +9,7 @@
 //! gives an export identical to the source. Files are mode 0600.
 
 use hboard::export::export_project;
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::{Clock, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -44,8 +45,8 @@ fn scenario_store(dir: &Path) -> (Arc<SqliteStore>, Engine, Arc<FakeClock>) {
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
     let engine = Engine::new(
-        store.clone(),
-        clock.clone(),
+        Arc::<SqliteStore>::clone(&store),
+        Arc::<FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -75,7 +76,7 @@ fn scenario_store(dir: &Path) -> (Arc<SqliteStore>, Engine, Arc<FakeClock>) {
             "f1",
         )
         .unwrap();
-    let rec = r["record_id"].as_str().unwrap().to_string();
+    let rec = r.json_field("record_id").as_str().unwrap().to_string();
     let b = engine
         .join(
             "b-tok-secret",
@@ -86,12 +87,13 @@ fn scenario_store(dir: &Path) -> (Arc<SqliteStore>, Engine, Arc<FakeClock>) {
             "builder",
             "j1",
         )
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string();
     let c = engine.claim_next(&b, Some(&rec), "c1").unwrap();
-    let step = c["step_id"].as_str().unwrap().to_string();
+    let step = c.json_field("step_id").as_str().unwrap().to_string();
     engine
         .submit(
             &b,
@@ -109,7 +111,7 @@ fn backup_while_writer_commits_passes_integrity() {
     let dir = temp_dir("db");
     let (store, engine, _clock) = scenario_store(&dir);
     // A writer thread keeps committing while we back up.
-    let wstore = store.clone();
+    let wstore = Arc::clone(&store);
     let writer = std::thread::spawn(move || {
         for i in 0..30 {
             let _ = wstore.append_event(&hboard_core::store::Event {
@@ -135,7 +137,7 @@ fn backup_while_writer_commits_passes_integrity() {
     let bstore = SqliteStore::open(backup.to_str().unwrap()).unwrap();
     assert_eq!(bstore.integrity_check().unwrap(), "ok");
     // Refuses to overwrite.
-    assert!(store.backup(&backup).is_err());
+    store.backup(&backup).unwrap_err();
     // mode 0600
     #[cfg(unix)]
     {
@@ -226,7 +228,7 @@ fn restore_refuses_running_daemon_and_newer_schema() {
         .write(true)
         .open(&lock_path)
         .unwrap();
-    assert!(lock.try_lock().is_ok());
+    lock.try_lock().unwrap();
     let err = hboard_sqlite::restore(&db, &backup, false).unwrap_err();
     assert!(err.contains("lock"), "refusal names the lock: {err}");
     drop(lock);

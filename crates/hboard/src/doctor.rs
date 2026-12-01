@@ -25,18 +25,27 @@ const STATES: [&str; 10] = [
     "failed",
 ];
 
+/// Severity of one doctor check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Level {
+    /// The check passed.
     Ok,
+    /// The check found a problem that does not fail the run.
     Warn,
+    /// The check found a problem that fails the run.
     Fail,
+    /// The check reports a fact, not a pass or a failure.
     Info,
 }
 
+/// One doctor finding: a level, a subject, and an optional remedy.
 #[derive(Debug, Clone)]
 pub struct Check {
+    /// Whether this check passed, warned, failed, or is informational.
     pub level: Level,
+    /// What was checked, in one line.
     pub subject: String,
+    /// How to fix it, or empty when there is nothing to do.
     pub remedy: String,
 }
 
@@ -69,6 +78,8 @@ impl Check {
             remedy: String::new(),
         }
     }
+    /// Formats this check as `level subject` or `level subject -- remedy`.
+    #[must_use]
     pub fn line(&self) -> String {
         let lvl = match self.level {
             Level::Ok => "ok",
@@ -82,6 +93,8 @@ impl Check {
             format!("{} {} -- {}", lvl, self.subject, self.remedy)
         }
     }
+    /// Returns this check as JSON with keys `level`, `subject`, and `remedy`.
+    #[must_use]
     pub fn to_json(&self) -> Value {
         json!({
             "level": match self.level {
@@ -97,13 +110,12 @@ impl Check {
 }
 
 /// Exit code: 0 clean, 1 warnings, 2 failures.
+#[must_use]
 pub fn exit_code(checks: &[Check]) -> i32 {
     if checks.iter().any(|c| c.level == Level::Fail) {
         2
-    } else if checks.iter().any(|c| c.level == Level::Warn) {
-        1
     } else {
-        0
+        i32::from(checks.iter().any(|c| c.level == Level::Warn))
     }
 }
 
@@ -124,8 +136,7 @@ fn mode_of(p: &Path) -> Option<u32> {
 
 fn on_path(bin: &str) -> bool {
     std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|d| d.join(bin).exists()))
-        .unwrap_or(false)
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(bin).exists()))
 }
 
 fn projects_of(cfg: &DaemonConfig, home: &Path) -> Vec<hboard_core::config::daemon::ProjectConfig> {
@@ -144,6 +155,8 @@ fn projects_of(cfg: &DaemonConfig, home: &Path) -> Vec<hboard_core::config::daem
     }
 }
 
+/// Reports whether the embedded UI bundle is the real build or the placeholder.
+#[must_use]
 pub fn embedded_app_check(source: &str) -> Check {
     let subject = format!("embedded app bundle: {source}");
     if source == "placeholder" {
@@ -158,6 +171,11 @@ pub fn embedded_app_check(source: &str) -> Check {
 
 /// Run all checks against the daemon home `home` (the directory that holds
 /// `.hboard/`). `project` filters to one project's checks where applicable.
+#[expect(
+    clippy::too_many_lines,
+    reason = "each check stays inline so the report order is the source order"
+)]
+#[must_use]
 pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
     let mut out = vec![embedded_app_check(crate::app::EMBEDDED_SOURCE)];
     let daemon_yaml = home.join(".hboard/daemon.yaml");
@@ -212,9 +230,11 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
     let secret = home.join(".hboard/ui-secret");
     if secret.exists() {
         match mode_of(&secret) {
-            Some(m) if m & 0o077 == 0 => out.push(Check::ok("ui-secret mode is 0600 or stricter")),
+            Some(m) if m.trailing_zeros() >= 6 => {
+                out.push(Check::ok("ui-secret mode is 0600 or stricter"));
+            }
             Some(m) => out.push(Check::fail(
-                format!("ui-secret mode is {:04o}", m),
+                format!("ui-secret mode is {m:04o}"),
                 format!("chmod 600 {}", secret.display()),
             )),
             None => out.push(Check::warn("ui-secret mode unreadable", "check the file")),
@@ -230,9 +250,11 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
     let devices_db = home.join(".hboard/devices.db");
     if devices_db.exists() {
         match mode_of(&devices_db) {
-            Some(m) if m & 0o077 == 0 => out.push(Check::ok("devices.db mode is 0600 or stricter")),
+            Some(m) if m.trailing_zeros() >= 6 => {
+                out.push(Check::ok("devices.db mode is 0600 or stricter"));
+            }
             Some(m) => out.push(Check::fail(
-                format!("devices.db mode is {:04o}", m),
+                format!("devices.db mode is {m:04o}"),
                 format!("chmod 600 {}", devices_db.display()),
             )),
             None => out.push(Check::warn("devices.db mode unreadable", "check the file")),
@@ -241,8 +263,7 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
             Ok(db) => {
                 let active = db
                     .list_devices()
-                    .map(|l| l.iter().filter(|d| d.revoked_at.is_none()).count())
-                    .unwrap_or(0);
+                    .map_or(0, |l| l.iter().filter(|d| d.revoked_at.is_none()).count());
                 out.push(Check::info(format!(
                     "devices.db schema {} with {active} active device(s)",
                     db.schema_version().unwrap_or(0)
@@ -263,8 +284,7 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
     // System clock sanity: leases and cron read it; anything before 2025 is wrong.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs().cast_signed());
     if now > 1_735_689_600 {
         out.push(Check::ok("system clock is past 2025-01-01"));
     } else {
@@ -295,7 +315,7 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
     let projects = projects_of(&cfg, home);
     let selected: Vec<_> = projects
         .iter()
-        .filter(|p| project.map(|n| n == p.name).unwrap_or(true))
+        .filter(|p| project.is_none_or(|n| n == p.name))
         .cloned()
         .collect();
     if selected.is_empty() {
@@ -311,7 +331,7 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         let hb = crate::config_dir_of(p);
         match validate_dir(&hb) {
             Ok(problems) if problems.is_empty() => {
-                out.push(Check::ok(format!("project {name}: .hboard validates")))
+                out.push(Check::ok(format!("project {name}: .hboard validates")));
             }
             Ok(problems) => {
                 for pr in &problems {
@@ -328,11 +348,11 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         let db = PathBuf::from(&p.db_path);
         if db.exists() {
             match mode_of(&db) {
-                Some(m) if m & 0o077 == 0 => out.push(Check::ok(format!(
+                Some(m) if m.trailing_zeros() >= 6 => out.push(Check::ok(format!(
                     "project {name}: db mode (and the role tokens inside, C8) is 0600 or stricter"
                 ))),
                 Some(m) => out.push(Check::fail(
-                    format!("project {name}: db mode is {:04o}", m),
+                    format!("project {name}: db mode is {m:04o}"),
                     format!("chmod 600 {}", db.display()),
                 )),
                 None => {}
@@ -343,7 +363,7 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
             Ok(store) => {
                 match store.integrity_check() {
                     Ok(ic) if ic == "ok" => {
-                        out.push(Check::ok(format!("project {name}: db integrity ok")))
+                        out.push(Check::ok(format!("project {name}: db integrity ok")));
                     }
                     Ok(ic) => out.push(Check::fail(
                         format!("project {name}: db integrity"),
@@ -362,7 +382,11 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
                     if let Ok(rd) = std::fs::read_dir(parent) {
                         for e in rd.flatten() {
                             let en = e.file_name().to_string_lossy().into_owned();
-                            if en.starts_with(&prefix) && en.ends_with(".bak") {
+                            if en.starts_with(&prefix)
+                                && Path::new(&en)
+                                    .extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bak"))
+                            {
                                 out.push(Check::info(format!(
                                     "project {name}: pre-migration backup {en} (consistent copy made before the upgrade; delete it when you are satisfied)"
                                 )));
@@ -391,12 +415,7 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
                     .list_steps_by_state(name, "leased")
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|s| {
-                        s.lease_expires_at
-                            .as_deref()
-                            .map(|e| *e < *now_s)
-                            .unwrap_or(false)
-                    })
+                    .filter(|s| s.lease_expires_at.as_deref().is_some_and(|e| *e < *now_s))
                     .count();
                 if stale > 0 {
                     out.push(Check::warn(
@@ -448,7 +467,9 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
                 // Pending approvals: over the configured limit, or pending past
                 // approval_reminder_hours (measured on the step's last activity).
                 let pending = store.list_pending_approvals(name).unwrap_or_default();
-                if (pending.len() as i64) > cfg.limits.max_pending_approvals {
+                if i64::try_from(pending.len()).unwrap_or(i64::MAX)
+                    > cfg.limits.max_pending_approvals
+                {
                     out.push(Check::warn(
                         format!(
                             "project {name}: {} pending approvals over the limit {}",
@@ -466,11 +487,10 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
                             .get_step(&a.step_id)
                             .ok()
                             .and_then(|s| s.last_activity_at)
-                            .map(|t| {
+                            .is_some_and(|t| {
                                 let e = parse_epoch(&t);
                                 e > 0 && e + reminder_secs < now
                             })
-                            .unwrap_or(false)
                     })
                     .count();
                 if old > 0 {
@@ -497,8 +517,7 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         let git_ok = std::process::Command::new("git")
             .args(["-C", repo.to_str().unwrap_or("."), "rev-parse", "--git-dir"])
             .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+            .is_ok_and(|o| o.status.success());
         if git_ok {
             out.push(Check::ok(format!(
                 "project {name}: repo_path is a git repository"
@@ -512,8 +531,7 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
                     &format!("refs/heads/{}", p.trunk),
                 ])
                 .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+                .is_ok_and(|o| o.status.success());
             if trunk_ok {
                 out.push(Check::ok(format!(
                     "project {name}: trunk branch '{}' exists",

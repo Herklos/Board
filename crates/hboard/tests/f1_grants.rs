@@ -3,8 +3,10 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! F1.2: grants generated from roles.yaml.
 
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use std::collections::HashMap;
 
@@ -24,7 +26,7 @@ fn example_dir(test_name: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let tmp = std::env::temp_dir().join(format!("hboard-grants-{}-{}", test_name, n));
+    let tmp = std::env::temp_dir().join(format!("hboard-grants-{test_name}-{n}"));
     let dst = tmp.join(".hboard");
     if dst.exists() {
         let _ = std::fs::remove_dir_all(&tmp);
@@ -59,8 +61,16 @@ fn generated_reviewer_cannot_write() {
         &example_dir("generated_reviewer_cannot_write"),
     ))
     .unwrap();
-    let deny = json["permissions"]["deny"].as_array().unwrap();
-    let allow = json["permissions"]["allow"].as_array().unwrap();
+    let deny = json
+        .json_field("permissions")
+        .json_field("deny")
+        .as_array()
+        .unwrap();
+    let allow = json
+        .json_field("permissions")
+        .json_field("allow")
+        .as_array()
+        .unwrap();
     assert!(deny.iter().any(|d| d == "Edit"), "reviewer must deny Edit");
     assert!(
         !allow
@@ -78,7 +88,11 @@ fn builder_has_no_bare_bash() {
         &example_dir("builder_has_no_bare_bash"),
     ))
     .unwrap();
-    let allow = json["permissions"]["allow"].as_array().unwrap();
+    let allow = json
+        .json_field("permissions")
+        .json_field("allow")
+        .as_array()
+        .unwrap();
     assert!(!allow.iter().any(|a| a == "Bash"), "no bare Bash");
     assert!(
         allow
@@ -126,8 +140,7 @@ fn examples_roles_all_generate() {
         );
         assert!(
             serde_json::from_str::<serde_json::Value>(&out).is_ok(),
-            "role {} must generate valid JSON",
-            name
+            "role {name} must generate valid JSON"
         );
     }
     let _ = HashMap::<String, String>::new();

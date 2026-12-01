@@ -31,10 +31,8 @@ fn skills_name_no_person_only_tool() {
         // request_approval is allowed; the others must not appear as tool calls.
         for p in person_only {
             assert!(
-                !text.contains(&format!("call `{}`", p)),
-                "skill {} names person-only {}",
-                s,
-                p
+                !text.contains(&format!("call `{p}`")),
+                "skill {s} names person-only {p}"
             );
         }
     }
@@ -48,8 +46,7 @@ fn skills_mention_heartbeat_before_long_commands() {
             .to_lowercase();
         assert!(
             text.contains("heartbeat"),
-            "skill {} must mention heartbeat",
-            s
+            "skill {s} must mention heartbeat"
         );
     }
 }

@@ -3,9 +3,11 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
-//! C4: runs pinned to workflow snapshots, steps created from the flow,
-//! schedules firing through start_run.
 
+//! C4: runs pinned to workflow snapshots, steps created from the flow,
+//! schedules firing through `start_run`.
+
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -39,7 +41,11 @@ fn fixture() -> F {
         project: "default".into(),
         ..EngineConfig::default()
     };
-    let engine = Engine::new(store.clone(), clock.clone(), cfg);
+    let engine = Engine::new(
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        cfg,
+    );
     store
         .create_agent(&Agent {
             id: "builder-laptop".into(),
@@ -101,7 +107,7 @@ fn run_has_snapshot_and_hash_and_first_step_from_flow() {
         .engine
         .start_run("default#1", "coding-task", "k1")
         .unwrap();
-    let run_id = r["run_id"].as_str().unwrap().to_string();
+    let run_id = r.json_field("run_id").as_str().unwrap().to_string();
     let run = f.store.get_run(&run_id).unwrap();
     assert!(
         !run.yaml_snapshot.is_empty(),
@@ -115,7 +121,10 @@ fn run_has_snapshot_and_hash_and_first_step_from_flow() {
         "hash matches snapshot"
     );
     assert!(run.yaml_snapshot.contains("coding-task"));
-    let step = f.store.get_step(r["step_id"].as_str().unwrap()).unwrap();
+    let step = f
+        .store
+        .get_step(r.json_field("step_id").as_str().unwrap())
+        .unwrap();
     assert_eq!(step.flow_index, 0);
     assert_eq!(
         step.name, "builder.implement",
@@ -138,12 +147,15 @@ fn snapshot_is_pinned_not_live() {
         .engine
         .start_run("default#1", "coding-task", "k1")
         .unwrap();
-    let run = f.store.get_run(r["run_id"].as_str().unwrap()).unwrap();
+    let run = f
+        .store
+        .get_run(r.json_field("run_id").as_str().unwrap())
+        .unwrap();
     // The snapshot stored at start is the canonical workflow JSON; later
     // engine calls execute from Run.yaml_snapshot, never the live config.
     let snap: serde_json::Value = serde_json::from_str(&run.yaml_snapshot).unwrap();
-    assert_eq!(snap["name"].as_str().unwrap(), "coding-task");
-    assert!(snap["flow"].as_array().unwrap().len() >= 2);
+    assert_eq!(snap.json_field("name").as_str().unwrap(), "coding-task");
+    assert!(snap.json_field("flow").as_array().unwrap().len() >= 2);
 }
 
 #[test]
@@ -175,7 +187,7 @@ fn file_record_without_workflow_picks_unique_created_trigger() {
         .engine
         .file_record("task", "", "A task", "[test] x", &[], "default#src", "kf")
         .unwrap();
-    assert_eq!(r["workflow"].as_str().unwrap(), "coding-task");
+    assert_eq!(r.json_field("workflow").as_str().unwrap(), "coding-task");
     // A kind with no created workflow of that team is ambiguous_workflow.
     let e = f
         .engine
@@ -206,7 +218,7 @@ fn schedule_fire_creates_step_for_planner_and_skips_without_record() {
     assert!(scheds.iter().any(|s| s.workflow == wf));
     f.clock.advance(10 * 365 * 24 * 3600); // far future: all due
     let r = f.engine.tick().unwrap();
-    assert!(r["schedules_fired"].as_i64().unwrap() >= 1);
+    assert!(r.json_field("schedules_fired").as_i64().unwrap() >= 1);
     let skipped = f
         .store
         .list_events_since("default", 0)

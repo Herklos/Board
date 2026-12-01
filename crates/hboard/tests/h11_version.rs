@@ -16,10 +16,10 @@ fn parse(out: &str) -> (String, String, String, i64) {
     let inner = tail
         .strip_prefix('(')
         .and_then(|t| t.strip_suffix(')'))
-        .unwrap_or_else(|| panic!("no parens in {:?}", out));
+        .unwrap_or_else(|| panic!("no parens in {out:?}"));
     let (sha, schema_s) = inner
         .split_once(", schema ")
-        .unwrap_or_else(|| panic!("no schema in {:?}", inner));
+        .unwrap_or_else(|| panic!("no schema in {inner:?}"));
     let schema: i64 = schema_s.parse().unwrap();
     (
         name.to_string(),
@@ -44,8 +44,7 @@ fn version_output_matches_format_and_schema() {
     let sha_clean = sha.strip_suffix("-dirty").unwrap_or(&sha);
     assert!(
         sha_clean.len() >= 7 && sha_clean.chars().all(|c| c.is_ascii_hexdigit()),
-        "sha {:?}",
-        sha
+        "sha {sha:?}"
     );
     assert_eq!(
         schema, SCHEMA_VERSION,
@@ -58,5 +57,5 @@ fn version_string_const_matches_binary() {
     // The library constant and the binary output agree on semver + schema.
     let v = hboard::VERSION_STRING;
     assert!(v.contains(env!("CARGO_PKG_VERSION")));
-    assert!(v.contains(&format!("schema {}", SCHEMA_VERSION)));
+    assert!(v.contains(&format!("schema {SCHEMA_VERSION}")));
 }

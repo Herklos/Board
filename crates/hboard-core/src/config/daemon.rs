@@ -7,13 +7,21 @@ use std::path::Path;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DaemonConfig {
+    /// Address the daemon binds, as `host:port` (default `127.0.0.1:7878`).
     pub listen: String,
+    /// Projects this daemon hosts. Empty means the single default project.
     pub projects: Vec<ProjectConfig>,
+    /// Minutes a builder step stays leased (default 120).
     pub lease_build_minutes: i64,
+    /// Minutes a non-builder step stays leased (default 30).
     pub lease_review_minutes: i64,
+    /// Minutes of silence before a leased step moves to `needs_check` (default 40).
     pub inactivity_minutes: i64,
+    /// Most steps one harness may hold leased at the same time (default 2).
     pub max_leased_per_harness: i64,
+    /// Hours a pending approval may age before doctor warns (default 24).
     pub approval_reminder_hours: i64,
+    /// Path of the token store file (default `~/.hboard/tokens.db`).
     pub token_store: String,
     /// H2: limits and rate control.
     #[serde(default)]
@@ -83,7 +91,7 @@ pub struct LimitsConfig {
     pub max_criterion_bytes: usize,
     /// Max characters for a title (200).
     pub max_title_chars: usize,
-    /// Max items one list_items call returns (200).
+    /// Max items one `list_items` call returns (200).
     pub max_list_items: i64,
     /// Max open sessions per agent (8).
     pub max_sessions_per_agent: i64,
@@ -114,20 +122,32 @@ impl Default for LimitsConfig {
 /// One hosted project.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectConfig {
+    /// Project name. The shim sends it as `X-HBoard-Project`.
     pub name: String,
+    /// Path of the git working tree for this project.
     pub repo_path: String,
+    /// Optional git remote URL for this repository.
     pub git_remote: Option<String>,
+    /// Git branch name of this project's trunk.
     pub trunk: String,
+    /// Storage adapter name. The daemon opens `sqlite`.
     pub adapter: String,
+    /// Path of this project's SQLite database.
     pub db_path: String,
     /// Optional override for the .hboard/ directory (D1); defaults to
-    /// <repo_path>/.hboard/.
+    /// <`repo_path>/.hboard`/.
     #[serde(default)]
     pub config_dir: Option<String>,
 }
 
 impl DaemonConfig {
     /// Load from a YAML file, or return defaults if missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns `E-CFG-001` when the file cannot be read and `E-CFG-002` when
+    /// YAML does not match the type. A missing file is not an error: the
+    /// defaults are returned.
     pub fn load(path: &Path) -> Result<Self, String> {
         if !path.exists() {
             return Ok(DaemonConfig::default());

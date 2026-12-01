@@ -4,11 +4,12 @@
     reason = "integration tests use panics as assertions"
 )]
 //! C8: one daemon, several projects. Project resolution via X-HBoard-Project
-//! (HBOARD_PROJECT in the shim), project_required with no header and several
-//! projects, wrong_project for a token of another project, per-project
+//! (`HBOARD_PROJECT` in the shim), `project_required` with no header and several
+//! projects, `wrong_project` for a token of another project, per-project
 //! isolation of items/events/approvals and of the sweeper.
 
 use hboard::api::server::{router, ApiState};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -95,14 +96,24 @@ async fn start_two_projects() -> Daemon {
         .create_agent(&agent("a-in-b", "builder", "a-tok", "alpha"))
         .unwrap();
     let engines = vec![
-        mk_engine("alpha", store_a.clone(), clock.clone()),
-        mk_engine("beta", store_b.clone(), clock.clone()),
+        mk_engine(
+            "alpha",
+            std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store_a),
+            std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        ),
+        mk_engine(
+            "beta",
+            std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store_b),
+            std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        ),
     ];
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let state = ApiState {
-        engine: engines[0].clone(),
+        engine: std::sync::Arc::<hboard_core::engine::Engine>::clone(
+            engines.first().expect("in range"),
+        ),
         engines: engines.clone(),
         clock,
         ui_secret: ui_secret.clone(),
@@ -131,10 +142,10 @@ async fn start_two_projects() -> Daemon {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
     Daemon {
-        base: format!("http://{}", addr),
+        base: format!("http://{addr}"),
         engines,
         stores: vec![store_a, store_b],
         ui_secret,
@@ -187,7 +198,7 @@ async fn project_required_without_header_when_several_projects() {
     )
     .await;
     assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
-    assert_eq!(v["error"]["code"], "project_required");
+    assert_eq!(v.json_field("error").json_field("code"), "project_required");
     // One project configured: no header needed (covered by the f1 tests via
     // ApiState::single); here an unknown name is refused.
     let (status, v) = call(
@@ -199,7 +210,7 @@ async fn project_required_without_header_when_several_projects() {
     )
     .await;
     assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
-    assert_eq!(v["error"]["code"], "unknown_project");
+    assert_eq!(v.json_field("error").json_field("code"), "unknown_project");
 }
 
 #[tokio::test]
@@ -207,36 +218,57 @@ async fn wrong_project_for_a_token_of_another_project() {
     let d = start_two_projects().await;
     // a-tok exists in beta's store but is stamped alpha.
     let v = join(&d, "a-tok", Some("beta")).await;
-    assert_eq!(v["ok"], false);
-    assert_eq!(v["error"]["code"], "wrong_project");
+    assert_eq!(v.json_field("ok"), false);
+    assert_eq!(v.json_field("error").json_field("code"), "wrong_project");
     // The same token against its own project works.
     let v = join(&d, "a-tok", Some("alpha")).await;
-    assert_eq!(v["ok"], true);
+    assert_eq!(v.json_field("ok"), true);
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "isolation of items, approvals, and events is one scenario"
+)]
 async fn two_projects_are_isolated() {
     let d = start_two_projects().await;
     // Same local record id in both projects.
-    d.stores[0]
+    d.stores
+        .first()
+        .expect("in range")
         .create_record(&record("alpha", "alpha#1"))
         .unwrap();
-    d.stores[1]
+    d.stores
+        .get(1)
+        .expect("in range")
         .create_record(&record("beta", "beta#1"))
         .unwrap();
     // An approval in alpha only.
     let a = join(&d, "a-tok", Some("alpha")).await;
-    let sid = a["result"]["session_id"].as_str().unwrap().to_string();
-    d.engines[0]
-        .start_run("alpha#1", "coding-task", "sr-a")
-        .unwrap();
-    let step_id = d.engines[0]
-        .claim_next(&sid, Some("alpha#1"), "c-a")
-        .unwrap()["step_id"]
+    let sid = a
+        .json_field("result")
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string();
-    d.engines[0]
+    d.engines
+        .first()
+        .expect("in range")
+        .start_run("alpha#1", "coding-task", "sr-a")
+        .unwrap();
+    let step_id = d
+        .engines
+        .first()
+        .expect("in range")
+        .claim_next(&sid, Some("alpha#1"), "c-a")
+        .unwrap()
+        .json_field("step_id")
+        .as_str()
+        .unwrap()
+        .to_string();
+    d.engines
+        .first()
+        .expect("in range")
         .request_approval(&sid, &step_id, "approve alpha work", "ap-a")
         .unwrap();
 
@@ -249,11 +281,16 @@ async fn two_projects_are_isolated() {
         serde_json::json!({"session_id": sid}),
     )
     .await;
-    let items_a = va["result"].to_string();
-    assert!(items_a.contains("alpha#1"), "alpha items: {}", items_a);
-    assert!(!items_a.contains("beta#1"), "alpha saw beta: {}", items_a);
+    let items_a = va.json_field("result").to_string();
+    assert!(items_a.contains("alpha#1"), "alpha items: {items_a}");
+    assert!(!items_a.contains("beta#1"), "alpha saw beta: {items_a}");
     let b = join(&d, "b-tok", Some("beta")).await;
-    let sid_b = b["result"]["session_id"].as_str().unwrap().to_string();
+    let sid_b = b
+        .json_field("result")
+        .json_field("session_id")
+        .as_str()
+        .unwrap()
+        .to_string();
     let (_, vb) = call(
         &d,
         "list_items",
@@ -262,7 +299,7 @@ async fn two_projects_are_isolated() {
         serde_json::json!({"session_id": sid_b}),
     )
     .await;
-    let items_b = vb["result"].to_string();
+    let items_b = vb.json_field("result").to_string();
     assert!(items_b.contains("beta#1"));
     assert!(!items_b.contains("alpha#1"));
 
@@ -277,7 +314,7 @@ async fn two_projects_are_isolated() {
         .json()
         .await
         .unwrap();
-    assert_eq!(ra["approvals"].as_array().unwrap().len(), 1);
+    assert_eq!(ra.json_field("approvals").as_array().unwrap().len(), 1);
     let rb: serde_json::Value = client
         .get(format!("{}/v1/needs-you?project=beta", d.base))
         .header("Cookie", format!("hboard_ui={}", d.ui_secret))
@@ -287,7 +324,7 @@ async fn two_projects_are_isolated() {
         .json()
         .await
         .unwrap();
-    assert_eq!(rb["approvals"].as_array().unwrap().len(), 0);
+    assert_eq!(rb.json_field("approvals").as_array().unwrap().len(), 0);
 
     // Events per project.
     let ea: serde_json::Value = client
@@ -308,13 +345,18 @@ async fn two_projects_are_isolated() {
         .json()
         .await
         .unwrap();
-    assert!(!ea["events"].as_array().unwrap().is_empty());
+    assert_ne!(
+        ea.json_field("events").as_array().map(Vec::len),
+        Some(0),
+        "alpha events"
+    );
     // Every event in beta's view belongs to project beta (no alpha leakage).
-    assert!(eb["events"]
+    assert!(eb
+        .json_field("events")
         .as_array()
         .unwrap()
         .iter()
-        .all(|e| e["project"] == "beta"));
+        .all(|e| e.json_field("project") == "beta"));
 }
 
 #[tokio::test]
@@ -322,14 +364,18 @@ async fn sweeper_runs_per_project() {
     let d = start_two_projects().await;
     // A leased step with an expired lease in each project.
     for (i, proj) in ["alpha", "beta"].iter().enumerate() {
-        d.stores[i]
-            .create_record(&record(proj, &format!("{}#1", proj)))
+        d.stores
+            .get(i)
+            .expect("project")
+            .create_record(&record(proj, &format!("{proj}#1")))
             .unwrap();
-        d.stores[i]
+        d.stores
+            .get(i)
+            .expect("project")
             .create_step(&Step {
-                id: format!("{}#step", proj),
-                run_id: format!("{}#run", proj),
-                record_id: format!("{}#1", proj),
+                id: format!("{proj}#step"),
+                run_id: format!("{proj}#run"),
+                record_id: format!("{proj}#1"),
                 flow_index: 0,
                 name: "builder.implement".into(),
                 role: "builder".into(),
@@ -337,7 +383,7 @@ async fn sweeper_runs_per_project() {
                 state: "leased".into(),
                 attempt: 0,
                 max_attempts: 3,
-                lease_owner: Some(format!("sess-{}", proj)),
+                lease_owner: Some(format!("sess-{proj}")),
                 lease_expires_at: Some("2000-01-01T00:00:00Z".into()),
                 last_activity_at: None,
                 next_run_at: None,
@@ -347,11 +393,24 @@ async fn sweeper_runs_per_project() {
             .unwrap();
     }
     // Sweep only alpha.
-    d.engines[0].tick().unwrap();
+    d.engines.first().expect("in range").tick().unwrap();
     assert_eq!(
-        d.stores[0].get_step("alpha#step").unwrap().state,
+        d.stores
+            .first()
+            .expect("in range")
+            .get_step("alpha#step")
+            .unwrap()
+            .state,
         "needs_check"
     );
     // beta untouched.
-    assert_eq!(d.stores[1].get_step("beta#step").unwrap().state, "leased");
+    assert_eq!(
+        d.stores
+            .get(1)
+            .expect("in range")
+            .get_step("beta#step")
+            .unwrap()
+            .state,
+        "leased"
+    );
 }

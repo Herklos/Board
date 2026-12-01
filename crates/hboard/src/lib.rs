@@ -23,6 +23,25 @@ pub const VERSION_STRING: &str = concat!(
     ")"
 );
 
+/// Read an object field without indexing [`serde_json::Value`].
+///
+/// A missing field, or a value that is not an object, is null. Callers that
+/// used to write `value["key"]` get the same null for a missing field, and a
+/// non-object no longer panics.
+pub trait JsonField {
+    /// Field `key`, or null when this value has no such field.
+    #[must_use]
+    fn json_field(&self, key: &str) -> &serde_json::Value;
+}
+
+const JSON_NULL: serde_json::Value = serde_json::Value::Null;
+
+impl JsonField for serde_json::Value {
+    fn json_field(&self, key: &str) -> &serde_json::Value {
+        self.get(key).unwrap_or(&JSON_NULL)
+    }
+}
+
 use hboard_core::config::daemon::ProjectConfig;
 use hboard_core::config::validator::{validate, Problem};
 use hboard_core::config::workflows::BoardConfig;
@@ -48,8 +67,9 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// The .hboard/ directory of a project (D1): config_dir override, else
-/// <repo_path>/.hboard/.
+/// The .hboard/ directory of a project (D1): `config_dir` override, else
+/// <`repo_path>/.hboard`/.
+#[must_use]
 pub fn config_dir_of(project: &ProjectConfig) -> PathBuf {
     match &project.config_dir {
         Some(d) => PathBuf::from(d),
@@ -57,10 +77,15 @@ pub fn config_dir_of(project: &ProjectConfig) -> PathBuf {
     }
 }
 
-/// Load and validate a project's .hboard/, then build the EngineConfig from
+/// Load and validate a project's .hboard/, then build the `EngineConfig` from
 /// it: families from roles.yaml in file order (defaults only when the file
-/// has none), independent_roles from every role with independent_of set,
-/// role_tools from board_tools_for for every role, planner included (C3).
+/// has none), `independent_roles` from every role with `independent_of` set,
+/// `role_tools` from `board_tools_for` for every role, planner included (C3).
+///
+/// # Errors
+///
+/// Returns `ConfigError` when the project's `.hboard/` directory fails to
+/// load, or when validation reports one or more problems.
 pub fn build_engine_config(project: &ProjectConfig) -> Result<EngineConfig, ConfigError> {
     let dir = config_dir_of(project);
     let board = BoardConfig::load(&dir).map_err(|e| {
@@ -105,6 +130,10 @@ pub fn build_engine_config(project: &ProjectConfig) -> Result<EngineConfig, Conf
 }
 
 /// Build an Engine for a project from its daemon config and store (C3).
+///
+/// # Errors
+///
+/// Returns `ConfigError` when the project config fails to load or validate.
 pub fn build_engine(
     project: &ProjectConfig,
     store: Arc<dyn Store>,
@@ -121,6 +150,7 @@ pub fn build_engine(
 /// tools/list and the generated grants share one source:
 /// `write` -> submit, `test` -> verify, neither -> neither (planner);
 /// every role gets the `All` tools. Landing tools are granted to no role today.
+#[must_use]
 pub fn board_tools_for(role: &hboard_core::config::workflows::Role) -> Vec<String> {
     use hboard_mcp::tools::{ToolGate, TOOLS};
     TOOLS

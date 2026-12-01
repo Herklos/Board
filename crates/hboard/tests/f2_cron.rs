@@ -53,7 +53,11 @@ fn catch_up_skip_does_not_replay() {
         project: "default".into(),
         ..EngineConfig::default()
     };
-    let engine = Engine::new(store.clone(), clock.clone(), cfg);
+    let engine = Engine::new(
+        Arc::<SqliteStore>::clone(&store),
+        Arc::<FakeClock>::clone(&clock),
+        cfg,
+    );
     store
         .create_record(&Record {
             id: "phase#1".into(),

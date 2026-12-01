@@ -3,15 +3,17 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! H4: a seeded invariant test. An in-tree xorshift generator (no rand crate)
 //! drives random sequences of operations over three builders, two reviewers
 //! of different families and two projects. After EVERY operation the
 //! invariants I1-I10 are checked on both stores; the first failure prints the
 //! seed and the operation trace.
 //!
-//! Defaults: 200 seeds (HBOARD_SEEDS=n overrides, HBOARD_SEED=k reruns one
+//! Defaults: 200 seeds (`HBOARD_SEEDS=n` overrides, `HBOARD_SEED=k` reruns one
 //! seed). On failure the seed is printed; the test panics.
 
+use hboard::JsonField;
 use hboard_core::config::workflows::{BoardConfig, FlowEntry, ResourceDef};
 use hboard_core::engine::clock::{format_epoch, Clock, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -28,7 +30,7 @@ struct Rng(u64);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1)
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
     fn next(&mut self) -> u64 {
         let mut x = self.0;
@@ -36,13 +38,15 @@ impl Rng {
         x ^= x << 25;
         x ^= x >> 27;
         self.0 = x;
-        x.wrapping_mul(0x2545F4914F6CDD1D)
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
     fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
     fn pick<'a, T>(&mut self, v: &'a [T]) -> &'a T {
-        &v[self.below(v.len() as u64) as usize]
+        let n = u64::try_from(v.len()).expect("len fits");
+        let idx = usize::try_from(self.below(n)).expect("index fits");
+        v.get(idx).expect("in range")
     }
 }
 
@@ -98,8 +102,8 @@ fn mk_project(name: &str, clock: Arc<FakeClock>, tokens: &[(&str, &str, &str, &s
         }
     }
     let engine = Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        clock,
         EngineConfig {
             board,
             project: name.to_string(),
@@ -148,7 +152,11 @@ fn new_world(seed: u64) -> World {
         for (id, tok) in REVIEWERS {
             toks.push((id, "reviewer", "m", tok));
         }
-        projs.push(mk_project(name, clock.clone(), &toks));
+        projs.push(mk_project(
+            name,
+            std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+            &toks,
+        ));
     }
     World {
         projs,
@@ -165,15 +173,27 @@ impl World {
         format!("s{}-op{}-{}", seed, op, self.rng.next())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "each op is one match over the operation set"
+    )]
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "the scenario uses one-letter record ids"
+    )]
     fn do_op(&mut self, seed: u64, op: usize) {
-        let proj = self.rng.below(self.projs.len() as u64) as usize;
+        let proj = usize::try_from(
+            self.rng
+                .below(u64::try_from(self.projs.len()).expect("len fits")),
+        )
+        .expect("index fits");
         let choice = self.rng.below(14);
         let k = self.key(seed, op);
-        let desc = format!("op{} proj{} choice{} key{}", op, proj, choice, k);
-        self.trace.push(desc.clone());
+        let desc = format!("op{op} proj{proj} choice{choice} key{k}");
+        self.trace.push(desc);
         let sid_opt = self.random_session(proj);
         let sid_role = self.random_session_of_role(proj, "reviewer");
-        let w = &mut self.projs[proj];
+        let w = self.projs.get_mut(proj).expect("project");
         let e = &w.engine;
         match choice {
             0 | 1 => {
@@ -196,7 +216,7 @@ impl World {
                     "gemini-2"
                 };
                 if let Ok(r) = e.join(tok, "harness", model, None, "implementation", role, &k) {
-                    let sid = r["session_id"].as_str().unwrap().to_string();
+                    let sid = r.json_field("session_id").as_str().unwrap().to_string();
                     self.sessions.push((proj, sid));
                 }
             }
@@ -206,10 +226,10 @@ impl World {
                     "sess-bogus".to_string()
                 } else {
                     let (p, s) = self.rng.pick(&self.sessions).clone();
-                    if p != proj {
-                        "sess-bogus".to_string()
-                    } else {
+                    if p == proj {
                         s
+                    } else {
+                        "sess-bogus".to_string()
                     }
                 };
                 let rec = if self.records.is_empty() || self.rng.below(3) == 0 {
@@ -311,8 +331,8 @@ impl World {
             }
             11 => {
                 // clock advance, sometimes backwards
-                let delta =
-                    self.rng.below(7200) as i64 - if self.rng.below(8) == 0 { 3600 } else { 0 };
+                let delta = i64::try_from(self.rng.below(7200)).expect("delta fits")
+                    - if self.rng.below(8) == 0 { 3600 } else { 0 };
                 self.clock.advance(delta);
             }
             12 => {
@@ -354,7 +374,7 @@ impl World {
 
     fn random_session_of_role(&mut self, proj: usize, role: &str) -> Option<String> {
         // Sessions carry a role via the store.
-        let w = &self.projs[proj];
+        let w = self.projs.get(proj).expect("project");
         let mut out = Vec::new();
         for (p, s) in &self.sessions {
             if *p == proj {
@@ -412,6 +432,7 @@ fn all_events(store: &SqliteStore, project: &str) -> Vec<hboard_core::store::Eve
 }
 
 /// Check I1-I10 on one project store. Returns violations.
+#[expect(clippy::too_many_lines, reason = "I1 through I10 are checked together")]
 fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<String> {
     let mut v = Vec::new();
     let steps = all_steps(store, project);
@@ -617,10 +638,13 @@ fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<
     // I10 (N4): active resource leases per resource never exceed capacity.
     for (name, def) in &engine.config.board.resources.resources {
         let leases = store.list_resource_leases(name).unwrap();
-        let active = leases
-            .iter()
-            .filter(|l| l.expires_at.as_str() > now)
-            .count() as i64;
+        let active = i64::try_from(
+            leases
+                .iter()
+                .filter(|l| l.expires_at.as_str() > now)
+                .count(),
+        )
+        .expect("count fits");
         if active > def.capacity {
             v.push(format!(
                 "I10: resource {name} has {active} active leases > capacity {}",
@@ -652,8 +676,11 @@ fn seeded_invariants() {
                 let v = check(&p.store, &p.engine, &p.name, &now);
                 if !v.is_empty() {
                     eprintln!("SEED {seed} FAILED at op {op}");
-                    eprintln!("trace: {:?}", &w.trace[..w.trace.len().min(20)]);
-                    panic!("seed {seed} op {op}: {:?}", v);
+                    eprintln!(
+                        "trace: {:?}",
+                        w.trace.get(..w.trace.len().min(20)).expect("in range")
+                    );
+                    panic!("seed {seed} op {op}: {v:?}");
                 }
             }
         }

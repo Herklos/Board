@@ -7,21 +7,39 @@ use std::path::Path;
 /// A validation problem.
 #[derive(Debug, Clone)]
 pub struct Problem {
+    /// Path of the file the problem was found in.
     pub file: String,
+    /// 1-based line in that file, or 0 when the problem is the whole file.
     pub line: usize,
+    /// Catalogue code plus the human text (`E-CFG-NNN: ...`).
     pub message: String,
 }
 
 /// Run the validator over a .hboard/ directory.
+///
+/// # Errors
+///
+/// Returns the error from [`BoardConfig::load`] when a file cannot be read
+/// or its YAML does not match the expected type.
 pub fn validate_dir(hboard_dir: &Path) -> Result<Vec<Problem>, String> {
     let cfg = BoardConfig::load(hboard_dir)?;
     Ok(validate(&cfg))
 }
 
 /// Validate a loaded config.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the board config; splitting it splits the error catalogue"
+)]
 pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
     let mut problems = vec![];
-    let role_names: Vec<&str> = cfg.roles.roles.keys().map(|s| s.as_str()).collect();
+    let role_names: Vec<&str> = cfg
+        .roles
+        .roles
+        .keys()
+        .map(std::string::String::as_str)
+        .collect();
     let wf_names: Vec<&str> = cfg.workflows.iter().map(|w| w.name.as_str()).collect();
 
     // An empty roles file is itself a problem (otherwise every workflow step
@@ -75,7 +93,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
         // Flow must not be empty and must end.
         if wf.flow.is_empty() {
             problems.push(Problem {
-                file: file.clone(),
+                file,
                 line: 1,
                 message: "E-CFG-014: flow is empty".into(),
             });
@@ -105,7 +123,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                         problems.push(Problem {
                             file: file.clone(),
                             line,
-                            message: format!("E-CFG-016: step references unknown role '{}'", role),
+                            message: format!("E-CFG-016: step references unknown role '{role}'"),
                         });
                     }
                     // max_loops is at least 1.
@@ -126,8 +144,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                                 file: file.clone(),
                                 line,
                                 message: format!(
-                                    "E-CFG-018: on_exhausted must be 'human' or 'fail', got '{}'",
-                                    oe
+                                    "E-CFG-018: on_exhausted must be 'human' or 'fail', got '{oe}'"
                                 ),
                             });
                         }
@@ -138,7 +155,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             problems.push(Problem {
                                 file: file.clone(),
                                 line,
-                                message: format!("E-CFG-019: unknown guard '{}'", g),
+                                message: format!("E-CFG-019: unknown guard '{g}'"),
                             });
                         }
                     }
@@ -146,62 +163,71 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                     // earlier gate or verification stage in the same flow.
                     for g in &s.requires {
                         if g == guards::HUMAN_APPROVE
-                            && !wf.flow[..i]
-                                .iter()
-                                .any(|e| matches!(e, FlowEntry::Gate(x) if x.gate == guards::HUMAN_APPROVE))
-                        {
-                            problems.push(Problem {
-                                file: file.clone(),
-                                line,
-                                message: format!("E-CFG-020: requires '{}' but no earlier human.approve gate in this flow",
-                                    g
-                                ),
-                            });
-                        }
-                        if g == guards::VERIFIER_ACCEPT
-                            && !wf.flow[..i].iter().enumerate().any(|(j, e)| {
-                                j > 0
-                                    && matches!((e, &wf.flow[j - 1]), (FlowEntry::Step(se), FlowEntry::Step(_))
-                                        if cfg.roles.roles.get(se.step.split('.').next().unwrap_or(""))
-                                            .and_then(|r| r.independent_of.as_ref()).is_some())
+                            && !wf.flow.get(..i).is_some_and(|earlier| {
+                                earlier.iter().any(|e| {
+                                    matches!(e, FlowEntry::Gate(x) if x.gate == guards::HUMAN_APPROVE)
+                                })
                             })
                         {
                             problems.push(Problem {
                                 file: file.clone(),
                                 line,
-                                message: format!("E-CFG-021: requires '{}' but no verification stage precedes this entry",
-                                    g
+                                message: format!("E-CFG-020: requires '{g}' but no earlier human.approve gate in this flow"
+                                ),
+                            });
+                        }
+                        if g == guards::VERIFIER_ACCEPT
+                            && !wf.flow.get(..i).is_some_and(|earlier| {
+                                earlier.iter().enumerate().any(|(j, e)| {
+                                    j > 0
+                                        && matches!(
+                                            (e, earlier.get(j - 1)),
+                                            (
+                                                FlowEntry::Step(se),
+                                                Some(FlowEntry::Step(_))
+                                            ) if cfg
+                                                .roles
+                                                .roles
+                                                .get(se.step.split('.').next().unwrap_or(""))
+                                                .and_then(|r| r.independent_of.as_ref())
+                                                .is_some()
+                                        )
+                                })
+                            })
+                        {
+                            problems.push(Problem {
+                                file: file.clone(),
+                                line,
+                                message: format!("E-CFG-021: requires '{g}' but no verification stage precedes this entry"
                                 ),
                             });
                         }
                     }
                     // on_reject target must exist as a step in the flow.
                     if let Some(t) = &s.on_reject {
-                        if !wf
+                        if wf
                             .flow
                             .iter()
                             .any(|e| matches!(e, FlowEntry::Step(x) if &x.step == t))
                         {
-                            problems.push(Problem {
-                                file: file.clone(),
-                                line,
-                                message: format!(
-                                    "E-CFG-022: on_reject target '{}' is not a step in this flow",
-                                    t
-                                ),
-                            });
-                        } else {
                             // C6: on_reject names the step entry immediately before.
                             match wf.flow.get(i.wrapping_sub(1)) {
                                 Some(FlowEntry::Step(prev)) if &prev.step == t => {}
                                 _ => problems.push(Problem {
                                     file: file.clone(),
                                     line,
-                                    message: format!("E-CFG-023: on_reject '{}' must name the step entry immediately before this entry",
-                                        t
+                                    message: format!("E-CFG-023: on_reject '{t}' must name the step entry immediately before this entry"
                                     ),
                                 }),
                             }
+                        } else {
+                            problems.push(Problem {
+                                file: file.clone(),
+                                line,
+                                message: format!(
+                                    "E-CFG-022: on_reject target '{t}' is not a step in this flow"
+                                ),
+                            });
                         }
                         // Bounded loop: max_loops + on_exhausted required when on_reject present.
                         if s.on_exhausted.is_none() {
@@ -247,8 +273,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                                             file: file.clone(),
                                             line,
                                             message: format!(
-                                                "E-CFG-026: duplicate resource '{}' in uses",
-                                                n
+                                                "E-CFG-026: duplicate resource '{n}' in uses"
                                             ),
                                         });
                                     }
@@ -257,8 +282,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                                             file: file.clone(),
                                             line,
                                             message: format!(
-                                                "E-CFG-026: uses names unknown resource '{}' (not in resources.yaml)",
-                                                n
+                                                "E-CFG-026: uses names unknown resource '{n}' (not in resources.yaml)"
                                             ),
                                         });
                                     }
@@ -382,7 +406,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                 problems.push(Problem {
                     file: "resources.yaml".into(),
                     line: 0,
-                    message: format!("E-CFG-039: resource '{}' capacity must be at least 1", name),
+                    message: format!("E-CFG-039: resource '{name}' capacity must be at least 1"),
                 });
             }
             if r.lease_minutes < 1 {
@@ -390,8 +414,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                     file: "resources.yaml".into(),
                     line: 0,
                     message: format!(
-                        "E-CFG-040: resource '{}' lease_minutes must be at least 1",
-                        name
+                        "E-CFG-040: resource '{name}' lease_minutes must be at least 1"
                     ),
                 });
             }
@@ -424,10 +447,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                 problems.push(Problem {
                     file: "teams.yaml".into(),
                     line: 1,
-                    message: format!(
-                        "E-CFG-035: team '{}' references unknown role '{}'",
-                        tname, r
-                    ),
+                    message: format!("E-CFG-035: team '{tname}' references unknown role '{r}'"),
                 });
             }
         }
@@ -436,10 +456,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                 problems.push(Problem {
                     file: "teams.yaml".into(),
                     line: 1,
-                    message: format!(
-                        "E-CFG-036: team '{}' references unknown workflow '{}'",
-                        tname, w
-                    ),
+                    message: format!("E-CFG-036: team '{tname}' references unknown workflow '{w}'"),
                 });
             }
         }
@@ -453,8 +470,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                     file: "roles.yaml".into(),
                     line: 1,
                     message: format!(
-                        "E-CFG-037: role '{}' independent_of unknown role '{}'",
-                        rname, dep
+                        "E-CFG-037: role '{rname}' independent_of unknown role '{dep}'"
                     ),
                 });
             }
@@ -462,7 +478,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                 problems.push(Problem {
                     file: "roles.yaml".into(),
                     line: 1,
-                    message: format!("E-CFG-038: role '{}' independent_of itself (cycle)", rname),
+                    message: format!("E-CFG-038: role '{rname}' independent_of itself (cycle)"),
                 });
             }
         }
@@ -473,12 +489,16 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
 
 /// S4: validate daemon.yaml itself (currently: the shape of `public_url`).
 /// Returns a Display-able error string with the catalogue code, or Ok.
+///
+/// # Errors
+///
+/// Returns `E-CFG-042` when `public_url` is set and is not an http or https
+/// URL with a host and no path, query, or fragment.
 pub fn validate_daemon(cfg: &super::daemon::DaemonConfig) -> Result<(), String> {
     if let Some(url) = &cfg.public_url {
         let bad = |why: &str| {
             format!(
-                "E-CFG-042: public_url '{}' in daemon.yaml is invalid: {} (want an http or https URL with a host and no path, query or fragment)",
-                url, why
+                "E-CFG-042: public_url '{url}' in daemon.yaml is invalid: {why} (want an http or https URL with a host and no path, query or fragment)"
             )
         };
         let rest = match url.split_once("://") {

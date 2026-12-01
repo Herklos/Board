@@ -3,8 +3,10 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! F1.4: shim correctness tests against the spawned binary.
 
+use hboard::JsonField;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -29,7 +31,7 @@ fn exchange(child: std::process::Child, lines: &[serde_json::Value]) -> Vec<serd
     {
         let mut stdin = child.stdin.take().unwrap();
         for l in lines {
-            let _ = writeln!(stdin, "{}", l);
+            let _ = writeln!(stdin, "{l}");
         }
         // drop stdin -> EOF
     }
@@ -51,8 +53,22 @@ fn initialize_then_list_tools() {
         ],
     );
     assert_eq!(out.len(), 2);
-    assert!(out[0]["result"]["protocolVersion"].is_string());
-    assert!(out[1]["result"]["tools"].as_array().unwrap().len() > 5);
+    assert!(out
+        .first()
+        .expect("in range")
+        .json_field("result")
+        .json_field("protocolVersion")
+        .is_string());
+    assert!(
+        out.get(1)
+            .expect("in range")
+            .json_field("result")
+            .json_field("tools")
+            .as_array()
+            .unwrap()
+            .len()
+            > 5
+    );
 }
 
 #[test]
@@ -67,7 +83,7 @@ fn notification_gets_no_reply() {
     );
     // Only the ping (with id) gets a reply.
     assert_eq!(out.len(), 1);
-    assert_eq!(out[0]["id"], 1);
+    assert_eq!(out.first().expect("in range").json_field("id"), 1);
 }
 
 #[test]
@@ -102,8 +118,15 @@ fn malformed_line_keeps_running() {
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect();
     assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0]["error"]["code"], -32700);
-    assert_eq!(lines[1]["id"], 9);
+    assert_eq!(
+        lines
+            .first()
+            .expect("in range")
+            .json_field("error")
+            .json_field("code"),
+        -32700
+    );
+    assert_eq!(lines.get(1).expect("in range").json_field("id"), 9);
     let _ = out;
 }
 
@@ -115,7 +138,13 @@ fn unknown_method_is_an_error() {
         &[serde_json::json!({"jsonrpc":"2.0","id":5,"method":"bogus/method"})],
     );
     assert_eq!(out.len(), 1);
-    assert_eq!(out[0]["error"]["code"], -32601);
+    assert_eq!(
+        out.first()
+            .expect("in range")
+            .json_field("error")
+            .json_field("code"),
+        -32601
+    );
 }
 
 #[test]
@@ -127,7 +156,13 @@ fn daemon_down_gives_a_tool_error() {
             serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"join","arguments":{}}}),
         ],
     );
-    assert_eq!(out[0]["result"]["isError"], true);
+    assert_eq!(
+        out.first()
+            .expect("in range")
+            .json_field("result")
+            .json_field("isError"),
+        true
+    );
 }
 
 #[test]

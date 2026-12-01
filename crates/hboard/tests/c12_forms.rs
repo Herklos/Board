@@ -4,10 +4,11 @@
     reason = "integration tests use panics as assertions"
 )]
 //! C12: browser forms work. Every UI POST accepts a urlencoded form body (the
-//! shared UiBody extractor), not only JSON — the 415 bug is fixed — and a form
+//! shared `UiBody` extractor), not only JSON — the 415 bug is fixed — and a form
 //! post gets a 303 redirect back to the board. Six named tests.
 
 use hboard::api::server::{router, summary_hash, ApiState};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -78,8 +79,8 @@ async fn start() -> D {
     )
     .unwrap();
     let engine = Arc::new(Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -136,10 +137,10 @@ async fn start() -> D {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
     D {
-        base: format!("http://{}", addr),
+        base: format!("http://{addr}"),
         store,
         ui_secret,
     }
@@ -195,7 +196,7 @@ async fn login_wrong_password_form_is_401_not_415_or_500() {
     assert_eq!(resp.status(), 401);
     assert!(resp.headers().get("set-cookie").is_none());
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "bad_secret");
+    assert_eq!(v.json_field("error").json_field("code"), "bad_secret");
 }
 
 #[tokio::test]
@@ -292,7 +293,7 @@ async fn json_posts_still_get_json_responses() {
         .unwrap();
     assert_eq!(resp.status(), 200);
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["ok"], true);
+    assert_eq!(v.json_field("ok"), true);
     // Filing via JSON: 200 + ok/result.
     let resp = client
         .post(format!("{}/v1/records", d.base))
@@ -305,8 +306,10 @@ async fn json_posts_still_get_json_responses() {
         .unwrap();
     assert_eq!(resp.status(), 200);
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["ok"], true);
-    assert!(v["result"]["record_id"]
+    assert_eq!(v.json_field("ok"), true);
+    assert!(v
+        .json_field("result")
+        .json_field("record_id")
         .as_str()
         .unwrap()
         .starts_with("default#"));

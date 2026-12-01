@@ -3,12 +3,14 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! Work order 7, E1: reality scenarios A (solo day) and H (owner's thumbs)
 //! end to end through REAL processes: the actual hboard binary as daemon on a
 //! temp HOME and port 0, real SQLite file, real HTTP over TCP, the binary's
 //! own CLI for setup (token create, file, export, backup, restore). After
 //! every phase the event count, needs-you and board counts are checked.
 
+use hboard::JsonField;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -61,8 +63,8 @@ struct Fx {
 
 impl Fx {
     async fn start(tag: &str) -> Fx {
-        let home = temp_dir(&format!("{}-home", tag));
-        let project = temp_dir(&format!("{}-proj", tag));
+        let home = temp_dir(&format!("{tag}-home"));
+        let project = temp_dir(&format!("{tag}-proj"));
         copy_dir(
             &repo_root().join("examples/hboard"),
             &project.join(".hboard"),
@@ -104,7 +106,7 @@ impl Fx {
             loop {
                 match reader.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => continue,
+                    Ok(_) => {}
                 }
             }
         });
@@ -127,7 +129,7 @@ impl Fx {
             ],
             home,
             project,
-            base: format!("http://{}", addr),
+            base: format!("http://{addr}"),
             secret,
             child,
         }
@@ -237,22 +239,24 @@ impl Fx {
     ) -> Value {
         let resp = client
             .post(format!("{}/v1/call/{}", self.base, tool))
-            .header("Authorization", format!("Bearer {}", token))
+            .header("Authorization", format!("Bearer {token}"))
             .header("Idempotency-Key", key)
             .json(&body)
             .send()
             .await
             .unwrap();
         let v: Value = resp.json().await.unwrap();
-        assert_eq!(v["ok"], true, "tool {tool} failed: {v}");
-        v["result"].clone()
+        assert_eq!(v.json_field("ok"), true, "tool {tool} failed: {v}");
+        v.json_field("result").clone()
     }
 
     async fn events_count(&self, client: &reqwest::Client, cookie: &str) -> usize {
         let v = self
             .get(client, cookie, "/v1/events?project=default&limit=100000")
             .await;
-        v["events"].as_array().map(|a| a.len()).unwrap_or(0)
+        v.json_field("events")
+            .as_array()
+            .map_or(0, std::vec::Vec::len)
     }
 
     async fn stop(mut self) {
@@ -267,6 +271,10 @@ impl Fx {
 /// replay a call with the same Idempotency-Key, exhaust a reject loop to place
 /// a hold and release it, then export and backup. Counts checked per phase.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "scenario A and scenario H share one real daemon"
+)]
 async fn e1_solo_day_scenario_a_and_h_real_process() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
         let fx = Fx::start("solo").await;
@@ -283,57 +291,57 @@ async fn e1_solo_day_scenario_a_and_h_real_process() {
         }
         let (ui, cookie) = fx.ui().await;
         let board = fx.get(&ui, &cookie, "/v1/board?project=default").await;
-        assert_eq!(board["records"].as_array().unwrap().len(), 6, "board: {board}");
+        assert_eq!(board.json_field("records").as_array().unwrap().len(), 6, "board: {board}");
         let e0 = fx.events_count(&ui, &cookie).await;
 
         // --- coding-task on recs[0]: builder implements, reviewer rejects
         // once, builder resubmits, reviewer accepts ---
         let b = fx.call(&client, "join", &b_tok, "j1", json!({"harness":"claude-code","model":"claude-sonnet-4","team":"implementation","role":"builder"})).await;
-        let b = b["session_id"].as_str().unwrap().to_string();
+        let b = b.json_field("session_id").as_str().unwrap().to_string();
         let r = fx.call(&client, "join", &r_tok, "j2", json!({"harness":"codex","model":"gpt-5","team":"implementation","role":"reviewer"})).await;
-        let r = r["session_id"].as_str().unwrap().to_string();
+        let r = r.json_field("session_id").as_str().unwrap().to_string();
         // H/C: replayed join with the same Idempotency-Key replays the result
         // and writes NO new event.
         let e_after_first_join = fx.events_count(&ui, &cookie).await;
         let b2 = fx.call(&client, "join", &b_tok, "j1", json!({"harness":"claude-code","model":"claude-sonnet-4","team":"implementation","role":"builder"})).await;
-        assert_eq!(b2["session_id"].as_str().unwrap(), b, "idempotent replay");
+        assert_eq!(b2.json_field("session_id").as_str().unwrap(), b, "idempotent replay");
         assert_eq!(
             fx.events_count(&ui, &cookie).await,
             e_after_first_join,
             "replayed key wrote an event"
         );
 
-        let claim = fx.call(&client, "claim_next", &b_tok, "c1", json!({"session_id": b, "record_id": recs[0]})).await;
-        let step_id = claim["step_id"].as_str().unwrap().to_string();
+        let claim = fx.call(&client, "claim_next", &b_tok, "c1", json!({"session_id": b, "record_id": recs.first().expect("in range")})).await;
+        let step_id = claim.json_field("step_id").as_str().unwrap().to_string();
         let s = fx.call(&client, "submit", &b_tok, "s1", json!({"session_id": b, "step_id": step_id, "commit": "aaa111", "evidence": EV_OK})).await;
-        assert_eq!(s["state"], "verifying");
-        let claim = fx.call(&client, "claim_next", &r_tok, "c2", json!({"session_id": r, "record_id": recs[0]})).await;
-        assert_eq!(claim["step_id"], step_id);
+        assert_eq!(s.json_field("state"), "verifying");
+        let claim = fx.call(&client, "claim_next", &r_tok, "c2", json!({"session_id": r, "record_id": recs.first().expect("in range")})).await;
+        assert_eq!(*claim.json_field("step_id"), step_id);
         let v = fx.call(&client, "verify", &r_tok, "v1", json!({"session_id": r, "step_id": step_id, "decision": "reject", "note": "fix it", "failing_clause": "[test] x"})).await;
-        assert_eq!(v["state"], "queued");
+        assert_eq!(v.json_field("state"), "queued");
         // loop back: builder resubmits, reviewer accepts
-        fx.call(&client, "claim_next", &b_tok, "c3", json!({"session_id": b, "record_id": recs[0]})).await;
+        fx.call(&client, "claim_next", &b_tok, "c3", json!({"session_id": b, "record_id": recs.first().expect("in range")})).await;
         fx.call(&client, "submit", &b_tok, "s2", json!({"session_id": b, "step_id": step_id, "commit": "bbb222", "evidence": EV_OK})).await;
-        fx.call(&client, "claim_next", &r_tok, "c4", json!({"session_id": r, "record_id": recs[0]})).await;
+        fx.call(&client, "claim_next", &r_tok, "c4", json!({"session_id": r, "record_id": recs.first().expect("in range")})).await;
         let v = fx.call(&client, "verify", &r_tok, "v2", json!({"session_id": r, "step_id": step_id, "decision": "accept", "note": "looks good"})).await;
-        assert_eq!(v["state"], "accepted");
-        let rec = fx.get(&ui, &cookie, &format!("/v1/records/{}?project=default", recs[0].replace('#', "%23"))).await;
-        assert_eq!(rec["record"]["status"], "done", "record: {rec}");
+        assert_eq!(v.json_field("state"), "accepted");
+        let rec = fx.get(&ui, &cookie, &format!("/v1/records/{}?project=default", recs.first().expect("in range").replace('#', "%23"))).await;
+        assert_eq!(rec.json_field("record").json_field("status"), "done", "record: {rec}");
         let e1 = fx.events_count(&ui, &cookie).await;
         assert!(e1 > e0, "events grew: {e0} -> {e1}");
 
         // --- approval flow on recs[1] (a coding-task): builder requests
         // approval, the owner approves from the UI, a double-tap decide gets a
         // typed conflict ---
-        let claim = fx.call(&client, "claim_next", &b_tok, "c5", json!({"session_id": b, "record_id": recs[1]})).await;
-        let step2 = claim["step_id"].as_str().unwrap().to_string();
+        let claim = fx.call(&client, "claim_next", &b_tok, "c5", json!({"session_id": b, "record_id": recs.get(1).expect("in range")})).await;
+        let step2 = claim.json_field("step_id").as_str().unwrap().to_string();
         fx.call(&client, "request_approval", &b_tok, "a1", json!({"session_id": b, "step_id": step2, "summary": "Ready for a human look"})).await;
         let ny = fx.get(&ui, &cookie, "/v1/needs-you?project=default").await;
-        let apprs = ny["approvals"].as_array().unwrap();
+        let apprs = ny.json_field("approvals").as_array().unwrap();
         assert_eq!(apprs.len(), 1, "needs-you approvals: {ny}");
-        let appr = &apprs[0];
-        let appr_id = appr["id"].as_str().unwrap().to_string();
-        let hash = appr["summary_hash"].as_str().unwrap().to_string();
+        let appr = &apprs.first().expect("in range");
+        let appr_id = appr.json_field("id").as_str().unwrap().to_string();
+        let hash = appr.json_field("summary_hash").as_str().unwrap().to_string();
         // H: decision on an approval whose summary changed is refused.
     let resp = ui.post(format!("{}/v1/approvals/{}/decide?project=default", fx.base, appr_id))
         .header(reqwest::header::COOKIE, &cookie)
@@ -341,7 +349,7 @@ async fn e1_solo_day_scenario_a_and_h_real_process() {
             .send().await.unwrap();
         assert_eq!(resp.status(), 409);
         let v: Value = resp.json().await.unwrap();
-        assert_eq!(v["error"]["code"], "summary_changed", "{v}");
+        assert_eq!(v.json_field("error").json_field("code"), "summary_changed", "{v}");
         // The real approve.
     let resp = ui.post(format!("{}/v1/approvals/{}/decide?project=default", fx.base, appr_id))
         .header(reqwest::header::COOKIE, &cookie)
@@ -355,33 +363,33 @@ async fn e1_solo_day_scenario_a_and_h_real_process() {
             .send().await.unwrap();
         assert_eq!(resp.status(), 409);
         let v: Value = resp.json().await.unwrap();
-        assert_eq!(v["error"]["code"], "already_decided", "{v}");
+        assert_eq!(v.json_field("error").json_field("code"), "already_decided", "{v}");
         let ny = fx.get(&ui, &cookie, "/v1/needs-you?project=default").await;
-        assert_eq!(ny["approvals"].as_array().unwrap().len(), 0, "decided: {ny}");
+        assert_eq!(ny.json_field("approvals").as_array().unwrap().len(), 0, "decided: {ny}");
 
         // --- hold via loop exhaustion on recs[2], then release from the UI ---
         for loop_i in 0..3 {
-            let claim = fx.call(&client, "claim_next", &b_tok, &format!("h-b-{loop_i}"), json!({"session_id": b, "record_id": recs[2]})).await;
-            let Some(st) = claim["step_id"].as_str() else { break };
+            let claim = fx.call(&client, "claim_next", &b_tok, &format!("h-b-{loop_i}"), json!({"session_id": b, "record_id": recs.get(2).expect("in range")})).await;
+            let Some(st) = claim.json_field("step_id").as_str() else { break };
             let st = st.to_string();
             fx.call(&client, "submit", &b_tok, &format!("h-s-{loop_i}"), json!({"session_id": b, "step_id": st, "commit": format!("c{loop_i}"), "evidence": EV_OK})).await;
-            let claim = fx.call(&client, "claim_next", &r_tok, &format!("h-r-{loop_i}"), json!({"session_id": r, "record_id": recs[2]})).await;
-            let Some(st2) = claim["step_id"].as_str() else { break };
+            let claim = fx.call(&client, "claim_next", &r_tok, &format!("h-r-{loop_i}"), json!({"session_id": r, "record_id": recs.get(2).expect("in range")})).await;
+            let Some(st2) = claim.json_field("step_id").as_str() else { break };
             let st2 = st2.to_string();
             fx.call(&client, "verify", &r_tok, &format!("h-v-{loop_i}"), json!({"session_id": r, "step_id": st2, "decision": "reject", "note": "still not right", "failing_clause": "[test] x"})).await;
         }
         let ny = fx.get(&ui, &cookie, "/v1/needs-you?project=default").await;
-        let holds = ny["holds"].as_array().unwrap();
+        let holds = ny.json_field("holds").as_array().unwrap();
         assert_eq!(holds.len(), 1, "one hold after loop exhaustion: {ny}");
-        assert_eq!(holds[0]["target"], recs[2]);
+        assert_eq!(holds.first().expect("in range").json_field("target"), recs.get(2).expect("in range"));
         // release it (target carries '#': URL-encode)
-    let resp = ui.post(format!("{}/v1/holds/{}/release?project=default", fx.base, recs[2].replace('#', "%23")))
+    let resp = ui.post(format!("{}/v1/holds/{}/release?project=default", fx.base, recs.get(2).expect("in range").replace('#', "%23")))
         .header(reqwest::header::COOKIE, &cookie)
             .json(&json!({}))
             .send().await.unwrap();
         assert_eq!(resp.status(), 200, "release: {:?}", resp.status());
         let ny = fx.get(&ui, &cookie, "/v1/needs-you?project=default").await;
-        assert_eq!(ny["holds"].as_array().unwrap().len(), 0, "released: {ny}");
+        assert_eq!(ny.json_field("holds").as_array().unwrap().len(), 0, "released: {ny}");
 
         // --- export and backup through the CLI ---
         let outdir = fx.project.join("export");
@@ -401,9 +409,9 @@ async fn e1_solo_day_scenario_a_and_h_real_process() {
 
         // --- final counts: status ok, events monotonic, board 6 records ---
         let st = fx.get(&ui, &cookie, "/v1/status?project=default").await;
-        assert_eq!(st["ok"], true, "status: {st}");
+        assert_eq!(st.json_field("ok"), true, "status: {st}");
         let board = fx.get(&ui, &cookie, "/v1/board?project=default").await;
-        assert_eq!(board["records"].as_array().unwrap().len(), 6);
+        assert_eq!(board.json_field("records").as_array().unwrap().len(), 6);
         assert!(fx.events_count(&ui, &cookie).await >= e2, "event seq monotonic");
         fx.stop().await;
     })

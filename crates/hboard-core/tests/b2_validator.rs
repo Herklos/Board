@@ -22,7 +22,7 @@ struct Rng(u64);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1)
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
     fn next(&mut self) -> u64 {
         let mut x = self.0;
@@ -30,11 +30,17 @@ impl Rng {
         x ^= x << 25;
         x ^= x >> 27;
         self.0 = x;
-        x.wrapping_mul(0x2545F4914F6CDD1D)
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
     fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
+}
+
+/// Index in `0..len`. `len` is non-zero.
+fn pick_index(rng: &mut Rng, len: usize) -> usize {
+    let n = u64::try_from(len).expect("length fits in u64");
+    usize::try_from(rng.below(n)).expect("index fits in usize")
 }
 
 fn repo_root() -> PathBuf {
@@ -57,6 +63,10 @@ fn copy_dir(src: &Path, dst: &Path) {
 const DAEMON_YAML: &str = "listen: 127.0.0.1:0\nlease_build_minutes: 120\nprojects:\n  - name: default\n    repo_path: /tmp/p\n    trunk: main\n    adapter: sqlite\n    db_path: /tmp/p/board.db\n";
 
 /// One mutated case: (label, run closure). Returns (label, outcome string).
+#[expect(
+    clippy::too_many_lines,
+    reason = "each mutation kind is one arm of the generator"
+)]
 fn mutate(rng: &mut Rng, dir: &Path, home: &Path) -> (String, String) {
     let src = repo_root().join("examples/hboard");
     // Pick a shipped file to mutate (workflows + roles + teams), or the daemon file.
@@ -72,7 +82,9 @@ fn mutate(rng: &mut Rng, dir: &Path, home: &Path) -> (String, String) {
     let target_rel = if use_daemon {
         "daemon.yaml".to_string()
     } else {
-        let f = &files[rng.below(files.len() as u64) as usize];
+        let f = files
+            .get(pick_index(rng, files.len()))
+            .expect("a file to mutate");
         f.strip_prefix(&src).unwrap().to_string_lossy().to_string()
     };
     let dst_file = if use_daemon {
@@ -97,7 +109,9 @@ fn mutate(rng: &mut Rng, dir: &Path, home: &Path) -> (String, String) {
                 .map(|(i, _)| i)
                 .collect();
             if !cand.is_empty() {
-                let i = cand[rng.below(cand.len() as u64) as usize];
+                let i = *cand
+                    .get(pick_index(rng, cand.len()))
+                    .expect("a line to drop");
                 text = lines
                     .iter()
                     .enumerate()
@@ -111,9 +125,10 @@ fn mutate(rng: &mut Rng, dir: &Path, home: &Path) -> (String, String) {
         1 => {
             // duplicate a line
             if !lines.is_empty() {
-                let i = rng.below(lines.len() as u64) as usize;
-                let mut v: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
-                let dup = v[i].clone();
+                let i = pick_index(rng, lines.len());
+                let mut v: Vec<String> =
+                    lines.iter().map(std::string::ToString::to_string).collect();
+                let dup = v.get(i).expect("a line to duplicate").clone();
                 v.insert(i, dup);
                 text = v.join("\n");
                 text.push('\n');
@@ -141,8 +156,11 @@ fn mutate(rng: &mut Rng, dir: &Path, home: &Path) -> (String, String) {
                     .map(|(i, _)| i)
                     .collect();
                 if !cand.is_empty() {
-                    let i = cand[rng.below(cand.len() as u64) as usize];
-                    let v: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+                    let i = *cand
+                        .get(pick_index(rng, cand.len()))
+                        .expect("a line to retype");
+                    let v: Vec<String> =
+                        lines.iter().map(std::string::ToString::to_string).collect();
                     text = v
                         .iter()
                         .enumerate()
@@ -187,7 +205,7 @@ fn mutate(rng: &mut Rng, dir: &Path, home: &Path) -> (String, String) {
                 })
                 .collect();
             if step_names.len() >= 2 {
-                let first = &step_names[0];
+                let first = step_names.first().expect("at least two step names");
                 let last = step_names.last().unwrap();
                 // replace the last occurrence of the last step's next (or append one)
                 if let Some(pos) = text.rfind(last) {
@@ -206,7 +224,7 @@ fn mutate(rng: &mut Rng, dir: &Path, home: &Path) -> (String, String) {
         }
         8 => {
             // invalid UTF-8
-            let mut bytes = original.clone();
+            let mut bytes = original;
             bytes.push(0xFF);
             bytes.push(0xFE);
             std::fs::write(&dst_file, bytes).unwrap();
@@ -293,9 +311,8 @@ fn validator_never_panics_seeded() {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             mutate(&mut rng, &dir, &home)
         }));
-        let (label, outcome) = match r {
-            Ok(v) => v,
-            Err(_) => panic!("seed {seed} case {i}: validator PANICKED"),
+        let Ok((label, outcome)) = r else {
+            panic!("seed {seed} case {i}: validator PANICKED");
         };
         let _ = (label, outcome);
         let _ = std::fs::remove_dir_all(&dir);

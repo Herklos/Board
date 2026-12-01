@@ -9,7 +9,7 @@
 use hboard_core::config::validator::{validate, Problem};
 use hboard_core::config::workflows::{
     BoardConfig, FamilyEntry, FileEntry, FileSpec, FlowEntry, GateEntry, GateThen, LandEntry,
-    LandSpec, Role, RolesFile, StepEntry, Team, TeamsFile, WorkflowFile,
+    LandSpec, ResourcesFile, Role, RolesFile, StepEntry, Team, TeamsFile, WorkflowFile,
 };
 
 fn role(independent_of: Option<&str>) -> Role {
@@ -19,7 +19,7 @@ fn role(independent_of: Option<&str>) -> Role {
         reads: vec![],
         writes: vec![],
         worktree: false,
-        independent_of: independent_of.map(|s| s.to_string()),
+        independent_of: independent_of.map(std::string::ToString::to_string),
         harness: None,
         machine: None,
         check: None,
@@ -41,17 +41,17 @@ fn base_roles() -> RolesFile {
 
 fn step_e(
     s: &str,
-    req: Vec<&str>,
+    req: &[&str],
     on_rej: Option<&str>,
     max_loops: i64,
     exh: Option<&str>,
 ) -> FlowEntry {
     FlowEntry::Step(StepEntry {
         step: s.into(),
-        requires: req.iter().map(|x| x.to_string()).collect(),
-        on_reject: on_rej.map(|x| x.to_string()),
+        requires: req.iter().map(std::string::ToString::to_string).collect(),
+        on_reject: on_rej.map(std::string::ToString::to_string),
         max_loops,
-        on_exhausted: exh.map(|x| x.to_string()),
+        on_exhausted: exh.map(std::string::ToString::to_string),
         timeout: None,
         uses: None,
     })
@@ -71,7 +71,7 @@ fn cfg_with(workflows: Vec<WorkflowFile>, teams: TeamsFile) -> BoardConfig {
         roles: base_roles(),
         teams,
         workflows,
-        resources: Default::default(),
+        resources: ResourcesFile::default(),
     }
 }
 
@@ -83,20 +83,24 @@ fn assert_one(problems: &[Problem], needle: &str) {
     assert_eq!(
         found.len(),
         1,
-        "expected exactly one problem containing '{}', got {:?}",
-        needle,
-        problems
+        "expected exactly one problem containing '{needle}', got {problems:?}"
     );
-    assert!(!found[0].file.is_empty(), "problem must name the file");
-    assert!(found[0].line >= 1, "problem must name the line");
+    assert!(
+        !found.first().expect("in range").file.is_empty(),
+        "problem must name the file"
+    );
+    assert!(
+        found.first().expect("in range").line >= 1,
+        "problem must name the line"
+    );
 }
 
 #[test]
 fn on_exhausted_must_be_human_or_fail() {
     let cfg = cfg_with(
         vec![wf(vec![
-            step_e("builder.a", vec![], None, 3, None),
-            step_e("reviewer.v", vec![], Some("builder.a"), 3, Some("maybe")),
+            step_e("builder.a", &[], None, 3, None),
+            step_e("reviewer.v", &[], Some("builder.a"), 3, Some("maybe")),
         ])],
         TeamsFile::default(),
     );
@@ -106,7 +110,7 @@ fn on_exhausted_must_be_human_or_fail() {
 #[test]
 fn max_loops_must_be_at_least_one() {
     let cfg = cfg_with(
-        vec![wf(vec![step_e("builder.a", vec![], None, 0, None)])],
+        vec![wf(vec![step_e("builder.a", &[], None, 0, None)])],
         TeamsFile::default(),
     );
     assert_one(&validate(&cfg), "max_loops must be at least 1");
@@ -117,9 +121,9 @@ fn on_reject_must_name_the_previous_step_entry() {
     // builder.b exists in the flow but is not immediately before reviewer.v.
     let cfg = cfg_with(
         vec![wf(vec![
-            step_e("builder.a", vec![], None, 3, None),
-            step_e("reviewer.v", vec![], Some("builder.b"), 3, Some("human")),
-            step_e("builder.b", vec![], None, 3, None),
+            step_e("builder.a", &[], None, 3, None),
+            step_e("reviewer.v", &[], Some("builder.b"), 3, Some("human")),
+            step_e("builder.b", &[], None, 3, None),
         ])],
         TeamsFile::default(),
     );
@@ -129,7 +133,7 @@ fn on_reject_must_name_the_previous_step_entry() {
 #[test]
 fn independent_of_role_must_follow_a_step_entry() {
     let cfg = cfg_with(
-        vec![wf(vec![step_e("reviewer.v", vec![], None, 3, None)])],
+        vec![wf(vec![step_e("reviewer.v", &[], None, 3, None)])],
         TeamsFile::default(),
     );
     assert_one(&validate(&cfg), "does not follow a step entry");
@@ -149,7 +153,7 @@ fn human_approve_in_requires_needs_an_earlier_gate() {
     let cfg = cfg_with(
         vec![wf(vec![step_e(
             "builder.a",
-            vec!["human.approve"],
+            &["human.approve"],
             None,
             3,
             None,
@@ -163,8 +167,8 @@ fn human_approve_in_requires_needs_an_earlier_gate() {
 fn verifier_accept_in_requires_needs_an_earlier_verification_stage() {
     let cfg = cfg_with(
         vec![wf(vec![
-            step_e("builder.a", vec![], None, 3, None),
-            step_e("builder.b", vec!["verifier.accept"], None, 3, None),
+            step_e("builder.a", &[], None, 3, None),
+            step_e("builder.b", &["verifier.accept"], None, 3, None),
         ])],
         TeamsFile::default(),
     );
@@ -206,7 +210,7 @@ fn file_into_must_name_a_workflow_of_the_same_kind_in_a_team() {
     );
     let cfg = cfg_with(
         vec![wf(vec![
-            step_e("builder.a", vec![], None, 3, None),
+            step_e("builder.a", &[], None, 3, None),
             FlowEntry::File(FileEntry {
                 file: FileSpec {
                     kind: "task".into(),
@@ -223,7 +227,7 @@ fn file_into_must_name_a_workflow_of_the_same_kind_in_a_team() {
     let cfg2 = cfg_with(
         vec![
             wf(vec![
-                step_e("builder.a", vec![], None, 3, None),
+                step_e("builder.a", &[], None, 3, None),
                 FlowEntry::File(FileEntry {
                     file: FileSpec {
                         kind: "task".into(),
@@ -236,7 +240,7 @@ fn file_into_must_name_a_workflow_of_the_same_kind_in_a_team() {
                 name: "other".into(),
                 applies_to: "spec_row".into(),
                 trigger: "created".into(),
-                flow: vec![step_e("planner.p", vec![], None, 3, None)],
+                flow: vec![step_e("planner.p", &[], None, 3, None)],
             },
         ],
         teams.clone(),
@@ -247,7 +251,7 @@ fn file_into_must_name_a_workflow_of_the_same_kind_in_a_team() {
     let mut cfg3 = cfg_with(
         vec![
             wf(vec![
-                step_e("builder.a", vec![], None, 3, None),
+                step_e("builder.a", &[], None, 3, None),
                 FlowEntry::File(FileEntry {
                     file: FileSpec {
                         kind: "task".into(),
@@ -260,7 +264,7 @@ fn file_into_must_name_a_workflow_of_the_same_kind_in_a_team() {
                 name: "other".into(),
                 applies_to: "task".into(),
                 trigger: "created".into(),
-                flow: vec![step_e("planner.p", vec![], None, 3, None)],
+                flow: vec![step_e("planner.p", &[], None, 3, None)],
             },
         ],
         TeamsFile::default(),
@@ -273,7 +277,7 @@ fn file_into_must_name_a_workflow_of_the_same_kind_in_a_team() {
 fn land_by_must_name_an_existing_role() {
     let cfg = cfg_with(
         vec![wf(vec![
-            step_e("builder.a", vec![], None, 3, None),
+            step_e("builder.a", &[], None, 3, None),
             FlowEntry::Land(LandEntry {
                 land: LandSpec {
                     by: "ghost".into(),
@@ -290,7 +294,7 @@ fn land_by_must_name_an_existing_role() {
 fn gate_then_status_must_not_be_empty() {
     let cfg = cfg_with(
         vec![wf(vec![
-            step_e("builder.a", vec![], None, 3, None),
+            step_e("builder.a", &[], None, 3, None),
             FlowEntry::Gate(GateEntry {
                 gate: "human.approve".into(),
                 then: Some(GateThen {
@@ -306,17 +310,17 @@ fn gate_then_status_must_not_be_empty() {
 
 #[test]
 fn trigger_must_be_created_or_a_valid_schedule_cron() {
-    let mut bad = wf(vec![step_e("builder.a", vec![], None, 3, None)]);
+    let mut bad = wf(vec![step_e("builder.a", &[], None, 3, None)]);
     bad.trigger = "hourly".into();
     let cfg = cfg_with(vec![bad], TeamsFile::default());
     assert_one(&validate(&cfg), "must be 'created' or 'schedule: <cron>'");
 
-    let mut bad2 = wf(vec![step_e("builder.a", vec![], None, 3, None)]);
+    let mut bad2 = wf(vec![step_e("builder.a", &[], None, 3, None)]);
     bad2.trigger = "schedule: not a cron".into();
     let cfg2 = cfg_with(vec![bad2], TeamsFile::default());
     assert_one(&validate(&cfg2), "cron expression is invalid");
 
-    let mut good = wf(vec![step_e("builder.a", vec![], None, 3, None)]);
+    let mut good = wf(vec![step_e("builder.a", &[], None, 3, None)]);
     good.trigger = "schedule: 0 9 * * MON".into();
     let cfg3 = cfg_with(vec![good], TeamsFile::default());
     assert!(
@@ -339,7 +343,7 @@ fn teams_must_reference_existing_roles_and_workflows() {
         },
     );
     let cfg = cfg_with(
-        vec![wf(vec![step_e("builder.a", vec![], None, 3, None)])],
+        vec![wf(vec![step_e("builder.a", &[], None, 3, None)])],
         teams,
     );
     let problems = validate(&cfg);

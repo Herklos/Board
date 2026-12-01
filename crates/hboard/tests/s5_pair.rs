@@ -14,6 +14,7 @@
 
 use hboard::api::server::{peer_allowed, router, ApiState};
 use hboard::tokens::hash_token;
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -45,14 +46,18 @@ fn mk_state() -> (ApiState, Arc<FakeClock>) {
     let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
     let engine = Arc::new(Engine::new(
         store,
-        clock.clone(),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
             ..EngineConfig::default()
         },
     ));
-    let state = ApiState::single(engine, clock.clone(), SECRET.to_string());
+    let state = ApiState::single(
+        engine,
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        SECRET.to_string(),
+    );
     (state, clock)
 }
 
@@ -66,16 +71,16 @@ async fn serve_real_with(
     let addr = listener.local_addr().unwrap();
     state.own_addr = addr.to_string();
     let state = Arc::new(state);
-    let app = router(state.clone());
+    let app = router(std::sync::Arc::<hboard::api::ApiState>::clone(&state));
     tokio::spawn(async move {
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
-    (format!("http://{}", addr), state, clock)
+    (format!("http://{addr}"), state, clock)
 }
 
 async fn serve_real() -> (String, Arc<ApiState>, Arc<FakeClock>) {
@@ -89,19 +94,21 @@ async fn serve_forged(peer: IpAddr) -> (String, Arc<ApiState>) {
     let addr = listener.local_addr().unwrap();
     state.own_addr = addr.to_string();
     let state = Arc::new(state);
-    let app = router(state.clone()).layer(axum::middleware::from_fn(
-        move |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
-            req.extensions_mut()
-                .insert(axum::extract::ConnectInfo(SocketAddr::new(peer, 40000)));
-            next.run(req).await
-        },
-    ));
+    let app = router(std::sync::Arc::<hboard::api::ApiState>::clone(&state)).layer(
+        axum::middleware::from_fn(
+            move |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                req.extensions_mut()
+                    .insert(axum::extract::ConnectInfo(SocketAddr::new(peer, 40000)));
+                next.run(req).await
+            },
+        ),
+    );
     tokio::spawn(async move {
         axum::serve(listener, app.into_make_service())
             .await
-            .unwrap()
+            .unwrap();
     });
-    (format!("http://{}", addr), state)
+    (format!("http://{addr}"), state)
 }
 
 fn owner_cookie() -> String {
@@ -111,7 +118,7 @@ fn owner_cookie() -> String {
 /// Mint a pairing code through the owner route; returns the code.
 async fn mint_code(client: &reqwest::Client, base: &str) -> String {
     let resp = client
-        .post(format!("{}/v1/owner/pair-codes", base))
+        .post(format!("{base}/v1/owner/pair-codes"))
         .header("Cookie", owner_cookie())
         .header("Origin", base)
         .json(&serde_json::json!({ "label": "phone" }))
@@ -120,13 +127,13 @@ async fn mint_code(client: &reqwest::Client, base: &str) -> String {
         .unwrap();
     assert_eq!(resp.status(), 200, "mint failed: {:?}", resp.status());
     let v: serde_json::Value = resp.json().await.unwrap();
-    v["code"].as_str().unwrap().to_string()
+    v.json_field("code").as_str().unwrap().to_string()
 }
 
 /// POST /pair with a code; returns (status, body text).
 async fn pair_post(client: &reqwest::Client, base: &str, code: &str) -> (u16, String) {
     let resp = client
-        .post(format!("{}/pair", base))
+        .post(format!("{base}/pair"))
         .header("Origin", base)
         .json(&serde_json::json!({ "code": code }))
         .send()
@@ -143,8 +150,8 @@ async fn pair_once(client: &reqwest::Client, base: &str) -> (String, String) {
     assert_eq!(status, 200, "pair failed: {body}");
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     (
-        v["token"].as_str().unwrap().to_string(),
-        v["device_id"].as_str().unwrap().to_string(),
+        v.json_field("token").as_str().unwrap().to_string(),
+        v.json_field("device_id").as_str().unwrap().to_string(),
     )
 }
 
@@ -158,7 +165,7 @@ async fn pair_code_valid_299s_refused_at_301() {
     let code2 = mint_code(&client, &base).await; // same t0, expires t0+300
                                                  // GET page works and does not consume.
     let r = client
-        .get(format!("{}/pair?code={}", base, code))
+        .get(format!("{base}/pair?code={code}"))
         .send()
         .await
         .unwrap();
@@ -180,7 +187,7 @@ async fn pair_get_page_never_consumes_the_code() {
     let code = mint_code(&client, &base).await;
     for _ in 0..3 {
         let r = client
-            .get(format!("{}/pair?code={}", base, code))
+            .get(format!("{base}/pair?code={code}"))
             .send()
             .await
             .unwrap();
@@ -191,7 +198,7 @@ async fn pair_get_page_never_consumes_the_code() {
     assert_eq!(status, 200);
     // And now consumed: the GET page says invalid/used, POST refuses.
     let r = client
-        .get(format!("{}/pair?code={}", base, code))
+        .get(format!("{base}/pair?code={code}"))
         .send()
         .await
         .unwrap();
@@ -246,7 +253,7 @@ async fn pair_bad_codes_hit_the_limiter_429() {
         assert_eq!(status, 403, "attempt {i}");
     }
     let resp = client
-        .post(format!("{}/pair", base))
+        .post(format!("{base}/pair"))
         .header("Origin", &base)
         .json(&serde_json::json!({ "code": "deadbeef" }))
         .send()
@@ -263,7 +270,7 @@ async fn pair_post_rejects_role_token_and_foreign_origin() {
     let code = mint_code(&client, &base).await;
     // A role token on /pair is the wrong credential.
     let r = client
-        .post(format!("{}/pair", base))
+        .post(format!("{base}/pair"))
         .header("Origin", &base)
         .header("Authorization", "Bearer hb_role_token")
         .json(&serde_json::json!({ "code": code }))
@@ -274,7 +281,7 @@ async fn pair_post_rejects_role_token_and_foreign_origin() {
     assert!(r.text().await.unwrap().contains("wrong_credential"));
     // Cross-site POST: foreign Origin -> 403 foreign_origin, code NOT consumed.
     let r = client
-        .post(format!("{}/pair", base))
+        .post(format!("{base}/pair"))
         .header("Origin", "https://evil.example.com")
         .header("Host", base.trim_start_matches("http://"))
         .json(&serde_json::json!({ "code": code }))
@@ -298,7 +305,7 @@ async fn pair_form_post_redirects_to_app_and_json_stays_token_once() {
         .unwrap();
     let code = mint_code(&client, &base).await;
     let resp = client
-        .post(format!("{}/pair", base))
+        .post(format!("{base}/pair"))
         .header("Origin", &base)
         .form(&[("code", code.as_str())])
         .send()
@@ -323,7 +330,7 @@ async fn pair_form_post_redirects_to_app_and_json_stays_token_once() {
         .unwrap()
         .to_string();
     let r = client
-        .get(format!("{}/v1/status", base))
+        .get(format!("{base}/v1/status"))
         .header("Cookie", format!("hboard_ui={token}"))
         .send()
         .await
@@ -332,7 +339,7 @@ async fn pair_form_post_redirects_to_app_and_json_stays_token_once() {
     // JSON branch unchanged: token once, no Location header.
     let code2 = mint_code(&client, &base).await;
     let resp = client
-        .post(format!("{}/pair", base))
+        .post(format!("{base}/pair"))
         .header("Origin", &base)
         .json(&serde_json::json!({ "code": code2 }))
         .send()
@@ -341,7 +348,7 @@ async fn pair_form_post_redirects_to_app_and_json_stays_token_once() {
     assert_eq!(resp.status(), 200);
     assert!(resp.headers().get("location").is_none());
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert!(v["token"].is_string() && v["device_id"].is_string());
+    assert!(v.json_field("token").is_string() && v.json_field("device_id").is_string());
 }
 
 // ---------- device sessions on owner routes ----------
@@ -353,7 +360,7 @@ async fn device_token_works_as_cookie_and_bearer_on_owner_routes() {
     let (token, _id) = pair_once(&client, &base).await;
     // Cookie form.
     let r = client
-        .get(format!("{}/v1/status", base))
+        .get(format!("{base}/v1/status"))
         .header("Cookie", format!("hboard_ui={token}"))
         .send()
         .await
@@ -361,7 +368,7 @@ async fn device_token_works_as_cookie_and_bearer_on_owner_routes() {
     assert_eq!(r.status(), 200);
     // Bearer form.
     let r = client
-        .get(format!("{}/v1/owner/devices", base))
+        .get(format!("{base}/v1/owner/devices"))
         .header("Authorization", format!("Bearer {token}"))
         .send()
         .await
@@ -369,7 +376,7 @@ async fn device_token_works_as_cookie_and_bearer_on_owner_routes() {
     assert_eq!(r.status(), 200);
     // A role token is still refused on the same routes.
     let r = client
-        .get(format!("{}/v1/owner/devices", base))
+        .get(format!("{base}/v1/owner/devices"))
         .header("Authorization", "Bearer hb_not_a_device")
         .send()
         .await
@@ -386,7 +393,7 @@ async fn revoked_device_refused_on_next_call_cookie_and_bearer() {
     let cookie = format!("hboard_ui={token}");
     // Works before revoke.
     let r = client
-        .get(format!("{}/v1/status", base))
+        .get(format!("{base}/v1/status"))
         .header("Cookie", &cookie)
         .send()
         .await
@@ -394,7 +401,7 @@ async fn revoked_device_refused_on_next_call_cookie_and_bearer() {
     assert_eq!(r.status(), 200);
     // Revoke through the owner route (file secret, loopback).
     let r = client
-        .post(format!("{}/v1/owner/devices/{}/revoke", base, id))
+        .post(format!("{base}/v1/owner/devices/{id}/revoke"))
         .header("Cookie", owner_cookie())
         .header("Origin", &base)
         .json(&serde_json::json!({}))
@@ -404,7 +411,7 @@ async fn revoked_device_refused_on_next_call_cookie_and_bearer() {
     assert_eq!(r.status(), 200);
     // Cookie: 403 device_expired on the very next call.
     let r = client
-        .get(format!("{}/v1/status", base))
+        .get(format!("{base}/v1/status"))
         .header("Cookie", &cookie)
         .send()
         .await
@@ -413,7 +420,7 @@ async fn revoked_device_refused_on_next_call_cookie_and_bearer() {
     assert!(r.text().await.unwrap().contains("device_expired"));
     // Bearer: same.
     let r = client
-        .get(format!("{}/v1/status", base))
+        .get(format!("{base}/v1/status"))
         .header("Authorization", format!("Bearer {token}"))
         .send()
         .await
@@ -422,7 +429,7 @@ async fn revoked_device_refused_on_next_call_cookie_and_bearer() {
     assert!(r.text().await.unwrap().contains("device_expired"));
     // Revoking again: unknown_device.
     let r = client
-        .post(format!("{}/v1/owner/devices/{}/revoke", base, id))
+        .post(format!("{base}/v1/owner/devices/{id}/revoke"))
         .header("Cookie", owner_cookie())
         .header("Origin", &base)
         .json(&serde_json::json!({}))
@@ -438,7 +445,7 @@ async fn idle_expired_device_refused() {
     let client = reqwest::Client::new();
     let (token, _id) = pair_once(&client, &base).await;
     let r = client
-        .get(format!("{}/v1/status", base))
+        .get(format!("{base}/v1/status"))
         .header("Cookie", format!("hboard_ui={token}"))
         .send()
         .await
@@ -446,7 +453,7 @@ async fn idle_expired_device_refused() {
     assert_eq!(r.status(), 200);
     clock.advance(101);
     let r = client
-        .get(format!("{}/v1/status", base))
+        .get(format!("{base}/v1/status"))
         .header("Cookie", format!("hboard_ui={token}"))
         .send()
         .await
@@ -460,7 +467,7 @@ async fn login_mints_device_cookie_never_the_file_secret() {
     let (base, _state, _clock) = serve_real().await;
     let client = reqwest::Client::new();
     let r = client
-        .post(format!("{}/login", base))
+        .post(format!("{base}/login"))
         .header("Origin", &base)
         .json(&serde_json::json!({ "secret": SECRET }))
         .send()
@@ -484,7 +491,7 @@ async fn login_mints_device_cookie_never_the_file_secret() {
     assert_ne!(token, SECRET, "the cookie must not carry the file secret");
     // The device cookie works on gated routes...
     let r = client
-        .get(format!("{}/v1/status", base))
+        .get(format!("{base}/v1/status"))
         .header("Cookie", format!("hboard_ui={token}"))
         .send()
         .await
@@ -492,7 +499,7 @@ async fn login_mints_device_cookie_never_the_file_secret() {
     assert_eq!(r.status(), 200);
     // ...and the file secret cookie still works from loopback.
     let r = client
-        .get(format!("{}/v1/status", base))
+        .get(format!("{base}/v1/status"))
         .header("Cookie", owner_cookie())
         .send()
         .await
@@ -507,7 +514,7 @@ async fn file_secret_from_tailnet_peer_gets_pair_required_not_a_session() {
     let client = reqwest::Client::new();
     // Correct secret from a non-loopback peer: 403 pair_required.
     let r = client
-        .post(format!("{}/login", base))
+        .post(format!("{base}/login"))
         .header("Origin", &base)
         .json(&serde_json::json!({ "secret": SECRET }))
         .send()
@@ -517,7 +524,7 @@ async fn file_secret_from_tailnet_peer_gets_pair_required_not_a_session() {
     assert!(r.text().await.unwrap().contains("pair_required"));
     // The file secret cookie is not accepted from a non-loopback peer.
     let r = client
-        .get(format!("{}/v1/status", base))
+        .get(format!("{base}/v1/status"))
         .header("Cookie", owner_cookie())
         .send()
         .await
@@ -529,7 +536,7 @@ async fn file_secret_from_tailnet_peer_gets_pair_required_not_a_session() {
     let client2 = reqwest::Client::new();
     let (token, _id) = pair_once(&client2, &base2).await;
     let r = client
-        .get(format!("{}/v1/status", base))
+        .get(format!("{base}/v1/status"))
         .header("Authorization", format!("Bearer {token}"))
         .send()
         .await
@@ -542,7 +549,7 @@ async fn loopback_peer_any_127_address_can_log_in() {
     let (base, _state) = serve_forged("127.0.0.5".parse().unwrap()).await;
     let client = reqwest::Client::new();
     let r = client
-        .post(format!("{}/login", base))
+        .post(format!("{base}/login"))
         .header("Origin", &base)
         .json(&serde_json::json!({ "secret": SECRET }))
         .send()
@@ -558,7 +565,7 @@ async fn owner_list_devices_never_exposes_hash_or_token() {
     let client = reqwest::Client::new();
     let (token, id) = pair_once(&client, &base).await;
     let r = client
-        .get(format!("{}/v1/owner/devices", base))
+        .get(format!("{base}/v1/owner/devices"))
         .header("Cookie", owner_cookie())
         .send()
         .await
@@ -585,8 +592,8 @@ async fn new_owner_routes_require_owner_credential_and_peer() {
         ("POST", "/v1/owner/devices/dev-x/revoke"),
     ] {
         let req = match method {
-            "POST" => client.post(format!("{}{}", base, path)),
-            _ => client.get(format!("{}{}", base, path)),
+            "POST" => client.post(format!("{base}{path}")),
+            _ => client.get(format!("{base}{path}")),
         };
         let r = req.header("Origin", &base).send().await.unwrap();
         assert_eq!(r.status(), 401, "{method} {path}");
@@ -594,7 +601,7 @@ async fn new_owner_routes_require_owner_credential_and_peer() {
     }
     // Role token.
     let r = client
-        .post(format!("{}/v1/owner/pair-codes", base))
+        .post(format!("{base}/v1/owner/pair-codes"))
         .header("Origin", &base)
         .header("Authorization", "Bearer hb_role_x")
         .json(&serde_json::json!({}))
@@ -606,7 +613,7 @@ async fn new_owner_routes_require_owner_credential_and_peer() {
     // Refused peer (public IP): 403 source_not_allowed even with the cookie.
     let (base2, _s) = serve_forged("8.8.8.8".parse().unwrap()).await;
     let r = client
-        .get(format!("{}/v1/owner/devices", base2))
+        .get(format!("{base2}/v1/owner/devices"))
         .header("Cookie", owner_cookie())
         .send()
         .await
@@ -673,7 +680,7 @@ fn copy_dir(src: &Path, dst: &Path) {
 /// Start the real daemon with a temp HOME; returns (base, child, home).
 async fn start_daemon(tag: &str) -> (String, tokio::process::Child, PathBuf) {
     let home = temp_dir(tag);
-    let project = temp_dir(&format!("{}-proj", tag));
+    let project = temp_dir(&format!("{tag}-proj"));
     copy_dir(&repo_root().join(".hboard"), &project.join(".hboard"));
     let db_path = project.join("board.db");
     std::fs::create_dir_all(home.join(".hboard")).unwrap();
@@ -712,13 +719,13 @@ async fn start_daemon(tag: &str) -> (String, tokio::process::Child, PathBuf) {
         loop {
             match reader.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(_) => continue,
+                Ok(_) => {}
             }
         }
     });
     assert!(line.starts_with("listening on "), "first line: {line:?}");
     let addr = line.trim().strip_prefix("listening on ").unwrap();
-    (format!("http://{}", addr), child, home)
+    (format!("http://{addr}"), child, home)
 }
 
 fn run_cli(
@@ -764,6 +771,10 @@ async fn real_daemon_creates_devices_db_0600() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the QR and devices round trip is one scripted sequence"
+)]
 async fn cli_pair_qr_sends_link_to_qrencode_stdin_not_argv_and_devices_roundtrip() {
     let (base, child, home) = start_daemon("cli").await;
     let mut child = child;
@@ -842,13 +853,13 @@ async fn cli_pair_qr_sends_link_to_qrencode_stdin_not_argv_and_devices_roundtrip
     // Open the link on the "other device": GET page, then POST /pair.
     let client = reqwest::Client::new();
     let r = client
-        .get(format!("{}/pair?code={}", base, code))
+        .get(format!("{base}/pair?code={code}"))
         .send()
         .await
         .unwrap();
     assert_eq!(r.status(), 200);
     let r = client
-        .post(format!("{}/pair", base))
+        .post(format!("{base}/pair"))
         .header("Origin", &base)
         .json(&serde_json::json!({ "code": code }))
         .send()
@@ -856,13 +867,13 @@ async fn cli_pair_qr_sends_link_to_qrencode_stdin_not_argv_and_devices_roundtrip
         .unwrap();
     assert_eq!(r.status(), 200);
     let v: serde_json::Value = r.json().await.unwrap();
-    let dev_token = v["token"].as_str().unwrap().to_string();
-    let dev_id = v["device_id"].as_str().unwrap().to_string();
+    let dev_token = v.json_field("token").as_str().unwrap().to_string();
+    let dev_id = v.json_field("device_id").as_str().unwrap().to_string();
 
     // The device token works on an owner route.
     let r = client
-        .get(format!("{}/v1/status", base))
-        .header("Cookie", format!("hboard_ui={}", dev_token))
+        .get(format!("{base}/v1/status"))
+        .header("Cookie", format!("hboard_ui={dev_token}"))
         .send()
         .await
         .unwrap();
@@ -878,8 +889,7 @@ async fn cli_pair_qr_sends_link_to_qrencode_stdin_not_argv_and_devices_roundtrip
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(
         stdout.contains(&dev_id),
-        "list must show {}: {stdout}",
-        dev_id
+        "list must show {dev_id}: {stdout}"
     );
     assert!(stdout.contains("phone"));
     assert!(
@@ -888,7 +898,7 @@ async fn cli_pair_qr_sends_link_to_qrencode_stdin_not_argv_and_devices_roundtrip
     );
 
     // hboard devices revoke by unique prefix refuses the token at once.
-    let prefix = &dev_id[..12];
+    let prefix = dev_id.get(..12).expect("in range");
     let out = run_cli(
         &home,
         &work,
@@ -901,8 +911,8 @@ async fn cli_pair_qr_sends_link_to_qrencode_stdin_not_argv_and_devices_roundtrip
         String::from_utf8_lossy(&out.stderr)
     );
     let r = client
-        .get(format!("{}/v1/status", base))
-        .header("Cookie", format!("hboard_ui={}", dev_token))
+        .get(format!("{base}/v1/status"))
+        .header("Cookie", format!("hboard_ui={dev_token}"))
         .send()
         .await
         .unwrap();

@@ -4,7 +4,7 @@
     reason = "integration tests use panics as assertions"
 )]
 //! Work order 7, E9: configuration fuzz through the REAL binary. Seeded
-//! mutations (in-file xorshift, HBOARD_SEED) of daemon.yaml, roles.yaml,
+//! mutations (in-file xorshift, `HBOARD_SEED`) of daemon.yaml, roles.yaml,
 //! teams.yaml and every workflow file: duplicate keys, wrong types, missing
 //! references, empty files, 1 MiB files, BOM, invalid UTF-8, cycles. Every
 //! failure must exit 1 with an E-CFG-* code and the file name, never panic;
@@ -56,10 +56,12 @@ impl Rng {
         x ^= x << 25;
         x ^= x >> 27;
         self.0 = x;
-        x.wrapping_mul(0x2545F4914F6CDD1D)
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
     fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
+        let width = u64::try_from(n).expect("len fits in u64");
+        let drawn = self.next() % width;
+        usize::try_from(drawn).expect("drawn fits in usize")
     }
 }
 
@@ -74,8 +76,8 @@ fn cli(home: &Path, project: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn setup(tag: &str) -> (PathBuf, PathBuf) {
-    let home = temp_dir(&format!("{}-home", tag));
-    let project = temp_dir(&format!("{}-proj", tag));
+    let home = temp_dir(&format!("{tag}-home"));
+    let project = temp_dir(&format!("{tag}-proj"));
     copy_dir(
         &repo_root().join("examples/hboard"),
         &project.join(".hboard"),
@@ -142,6 +144,10 @@ fn mutations() -> Vec<Mutation> {
 }
 
 #[test]
+#[expect(
+    clippy::print_stdout,
+    reason = "the fuzz summary is the only record of the seed"
+)]
 fn e9_config_fuzz_seeded_validate_and_doctor_agree() {
     let seed: u64 = std::env::var("HBOARD_SEED")
         .ok()
@@ -172,7 +178,10 @@ fn e9_config_fuzz_seeded_validate_and_doctor_agree() {
 
     let n_cases = 30;
     for case in 0..n_cases {
-        let target = targets[rng.below(targets.len())].clone();
+        let target = targets
+            .get(rng.below(targets.len()))
+            .expect("target")
+            .clone();
         // daemon.yaml/roles.yaml ignore unknown fields (serde default), so
         // only structurally broken mutations apply to non-workflow files.
         let is_workflow = target.parent().unwrap().file_name().unwrap() == "workflows";
@@ -181,9 +190,11 @@ fn e9_config_fuzz_seeded_validate_and_doctor_agree() {
         } else {
             // (empty daemon.yaml = all defaults, which is valid)
             let structural = [2usize, 3, 5, 6]; // invalid-utf8, duplicate-key, huge, broken-yaml
-            structural[rng.below(structural.len())]
+            *structural
+                .get(rng.below(structural.len()))
+                .expect("mutation")
         };
-        let (mname, m) = &muts[mi];
+        let (mname, m) = muts.get(mi).expect("mutation");
         let original = std::fs::read(&target).unwrap();
         let mutated = m(&String::from_utf8_lossy(&original));
         std::fs::write(&target, &mutated).unwrap();

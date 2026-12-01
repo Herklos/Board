@@ -3,10 +3,12 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
-//! C2: every mutating Engine method is atomic. A FailingStore fails the Nth
+
+//! C2: every mutating Engine method is atomic. A `FailingStore` fails the Nth
 //! write; after the error the store must equal its snapshot from before the
 //! call, and a retry with the same idempotency key must succeed exactly once.
 
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -739,7 +741,7 @@ struct Ctx {
 fn ctx() -> Ctx {
     let sqlite = Arc::new(SqliteStore::in_memory().unwrap());
     let failing = Arc::new(FailingStore {
-        inner: sqlite.clone(),
+        inner: std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&sqlite),
         count: AtomicUsize::new(0),
         fail_at: AtomicUsize::new(usize::MAX),
     });
@@ -754,7 +756,11 @@ fn ctx() -> Ctx {
         project: "default".into(),
         ..EngineConfig::default()
     };
-    let engine = Engine::new(failing.clone(), clock.clone(), cfg);
+    let engine = Engine::new(
+        std::sync::Arc::<FailingStore>::clone(&failing),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        cfg,
+    );
     for (id, token, role) in [
         ("builder-laptop", "builder-token", "builder"),
         ("reviewer-laptop", "reviewer-token", "reviewer"),
@@ -806,12 +812,13 @@ fn join(e: &Engine, token: &str, model: &str, role: &str) -> String {
         None,
         "implementation",
         role,
-        &format!("join-{}-{}", role, model),
+        &format!("join-{role}-{model}"),
     )
-    .unwrap()["session_id"]
-        .as_str()
-        .unwrap()
-        .to_string()
+    .unwrap()
+    .json_field("session_id")
+    .as_str()
+    .unwrap()
+    .to_string()
 }
 
 // The table of mutating methods. Each entry: name + a call that first prepares
@@ -822,6 +829,10 @@ type Call =
 
 /// The table of mutating methods: a prep closure (run with failures disarmed)
 /// and the call under test (idempotency key "k").
+#[expect(
+    clippy::too_many_lines,
+    reason = "the mutating-method table is one list of closures"
+)]
 fn table() -> Vec<(&'static str, Prep, Call)> {
     let mut v: Vec<(&'static str, Prep, Call)> = vec![];
     let mut add = |name: &'static str, p: Prep, f: Call| v.push((name, p, f));
@@ -835,7 +846,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     });
     add(
         "join",
-        no_prep.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| {
             c.engine.join(
                 "builder-token",
@@ -850,7 +861,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "claim_next",
-        join_b.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&join_b),
         Box::new(|c| {
             let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
             c.engine.claim_next(&b, None, "k")
@@ -858,7 +869,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "heartbeat",
-        claim_b.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&claim_b),
         Box::new(|c| {
             let s = "step-build".to_string();
             let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
@@ -867,7 +878,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "submit",
-        claim_b.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&claim_b),
         Box::new(|c| {
             let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
             c.engine.submit(&b, "step-build", "abc123", "evidence", "k")
@@ -877,7 +888,11 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
         "verify",
         std::rc::Rc::new(|c: &Ctx| {
             let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
-            let s = c.engine.claim_next(&b, None, "pre-claim").unwrap()["step_id"]
+            let s = c
+                .engine
+                .claim_next(&b, None, "pre-claim")
+                .unwrap()
+                .json_field("step_id")
                 .as_str()
                 .unwrap()
                 .to_string();
@@ -894,7 +909,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "request_approval",
-        claim_b.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&claim_b),
         Box::new(|c| {
             let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
             c.engine.request_approval(&b, "step-build", "summary", "k")
@@ -902,7 +917,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "record_learning",
-        join_b.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&join_b),
         Box::new(|c| {
             let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
             c.engine
@@ -911,7 +926,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "hold",
-        no_prep.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| c.engine.hold("default#1", "reason", "owner", "k")),
     );
     add(
@@ -925,22 +940,22 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "reopen",
-        no_prep.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| c.engine.reopen("default#1", "why", "k")),
     );
     add(
         "withdraw",
-        no_prep.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| c.engine.withdraw("default#1", "why", "k")),
     );
     add(
         "refreeze",
-        no_prep.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| c.engine.refreeze("default#1", "k")),
     );
     add(
         "file_record",
-        no_prep.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| {
             c.engine.file_record(
                 "task",
@@ -955,7 +970,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "file_record_with_after",
-        no_prep.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| {
             c.engine.file_record_with_after(
                 "task",
@@ -971,7 +986,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "file_items",
-        no_prep.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| {
             let items = serde_json::json!([
                 {"kind": "task", "title": "t1", "criterion": "c", "workflow": "coding-task"},
@@ -982,7 +997,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "landing_acquire",
-        join_b.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&join_b),
         Box::new(|c| {
             let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
             c.engine.landing_acquire(&b, "default#1", "main", "k")
@@ -1004,7 +1019,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "add_fact",
-        join_b.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&join_b),
         Box::new(|c| {
             let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
             c.engine
@@ -1013,7 +1028,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "file_sentinel_failure",
-        no_prep.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| {
             c.engine
                 .file_sentinel_failure("coding-task", "tests", "3", "k")
@@ -1030,12 +1045,12 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     );
     add(
         "start_run",
-        no_prep.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| c.engine.start_run("default#1", "coding-task", "k")),
     );
     add(
         "ensure_schedules",
-        no_prep.clone(),
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| c.engine.ensure_schedules()),
     );
     add(
@@ -1047,7 +1062,8 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
                 .engine
                 .request_approval(&b, "step-build", "summary", "pre-appr")
                 .unwrap();
-            *c.last_approval.borrow_mut() = Some(appr["approval_id"].as_str().unwrap().to_string());
+            *c.last_approval.borrow_mut() =
+                Some(appr.json_field("approval_id").as_str().unwrap().to_string());
         }),
         Box::new(|c| {
             let id = c.last_approval.borrow().clone().unwrap();
@@ -1091,8 +1107,7 @@ fn method_table_covers_engine_public_api() {
         }
         assert!(
             table_names.contains(&f.as_str()),
-            "mutating Engine method {} is not in the c2_atomic table",
-            f
+            "mutating Engine method {f} is not in the c2_atomic table"
         );
     }
 }
@@ -1113,9 +1128,7 @@ fn failed_call_leaves_store_unchanged_and_retry_succeeds_once() {
                     assert_eq!(
                         snapshot(&*c.sqlite),
                         before,
-                        "method {} with fail_at={} left writes behind",
-                        name,
-                        n
+                        "method {name} with fail_at={n} left writes behind"
                     );
                 }
                 Ok(_) => continue, // N beyond the write count
@@ -1127,13 +1140,13 @@ fn failed_call_leaves_store_unchanged_and_retry_succeeds_once() {
             let r1 = call(&c2);
             assert!(r1.is_ok(), "method {} retry failed: {:?}", name, r1.err());
             let r2 = call(&c2);
-            assert!(r2.is_ok(), "method {} idempotent replay failed", name);
+            assert!(r2.is_ok(), "method {name} idempotent replay failed");
             if name == "tick" || name == "ensure_schedules" {
                 // keyless by design: tick sweeps, ensure_schedules is
                 // idempotent by schedule name, not by call key
                 assert!(r1.is_ok() && r2.is_ok());
             } else {
-                assert_eq!(r1.unwrap(), r2.unwrap(), "method {} replay differs", name);
+                assert_eq!(r1.unwrap(), r2.unwrap(), "method {name} replay differs");
             }
             let events = c2
                 .sqlite
@@ -1143,16 +1156,15 @@ fn failed_call_leaves_store_unchanged_and_retry_succeeds_once() {
                 .filter(|e| {
                     e.idempotency_key.as_deref() == Some("k")
                         || (name == "tick"
-                            && e.idempotency_key
-                                .as_deref()
-                                .map(|k| k.starts_with("sweep:") || k.starts_with("sched:"))
-                                .unwrap_or(false))
+                            && e.idempotency_key.as_deref().is_some_and(|k| {
+                                k.starts_with("sweep:") || k.starts_with("sched:")
+                            }))
                 })
                 .count();
             if name == "ensure_schedules" {
-                assert_eq!(events, 0, "method {} wrote an event", name);
+                assert_eq!(events, 0, "method {name} wrote an event");
             } else {
-                assert_eq!(events, 1, "method {} consumed key more than once", name);
+                assert_eq!(events, 1, "method {name} consumed key more than once");
             }
         }
     }

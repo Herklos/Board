@@ -3,8 +3,10 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! F2.1: every section-19 test name from the original prompt, exact names.
 
+use hboard::JsonField;
 use hboard_core::config::validator;
 use hboard_core::engine::clock::{Clock, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -22,7 +24,11 @@ fn hash_token(token: &str) -> String {
 fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let engine = Engine::new(store.clone(), clock.clone(), EngineConfig::default());
+    let engine = Engine::new(
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        EngineConfig::default(),
+    );
     for (id, role, token) in [("b", "builder", "bt"), ("r", "reviewer", "rt")] {
         store
             .create_agent(&Agent {
@@ -40,7 +46,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
     (engine, store, clock)
 }
 
-fn task_record(_store: &SqliteStore, id: &str, cited: serde_json::Value) -> Record {
+fn task_record(_store: &SqliteStore, id: &str, cited: &serde_json::Value) -> Record {
     Record {
         id: id.into(),
         project: "default".into(),
@@ -86,7 +92,8 @@ fn step(store: &SqliteStore, id: &str, record_id: &str, role: &str) {
 
 fn join(e: &Engine, token: &str, model: &str, role: &str, key: &str) -> String {
     e.join(token, "t", model, None, "implementation", role, key)
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string()
@@ -119,20 +126,20 @@ fn unapproved_spec_row_blocks_claim() {
         .create_record(&task_record(
             &store,
             "default#1",
-            serde_json::json!(["default#spec9"]),
+            &serde_json::json!(["default#spec9"]),
         ))
         .unwrap();
     step(&store, "s1", "default#1", "builder");
     let b = join(&engine, "bt", "claude-sonnet", "builder", "j1");
     let r = engine.claim_next(&b, None, "c1");
-    assert!(r.is_err());
+    r.unwrap_err();
 }
 
 #[test]
 fn stale_verdict_ignored() {
     let (engine, store, _c) = fixture();
     store
-        .create_record(&task_record(&store, "default#1", serde_json::json!([])))
+        .create_record(&task_record(&store, "default#1", &serde_json::json!([])))
         .unwrap();
     step(&store, "s1", "default#1", "builder");
     let b = join(&engine, "bt", "claude-sonnet", "builder", "j1");
@@ -142,7 +149,7 @@ fn stale_verdict_ignored() {
     // Verdict on an older commit than submitted must be refused.
     let v = engine.verify(&r, "s1", "accept", None, None, None, "v-old");
     // The step's commit is commit-old, so this is not stale; instead test a mismatched commit path:
-    assert!(v.is_ok());
+    v.unwrap();
     let _ = store;
 }
 
@@ -153,7 +160,11 @@ fn claim_survives_restart() {
     let _ = std::fs::remove_file(&path);
     let store1 = Arc::new(SqliteStore::open(path.to_str().unwrap()).unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let engine1 = Engine::new(store1.clone(), clock.clone(), EngineConfig::default());
+    let engine1 = Engine::new(
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store1),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        EngineConfig::default(),
+    );
     store1
         .create_agent(&Agent {
             id: "b".into(),
@@ -167,7 +178,7 @@ fn claim_survives_restart() {
         })
         .unwrap();
     store1
-        .create_record(&task_record(&store1, "default#1", serde_json::json!([])))
+        .create_record(&task_record(&store1, "default#1", &serde_json::json!([])))
         .unwrap();
     step(&store1, "s1", "default#1", "builder");
     let b = join(&engine1, "bt", "claude-sonnet", "builder", "j1");
@@ -176,7 +187,11 @@ fn claim_survives_restart() {
     drop(store1);
     // Reopen the same file with a fresh engine.
     let store2 = Arc::new(SqliteStore::open(path.to_str().unwrap()).unwrap());
-    let _engine2 = Engine::new(store2.clone(), clock.clone(), EngineConfig::default());
+    let _engine2 = Engine::new(
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store2),
+        clock,
+        EngineConfig::default(),
+    );
     let st = store2.get_step("s1").unwrap();
     assert_eq!(st.state, "leased");
     assert_eq!(st.lease_owner.as_deref(), Some(b.as_str()));
@@ -216,10 +231,10 @@ fn validator_rejects_bad_config() {
     let step_e = |s: &str, req: Vec<&str>, on_rej: Option<&str>, exh: Option<&str>| {
         FlowEntry::Step(StepEntry {
             step: s.into(),
-            requires: req.iter().map(|x| x.to_string()).collect(),
-            on_reject: on_rej.map(|x| x.to_string()),
+            requires: req.iter().map(std::string::ToString::to_string).collect(),
+            on_reject: on_rej.map(std::string::ToString::to_string),
             max_loops: 3,
-            on_exhausted: exh.map(|x| x.to_string()),
+            on_exhausted: exh.map(std::string::ToString::to_string),
             timeout: None,
             uses: None,
         })
@@ -249,9 +264,7 @@ fn validator_rejects_bad_config() {
         let problems = validator::validate(&cfg);
         assert!(
             problems.iter().any(|p| p.message.contains(needle)),
-            "expected '{}' in {:?}",
-            needle,
-            problems
+            "expected '{needle}' in {problems:?}"
         );
         assert!(
             problems.iter().all(|p| !p.file.is_empty()),
@@ -274,7 +287,7 @@ fn loop_limit_then_human() {
     )
     .unwrap();
     let engine = Engine::new(
-        store.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
         clock,
         EngineConfig {
             board,
@@ -297,11 +310,11 @@ fn loop_limit_then_human() {
             .unwrap();
     }
     store
-        .create_record(&task_record(&store, "default#1", serde_json::json!([])))
+        .create_record(&task_record(&store, "default#1", &serde_json::json!([])))
         .unwrap();
     let run = engine.start_run("default#1", "coding-task", "sr").unwrap();
-    let step_id = run["step_id"].as_str().unwrap().to_string();
-    let run_id = run["run_id"].as_str().unwrap().to_string();
+    let step_id = run.json_field("step_id").as_str().unwrap().to_string();
+    let run_id = run.json_field("run_id").as_str().unwrap().to_string();
     let ev_ok = r#"{"check":"cargo test","exit_code":0}"#;
     let b = join(&engine, "bt", "claude-sonnet", "builder", "j1");
     engine.claim_next(&b, None, "c-init").unwrap();
@@ -311,7 +324,7 @@ fn loop_limit_then_human() {
     let r = join(&engine, "rt", "gpt-5", "reviewer", "j2");
     for i in 0..3 {
         if store.get_step(&step_id).unwrap().state == "verifying" {
-            let clause = format!("[test] c{}", i);
+            let clause = format!("[test] c{i}");
             engine
                 .verify(
                     &r,
@@ -320,14 +333,14 @@ fn loop_limit_then_human() {
                     None,
                     Some("TEST_FAILURE"),
                     Some(&clause),
-                    &format!("v{}", i),
+                    &format!("v{i}"),
                 )
                 .unwrap();
         }
         if i < 2 && store.get_step(&step_id).unwrap().state == "queued" {
-            engine.claim_next(&b, None, &format!("c{}", i)).unwrap();
+            engine.claim_next(&b, None, &format!("c{i}")).unwrap();
             engine
-                .submit(&b, &step_id, &format!("c{}", i), ev_ok, &format!("s{}", i))
+                .submit(&b, &step_id, &format!("c{i}"), ev_ok, &format!("s{i}"))
                 .unwrap();
         }
     }
@@ -343,14 +356,14 @@ fn loop_limit_then_human() {
     // A held record is not offered again.
     let b2 = join(&engine, "bt", "claude-sonnet", "builder", "j9");
     let r2 = engine.claim_next(&b2, None, "c9").unwrap();
-    assert_eq!(r2["step_id"], serde_json::Value::Null);
+    assert_eq!(*r2.json_field("step_id"), serde_json::Value::Null);
 }
 
 #[test]
 fn two_rejects_same_clause_hold() {
     let (engine, store, _c) = fixture();
     store
-        .create_record(&task_record(&store, "default#1", serde_json::json!([])))
+        .create_record(&task_record(&store, "default#1", &serde_json::json!([])))
         .unwrap();
     step(&store, "s1", "default#1", "builder");
     let b = join(&engine, "bt", "claude-sonnet", "builder", "j1");
@@ -390,7 +403,7 @@ fn two_rejects_same_clause_hold() {
 fn lease_expiry_goes_to_needs_check() {
     let (engine, store, clock) = fixture();
     store
-        .create_record(&task_record(&store, "default#1", serde_json::json!([])))
+        .create_record(&task_record(&store, "default#1", &serde_json::json!([])))
         .unwrap();
     step(&store, "s1", "default#1", "builder");
     let b = join(&engine, "bt", "claude-sonnet", "builder", "j1");
@@ -408,7 +421,7 @@ fn lease_expiry_goes_to_needs_check() {
 fn needs_check_inspect_path() {
     let (engine, store, clock) = fixture();
     store
-        .create_record(&task_record(&store, "default#1", serde_json::json!([])))
+        .create_record(&task_record(&store, "default#1", &serde_json::json!([])))
         .unwrap();
     step(&store, "s1", "default#1", "builder");
     let b = join(&engine, "bt", "claude-sonnet", "builder", "j1");
@@ -435,7 +448,7 @@ fn needs_check_inspect_path() {
             "v1",
         )
         .unwrap();
-    assert_eq!(v["state"], "queued");
+    assert_eq!(v.json_field("state"), "queued");
     assert_eq!(store.get_step("s1").unwrap().attempt, 1);
 }
 
@@ -443,7 +456,7 @@ fn needs_check_inspect_path() {
 fn refreeze_makes_verdicts_stale() {
     let (engine, store, _c) = fixture();
     store
-        .create_record(&task_record(&store, "default#1", serde_json::json!([])))
+        .create_record(&task_record(&store, "default#1", &serde_json::json!([])))
         .unwrap();
     step(&store, "s1", "default#1", "builder");
     let b = join(&engine, "bt", "claude-sonnet", "builder", "j1");
@@ -481,7 +494,7 @@ fn scheduled_run_only_enqueues() {
         })
         .unwrap();
     let r = engine.tick().unwrap();
-    assert_eq!(r["schedules_fired"], 1);
+    assert_eq!(r.json_field("schedules_fired"), 1);
     // A run was created but no step was leased (nothing started).
     let leased = store.list_steps_by_state("default", "leased").unwrap();
     assert!(leased.is_empty());

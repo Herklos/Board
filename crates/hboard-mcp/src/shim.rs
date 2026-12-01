@@ -1,4 +1,4 @@
-//! Stdio MCP shim. Reads HBOARD_TOKEN and HBOARD_URL, forwards tool calls over HTTP.
+//! Stdio MCP shim. Reads `HBOARD_TOKEN` and `HBOARD_URL`, forwards tool calls over HTTP.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 /// Protocol revisions this shim supports, newest first. Modern revision
 /// 2026-07-28 uses per-request _meta versioning and server/discover; the
 /// 2025-* and 2024-11-05 revisions use the initialize handshake.
-/// Source: https://modelcontextprotocol.io/specification/versioning (read 2026-11-30).
+/// Source: <https://modelcontextprotocol.io/specification/versioning> (read 2026-11-30).
 pub const SUPPORTED_VERSIONS: &[&str] = &[
     "2026-07-28",
     "2025-11-25",
@@ -15,7 +15,7 @@ pub const SUPPORTED_VERSIONS: &[&str] = &[
     "2024-11-05",
 ];
 
-/// Optional protocol trace (HBOARD_TRACE=<path>): one JSON line per message,
+/// Optional protocol trace (`HBOARD_TRACE`=<path>): one JSON line per message,
 /// metadata only — never params values, tool arguments, results or the token.
 struct Tracer {
     file: Option<std::fs::File>,
@@ -78,13 +78,14 @@ impl Tracer {
                     .and_then(|v| v.as_str())
             })
             .or_else(|| msg.get("protocolVersion").and_then(|v| v.as_str()))
-            .map(|s| s.to_string());
+            .map(std::string::ToString::to_string);
         let meta_keys: Vec<String> = msg
             .pointer("/params/_meta")
             .and_then(|m| m.as_object())
-            .map(|o| o.keys().cloned().collect())
-            .unwrap_or_default();
-        let error_code = msg.pointer("/error/code").and_then(|c| c.as_i64());
+            .map_or_default(|o| o.keys().cloned().collect());
+        let error_code = msg
+            .pointer("/error/code")
+            .and_then(serde_json::Value::as_i64);
         let line = json!({
             "ts": unix_now(),
             "direction": direction,
@@ -95,13 +96,11 @@ impl Tracer {
             "meta_keys": meta_keys,
             "error_code": error_code,
         });
-        use std::io::Write;
-        let _ = writeln!(f, "{}", line);
+        let _ = writeln!(f, "{line}");
     }
 
     fn record_parse_error(&mut self, direction: &str) {
         let Some(f) = &mut self.file else { return };
-        use std::io::Write;
         let line = json!({
             "ts": unix_now(),
             "direction": direction,
@@ -112,19 +111,19 @@ impl Tracer {
             "meta_keys": [],
             "error_code": Value::Null,
         });
-        let _ = writeln!(f, "{}", line);
+        let _ = writeln!(f, "{line}");
     }
 }
 
 fn unix_now() -> String {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs().to_string())
-        .unwrap_or_else(|_| "0".into())
+        .map_or_else(|_| "0".into(), |d| d.as_secs().to_string())
 }
 
-/// S3: host and port of a URL. `http://[::1]:7878/x` -> ("::1", 7878);
+/// S3: host and port of a URL. `http://[::1]:7878/x` -> ("`::1`", 7878);
 /// `http://localhost` -> ("localhost", 80); https defaults to 443.
+#[must_use]
 pub fn url_host_port(url: &str) -> (String, u16) {
     let after_scheme = match url.find("://") {
         Some(i) => &url[i + 3..],
@@ -155,12 +154,14 @@ pub fn url_host_port(url: &str) -> (String, u16) {
 
 /// S3: loopback hosts eligible for shim autostart (the URL's host must be
 /// exactly one of these).
+#[must_use]
 pub fn is_loopback_host(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "::1" | "localhost")
 }
 
 /// S3: the autostart decision, as its own function: the URL host is loopback
 /// AND ~/.hboard/daemon.yaml exists in this HOME. Pure — no network contact.
+#[must_use]
 pub fn autostart_allowed(url: &str, home: &std::path::Path) -> bool {
     is_loopback_host(&url_host_port(url).0) && home.join(".hboard/daemon.yaml").exists()
 }
@@ -170,7 +171,7 @@ fn tcp_answers(url: &str) -> bool {
     use std::net::{TcpStream, ToSocketAddrs};
     use std::time::Duration;
     let (host, port) = url_host_port(url);
-    let addr = format!("{}:{}", host, port);
+    let addr = format!("{host}:{port}");
     let sa = match addr.to_socket_addrs() {
         Ok(mut it) => match it.next() {
             Some(a) => a,
@@ -181,10 +182,10 @@ fn tcp_answers(url: &str) -> bool {
     TcpStream::connect_timeout(&sa, Duration::from_millis(300)).is_ok()
 }
 
-/// S3: with HBOARD_AUTOSTART=1, start the daemon when no daemon answers at
+/// S3: with `HBOARD_AUTOSTART=1`, start the daemon when no daemon answers at
 /// the URL — same binary, `daemon` subcommand (works when the shim runs as
 /// `hboard mcp`) — only for a loopback URL with ~/.hboard/daemon.yaml present.
-/// One line on stderr; stdout stays pure MCP. When HBOARD_URL is unset and
+/// One line on stderr; stdout stays pure MCP. When `HBOARD_URL` is unset and
 /// the daemon bound an ephemeral port (daemon.addr), the shim follows it.
 /// Returns the URL the shim should use, if a daemon was started.
 async fn maybe_autostart(url: &str) -> Option<String> {
@@ -232,14 +233,14 @@ async fn maybe_autostart(url: &str) -> Option<String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while tokio::time::Instant::now() < deadline {
         if tcp_answers(url) {
-            eprintln!("hboard: started daemon at {}", url);
+            eprintln!("hboard: started daemon at {url}");
             return Some(url.to_string());
         }
         if !url_env_set {
             if let Ok(addr) = std::fs::read_to_string(home.join(".hboard/daemon.addr")) {
                 let candidate = format!("http://{}", addr.trim());
                 if candidate != url && tcp_answers(&candidate) {
-                    eprintln!("hboard: started daemon at {}", candidate);
+                    eprintln!("hboard: started daemon at {candidate}");
                     return Some(candidate);
                 }
             }
@@ -250,8 +251,12 @@ async fn maybe_autostart(url: &str) -> Option<String> {
 }
 
 /// Run the shim loop on stdin/stdout.
+///
+/// # Errors
+///
+/// Returns an error when `HBOARD_TOKEN` is not set.
 pub async fn run_shim() -> Result<(), String> {
-    let token = std::env::var("HBOARD_TOKEN").map_err(|_| "HBOARD_TOKEN is not set")?;
+    let token = std::env::var("HBOARD_TOKEN").map_err(|_err| "HBOARD_TOKEN is not set")?;
     let env_url = std::env::var("HBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:7878".into());
     // S3: HBOARD_AUTOSTART=1 may start the daemon first; stdout stays pure MCP.
     let url = maybe_autostart(&env_url).await.unwrap_or(env_url);
@@ -263,10 +268,8 @@ pub async fn run_shim() -> Result<(), String> {
     let mut out = stdout.lock();
 
     for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => break, // stdin closed or error: exit cleanly
-        };
+        // stdin closed or error: exit cleanly
+        let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
@@ -306,7 +309,10 @@ async fn handle(req: &Value, token: &str, url: &str, project: Option<&str>) -> V
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     // Modern revisions carry protocol metadata in params._meta (RequestParams._meta
     // per the 2026-07-28 schema). The top-level _meta is not read.
-    let params_meta = req.pointer("/params/_meta").cloned().unwrap_or(json!({}));
+    let params_meta = req
+        .pointer("/params/_meta")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let meta_version = params_meta
         .get("io.modelcontextprotocol/protocolVersion")
         .and_then(|v| v.as_str());
@@ -363,7 +369,11 @@ async fn handle_inner(
             let answered = if SUPPORTED_VERSIONS.contains(&requested) {
                 requested.to_string()
             } else {
-                SUPPORTED_VERSIONS[0].to_string()
+                SUPPORTED_VERSIONS
+                    .first()
+                    .copied()
+                    .unwrap_or("")
+                    .to_string()
             };
             json!({
                 "jsonrpc": "2.0", "id": id,
@@ -404,16 +414,22 @@ async fn handle_inner(
             let args = req
                 .pointer("/params/arguments")
                 .cloned()
-                .unwrap_or(json!({}));
+                .unwrap_or_else(|| json!({}));
             let key = uuid_v4();
             let resp = call_daemon(url, name, &args, token, project, &key).await;
             match resp {
-                Ok(v) if v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false) => json!({
-                    "jsonrpc": "2.0", "id": id,
-                    "result": { "content": [{ "type": "text", "text": serde_json::to_string_pretty(v.get("result").unwrap_or(&Value::Null)).unwrap_or_default() }] }
-                }),
+                Ok(v)
+                    if v.get("ok")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false) =>
+                {
+                    json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "content": [{ "type": "text", "text": serde_json::to_string_pretty(v.get("result").unwrap_or(&Value::Null)).unwrap_or_default() }] }
+                    })
+                }
                 Ok(v) => {
-                    let e = v.get("error").cloned().unwrap_or(json!({}));
+                    let e = v.get("error").cloned().unwrap_or_else(|| json!({}));
                     json!({
                         "jsonrpc": "2.0", "id": id,
                         "result": { "isError": true, "content": [{ "type": "text", "text": serde_json::to_string_pretty(&e).unwrap_or_default() }] }

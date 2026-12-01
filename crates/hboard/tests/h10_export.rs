@@ -5,10 +5,11 @@
 )]
 //! H10: NDJSON export. A scenario is exported; counts match the database, no
 //! token hash appears in any output, two exports of an unchanged database
-//! are identical except exported_at, and --since filters events only. Plus
+//! are identical except `exported_at`, and --since filters events only. Plus
 //! one real-binary CLI run.
 
 use hboard::export::export_project;
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::{Clock, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -53,8 +54,8 @@ fn scenario() -> F {
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
     let engine = Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -89,7 +90,7 @@ fn scenario() -> F {
             "f1",
         )
         .unwrap();
-    let rec = r["record_id"].as_str().unwrap().to_string();
+    let rec = r.json_field("record_id").as_str().unwrap().to_string();
     let b = engine
         .join(
             "b-tok-secret",
@@ -100,12 +101,13 @@ fn scenario() -> F {
             "builder",
             "j1",
         )
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string();
     let c = engine.claim_next(&b, Some(&rec), "c1").unwrap();
-    let step = c["step_id"].as_str().unwrap().to_string();
+    let step = c.json_field("step_id").as_str().unwrap().to_string();
     engine
         .submit(
             &b,
@@ -125,7 +127,8 @@ fn scenario() -> F {
             "reviewer",
             "j2",
         )
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string();
@@ -171,21 +174,44 @@ fn export_counts_match_db_and_no_token_hash() {
             break;
         }
         since = b.last().unwrap().seq + 1;
-        db_events += b.len() as i64;
+        db_events += i64::try_from(b.len()).expect("count fits");
     }
     let ev = read_lines(&out.join("events.ndjson"));
-    assert_eq!(ev.len() as i64, db_events, "one line per event");
-    assert_eq!(m.value["row_counts"]["records"], 1, "one record exported");
-    assert_eq!(m.value["row_counts"]["steps"], 1);
-    assert_eq!(m.value["row_counts"]["verdicts"], 1, "one verdict exported");
-    assert_eq!(m.value["row_counts"]["runs"], 1);
+    assert_eq!(
+        i64::try_from(ev.len()).expect("count fits"),
+        db_events,
+        "one line per event"
+    );
+    assert_eq!(
+        m.value.json_field("row_counts").json_field("records"),
+        1,
+        "one record exported"
+    );
+    assert_eq!(m.value.json_field("row_counts").json_field("steps"), 1);
+    assert_eq!(
+        m.value.json_field("row_counts").json_field("verdicts"),
+        1,
+        "one verdict exported"
+    );
+    assert_eq!(m.value.json_field("row_counts").json_field("runs"), 1);
     // events sorted by seq, each line carries the idempotency key when set
     for w in ev.windows(2) {
-        assert!(w[0]["seq"].as_i64().unwrap() < w[1]["seq"].as_i64().unwrap());
+        assert!(
+            w.first()
+                .expect("in range")
+                .json_field("seq")
+                .as_i64()
+                .unwrap()
+                < w.get(1)
+                    .expect("in range")
+                    .json_field("seq")
+                    .as_i64()
+                    .unwrap()
+        );
     }
-    assert!(ev.iter().any(|e| e["idempotency_key"] == "v1"));
+    assert!(ev.iter().any(|e| e.json_field("idempotency_key") == "v1"));
     // manifest has sha256 per file and row counts
-    assert_eq!(m.value["files"].as_array().unwrap().len(), 8);
+    assert_eq!(m.value.json_field("files").as_array().unwrap().len(), 8);
     // no token hash or raw token in any output file
     for e in std::fs::read_dir(&out).unwrap() {
         let bytes = std::fs::read(e.unwrap().path()).unwrap();
@@ -255,10 +281,14 @@ fn export_two_runs_identical_except_exported_at() {
     let m2: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(out2.join("manifest.json")).unwrap())
             .unwrap();
-    assert_ne!(m1["exported_at"], m2["exported_at"]);
-    assert_eq!(m1["files"], m2["files"], "file hashes identical");
-    assert_eq!(m1["row_counts"], m2["row_counts"]);
-    assert_eq!(m1["schema_version"], SCHEMA_VERSION);
+    assert_ne!(m1.json_field("exported_at"), m2.json_field("exported_at"));
+    assert_eq!(
+        m1.json_field("files"),
+        m2.json_field("files"),
+        "file hashes identical"
+    );
+    assert_eq!(m1.json_field("row_counts"), m2.json_field("row_counts"));
+    assert_eq!(*m1.json_field("schema_version"), SCHEMA_VERSION);
 }
 
 #[test]
@@ -278,7 +308,7 @@ fn export_since_filters_events_only() {
         }
         v
     };
-    let mid = ev_before[ev_before.len() / 2].seq;
+    let mid = ev_before.get(ev_before.len() / 2).expect("mid event").seq;
     let out_full = temp_dir("full");
     let out_since = temp_dir("since");
     export_project(&*f.store, "default", &out_full, None, "T", 3).unwrap();
@@ -287,7 +317,8 @@ fn export_since_filters_events_only() {
     let filt = read_lines(&out_since.join("events.ndjson"));
     assert!(filt.len() < full.len(), "--since filters events");
     assert!(
-        filt.iter().all(|e| e["seq"].as_i64().unwrap() > mid),
+        filt.iter()
+            .all(|e| e.json_field("seq").as_i64().unwrap() > mid),
         "only events after the seq"
     );
     // records are NOT filtered by --since
@@ -297,7 +328,7 @@ fn export_since_filters_events_only() {
     );
     // Re-running with --since at the latest seq adds only new lines: export
     // again after one more event, with since = last exported seq.
-    let last = full.last().unwrap()["seq"].as_i64().unwrap();
+    let last = full.last().unwrap().json_field("seq").as_i64().unwrap();
     f.engine
         .file_record(
             "task",
@@ -314,7 +345,9 @@ fn export_since_filters_events_only() {
     let new_ev = read_lines(&out2.join("events.ndjson"));
     assert!(!new_ev.is_empty(), "the new events are exported");
     assert!(
-        new_ev.iter().all(|e| e["seq"].as_i64().unwrap() > last),
+        new_ev
+            .iter()
+            .all(|e| e.json_field("seq").as_i64().unwrap() > last),
         "re-running with --since adds only new lines"
     );
     // and the count matches the database delta exactly
@@ -326,16 +359,19 @@ fn export_since_filters_events_only() {
             break;
         }
         since = b.last().unwrap().seq + 1;
-        total += b.len() as i64;
+        total += i64::try_from(b.len()).expect("count fits");
     }
-    assert_eq!(new_ev.len() as i64, total - full.len() as i64);
+    assert_eq!(
+        i64::try_from(new_ev.len()).expect("count fits"),
+        total - i64::try_from(full.len()).expect("count fits")
+    );
 }
 
 #[test]
 fn export_cli_real_binary() {
     let f = scenario();
     let home = temp_dir("home");
-    let db = f.db.clone();
+    let db = f.db;
     std::fs::create_dir_all(home.join(".hboard")).unwrap();
     std::fs::write(
         home.join(".hboard/daemon.yaml"),

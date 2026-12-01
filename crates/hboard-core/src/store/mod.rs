@@ -5,100 +5,164 @@ pub mod devices;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// A board record (task, spec_row, etc.)
+/// A board record (task, `spec_row`, etc.)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
+    /// Primary key. Other rows refer to the record by this value.
     pub id: String,
+    /// Project this record belongs to (C8).
     pub project: String,
+    /// Kind of board item, such as `task` or `spec_row`.
     pub kind: String,
+    /// Current workflow status of the record.
     pub status: String,
+    /// JSON object string of the record body (title, criterion, and other fields).
     pub fields_json: String,
+    /// JSON array string of linked record ids. `[]` when there are no links.
     pub links_json: String,
+    /// Team that owns the record, once a run has assigned one.
     pub team: Option<String>,
+    /// Workflow name pinned to this record.
     pub workflow: Option<String>,
+    /// Id of the run currently attached to this record.
     pub run_id: Option<String>,
+    /// Digest frozen when verification starts. Later verdicts are checked against it.
     pub frozen_digest: Option<String>,
+    /// JSON text of a hold attached to this record. None when unset.
     pub hold_json: Option<String>,
+    /// Counter the engine increments on each write of this record.
     pub version: i64,
+    /// When the record was filed, RFC 3339 UTC from the daemon clock.
     pub created_at: String,
+    /// When the record was last written, RFC 3339 UTC from the daemon clock.
     pub updated_at: String,
 }
 
 /// A workflow run on a record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Run {
+    /// Primary key of the run.
     pub id: String,
+    /// Record this run advances.
     pub record_id: String,
+    /// Workflow name this run executes.
     pub workflow: String,
+    /// Canonical JSON of the workflow, pinned when the run starts.
     pub yaml_snapshot: String,
+    /// SHA-256 of `yaml_snapshot`.
     pub yaml_hash: String,
+    /// Run state, such as `queued`, `running`, `held`, `done`, `failed`, or `awaiting_landing`.
     pub state: String,
+    /// When the run was created, RFC 3339 UTC from the daemon clock.
     pub created_at: String,
 }
 
 /// A step in a run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Step {
+    /// Primary key of the step.
     pub id: String,
+    /// Run this step belongs to.
     pub run_id: String,
+    /// Record this step belongs to.
     pub record_id: String,
+    /// Position of this step's entry in the pinned flow. The first entry is 0.
     pub flow_index: i64,
     /// The flow entry's name (e.g. builder.implement); empty for legacy rows.
     #[serde(default)]
     pub name: String,
+    /// Role that may claim the step.
     pub role: String,
+    /// Team the step is queued under.
     pub team: String,
+    /// Step state: `queued`, `leased`, `verifying`, `accepted`, `failed`, `needs_check`, or `awaiting_approval`.
     pub state: String,
+    /// Attempts consumed so far. A new step starts at 0.
     pub attempt: i64,
+    /// Retry cap copied from the workflow entry.
     pub max_attempts: i64,
+    /// Session id that currently holds the step lease.
     pub lease_owner: Option<String>,
+    /// When the current lease expires, RFC 3339 UTC.
     pub lease_expires_at: Option<String>,
+    /// Last lease renewal or step write, RFC 3339 UTC.
     pub last_activity_at: Option<String>,
+    /// Earliest time the step may be claimed again, RFC 3339 UTC. None when it is not delayed.
     pub next_run_at: Option<String>,
+    /// Commit submitted with the step's evidence.
     pub commit_sha: Option<String>,
+    /// JSON string of the last submit payload (evidence, submitter, loop base).
     pub payload_json: Option<String>,
 }
 
 /// A verifier verdict.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Verdict {
+    /// Primary key of the verdict.
     pub id: String,
+    /// Step this verdict decides.
     pub step_id: String,
+    /// Record the step belongs to.
     pub record_id: String,
+    /// Verifier decision, `accept` or `reject`.
     pub decision: String,
+    /// Short rejection code, when the verifier sent one.
     pub reason_code: Option<String>,
+    /// Acceptance clause a `reject` names. The engine requires it for a reject.
     pub failing_clause: Option<String>,
+    /// Free-text note from the verifier.
     pub note: Option<String>,
+    /// Commit the verdict applies to.
     pub commit_sha: String,
+    /// Record digest the verdict was checked against. It must match the frozen digest.
     pub digest: String,
+    /// Session that submitted the verdict.
     pub verifier_session: String,
+    /// When the verdict was stored, RFC 3339 UTC from the daemon clock.
     pub created_at: String,
 }
 
 /// An append-only event.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
+    /// Sequence number assigned by the store on append. Callers may leave it 0.
     pub seq: i64,
+    /// When the event was recorded, RFC 3339 UTC from the daemon clock.
     pub at: String,
+    /// Project the event belongs to.
     pub project: String,
+    /// Record the event is about, when it has one.
     pub record_id: Option<String>,
+    /// Step the event is about, when it has one.
     pub step_id: Option<String>,
+    /// Session that caused the event, when a session did.
     pub session_id: Option<String>,
+    /// Event name, such as `submit`, `release`, or `reopen`.
     pub kind: String,
+    /// Caller key for a repeat-safe call. Unique when set.
     pub idempotency_key: Option<String>,
+    /// JSON string of the result stored with the event.
     pub result_json: Option<String>,
 }
 
 /// An approval request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Approval {
+    /// Primary key of the approval.
     pub id: String,
+    /// Gate step this approval decides.
     pub step_id: String,
+    /// Text shown to the person who decides.
     pub summary: String,
+    /// SHA-256 of `summary`, so the decided text can be checked later.
     pub summary_hash: String,
+    /// Decision state: `pending`, `approved`, or `declined`.
     pub state: String,
+    /// Who decided. None while the approval is still pending.
     pub decided_by: Option<String>,
+    /// When the decision was stored, RFC 3339 UTC. None while pending.
     pub decided_at: Option<String>,
+    /// Optional note recorded with the decision.
     pub note: Option<String>,
     /// Creation time (RFC 3339 UTC), set from the daemon clock when the
     /// approval is created. Rows predating migration 6 omit it in JSON.
@@ -109,10 +173,15 @@ pub struct Approval {
 /// A registered agent (role token).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Agent {
+    /// Stable id of the agent, formed from its role and machine.
     pub id: String,
+    /// Role this token may join as.
     pub role: String,
+    /// Machine the token was issued for.
     pub machine: String,
+    /// SHA-256 of the role token. The raw token is never stored.
     pub token_hash: String,
+    /// Last join or seen time, RFC 3339 UTC. None before the first join.
     pub last_seen_at: Option<String>,
     /// The project this token belongs to (C8). Empty for legacy rows: they
     /// match any single-project daemon.
@@ -130,64 +199,98 @@ pub struct Agent {
 /// A joined session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
+    /// Primary key of the session.
     pub id: String,
+    /// Agent the session was opened with.
     pub agent_id: String,
+    /// Role claimed at join.
     pub role: String,
+    /// Team the session joined.
     pub team: String,
+    /// Harness name reported at join.
     pub harness: String,
+    /// Model name reported at join.
     pub model: String,
+    /// Model family, used to keep a verifier independent of the builder.
     pub model_family: String,
+    /// Machine copied from the agent at join.
     pub machine: String,
+    /// When the session was opened, RFC 3339 UTC from the daemon clock.
     pub joined_at: String,
+    /// When the session last called the engine, RFC 3339 UTC.
     pub last_call_at: String,
 }
 
 /// A scheduled workflow.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Schedule {
+    /// Primary key of the schedule.
     pub id: String,
+    /// Workflow started when the schedule fires.
     pub workflow: String,
+    /// Five-field cron expression, evaluated in UTC.
     pub cron: String,
+    /// Next fire time, RFC 3339 UTC. Due when this is at or before now.
     pub next_fire_at: String,
+    /// Missed-fire policy. `skip` does not replay slots the daemon missed.
     pub catch_up: String,
 }
 
 /// A hold on a record or team.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hold {
+    /// What is held: a record id, or a `team:` name.
     pub target: String,
+    /// Why the hold was set.
     pub reason: String,
+    /// Who set the hold (a person, `engine`, or `board`).
     pub who: String,
+    /// When the hold started, RFC 3339 UTC from the daemon clock.
     pub since: String,
 }
 
 /// A judgement fact (M5-ready).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Fact {
+    /// Primary key of the fact.
     pub id: String,
+    /// Record this fact is attached to.
     pub record_id: String,
+    /// Fact kind: `attempt`, `decision`, `rejection`, `root_cause`, `note`, or `judgement`.
     pub kind: String,
+    /// Session that wrote the fact.
     pub author_session: String,
+    /// Fact body.
     pub text: String,
+    /// Id of an earlier fact this one replaces.
     pub supersedes: Option<String>,
+    /// When the fact was written, RFC 3339 UTC from the daemon clock.
     pub created_at: String,
 }
 
 /// A landing lease (M4-ready).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LandingLease {
+    /// Project the lease belongs to.
     pub project: String,
+    /// Trunk branch this lease covers.
     pub trunk: String,
+    /// Session that holds the lease. None when the trunk is free.
     pub holder_session: Option<String>,
+    /// When the lease stops counting as held, RFC 3339 UTC.
     pub lease_expires_at: Option<String>,
 }
 
 /// Error type for store operations.
 #[derive(Debug)]
 pub enum StoreError {
+    /// The requested row does not exist. The string names what was missing.
     NotFound(String),
+    /// The operation conflicts with current state, such as a nested transaction.
     Conflict(String),
+    /// The storage backend failed, or it does not support the operation.
     Backend(String),
+    /// JSON encode or decode failed while crossing the store boundary.
     Json(serde_json::Error),
     /// The transaction closure returned an error; holds its JSON payload.
     Closure(String),
@@ -196,11 +299,11 @@ pub enum StoreError {
 impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StoreError::NotFound(m) => write!(f, "not found: {}", m),
-            StoreError::Conflict(m) => write!(f, "conflict: {}", m),
-            StoreError::Backend(m) => write!(f, "backend: {}", m),
-            StoreError::Json(e) => write!(f, "json: {}", e),
-            StoreError::Closure(m) => write!(f, "closure error: {}", m),
+            StoreError::NotFound(m) => write!(f, "not found: {m}"),
+            StoreError::Conflict(m) => write!(f, "conflict: {m}"),
+            StoreError::Backend(m) => write!(f, "backend: {m}"),
+            StoreError::Json(e) => write!(f, "json: {e}"),
+            StoreError::Closure(m) => write!(f, "closure error: {m}"),
         }
     }
 }
@@ -216,21 +319,50 @@ impl From<serde_json::Error> for StoreError {
 /// Filter for listing records.
 #[derive(Debug, Clone, Default)]
 pub struct RecordFilter {
+    /// If set, keep only records of this kind.
     pub kind: Option<String>,
+    /// If set, keep only records in this status.
     pub status: Option<String>,
+    /// If set, keep only records owned by this team.
     pub team: Option<String>,
+    /// Maximum number of rows. None returns every match.
     pub limit: Option<i64>,
 }
 
 /// The storage adapter trait. All board data goes through this.
 pub trait Store: Send + Sync {
     // Records
+    /// Insert `rec`. The id must be new to the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn create_record(&self, rec: &Record) -> Result<(), StoreError>;
+    /// Load one record by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::NotFound` when no record has this id, and
+    /// `StoreError::Backend` when the adapter cannot read it.
     fn get_record(&self, id: &str) -> Result<Record, StoreError>;
+    /// Replace the stored row for this record's id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn update_record(&self, rec: &Record) -> Result<(), StoreError>;
+    /// Records matching `filter`, oldest `created_at` first.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_records(&self, filter: &RecordFilter) -> Result<Vec<Record>, StoreError>;
-    /// List one project's records in (created_at, id) order, excluding the
+    /// List one project's records in (`created_at`, id) order, excluding the
     /// cursor key. A missing limit returns the entire remaining range.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read the page.
     fn list_records_page(
         &self,
         project: &str,
@@ -239,17 +371,63 @@ pub trait Store: Send + Sync {
     ) -> Result<Vec<Record>, StoreError>;
 
     // Runs
+    /// Insert a run.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn create_run(&self, run: &Run) -> Result<(), StoreError>;
+    /// Load one run by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::NotFound` when no run has this id, and
+    /// `StoreError::Backend` when the adapter cannot read it.
     fn get_run(&self, id: &str) -> Result<Run, StoreError>;
+    /// Set the state of one run.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the state.
     fn update_run_state(&self, id: &str, state: &str) -> Result<(), StoreError>;
 
     // Steps
+    /// Insert a step.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn create_step(&self, step: &Step) -> Result<(), StoreError>;
+    /// Load one step by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::NotFound` when no step has this id, and
+    /// `StoreError::Backend` when the adapter cannot read it.
     fn get_step(&self, id: &str) -> Result<Step, StoreError>;
+    /// Replace the stored row for this step's id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn update_step(&self, step: &Step) -> Result<(), StoreError>;
+    /// Steps currently in `state`, in insertion order.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_steps_by_state(&self, project: &str, state: &str) -> Result<Vec<Step>, StoreError>;
     /// The steps of one record in deterministic run and flow order.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError>;
+    /// Queued steps for this role and team, in insertion order.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_queued_steps(
         &self,
         project: &str,
@@ -258,8 +436,24 @@ pub trait Store: Send + Sync {
     ) -> Result<Vec<Step>, StoreError>;
 
     // Verdicts
+    /// Insert a verdict.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn create_verdict(&self, v: &Verdict) -> Result<(), StoreError>;
+    /// Verdicts for one record, oldest `created_at` first.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_verdicts_for_record(&self, record_id: &str) -> Result<Vec<Verdict>, StoreError>;
+    /// The verdict for this step, commit, and decision, if one exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read. A miss is
+    /// `Ok(None)`, not an error.
     fn find_verdict(
         &self,
         step_id: &str,
@@ -268,12 +462,33 @@ pub trait Store: Send + Sync {
     ) -> Result<Option<Verdict>, StoreError>;
 
     // Events
+    /// Append `ev` and return the sequence number the store assigned.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot append the event.
     fn append_event(&self, ev: &Event) -> Result<i64, StoreError>;
+    /// The event stored under this idempotency key, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read. A missing
+    /// key is `Ok(None)`, not an error.
     fn get_event_by_key(&self, key: &str) -> Result<Option<Event>, StoreError>;
+    /// Events for `project` with `seq` strictly above `since`, in ascending order.
+    /// Forwards to `list_events_page` with no limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the page read fails.
     fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
         self.list_events_page(project, since, None)
     }
     /// List events with seq strictly above since, in ascending seq order.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read the page.
     fn list_events_page(
         &self,
         project: &str,
@@ -282,23 +497,77 @@ pub trait Store: Send + Sync {
     ) -> Result<Vec<Event>, StoreError>;
 
     // Approvals
+    /// Insert an approval.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn create_approval(&self, a: &Approval) -> Result<(), StoreError>;
+    /// Load one approval by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::NotFound` when no approval has this id, and
+    /// `StoreError::Backend` when the adapter cannot read it.
     fn get_approval(&self, id: &str) -> Result<Approval, StoreError>;
+    /// Replace the stored row for this approval's id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn update_approval(&self, a: &Approval) -> Result<(), StoreError>;
+    /// Approvals still in `pending`, ordered by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_pending_approvals(&self, project: &str) -> Result<Vec<Approval>, StoreError>;
     /// H10 export: all approvals, any state, ordered by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_all_approvals(&self) -> Result<Vec<Approval>, StoreError>;
     /// H10 export: all verdicts, ordered by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_all_verdicts(&self) -> Result<Vec<Verdict>, StoreError>;
     /// H10 export: all runs, ordered by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_runs(&self) -> Result<Vec<Run>, StoreError>;
 
     // Agents (role tokens)
+    /// Insert a role-token row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError>;
+    /// The active agent for this token hash. Revoked rows do not match.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read. No active
+    /// row is `Ok(None)`, not an error.
     fn get_agent_by_token_hash(&self, hash: &str) -> Result<Option<Agent>, StoreError>;
+    /// Hard-delete the agent for this role and machine.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot delete the row.
     fn delete_agent(&self, role: &str, machine: &str) -> Result<(), StoreError>;
     /// S3: soft-revoke an agent at time `at`; returns false when no active row
     /// matched. Adapters without a revoked column fall back to a hard delete.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the revoke, or the fallback hard
+    /// delete, cannot be written.
     fn revoke_agent(&self, role: &str, machine: &str, at: &str) -> Result<bool, StoreError> {
         let _ = at;
         self.delete_agent(role, machine)?;
@@ -306,43 +575,135 @@ pub trait Store: Send + Sync {
     }
     /// B8: all registered agents (token hashes included — never print them).
     /// Active rows only: revoked rows are invisible here.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot list agents.
+    /// The default implementation returns an empty list.
     fn list_agents(&self) -> Result<Vec<Agent>, StoreError> {
         Ok(vec![])
     }
     /// S3: every agent row including revoked ones, for the owner list route.
     /// Adapters without a revoked column return the same as `list_agents`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the underlying list fails.
     fn list_agents_with_revoked(&self) -> Result<Vec<Agent>, StoreError> {
         self.list_agents()
     }
+    /// Set `last_seen_at` to `at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the stamp.
     fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError>;
 
     // Sessions
+    /// Insert a joined session.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn create_session(&self, s: &Session) -> Result<(), StoreError>;
+    /// Load one session by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::NotFound` when no session has this id, and
+    /// `StoreError::Backend` when the adapter cannot read it.
     fn get_session(&self, id: &str) -> Result<Session, StoreError>;
+    /// Set `last_call_at` to `at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the stamp.
     fn update_session_activity(&self, id: &str, at: &str) -> Result<(), StoreError>;
+    /// Every session, oldest `joined_at` first.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_sessions(&self) -> Result<Vec<Session>, StoreError>;
 
     // Schedules
+    /// Insert a schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError>;
+    /// Schedules whose `next_fire_at` is at or before `now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_due_schedules(&self, now: &str) -> Result<Vec<Schedule>, StoreError>;
+    /// Set `next_fire_at` to `next`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the stamp.
     fn update_schedule_fire(&self, id: &str, next: &str) -> Result<(), StoreError>;
 
     // Holds
+    /// Insert or replace the hold on `h.target`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the hold.
     fn set_hold(&self, h: &Hold) -> Result<(), StoreError>;
+    /// The hold on `target`, if one is set.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read. No hold is
+    /// `Ok(None)`, not an error.
     fn get_hold(&self, target: &str) -> Result<Option<Hold>, StoreError>;
+    /// Delete the hold on `target`, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot delete the hold.
     fn remove_hold(&self, target: &str) -> Result<(), StoreError>;
+    /// Every hold, ordered by target.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_holds(&self) -> Result<Vec<Hold>, StoreError>;
 
     // Facts
+    /// Insert a judgement fact.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
     fn create_fact(&self, f: &Fact) -> Result<(), StoreError>;
+    /// Facts for one record, oldest `created_at` first.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_facts_for_record(&self, record_id: &str) -> Result<Vec<Fact>, StoreError>;
 
     // Landing leases
+    /// The landing lease for this project and trunk, if one is stored.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read. No lease is
+    /// `Ok(None)`, not an error.
     fn get_landing_lease(
         &self,
         project: &str,
         trunk: &str,
     ) -> Result<Option<LandingLease>, StoreError>;
+    /// Insert or replace the landing lease for this project and trunk.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the lease.
     fn set_landing_lease(&self, l: &LandingLease) -> Result<(), StoreError>;
 
     /// Run `f` inside one transaction. The closure receives a `&dyn Store`
@@ -351,6 +712,12 @@ pub trait Store: Send + Sync {
     /// the caller as `StoreError::Closure`. Commits on Ok, rolls back on Err
     /// and on panic. Object-safe by design (Arc<dyn Store> is used); a nested
     /// call fails with `nested_transaction`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Conflict` when a transaction is already open,
+    /// `StoreError::Closure` when `f` returns `Err`, and `StoreError::Backend`
+    /// when the adapter cannot begin or commit.
     fn transact(
         &self,
         f: &mut dyn FnMut(&dyn Store) -> Result<Value, Value>,
@@ -358,36 +725,71 @@ pub trait Store: Send + Sync {
 
     /// Schema version of the underlying database (B5 /v1/status, H7).
     /// Adapters without a schema return 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when an adapter cannot read its schema
+    /// version. The default implementation returns `Ok(0)`.
     fn schema_version(&self) -> Result<i64, StoreError> {
         Ok(0)
     }
 
     // N4: resource leases. Adapters without resources return the unsupported
     // error; the SQLite adapter implements all of them.
+    /// N4: leases currently held on `resource`, oldest acquisition first.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter does not support resource
+    /// leases, or when the read fails.
     fn list_resource_leases(&self, resource: &str) -> Result<Vec<ResourceLease>, StoreError> {
         let _ = resource;
         Err(StoreError::Backend(
             "resource leases not supported by this adapter".into(),
         ))
     }
+    /// N4: insert or replace one resource lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter does not support resource
+    /// leases, or when the write fails.
     fn create_resource_lease(&self, l: &ResourceLease) -> Result<(), StoreError> {
         let _ = l;
         Err(StoreError::Backend(
             "resource leases not supported by this adapter".into(),
         ))
     }
+    /// N4: set `expires_at` on every lease held by `step_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter does not support resource
+    /// leases, or when the write fails.
     fn set_resource_lease_expiry(&self, step_id: &str, expires_at: &str) -> Result<(), StoreError> {
         let _ = (step_id, expires_at);
         Err(StoreError::Backend(
             "resource leases not supported by this adapter".into(),
         ))
     }
+    /// N4: delete every resource lease held by `step_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter does not support resource
+    /// leases, or when the delete fails.
     fn delete_resource_leases_for_step(&self, step_id: &str) -> Result<(), StoreError> {
         let _ = step_id;
         Err(StoreError::Backend(
             "resource leases not supported by this adapter".into(),
         ))
     }
+    /// N4: delete leases with `expires_at` at or before `now`. Returns how many rows were removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter does not support resource
+    /// leases, or when the delete fails.
     fn delete_expired_resource_leases(&self, now: &str) -> Result<u64, StoreError> {
         let _ = now;
         Err(StoreError::Backend(
@@ -399,13 +801,18 @@ pub trait Store: Send + Sync {
 /// An N4 resource lease held by a step.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceLease {
+    /// Name of the resource the step holds.
     pub resource: String,
+    /// Step that holds the lease.
     pub step_id: String,
+    /// When the lease was taken, RFC 3339 UTC.
     pub acquired_at: String,
+    /// When the lease stops counting as held, RFC 3339 UTC.
     pub expires_at: String,
 }
 
 /// Helper: turn a JSON value into a pretty string for storage.
+#[must_use]
 pub fn to_json(v: &Value) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }

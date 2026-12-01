@@ -67,8 +67,7 @@ fn newer_devices_db_is_refused() {
     assert!(r.is_err());
     assert!(r
         .err()
-        .map(|e| e.to_string())
-        .unwrap_or_default()
+        .map_or_default(|e| e.to_string())
         .contains("database_newer_than_binary"));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
@@ -127,7 +126,13 @@ fn pair_code_consume_is_atomic_and_expiring_and_file_holds_only_hashes() {
     assert!(db.revoke_device("dev-1", "1700000400").unwrap());
     assert!(db.get_device_by_token_hash(&thash).unwrap().is_none());
     assert_eq!(db.list_devices().unwrap().len(), 1);
-    assert!(db.list_devices().unwrap()[0].revoked_at.is_some());
+    assert!(db
+        .list_devices()
+        .unwrap()
+        .first()
+        .expect("one device")
+        .revoked_at
+        .is_some());
     db.touch_device("dev-1", "1700000500").unwrap();
     let bytes = std::fs::read(&path).unwrap();
     let text = String::from_utf8_lossy(&bytes);

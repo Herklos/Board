@@ -5,6 +5,7 @@
 )]
 //! C7: gate (D10), file and land flow entries run end to end.
 
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig, EngineError};
@@ -37,7 +38,11 @@ fn fixture() -> F {
         project: "default".into(),
         ..EngineConfig::default()
     };
-    let engine = Engine::new(store.clone(), clock, cfg);
+    let engine = Engine::new(
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        clock,
+        cfg,
+    );
     for (id, role, token) in [
         ("b-lap", "builder", "b-tok"),
         ("r-lap", "reviewer", "r-tok"),
@@ -62,13 +67,14 @@ fn fixture() -> F {
 fn join(f: &F, token: &str, model: &str, role: &str, team: &str, key: &str) -> String {
     f.engine
         .join(token, "t", model, None, team, role, key)
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string()
 }
 
-fn record(id: &str, kind: &str, status: &str, team: &str, cited: serde_json::Value) -> Record {
+fn record(id: &str, kind: &str, status: &str, team: &str, cited: &serde_json::Value) -> Record {
     Record {
         id: id.into(),
         project: "default".into(),
@@ -91,11 +97,15 @@ fn record(id: &str, kind: &str, status: &str, team: &str, cited: serde_json::Val
 fn tool_code(e: EngineError) -> String {
     match e {
         EngineError::Tool(t) => t.code,
-        other => panic!("expected tool error, got {:?}", other),
+        other @ EngineError::Store(_) => panic!("expected tool error, got {other:?}"),
     }
 }
 
 #[test]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the scenario uses one-letter record ids"
+)]
 fn spec_change_approval_unblocks_task() {
     let f = fixture();
     // A task citing a draft spec row is not claimable.
@@ -105,7 +115,7 @@ fn spec_change_approval_unblocks_task() {
             "spec_row",
             "draft",
             "product",
-            serde_json::json!([]),
+            &serde_json::json!([]),
         ))
         .unwrap();
     f.store
@@ -114,14 +124,14 @@ fn spec_change_approval_unblocks_task() {
             "task",
             "open",
             "implementation",
-            serde_json::json!(["default#spec1"]),
+            &serde_json::json!(["default#spec1"]),
         ))
         .unwrap();
     let run = f
         .engine
         .start_run("default#t1", "coding-task", "sr1")
         .unwrap();
-    let task_step = run["step_id"].as_str().unwrap().to_string();
+    let task_step = run.json_field("step_id").as_str().unwrap().to_string();
     let b = join(
         &f,
         "b-tok",
@@ -139,7 +149,7 @@ fn spec_change_approval_unblocks_task() {
         .engine
         .start_run("default#spec1", "spec-change", "sr2")
         .unwrap();
-    let draft_step = sr["step_id"].as_str().unwrap().to_string();
+    let draft_step = sr.json_field("step_id").as_str().unwrap().to_string();
     let p = join(&f, "p-tok", "claude-sonnet", "planner", "product", "j2");
     f.engine
         .claim_next(&p, Some("default#spec1"), "c2")
@@ -154,7 +164,7 @@ fn spec_change_approval_unblocks_task() {
     // A gate step exists, awaiting_approval, with a pending approval.
     let approvals = f.store.list_pending_approvals("default").unwrap();
     assert_eq!(approvals.len(), 1);
-    let appr = &approvals[0];
+    let appr = &approvals.first().expect("in range");
     assert_eq!(appr.created_at.as_deref(), Some("2023-11-14T22:13:20Z"));
     let gate_step = f.store.get_step(&appr.step_id).unwrap();
     assert_eq!(gate_step.name, "gate:human.approve");
@@ -162,21 +172,24 @@ fn spec_change_approval_unblocks_task() {
     assert_eq!(gate_step.state, "awaiting_approval");
     // Gate steps are never offered by claim_next.
     let r2 = f.engine.claim_next(&r, None, "c3").unwrap();
-    assert_ne!(r2["step_id"].as_str().unwrap_or(""), appr.step_id.as_str());
+    assert_ne!(
+        r2.json_field("step_id").as_str().unwrap_or(""),
+        appr.step_id.as_str()
+    );
     // The person approves: then.status approved lands on the spec row.
     let d = f
         .engine
         .decide_approval(&appr.id, "approve", None, "d1")
         .unwrap();
-    assert_eq!(d["state"], "approved");
-    assert_eq!(d["step_state"], "accepted");
+    assert_eq!(d.json_field("state"), "approved");
+    assert_eq!(d.json_field("step_state"), "accepted");
     assert_eq!(
         f.store.get_record("default#spec1").unwrap().status,
         "approved"
     );
     // Now the builder can claim the task step.
     let c = f.engine.claim_next(&b, None, "c4").unwrap();
-    assert_eq!(c["step_id"], task_step);
+    assert_eq!(*c.json_field("step_id"), task_step);
 }
 
 #[test]
@@ -188,14 +201,14 @@ fn bad_evidence() {
             "roadmap_phase",
             "open",
             "product",
-            serde_json::json!([]),
+            &serde_json::json!([]),
         ))
         .unwrap();
     let run = f
         .engine
         .start_run("default#phase1", "roadmap-planning", "sr")
         .unwrap();
-    let draft = run["step_id"].as_str().unwrap().to_string();
+    let draft = run.json_field("step_id").as_str().unwrap().to_string();
     let p = join(&f, "p-tok", "claude-sonnet", "planner", "product", "j1");
     f.engine
         .claim_next(&p, Some("default#phase1"), "c1")
@@ -204,7 +217,12 @@ fn bad_evidence() {
     f.engine
         .submit(&p, &draft, "c1", "phase plan", "s1")
         .unwrap();
-    let appr = f.store.list_pending_approvals("default").unwrap()[0]
+    let appr = f
+        .store
+        .list_pending_approvals("default")
+        .unwrap()
+        .first()
+        .expect("in range")
         .id
         .clone();
     f.engine
@@ -248,8 +266,8 @@ async fn start_daemon() -> Daemon {
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
     let engine = Arc::new(Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -273,7 +291,11 @@ async fn start_daemon() -> Daemon {
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut state = ApiState::single(engine.clone(), clock, ui_secret.clone());
+    let mut state = ApiState::single(
+        std::sync::Arc::<hboard_core::engine::Engine>::clone(&engine),
+        clock,
+        ui_secret.clone(),
+    );
     state.own_addr = addr.to_string(); // H8: Origin/Host check target
     let app = router(Arc::new(state));
     tokio::spawn(async move {
@@ -282,10 +304,10 @@ async fn start_daemon() -> Daemon {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
     Daemon {
-        base: format!("http://{}", addr),
+        base: format!("http://{addr}"),
         engine,
         store,
         ui_secret,
@@ -327,6 +349,14 @@ async fn web_decide(d: &Daemon, approval_id: &str, decision: &str) -> serde_json
 }
 
 #[tokio::test]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the scenario uses one-letter record ids"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the planning flow is one scripted sequence"
+)]
 async fn roadmap_planning_files_tasks_end_to_end() {
     let d = start_daemon().await;
     d.store
@@ -335,14 +365,14 @@ async fn roadmap_planning_files_tasks_end_to_end() {
             "roadmap_phase",
             "open",
             "product",
-            serde_json::json!([]),
+            &serde_json::json!([]),
         ))
         .unwrap();
     let run = d
         .engine
         .start_run("default#phase1", "roadmap-planning", "sr")
         .unwrap();
-    let run_id = run["run_id"].as_str().unwrap().to_string();
+    let run_id = run.json_field("run_id").as_str().unwrap().to_string();
 
     // Planner joins over HTTP, claims, submits the draft.
     let j = call_tool(
@@ -352,7 +382,12 @@ async fn roadmap_planning_files_tasks_end_to_end() {
         serde_json::json!({"harness": "test", "model": "claude-sonnet", "team": "product", "role": "planner"}),
     )
     .await;
-    let p = j["result"]["session_id"].as_str().unwrap().to_string();
+    let p = j
+        .json_field("result")
+        .json_field("session_id")
+        .as_str()
+        .unwrap()
+        .to_string();
     let c = call_tool(
         &d,
         "claim_next",
@@ -360,7 +395,12 @@ async fn roadmap_planning_files_tasks_end_to_end() {
         serde_json::json!({"session_id": p}),
     )
     .await;
-    let draft = c["result"]["step_id"].as_str().unwrap().to_string();
+    let draft = c
+        .json_field("result")
+        .json_field("step_id")
+        .as_str()
+        .unwrap()
+        .to_string();
     let s = call_tool(
         &d,
         "submit",
@@ -368,14 +408,19 @@ async fn roadmap_planning_files_tasks_end_to_end() {
         serde_json::json!({"session_id": p, "step_id": draft, "commit": "c1", "evidence": "phase plan"}),
     )
     .await;
-    assert_eq!(s["result"]["state"], "accepted");
+    assert_eq!(s.json_field("result").json_field("state"), "accepted");
 
     // First gate: the person approves through the web path.
-    let appr1 = d.store.list_pending_approvals("default").unwrap()[0]
+    let appr1 = d
+        .store
+        .list_pending_approvals("default")
+        .unwrap()
+        .first()
+        .expect("in range")
         .id
         .clone();
     let v = web_decide(&d, &appr1, "approve").await;
-    assert_eq!(v["ok"], true);
+    assert_eq!(v.json_field("ok"), true);
 
     // decompose with two items.
     let c = call_tool(
@@ -385,7 +430,12 @@ async fn roadmap_planning_files_tasks_end_to_end() {
         serde_json::json!({"session_id": p}),
     )
     .await;
-    let decomp = c["result"]["step_id"].as_str().unwrap().to_string();
+    let decomp = c
+        .json_field("result")
+        .json_field("step_id")
+        .as_str()
+        .unwrap()
+        .to_string();
     let evidence = r#"{"items": [{"title": "T1", "criterion": "[test] a"}, {"title": "T2", "criterion": "[test] b"}]}"#;
     let s = call_tool(
         &d,
@@ -394,7 +444,7 @@ async fn roadmap_planning_files_tasks_end_to_end() {
         serde_json::json!({"session_id": p, "step_id": decomp, "commit": "c2", "evidence": evidence}),
     )
     .await;
-    assert_eq!(s["result"]["state"], "accepted");
+    assert_eq!(s.json_field("result").json_field("state"), "accepted");
 
     // Two task records exist, each pinned to coding-task with a queued builder step.
     let tasks: Vec<Record> = d
@@ -412,7 +462,7 @@ async fn roadmap_planning_files_tasks_end_to_end() {
         let run_id_t = t.run_id.clone().unwrap();
         let r = d.store.get_run(&run_id_t).unwrap();
         assert_eq!(r.workflow, "coding-task");
-        assert!(!r.yaml_hash.is_empty());
+        assert_ne!(r.yaml_hash, "");
         assert!(r.yaml_snapshot.contains("builder.implement"));
     }
     let queued = d
@@ -422,11 +472,16 @@ async fn roadmap_planning_files_tasks_end_to_end() {
     assert_eq!(queued.len(), 2);
 
     // Second gate: approve through the web path; the run is done.
-    let appr2 = d.store.list_pending_approvals("default").unwrap()[0]
+    let appr2 = d
+        .store
+        .list_pending_approvals("default")
+        .unwrap()
+        .first()
+        .expect("in range")
         .id
         .clone();
     let v = web_decide(&d, &appr2, "approve").await;
-    assert_eq!(v["ok"], true);
+    assert_eq!(v.json_field("ok"), true);
     assert_eq!(d.store.get_run(&run_id).unwrap().state, "done");
     assert_eq!(d.store.get_record("default#phase1").unwrap().status, "done");
 }

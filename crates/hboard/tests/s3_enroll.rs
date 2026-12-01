@@ -4,12 +4,13 @@
     reason = "integration tests use panics as assertions"
 )]
 //! S3: owner token routes, `hboard token` as a client of a running daemon,
-//! `hboard enroll`, and HBOARD_AUTOSTART in the shim. In-process route tests
+//! `hboard enroll`, and `HBOARD_AUTOSTART` in the shim. In-process route tests
 //! use an in-memory store on a real listener; process tests spawn the real
 //! binary with a temp HOME (project = HOME, .hboard/ copied from the repo)
 //! and port 0.
 
 use hboard::api::server::{router, ApiState};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -60,8 +61,8 @@ async fn start_in_process() -> Harness {
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
     let engine = Arc::new(Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -80,10 +81,10 @@ async fn start_in_process() -> Harness {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
     Harness {
-        base: format!("http://{}", addr),
+        base: format!("http://{addr}"),
         store,
         ui_secret,
     }
@@ -107,7 +108,7 @@ async fn owner_routes_gate_credentials() {
         .unwrap();
     assert_eq!(r.status(), 401);
     let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "no_ui_cookie");
+    assert_eq!(v.json_field("error").json_field("code"), "no_ui_cookie");
     let r = client
         .get(format!("{}/v1/owner/tokens", h.base))
         .send()
@@ -125,7 +126,7 @@ async fn owner_routes_gate_credentials() {
         .unwrap();
     assert_eq!(r.status(), 403);
     let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "wrong_credential");
+    assert_eq!(v.json_field("error").json_field("code"), "wrong_credential");
     let r = client
         .get(format!("{}/v1/owner/tokens", h.base))
         .header("Authorization", "Bearer hb-builder-abcdef")
@@ -145,13 +146,15 @@ async fn owner_routes_gate_credentials() {
         .unwrap();
     assert_eq!(r.status(), 403);
     let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "foreign_origin");
+    assert_eq!(v.json_field("error").json_field("code"), "foreign_origin");
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the owner token lifecycle is one scripted sequence"
+)]
 async fn owner_token_lifecycle_and_list_never_leaks_secret() {
-    let h = start_in_process().await;
-    let client = reqwest::Client::new();
     async fn post(
         client: &reqwest::Client,
         base: &str,
@@ -160,13 +163,15 @@ async fn owner_token_lifecycle_and_list_never_leaks_secret() {
         body: &serde_json::Value,
     ) -> reqwest::Response {
         client
-            .post(format!("{}{}", base, path))
+            .post(format!("{base}{path}"))
             .header("Cookie", cookie)
             .json(body)
             .send()
             .await
             .unwrap()
     }
+    let h = start_in_process().await;
+    let client = reqwest::Client::new();
     let ck = cookie(&h);
     // Create: the token appears in this response only.
     let r = post(
@@ -179,9 +184,14 @@ async fn owner_token_lifecycle_and_list_never_leaks_secret() {
     .await;
     assert_eq!(r.status(), 200);
     let v: serde_json::Value = r.json().await.unwrap();
-    let token = v["result"]["token"].as_str().unwrap().to_string();
+    let token = v
+        .json_field("result")
+        .json_field("token")
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(token.starts_with("hb-builder-"));
-    assert_eq!(v["result"]["project"], "default");
+    assert_eq!(v.json_field("result").json_field("project"), "default");
     let hash = hboard::tokens::hash_token(&token);
     // The token now authenticates.
     assert!(h.store.get_agent_by_token_hash(&hash).unwrap().is_some());
@@ -196,7 +206,7 @@ async fn owner_token_lifecycle_and_list_never_leaks_secret() {
     .await;
     assert_eq!(r.status(), 409);
     let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "exists");
+    assert_eq!(v.json_field("error").json_field("code"), "exists");
     // Unknown role: 400 unknown_role.
     let r = post(
         &client,
@@ -208,7 +218,7 @@ async fn owner_token_lifecycle_and_list_never_leaks_secret() {
     .await;
     assert_eq!(r.status(), 400);
     let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "unknown_role");
+    assert_eq!(v.json_field("error").json_field("code"), "unknown_role");
     // List: role/machine/project/created/last_seen/revoked, never token/hash.
     let r = client
         .get(format!("{}/v1/owner/tokens", h.base))
@@ -219,24 +229,25 @@ async fn owner_token_lifecycle_and_list_never_leaks_secret() {
     assert_eq!(r.status(), 200);
     let text = r.text().await.unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let arr = v["result"].as_array().unwrap();
+    let arr = v.json_field("result").as_array().unwrap();
     assert_eq!(arr.len(), 1);
-    let a = &arr[0];
-    assert_eq!(a["role"], "builder");
-    assert_eq!(a["machine"], "lap");
-    assert_eq!(a["project"], "default");
-    assert!(a["created"].is_string(), "created stamp present: {}", text);
-    assert!(a["last_seen"].is_null());
-    assert!(a["revoked"].is_null());
+    let a = &arr.first().expect("in range");
+    assert_eq!(a.json_field("role"), "builder");
+    assert_eq!(a.json_field("machine"), "lap");
+    assert_eq!(a.json_field("project"), "default");
+    assert!(
+        a.json_field("created").is_string(),
+        "created stamp present: {text}"
+    );
+    assert!(a.json_field("last_seen").is_null());
+    assert!(a.json_field("revoked").is_null());
     assert!(
         !text.contains("hb-"),
-        "list body must not contain a token: {}",
-        text
+        "list body must not contain a token: {text}"
     );
     assert!(
         !text.contains(&hash),
-        "list body must not contain a hash: {}",
-        text
+        "list body must not contain a hash: {text}"
     );
     assert!(!text.contains("token_hash"));
     // Rotate: new token, old one refused on its next call.
@@ -250,7 +261,12 @@ async fn owner_token_lifecycle_and_list_never_leaks_secret() {
     .await;
     assert_eq!(r.status(), 200);
     let v: serde_json::Value = r.json().await.unwrap();
-    let token2 = v["result"]["token"].as_str().unwrap().to_string();
+    let token2 = v
+        .json_field("result")
+        .json_field("token")
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_ne!(token, token2);
     assert!(h.store.get_agent_by_token_hash(&hash).unwrap().is_none());
     assert!(h
@@ -277,7 +293,7 @@ async fn owner_token_lifecycle_and_list_never_leaks_secret() {
     assert!(h.store.list_agents().unwrap().is_empty());
     let all = h.store.list_agents_with_revoked().unwrap();
     assert_eq!(all.len(), 1);
-    assert!(all[0].revoked_at.is_some());
+    assert!(all.first().expect("in range").revoked_at.is_some());
     // Re-enroll after a revoke works (create purges the revoked row).
     let r = post(
         &client,
@@ -289,7 +305,7 @@ async fn owner_token_lifecycle_and_list_never_leaks_secret() {
     .await;
     assert_eq!(r.status(), 200);
     let v: serde_json::Value = r.json().await.unwrap();
-    let token3 = v["result"]["token"].as_str().unwrap();
+    let token3 = v.json_field("result").json_field("token").as_str().unwrap();
     assert!(h
         .store
         .get_agent_by_token_hash(&hboard::tokens::hash_token(token3))
@@ -304,8 +320,13 @@ async fn owner_token_lifecycle_and_list_never_leaks_secret() {
         .await
         .unwrap();
     let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v["result"].as_array().unwrap().len(), 1);
-    assert!(v["result"][0]["revoked"].is_null());
+    assert_eq!(v.json_field("result").as_array().unwrap().len(), 1);
+    assert!(v
+        .json_field("result")
+        .get(0)
+        .expect("in range")
+        .json_field("revoked")
+        .is_null());
 }
 
 // ---------- real-process tests ----------
@@ -373,15 +394,15 @@ async fn spawn_daemon_at(tag: &str, listen: Option<String>) -> Daemon {
         loop {
             match reader.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(_) => continue,
+                Ok(_) => {}
             }
         }
     });
-    assert!(line.starts_with("listening on "), "first line: {:?}", line);
+    assert!(line.starts_with("listening on "), "first line: {line:?}");
     let addr = line.trim().strip_prefix("listening on ").unwrap();
     Daemon {
         child,
-        base: format!("http://{}", addr),
+        base: format!("http://{addr}"),
         home,
     }
 }
@@ -405,31 +426,39 @@ fn token_of(stdout: &str) -> String {
     stdout
         .lines()
         .find_map(|l| l.strip_prefix("token: "))
-        .unwrap_or_else(|| panic!("no token line in: {}", stdout))
+        .unwrap_or_else(|| panic!("no token line in: {stdout}"))
         .to_string()
 }
 
-/// Join (role from the token) then list_items: proves the token
+/// Join (role from the token) then `list_items`: proves the token
 /// authenticates and is authorised, end to end.
 async fn call_list_items(base: &str, token: &str, role: &str) -> serde_json::Value {
     let client = reqwest::Client::new();
     let r = client
-        .post(format!("{}/v1/call/join", base))
-        .header("Authorization", format!("Bearer {}", token))
-        .header("Idempotency-Key", format!("s3-join-{}", &token[..16]))
+        .post(format!("{base}/v1/call/join"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Idempotency-Key", format!("s3-join-{}", token.get(..16).expect("in range")))
         .json(&serde_json::json!({"harness": "claude-code", "model": "claude-sonnet-4", "team": "implementation", "role": role}))
         .send()
         .await
         .unwrap();
     let v: serde_json::Value = r.json().await.unwrap();
-    if v["ok"] != true {
+    if v.json_field("ok") != true {
         return v; // auth/role failure surfaces here
     }
-    let session = v["result"]["session_id"].as_str().unwrap().to_string();
+    let session = v
+        .json_field("result")
+        .json_field("session_id")
+        .as_str()
+        .unwrap()
+        .to_string();
     let r = client
-        .post(format!("{}/v1/call/list_items", base))
-        .header("Authorization", format!("Bearer {}", token))
-        .header("Idempotency-Key", format!("s3-probe-{}", &token[..16]))
+        .post(format!("{base}/v1/call/list_items"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header(
+            "Idempotency-Key",
+            format!("s3-probe-{}", token.get(..16).expect("in range")),
+        )
         .json(&serde_json::json!({"session_id": session}))
         .send()
         .await
@@ -438,6 +467,10 @@ async fn call_list_items(base: &str, token: &str, role: &str) -> serde_json::Val
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the token CLI paths are one scripted sequence"
+)]
 async fn token_cli_uses_daemon_when_running_and_direct_flag_shows_direct_db() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
         let d = spawn_daemon("cli").await;
@@ -457,23 +490,22 @@ async fn token_cli_uses_daemon_when_running_and_direct_flag_shows_direct_db() {
             ],
             &env,
         );
-        assert_eq!(code, 0, "stderr: {}", err);
-        assert!(out.contains("token: hb-builder-"), "out: {}", out);
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(out.contains("token: hb-builder-"), "out: {out}");
         assert!(out.contains("project: default"));
-        assert!(!err.contains("direct_db"), "err: {}", err);
+        assert!(!err.contains("direct_db"), "err: {err}");
         let tok = token_of(&out);
         // list through the daemon.
         let (code, out, err) = run_cli(&d.home, &["token", "list", "--project", "default"], &env);
-        assert_eq!(code, 0, "stderr: {}", err);
+        assert_eq!(code, 0, "stderr: {err}");
         assert!(
             out.contains("builder-cli-1 role=builder machine=cli-1 project=default last_seen="),
-            "out: {}",
-            out
+            "out: {out}"
         );
         assert!(!err.contains("direct_db"));
         // The token works on /v1/call.
         let v = call_list_items(&d.base, &tok, "builder").await;
-        assert_eq!(v["ok"], true, "list_items call: {}", v);
+        assert_eq!(v.json_field("ok"), true, "list_items call: {v}");
         // rotate through the daemon; the old token is refused on its next call.
         let (code, out, err) = run_cli(
             &d.home,
@@ -489,31 +521,34 @@ async fn token_cli_uses_daemon_when_running_and_direct_flag_shows_direct_db() {
             ],
             &env,
         );
-        assert_eq!(code, 0, "stderr: {}", err);
+        assert_eq!(code, 0, "stderr: {err}");
         assert!(
             out.contains("rotated builder/cli-1 in project default"),
-            "out: {}",
-            out
+            "out: {out}"
         );
         assert!(!err.contains("direct_db"));
         let tok2 = token_of(&out);
         assert_ne!(tok, tok2);
         let v = call_list_items(&d.base, &tok, "builder").await;
-        assert_eq!(v["ok"], false);
-        assert_eq!(v["error"]["code"], "bad_token", "v: {}", v);
+        assert_eq!(v.json_field("ok"), false);
+        assert_eq!(
+            v.json_field("error").json_field("code"),
+            "bad_token",
+            "v: {v}"
+        );
         let v = call_list_items(&d.base, &tok2, "builder").await;
-        assert_eq!(v["ok"], true);
+        assert_eq!(v.json_field("ok"), true);
         // revoke through the daemon.
         let (code, out, err) = run_cli(
             &d.home,
             &["token", "revoke", "--role", "builder", "--machine", "cli-1"],
             &env,
         );
-        assert_eq!(code, 0, "stderr: {}", err);
-        assert!(out.contains("revoked builder/cli-1"), "out: {}", out);
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(out.contains("revoked builder/cli-1"), "out: {out}");
         assert!(!err.contains("direct_db"));
         let v = call_list_items(&d.base, &tok2, "builder").await;
-        assert_eq!(v["error"]["code"], "bad_token");
+        assert_eq!(v.json_field("error").json_field("code"), "bad_token");
         // --direct forces the database path: the direct_db line and the
         // warning appear, the stdout shape is unchanged.
         let (code, out, err) = run_cli(
@@ -531,19 +566,27 @@ async fn token_cli_uses_daemon_when_running_and_direct_flag_shows_direct_db() {
             ],
             &env,
         );
-        assert_eq!(code, 0, "stderr: {}", err);
-        assert!(out.contains("token: hb-reviewer-"), "out: {}", out);
-        assert!(err.contains("{\"event\":\"direct_db\"}"), "err: {}", err);
-        assert!(err.contains("--direct uses the database"), "err: {}", err);
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(out.contains("token: hb-reviewer-"), "out: {out}");
+        assert!(err.contains("{\"event\":\"direct_db\"}"), "err: {err}");
+        assert!(err.contains("--direct uses the database"), "err: {err}");
         let tok3 = token_of(&out);
         let v = call_list_items(&d.base, &tok3, "reviewer").await;
-        assert_eq!(v["ok"], true, "direct-created token must work: {}", v);
+        assert_eq!(
+            v.json_field("ok"),
+            true,
+            "direct-created token must work: {v}"
+        );
     })
     .await
     .unwrap();
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the enroll flow is one scripted sequence"
+)]
 async fn enroll_flow_exit_codes_files_env_block_and_json() {
     tokio::time::timeout(std::time::Duration::from_secs(180), async {
         let d = spawn_daemon("enroll").await;
@@ -565,29 +608,25 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             ],
             &env,
         );
-        assert_eq!(code, 0, "stderr: {}", err);
+        assert_eq!(code, 0, "stderr: {err}");
         assert!(
             out.contains("enrolled builder/lap in project default"),
-            "out: {}",
-            out
+            "out: {out}"
         );
         assert!(
             out.contains("export HBOARD_TOKEN='hb-builder-"),
-            "out: {}",
-            out
+            "out: {out}"
         );
         assert!(
             out.contains("set -gx HBOARD_TOKEN 'hb-builder-"),
-            "out: {}",
-            out
+            "out: {out}"
         );
-        assert!(out.contains("export HBOARD_URL="), "out: {}", out);
+        assert!(out.contains("export HBOARD_URL="), "out: {out}");
         assert!(
             out.contains("export HBOARD_PROJECT='default'"),
-            "out: {}",
-            out
+            "out: {out}"
         );
-        assert!(out.contains("wrote "), "out: {}", out);
+        assert!(out.contains("wrote "), "out: {out}");
         let tok = out
             .lines()
             .find_map(|l| {
@@ -597,28 +636,26 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             .unwrap()
             .to_string();
         let mcp_json = std::fs::read_to_string(dir.join(".mcp.json")).unwrap();
-        assert!(mcp_json.contains("mcpServers"), "file: {}", mcp_json);
+        assert!(mcp_json.contains("mcpServers"), "file: {mcp_json}");
         assert!(
             !mcp_json.contains("hb-"),
-            "token must not be written into the file: {}",
-            mcp_json
+            "token must not be written into the file: {mcp_json}"
         );
         // The enrolled token passes the daemon.
         let v = call_list_items(&d.base, &tok, "builder").await;
-        assert_eq!(v["ok"], true, "v: {}", v);
+        assert_eq!(v.json_field("ok"), true, "v: {v}");
         // Enrolling twice: exit 4 with the --rotate hint.
         let (code, out, err) = run_cli(
             &d.home,
             &["enroll", "builder", "--machine", "lap", "--harness", "none"],
             &env,
         );
-        assert_eq!(code, 4, "code {} out {} err {}", code, out, err);
-        assert!(err.contains("exists"), "err: {}", err);
-        assert!(err.contains("--rotate"), "err: {}", err);
+        assert_eq!(code, 4, "code {code} out {out} err {err}");
+        assert!(err.contains("exists"), "err: {err}");
+        assert!(err.contains("--rotate"), "err: {err}");
         assert!(
             !out.contains("hb-"),
-            "the existing token is never re-printed: {}",
-            out
+            "the existing token is never re-printed: {out}"
         );
         // --rotate replaces it; the old token is refused on its next call.
         let (code, out, err) = run_cli(
@@ -634,7 +671,7 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             ],
             &env,
         );
-        assert_eq!(code, 0, "stderr: {}", err);
+        assert_eq!(code, 0, "stderr: {err}");
         let tok2 = out
             .lines()
             .find_map(|l| {
@@ -645,9 +682,9 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             .to_string();
         assert_ne!(tok, tok2);
         let v = call_list_items(&d.base, &tok, "builder").await;
-        assert_eq!(v["error"]["code"], "bad_token");
+        assert_eq!(v.json_field("error").json_field("code"), "bad_token");
         let v = call_list_items(&d.base, &tok2, "builder").await;
-        assert_eq!(v["ok"], true);
+        assert_eq!(v.json_field("ok"), true);
         // Existing harness files are kept, content unchanged, reported as kept.
         std::fs::write(dir.join(".mcp.json"), "sentinel-content").unwrap();
         let (code, out, err) = run_cli(
@@ -664,8 +701,8 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             ],
             &env,
         );
-        assert_eq!(code, 0, "stderr: {}", err);
-        assert!(out.contains("kept "), "out: {}", out);
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(out.contains("kept "), "out: {out}");
         assert_eq!(
             std::fs::read_to_string(dir.join(".mcp.json")).unwrap(),
             "sentinel-content"
@@ -686,24 +723,22 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             ],
             &env,
         );
-        assert_eq!(code, 0, "stderr: {}", err);
-        assert!(out.contains("env file: "), "out: {}", out);
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(out.contains("env file: "), "out: {out}");
         assert!(
             !out.contains("hb-"),
-            "token must not be printed with --env-file: {}",
-            out
+            "token must not be printed with --env-file: {out}"
         );
         let content = std::fs::read_to_string(&env_file).unwrap();
         assert!(
             content.contains("HBOARD_TOKEN='hb-planner-"),
-            "file: {}",
-            content
+            "file: {content}"
         );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&env_file).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600, "env file mode {:o}", mode);
+            assert_eq!(mode & 0o777, 0o600, "env file mode {mode:o}");
         }
         // --json: one JSON object with the token.
         let (code, out, err) = run_cli(
@@ -720,13 +755,17 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             ],
             &env,
         );
-        assert_eq!(code, 0, "stderr: {}", err);
+        assert_eq!(code, 0, "stderr: {err}");
         let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
-        assert_eq!(v["role"], "builder");
-        assert_eq!(v["machine"], "lap");
-        assert_eq!(v["project"], "default");
-        assert!(v["token"].as_str().unwrap().starts_with("hb-builder-"));
-        assert_eq!(v["url"], d.base);
+        assert_eq!(v.json_field("role"), "builder");
+        assert_eq!(v.json_field("machine"), "lap");
+        assert_eq!(v.json_field("project"), "default");
+        assert!(v
+            .json_field("token")
+            .as_str()
+            .unwrap()
+            .starts_with("hb-builder-"));
+        assert_eq!(*v.json_field("url"), d.base);
     })
     .await
     .unwrap();
@@ -738,8 +777,8 @@ async fn enroll_without_daemon_exits_2() {
     copy_dir(&repo_root().join(".hboard"), &home.join(".hboard"));
     std::fs::write(home.join(".hboard/daemon.yaml"), "listen: 127.0.0.1:0\n").unwrap();
     let (code, out, err) = run_cli(&home, &["enroll", "builder", "--machine", "x"], &[]);
-    assert_eq!(code, 2, "code {} out {} err {}", code, out, err);
-    assert!(err.contains("start it with: hboard up"), "err: {}", err);
+    assert_eq!(code, 2, "code {code} out {out} err {err}");
+    assert!(err.contains("start it with: hboard up"), "err: {err}");
     assert!(!out.contains("hb-"));
 }
 
@@ -786,10 +825,10 @@ async fn run_shim(
 const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}"#;
 const TOOLS_LIST: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}"#;
 fn tools_call(id: i64, tool: &str) -> String {
-    tools_call_args(id, tool, serde_json::json!({}))
+    tools_call_args(id, tool, &serde_json::json!({}))
 }
 
-fn tools_call_args(id: i64, tool: &str, args: serde_json::Value) -> String {
+fn tools_call_args(id: i64, tool: &str, args: &serde_json::Value) -> String {
     format!(
         r#"{{"jsonrpc":"2.0","id":{},"method":"tools/call","params":{{"name":"{}","arguments":{}}}}}"#,
         id,
@@ -808,14 +847,14 @@ async fn enrolled_token_passes_shim_probe() {
             &["enroll", "builder", "--machine", "lap", "--harness", "none", "--json"],
             &[("HBOARD_URL", env_url.as_str())],
         );
-        assert_eq!(code, 0, "stderr: {}", err);
+        assert_eq!(code, 0, "stderr: {err}");
         let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
-        let token = v["token"].as_str().unwrap().to_string();
+        let token = v.json_field("token").as_str().unwrap().to_string();
         // initialize + tools/list + a real join call through `hboard mcp`.
         let call = tools_call_args(
             3,
             "join",
-            serde_json::json!({"harness": "claude-code", "model": "claude-sonnet-4", "team": "implementation", "role": "builder"}),
+            &serde_json::json!({"harness": "claude-code", "model": "claude-sonnet-4", "team": "implementation", "role": "builder"}),
         );
         let (code, out, err) = run_shim(
             &d.home,
@@ -827,22 +866,21 @@ async fn enrolled_token_passes_shim_probe() {
             &[INIT, TOOLS_LIST, &call],
         )
         .await;
-        assert_eq!(code, 0, "stderr: {}", err);
-        assert!(!err.contains("started daemon"), "no autostart without the var: {}", err);
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(!err.contains("started daemon"), "no autostart without the var: {err}");
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 3, "out: {}", out);
-        let r1: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
-        assert_eq!(r1["id"], 1);
-        assert!(r1["result"]["protocolVersion"].is_string(), "r1: {}", r1);
-        let r2: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
-        assert_eq!(r2["id"], 2);
-        assert!(r2["result"]["tools"].is_array(), "r2: {}", r2);
-        let r3: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
-        assert_eq!(r3["id"], 3);
+        assert_eq!(lines.len(), 3, "out: {out}");
+        let r1: serde_json::Value = serde_json::from_str(lines.first().expect("in range")).unwrap();
+        assert_eq!(r1.json_field("id"), 1);
+        assert!(r1.json_field("result").json_field("protocolVersion").is_string(), "r1: {r1}");
+        let r2: serde_json::Value = serde_json::from_str(lines.get(1).expect("in range")).unwrap();
+        assert_eq!(r2.json_field("id"), 2);
+        assert!(r2.json_field("result").json_field("tools").is_array(), "r2: {r2}");
+        let r3: serde_json::Value = serde_json::from_str(lines.get(2).expect("in range")).unwrap();
+        assert_eq!(r3.json_field("id"), 3);
         assert!(
-            r3["result"]["isError"].is_null(),
-            "join through the enrolled token must succeed: {}",
-            r3
+            r3.json_field("result").json_field("isError").is_null(),
+            "join through the enrolled token must succeed: {r3}"
         );
     })
     .await
@@ -864,7 +902,7 @@ async fn autostart_starts_daemon_and_second_shim_attaches() {
         let home = temp_dir("autostart");
         copy_dir(&repo_root().join(".hboard"), &home.join(".hboard"));
         let port = free_port();
-        let listen = format!("127.0.0.1:{}", port);
+        let listen = format!("127.0.0.1:{port}");
         std::fs::write(
             home.join(".hboard/daemon.yaml"),
             format!(
@@ -875,7 +913,7 @@ async fn autostart_starts_daemon_and_second_shim_attaches() {
             ),
         )
         .unwrap();
-        let url = format!("http://127.0.0.1:{}", port);
+        let url = format!("http://127.0.0.1:{port}");
         // First shim with HBOARD_AUTOSTART=1: starts the daemon.
         let call = tools_call(3, "list_items");
         let (code, out, err) = run_shim(
@@ -888,15 +926,14 @@ async fn autostart_starts_daemon_and_second_shim_attaches() {
             &[INIT, TOOLS_LIST, &call],
         )
         .await;
-        assert_eq!(code, 0, "stderr: {}", err);
+        assert_eq!(code, 0, "stderr: {err}");
         assert!(
-            err.contains(&format!("hboard: started daemon at {}", url)),
-            "stderr: {}",
-            err
+            err.contains(&format!("hboard: started daemon at {url}")),
+            "stderr: {err}"
         );
         // stdout stays pure MCP: exactly the three responses.
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 3, "out: {}", out);
+        assert_eq!(lines.len(), 3, "out: {out}");
         // The daemon answers now, and the pid file names exactly it.
         let pid_file = home.join(".hboard/autostart.pid");
         assert!(pid_file.exists(), "pid file missing");
@@ -907,10 +944,10 @@ async fn autostart_starts_daemon_and_second_shim_attaches() {
             .unwrap();
         // The board call reached the daemon (auth refused the bogus token,
         // but the connection worked — isError, not "daemon unreachable").
-        let r3: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
-        let text = r3["result"]["content"][0]["text"].as_str().unwrap_or("");
-        assert!(text.contains("bad_token"), "r3 text: {}", text);
-        assert!(!text.contains("daemon unreachable"), "r3 text: {}", text);
+        let r3: serde_json::Value = serde_json::from_str(lines.get(2).expect("in range")).unwrap();
+        let text = r3.json_field("result").json_field("content").get(0).expect("in range").json_field("text").as_str().unwrap_or("");
+        assert!(text.contains("bad_token"), "r3 text: {text}");
+        assert!(!text.contains("daemon unreachable"), "r3 text: {text}");
         // Second shim with HBOARD_AUTOSTART=1 attaches: no new daemon, no line.
         let (code, out, err) = run_shim(
             &home,
@@ -922,9 +959,9 @@ async fn autostart_starts_daemon_and_second_shim_attaches() {
             &[INIT],
         )
         .await;
-        assert_eq!(code, 0, "stderr: {}", err);
-        assert!(!err.contains("started daemon"), "second shim must attach: {}", err);
-        assert!(out.contains("\"id\":1"), "out: {}", out);
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(!err.contains("started daemon"), "second shim must attach: {err}");
+        assert!(out.contains("\"id\":1"), "out: {out}");
         // Stop exactly the daemon the shim started.
         let _ = std::process::Command::new("kill")
             .args(["-9", &pid.to_string()])
@@ -950,7 +987,7 @@ async fn without_autostart_variable_the_failure_is_todays() {
             ),
         )
         .unwrap();
-        let url = format!("http://127.0.0.1:{}", port);
+        let url = format!("http://127.0.0.1:{port}");
         // No daemon, no HBOARD_AUTOSTART: initialize is answered locally, the
         // first real call fails to connect — the same error as before S3.
         let call = tools_call(2, "list_items");
@@ -960,14 +997,14 @@ async fn without_autostart_variable_the_failure_is_todays() {
             &[INIT, &call],
         )
         .await;
-        assert_eq!(code, 0, "stderr: {}", err);
-        assert!(!err.contains("started daemon"), "err: {}", err);
+        assert_eq!(code, 0, "stderr: {err}");
+        assert!(!err.contains("started daemon"), "err: {err}");
         assert!(!home.join(".hboard/autostart.pid").exists());
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 2, "out: {}", out);
-        let r2: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
-        let text = r2["result"]["content"][0]["text"].as_str().unwrap_or("");
-        assert!(text.contains("daemon unreachable"), "r2 text: {}", text);
+        assert_eq!(lines.len(), 2, "out: {out}");
+        let r2: serde_json::Value = serde_json::from_str(lines.get(1).expect("in range")).unwrap();
+        let text = r2.json_field("result").json_field("content").get(0).expect("in range").json_field("text").as_str().unwrap_or("");
+        assert!(text.contains("daemon unreachable"), "r2 text: {text}");
     })
     .await
     .unwrap();

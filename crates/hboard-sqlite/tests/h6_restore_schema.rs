@@ -36,8 +36,10 @@ fn restore_refuses_newer_schema() {
     {
         let mut bytes = std::fs::read(&backup3).unwrap();
         // Corrupt the file header (magic string) so the backup cannot open.
-        for b in &mut bytes[..16] {
-            *b ^= 0xFF;
+        if let Some(head) = bytes.get_mut(..16) {
+            for b in head {
+                *b ^= 0xFF;
+            }
         }
         std::fs::write(&backup3, bytes).unwrap();
     }

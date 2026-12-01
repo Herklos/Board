@@ -3,12 +3,14 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
-//! Work order 7, E5: authentication matrix generated from OWNER_ROUTES:
+
+//! Work order 7, E5: authentication matrix generated from `OWNER_ROUTES`:
 //! every route x every credential x every peer x Origin variants, against a
 //! REAL daemon process. Asserts the exact status and error code per cell from
 //! the documented rules, and prints the table (captured with --nocapture for
 //! the report).
 
+use hboard::JsonField;
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
@@ -49,7 +51,7 @@ fn copy_dir(src: &Path, dst: &Path) {
     }
 }
 
-/// (path, method) — mirrors OWNER_ROUTES plus /pair and /v1/call/{tool}.
+/// (path, method) — mirrors `OWNER_ROUTES` plus /pair and /v1/call/{tool}.
 const ROUTES: &[(&str, &str)] = &[
     ("/", "GET"),
     ("/legacy", "GET"),
@@ -86,6 +88,14 @@ struct Cred {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one matrix walks every route, credential, peer, and origin"
+)]
+#[expect(
+    clippy::print_stdout,
+    reason = "the matrix log is the only record of each cell"
+)]
 async fn e5_auth_matrix_route_x_credential_x_peer_x_origin() {
     tokio::time::timeout(std::time::Duration::from_secs(180), async {
         let home = temp_dir("home");
@@ -127,13 +137,13 @@ async fn e5_auth_matrix_route_x_credential_x_peer_x_origin() {
             loop {
                 match reader.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => continue,
+                    Ok(_) => {}
                 }
             }
         });
         let addr = line.trim().strip_prefix("listening on ").unwrap().to_string();
         let port = addr.rsplit(':').next().unwrap();
-        let base = format!("http://127.0.0.1:{}", port);
+        let base = format!("http://127.0.0.1:{port}");
         let mut secret = String::new();
         for _ in 0..100 {
             if let Ok(s) = std::fs::read_to_string(home.join(".hboard/ui-secret")) {
@@ -163,60 +173,59 @@ async fn e5_auth_matrix_route_x_credential_x_peer_x_origin() {
         // Pair one device to get a device cookie; revoke a second device.
         let pair_out = cli(&["pair", "--no-qr", "--label", "keep", "--url", &base]);
         assert!(pair_out.status.success(), "pair: {}", String::from_utf8_lossy(&pair_out.stderr));
-        let link = String::from_utf8_lossy(&pair_out.stdout)
+        let pair_link = String::from_utf8_lossy(&pair_out.stdout)
             .lines()
             .find(|l| l.contains("/pair?code="))
             .unwrap()
             .trim()
             .to_string();
-        let code = link.split("code=").nth(1).unwrap().to_string();
+        let code = pair_link.split("code=").nth(1).unwrap().to_string();
         let client0 = reqwest::Client::new();
         let r = client0
-            .post(format!("{}/pair", base))
+            .post(format!("{base}/pair"))
             .json(&json!({"code": code}))
             .send()
             .await
             .unwrap();
         assert_eq!(r.status().as_u16(), 200);
         let v: Value = r.json().await.unwrap();
-        let device_cookie = format!("hboard_ui={}", v["token"].as_str().unwrap());
+        let device_cookie = format!("hboard_ui={}", v.json_field("token").as_str().unwrap());
         // second device, then revoke it
         let pair_out = cli(&["pair", "--no-qr", "--label", "drop", "--url", &base]);
-        let link = String::from_utf8_lossy(&pair_out.stdout)
+        let pair_link = String::from_utf8_lossy(&pair_out.stdout)
             .lines()
             .find(|l| l.contains("/pair?code="))
             .unwrap()
             .trim()
             .to_string();
-        let code = link.split("code=").nth(1).unwrap().to_string();
+        let code = pair_link.split("code=").nth(1).unwrap().to_string();
         let r = client0
-            .post(format!("{}/pair", base))
+            .post(format!("{base}/pair"))
             .json(&json!({"code": code}))
             .send()
             .await
             .unwrap();
         let v: Value = r.json().await.unwrap();
-        let revoked_cookie = format!("hboard_ui={}", v["token"].as_str().unwrap());
+        let revoked_cookie = format!("hboard_ui={}", v.json_field("token").as_str().unwrap());
         // find its device id via owner list with the first device cookie
         let r = client0
-            .get(format!("{}/v1/owner/devices", base))
+            .get(format!("{base}/v1/owner/devices"))
             .header(reqwest::header::COOKIE, &device_cookie)
             .send()
             .await
             .unwrap();
         let v: Value = r.json().await.unwrap();
-        let devs = v["result"].as_array().unwrap();
+        let devs = v.json_field("result").as_array().unwrap();
         assert_eq!(devs.len(), 2, "two paired devices: {v}");
         let dev_id = devs
             .iter()
-            .find(|d| d["label"] == "drop")
-            .unwrap()
-            ["id"]
+            .find(|d| d.json_field("label") == "drop")
+            .unwrap().json_field("id")
             .as_str()
             .unwrap()
             .to_string();
         let r = client0
-            .post(format!("{}/v1/owner/devices/{}/revoke", base, dev_id))
+            .post(format!("{base}/v1/owner/devices/{dev_id}/revoke"))
             .header(reqwest::header::COOKIE, &device_cookie)
             .json(&json!({}))
             .send()
@@ -226,20 +235,20 @@ async fn e5_auth_matrix_route_x_credential_x_peer_x_origin() {
 
         let creds = vec![
             Cred { name: "none", cookie: None, bearer: None },
-            Cred { name: "file-secret-cookie", cookie: Some(format!("hboard_ui={}", secret)), bearer: None },
+            Cred { name: "file-secret-cookie", cookie: Some(format!("hboard_ui={secret}")), bearer: None },
             Cred { name: "device-cookie", cookie: Some(device_cookie.clone()), bearer: None },
             Cred { name: "revoked-device-cookie", cookie: Some(revoked_cookie.clone()), bearer: None },
             Cred { name: "role-token-bearer", cookie: None, bearer: Some(b_tok.clone()) },
-            Cred { name: "role-token-as-cookie", cookie: Some(format!("hboard_ui={}", b_tok)), bearer: None },
+            Cred { name: "role-token-as-cookie", cookie: Some(format!("hboard_ui={b_tok}")), bearer: None },
             Cred { name: "forged-token", cookie: None, bearer: Some("forged".repeat(8)) },
-            Cred { name: "truncated-token", cookie: None, bearer: Some(b_tok[..16].to_string()) },
+            Cred { name: "truncated-token", cookie: None, bearer: Some(b_tok.get(..16).expect("in range").to_string()) },
             Cred { name: "wrong-case-secret", cookie: Some(format!("hboard_ui={}", secret.to_uppercase())), bearer: None },
-            Cred { name: "dup-cookie-name", cookie: Some(format!("hboard_ui=x; hboard_ui={}", secret)), bearer: None },
+            Cred { name: "dup-cookie-name", cookie: Some(format!("hboard_ui=x; hboard_ui={secret}")), bearer: None },
             Cred { name: "secret-as-bearer", cookie: None, bearer: Some(secret.clone()) },
         ];
         let origins = [
             ("none", None),
-            ("own", Some(format!("http://{}", addr))),
+            ("own", Some(format!("http://{addr}"))),
             ("public_url", Some("http://100.64.7.7:7878".to_string())),
             ("evil", Some("http://evil.example".to_string())),
             ("null", Some("null".to_string())),
@@ -251,7 +260,7 @@ async fn e5_auth_matrix_route_x_credential_x_peer_x_origin() {
             s.connect("192.0.2.1:80").ok()?;
             match s.local_addr().ok()?.ip() {
                 IpAddr::V4(v4) if !v4.is_loopback() => Some(v4),
-                _ => None,
+                IpAddr::V4(_) | IpAddr::V6(_) => None,
             }
         })();
 
@@ -262,7 +271,7 @@ async fn e5_auth_matrix_route_x_credential_x_peer_x_origin() {
                 .build()
                 .unwrap()
         });
-        let lan_url = lan.map(|ip| format!("http://{}:{}", ip, port));
+        let lan_url = lan.map(|ip| format!("http://{ip}:{port}"));
 
         println!("E5 route|method|credential|peer|origin -> status/code");
         let mut n_cells = 0usize;
@@ -279,14 +288,14 @@ async fn e5_auth_matrix_route_x_credential_x_peer_x_origin() {
                     }
                     for (pname, client, url, xff) in &peers {
                         let mut req = match *method {
-                            "GET" => client.get(format!("{}{}", url, path)),
-                            _ => client.post(format!("{}{}", url, path)),
+                            "GET" => client.get(format!("{url}{path}")),
+                            _ => client.post(format!("{url}{path}")),
                         };
                         if let Some(c) = &cred.cookie {
                             req = req.header(reqwest::header::COOKIE, c);
                         }
                         if let Some(b) = &cred.bearer {
-                            req = req.header("Authorization", format!("Bearer {}", b));
+                            req = req.header("Authorization", format!("Bearer {b}"));
                         }
                         if let Some(o) = origin {
                             req = req.header(reqwest::header::ORIGIN, o);
@@ -311,11 +320,11 @@ async fn e5_auth_matrix_route_x_credential_x_peer_x_origin() {
                         let parsed: Option<Value> = serde_json::from_str(&body).ok();
                         let code = parsed
                             .as_ref()
-                            .and_then(|v| v["error"]["code"].as_str().map(|s| s.to_string()))
+                            .and_then(|v| v.json_field("error").json_field("code").as_str().map(std::string::ToString::to_string))
                             .unwrap_or_else(|| "-".to_string());
                         let ok_flag = parsed
                             .as_ref()
-                            .and_then(|v| v["ok"].as_bool())
+                            .and_then(|v| v.json_field("ok").as_bool())
                             .unwrap_or(true);
                         assert!(
                             !body.contains(&secret),

@@ -3,12 +3,14 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
-//! B6: clock robustness with the injected FakeClock. Pins the boundary
-//! decision (expires_at == now is EXPIRED), a backward jump, the sweeper run
+
+//! B6: clock robustness with the injected `FakeClock`. Pins the boundary
+//! decision (`expires_at` == now is EXPIRED), a backward jump, the sweeper run
 //! twice at the same instant, missed cron slots collapsing to one fire, and
 //! cron on month-end / leap day. Cron is UTC only (no time-zone field), see
 //! docs/DECISIONS.md DN-7.
 
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::{Clock, FakeClock};
 use hboard_core::engine::machine::{cron_next, fmt_epoch_pub, Engine, EngineConfig};
@@ -50,8 +52,8 @@ fn fixture() -> F {
         ..hboard_core::engine::lease::LeaseConfig::default()
     };
     let engine = Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -91,7 +93,7 @@ fn file_and_claim(f: &F) -> (String, String, String) {
             "f1",
         )
         .unwrap();
-    let rec_id = r["record_id"].as_str().unwrap().to_string();
+    let rec_id = r.json_field("record_id").as_str().unwrap().to_string();
     let sid = f
         .engine
         .join(
@@ -103,12 +105,13 @@ fn file_and_claim(f: &F) -> (String, String, String) {
             "builder",
             "j1",
         )
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string();
     let c = f.engine.claim_next(&sid, Some(&rec_id), "c1").unwrap();
-    let step_id = c["step_id"].as_str().unwrap().to_string();
+    let step_id = c.json_field("step_id").as_str().unwrap().to_string();
     (rec_id, step_id, sid)
 }
 
@@ -124,7 +127,7 @@ fn epoch_of(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
     let mp = if mo > 2 { mo - 3 } else { mo + 9 };
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
+    let days = era * 146_097 + doe - 719_468;
     days * 86400 + h * 3600 + mi * 60 + s
 }
 
@@ -133,12 +136,16 @@ fn lease_boundary_pinned() {
     let f = fixture();
     let (_rec, step_id, _sid) = file_and_claim(&f);
     let st = step(&f, &step_id);
-    let exp = st.lease_expires_at.clone().unwrap();
+    let exp = st.lease_expires_at.unwrap();
     // One second before expiry: still leased.
     let exp_ep = epoch_of(2023, 11, 14, 22, 13, 20) + f.engine.config.lease.lease_build_secs - 1;
     f.clock.set(exp_ep);
     let r = f.engine.tick().unwrap();
-    assert_eq!(r["moved_to_needs_check"], 0, "one second early: not swept");
+    assert_eq!(
+        r.json_field("moved_to_needs_check"),
+        0,
+        "one second early: not swept"
+    );
     assert_eq!(step(&f, &step_id).state, "leased");
     // Exactly at expiry: expired (pinned decision: expires_at == now is expired).
     let exp_ep = epoch_of(2023, 11, 14, 22, 13, 20) + f.engine.config.lease.lease_build_secs;
@@ -149,7 +156,11 @@ fn lease_boundary_pinned() {
         "expiry string matches the pinned epoch"
     );
     let r = f.engine.tick().unwrap();
-    assert_eq!(r["moved_to_needs_check"], 1, "at the exact boundary: swept");
+    assert_eq!(
+        r.json_field("moved_to_needs_check"),
+        1,
+        "at the exact boundary: swept"
+    );
     assert_eq!(step(&f, &step_id).state, "needs_check");
 }
 
@@ -161,18 +172,19 @@ fn clock_backwards_no_panic() {
     f.clock.set(1_700_000_000 - 10_000);
     let r = f.engine.tick().unwrap();
     assert_eq!(
-        r["moved_to_needs_check"], 0,
+        r.json_field("moved_to_needs_check"),
+        0,
         "backward jump must not expire leases"
     );
     let st = step(&f, &step_id);
     assert_eq!(st.state, "leased", "lease survives a backward jump");
-    assert!(st.lease_expires_at.as_deref().unwrap() > &f.clock.now_string());
+    assert!(st.lease_expires_at.as_deref().unwrap() > f.clock.now_string().as_str());
     // No negative durations: a heartbeat and another tick still work.
     f.engine.heartbeat(&sid, &step_id, "h1").unwrap();
     let r2 = f.engine.tick().unwrap();
-    assert_eq!(r2["moved_to_needs_check"], 0);
+    assert_eq!(r2.json_field("moved_to_needs_check"), 0);
     let v = hboard_core::testing::check_invariants(&*f.store, "default");
-    assert!(v.is_empty(), "invariants after backward jump: {:?}", v);
+    assert!(v.is_empty(), "invariants after backward jump: {v:?}");
 }
 
 #[test]
@@ -182,11 +194,12 @@ fn sweeper_idempotent() {
     let base = 1_700_000_000 + f.engine.config.lease.lease_build_secs + 5;
     f.clock.set(base);
     let r1 = f.engine.tick().unwrap();
-    assert_eq!(r1["moved_to_needs_check"], 1);
+    assert_eq!(r1.json_field("moved_to_needs_check"), 1);
     // Same instant again: nothing changes the second time.
     let r2 = f.engine.tick().unwrap();
     assert_eq!(
-        r2["moved_to_needs_check"], 0,
+        r2.json_field("moved_to_needs_check"),
+        0,
         "second sweep at the same instant is a no-op"
     );
     assert_eq!(step(&f, &step_id).state, "needs_check");
@@ -198,7 +211,7 @@ fn sweeper_idempotent() {
             break;
         }
         since = batch.last().unwrap().seq + 1;
-        n += batch.iter().filter(|e| e.kind == "sweep").count() as i64;
+        n += i64::try_from(batch.iter().filter(|e| e.kind == "sweep").count()).expect("count fits");
     }
     assert_eq!(n, 1, "exactly one sweep event for the deterministic key");
 }
@@ -221,7 +234,8 @@ fn cron_missed_fires_collapse() {
     let _ = now;
     let r = f.engine.tick().unwrap();
     assert_eq!(
-        r["schedules_fired"], 1,
+        r.json_field("schedules_fired"),
+        1,
         "ten missed slots collapse into one fire, not ten"
     );
     // The schedule advanced past now.
@@ -229,7 +243,7 @@ fn cron_missed_fires_collapse() {
     assert!(s.is_empty(), "schedule is no longer due");
     // Ticking again at the same instant fires nothing (event-key dedup).
     let r2 = f.engine.tick().unwrap();
-    assert_eq!(r2["schedules_fired"], 0);
+    assert_eq!(r2.json_field("schedules_fired"), 0);
 }
 
 #[test]

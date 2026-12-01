@@ -9,6 +9,7 @@
 //! turning 413/429 into MCP tool errors.
 
 use hboard::api::server::{router, ApiState};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::config::LimitsConfig;
 use hboard_core::engine::clock::FakeClock;
@@ -38,8 +39,8 @@ fn fixture(limits: LimitsConfig) -> F {
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
     let engine = Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        clock,
         EngineConfig {
             board,
             project: "default".into(),
@@ -85,7 +86,8 @@ fn join(f: &F, token: &str, key: &str) -> String {
             "builder",
             key,
         )
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string()
@@ -121,9 +123,8 @@ fn title_boundary_200_ok_201_too_large() {
             "t2",
         )
         .unwrap_err();
-    let t = match e {
-        hboard_core::engine::machine::EngineError::Tool(t) => t,
-        _ => panic!("expected tool error"),
+    let hboard_core::engine::machine::EngineError::Tool(t) = e else {
+        panic!("expected tool error")
     };
     assert_eq!(t.code, "too_large");
 }
@@ -140,7 +141,7 @@ fn criterion_boundary_8k_ok_over_too_large() {
         .unwrap_err();
     match e {
         hboard_core::engine::machine::EngineError::Tool(t) => assert_eq!(t.code, "too_large"),
-        _ => panic!("expected tool error"),
+        hboard_core::engine::machine::EngineError::Store(_) => panic!("expected tool error"),
     }
 }
 
@@ -156,11 +157,15 @@ fn ev_of_len(n: usize) -> String {
 }
 
 #[test]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the scenario uses one-letter record ids"
+)]
 fn evidence_boundary_16k_ok_over_too_large() {
     let f = fixture(LimitsConfig::default());
     let r = file(&f, "T", "[test] x", "f1");
-    let rec = r["record_id"].as_str().unwrap().to_string();
-    let step = r["step_id"].as_str().unwrap().to_string();
+    let rec = r.json_field("record_id").as_str().unwrap().to_string();
+    let step = r.json_field("step_id").as_str().unwrap().to_string();
     let b = join(&f, "b-tok", "j1");
     f.engine.claim_next(&b, Some(&rec), "c1").unwrap();
     // At the limit: accepted past the size check (guards pass).
@@ -174,7 +179,7 @@ fn evidence_boundary_16k_ok_over_too_large() {
         .unwrap_err();
     match e {
         hboard_core::engine::machine::EngineError::Tool(t) => assert_eq!(t.code, "too_large"),
-        _ => panic!("expected tool error"),
+        hboard_core::engine::machine::EngineError::Store(_) => panic!("expected tool error"),
     }
 }
 
@@ -185,13 +190,13 @@ fn list_items_capped_at_max() {
         ..LimitsConfig::default()
     });
     for i in 0..5 {
-        file(&f, &format!("t{}", i), "[test] x", &format!("f{}", i));
+        file(&f, &format!("t{i}"), "[test] x", &format!("f{i}"));
     }
     let b = join(&f, "b-tok", "j1");
     let r = f.engine.list_items(&b, None, None, None, Some(10)).unwrap();
-    assert_eq!(r["records"].as_array().unwrap().len(), 3);
+    assert_eq!(r.json_field("records").as_array().unwrap().len(), 3);
     let r = f.engine.list_items(&b, None, None, None, None).unwrap();
-    assert_eq!(r["records"].as_array().unwrap().len(), 3);
+    assert_eq!(r.json_field("records").as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -216,9 +221,9 @@ fn sessions_capped_per_agent() {
         .unwrap_err();
     match e {
         hboard_core::engine::machine::EngineError::Tool(t) => {
-            assert_eq!(t.code, "too_many_sessions")
+            assert_eq!(t.code, "too_many_sessions");
         }
-        _ => panic!("expected tool error"),
+        hboard_core::engine::machine::EngineError::Store(_) => panic!("expected tool error"),
     }
 }
 
@@ -232,23 +237,23 @@ fn approvals_capped_per_project() {
     let r2 = file(&f, "T2", "[test] x", "f2");
     let b = join(&f, "b-tok", "j1");
     f.engine
-        .claim_next(&b, Some(r1["record_id"].as_str().unwrap()), "c1")
+        .claim_next(&b, Some(r1.json_field("record_id").as_str().unwrap()), "c1")
         .unwrap();
     f.engine
-        .request_approval(&b, r1["step_id"].as_str().unwrap(), "sum1", "a1")
+        .request_approval(&b, r1.json_field("step_id").as_str().unwrap(), "sum1", "a1")
         .unwrap();
     f.engine
-        .claim_next(&b, Some(r2["record_id"].as_str().unwrap()), "c2")
+        .claim_next(&b, Some(r2.json_field("record_id").as_str().unwrap()), "c2")
         .unwrap();
     let e = f
         .engine
-        .request_approval(&b, r2["step_id"].as_str().unwrap(), "sum2", "a2")
+        .request_approval(&b, r2.json_field("step_id").as_str().unwrap(), "sum2", "a2")
         .unwrap_err();
     match e {
         hboard_core::engine::machine::EngineError::Tool(t) => {
-            assert_eq!(t.code, "too_many_approvals")
+            assert_eq!(t.code, "too_many_approvals");
         }
-        _ => panic!("expected tool error"),
+        hboard_core::engine::machine::EngineError::Store(_) => panic!("expected tool error"),
     }
 }
 
@@ -272,7 +277,7 @@ fn sanitize_strips_control_chars_and_ansi() {
         .unwrap();
     let rec = f
         .store
-        .get_record(r["record_id"].as_str().unwrap())
+        .get_record(r.json_field("record_id").as_str().unwrap())
         .unwrap();
     assert!(rec.fields_json.contains("title\":\"title"));
     assert!(!rec.fields_json.contains('\x1b'));
@@ -300,7 +305,7 @@ async fn http_state(limits: LimitsConfig) -> (String, Arc<FakeClock>) {
         .unwrap();
     let engine = Arc::new(Engine::new(
         store,
-        clock.clone(),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -308,7 +313,11 @@ async fn http_state(limits: LimitsConfig) -> (String, Arc<FakeClock>) {
             ..EngineConfig::default()
         },
     ));
-    let state = Arc::new(ApiState::single(engine, clock.clone(), "sec".into()));
+    let state = Arc::new(ApiState::single(
+        engine,
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        "sec".into(),
+    ));
     let app = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -318,9 +327,9 @@ async fn http_state(limits: LimitsConfig) -> (String, Arc<FakeClock>) {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
-    (format!("http://{}", addr), clock)
+    (format!("http://{addr}"), clock)
 }
 
 #[tokio::test]
@@ -333,7 +342,7 @@ async fn http_body_over_limit_is_413() {
     let client = reqwest::Client::new();
     let big = "x".repeat(200);
     let resp = client
-        .post(format!("{}/v1/call/join", base))
+        .post(format!("{base}/v1/call/join"))
         .header("Authorization", "Bearer t")
         .json(&serde_json::json!({"pad": big}))
         .send()
@@ -341,7 +350,7 @@ async fn http_body_over_limit_is_413() {
         .unwrap();
     assert_eq!(resp.status(), 413);
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "too_large");
+    assert_eq!(v.json_field("error").json_field("code"), "too_large");
 }
 
 #[tokio::test]
@@ -353,7 +362,7 @@ async fn http_engine_too_large_maps_to_413() {
     .await;
     let client = reqwest::Client::new();
     let resp = client
-        .post(format!("{}/v1/call/record_learning", base))
+        .post(format!("{base}/v1/call/record_learning"))
         .header("Authorization", "Bearer t")
         .json(&serde_json::json!({"text": "this is way over sixteen bytes"}))
         .send()
@@ -361,21 +370,14 @@ async fn http_engine_too_large_maps_to_413() {
         .unwrap();
     assert_eq!(resp.status(), 413);
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "too_large");
+    assert_eq!(v.json_field("error").json_field("code"), "too_large");
 }
 
 #[tokio::test]
 async fn http_rate_limit_429_with_retry_after_then_ok() {
-    let (base, clock) = http_state(LimitsConfig {
-        rate_limit_rps: 1.0,
-        rate_limit_burst: 2.0,
-        ..LimitsConfig::default()
-    })
-    .await;
-    let client = reqwest::Client::new();
     async fn call(client: &reqwest::Client, base: &str, key: &str) -> reqwest::Response {
         client
-            .post(format!("{}/v1/call/heartbeat", base))
+            .post(format!("{base}/v1/call/heartbeat"))
             .header("Authorization", "Bearer tok")
             .header("Idempotency-Key", key)
             .json(&serde_json::json!({}))
@@ -383,6 +385,13 @@ async fn http_rate_limit_429_with_retry_after_then_ok() {
             .await
             .unwrap()
     }
+    let (base, clock) = http_state(LimitsConfig {
+        rate_limit_rps: 1.0,
+        rate_limit_burst: 2.0,
+        ..LimitsConfig::default()
+    })
+    .await;
+    let client = reqwest::Client::new();
     // Burst of 2 allowed (the calls themselves fail with engine errors, that is fine).
     assert_ne!(call(&client, &base, "k1").await.status(), 429);
     assert_ne!(call(&client, &base, "k2").await.status(), 429);
@@ -390,8 +399,14 @@ async fn http_rate_limit_429_with_retry_after_then_ok() {
     let resp = call(&client, &base, "k3").await;
     assert_eq!(resp.status(), 429);
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "rate_limited");
-    assert!(v["error"]["retry_after_ms"].as_u64().unwrap() > 0);
+    assert_eq!(v.json_field("error").json_field("code"), "rate_limited");
+    assert!(
+        v.json_field("error")
+            .json_field("retry_after_ms")
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     // After the clock advances one second, a token is refilled.
     clock.advance(1);
     assert_ne!(call(&client, &base, "k4").await.status(), 429);
@@ -419,7 +434,7 @@ async fn canned_server(status: u16, body: &'static str) -> String {
             });
         }
     });
-    format!("http://{}", addr)
+    format!("http://{addr}")
 }
 
 fn shim_exchange(url: &str, lines: &[serde_json::Value]) -> Vec<serde_json::Value> {
@@ -436,7 +451,7 @@ fn shim_exchange(url: &str, lines: &[serde_json::Value]) -> Vec<serde_json::Valu
     {
         let mut stdin = child.stdin.take().unwrap();
         for l in lines {
-            let _ = writeln!(stdin, "{}", l);
+            let _ = writeln!(stdin, "{l}");
         }
     }
     let out = child.wait_with_output().unwrap();
@@ -458,12 +473,25 @@ async fn shim_turns_413_and_429_into_tool_errors() {
     );
     assert_eq!(out.len(), 1);
     assert!(
-        out[0].get("error").is_none(),
+        out.first().expect("in range").get("error").is_none(),
         "must not be a protocol error: {}",
-        out[0]
+        out.first().expect("in range")
     );
-    assert_eq!(out[0]["result"]["isError"], true);
-    assert!(out[0]["result"]["content"][0]["text"]
+    assert_eq!(
+        out.first()
+            .expect("in range")
+            .json_field("result")
+            .json_field("isError"),
+        true
+    );
+    assert!(out
+        .first()
+        .expect("in range")
+        .json_field("result")
+        .json_field("content")
+        .get(0)
+        .expect("in range")
+        .json_field("text")
         .as_str()
         .unwrap()
         .contains("rate_limited"));
@@ -478,9 +506,22 @@ async fn shim_turns_413_and_429_into_tool_errors() {
         ],
     );
     assert_eq!(out.len(), 1);
-    assert!(out[0].get("error").is_none());
-    assert_eq!(out[0]["result"]["isError"], true);
-    assert!(out[0]["result"]["content"][0]["text"]
+    assert!(out.first().expect("in range").get("error").is_none());
+    assert_eq!(
+        out.first()
+            .expect("in range")
+            .json_field("result")
+            .json_field("isError"),
+        true
+    );
+    assert!(out
+        .first()
+        .expect("in range")
+        .json_field("result")
+        .json_field("content")
+        .get(0)
+        .expect("in range")
+        .json_field("text")
         .as_str()
         .unwrap()
         .contains("too_large"));

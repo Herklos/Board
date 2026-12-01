@@ -3,8 +3,10 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! M5 acceptance tests (section 19): typed thread, rules, sentinels.
 
+use hboard::JsonField;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
 use hboard_core::store::{Agent, Record, Step, Store};
@@ -21,7 +23,11 @@ fn hash_token(token: &str) -> String {
 fn fixture() -> (Engine, Arc<SqliteStore>) {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let engine = Engine::new(store.clone(), clock, EngineConfig::default());
+    let engine = Engine::new(
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        clock,
+        EngineConfig::default(),
+    );
     store
         .create_agent(&Agent {
             id: "r-lap".into(),
@@ -90,7 +96,8 @@ fn fixture() -> (Engine, Arc<SqliteStore>) {
 fn join(engine: &Engine, token: &str, model: &str, role: &str, key: &str) -> String {
     engine
         .join(token, "test", model, None, "implementation", role, key)
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string()
@@ -115,10 +122,14 @@ fn reject_can_cite_rule_id() {
             "v1",
         )
         .unwrap();
-    assert_eq!(v["state"], "queued");
+    assert_eq!(v.json_field("state"), "queued");
     let verdicts = engine.store.list_verdicts_for_record("default#1").unwrap();
     assert_eq!(
-        verdicts[0].failing_clause.as_deref(),
+        verdicts
+            .first()
+            .expect("in range")
+            .failing_clause
+            .as_deref(),
         Some("rule:no-unwrap")
     );
 }
@@ -129,14 +140,14 @@ fn failing_sentinel_files_exactly_one_open_record() {
     let r1 = engine
         .file_sentinel_failure("roadmap-review", "coverage 40%", "80%", "s1")
         .unwrap();
-    assert_eq!(r1["attached"], false);
-    let id1 = r1["record_id"].as_str().unwrap().to_string();
+    assert_eq!(r1.json_field("attached"), false);
+    let id1 = r1.json_field("record_id").as_str().unwrap().to_string();
     // Second failure attaches, does not file a second record.
     let r2 = engine
         .file_sentinel_failure("roadmap-review", "coverage 41%", "80%", "s2")
         .unwrap();
-    assert_eq!(r2["attached"], true);
-    assert_eq!(r2["record_id"], id1);
+    assert_eq!(r2.json_field("attached"), true);
+    assert_eq!(*r2.json_field("record_id"), id1);
     let open = store
         .list_records(&hboard_core::store::RecordFilter {
             kind: Some("task".into()),
@@ -165,13 +176,16 @@ fn add_fact_typed_thread() {
             "default#1",
             "note",
             "corrected",
-            Some(f1["fact_id"].as_str().unwrap()),
+            Some(f1.json_field("fact_id").as_str().unwrap()),
             "f2",
         )
         .unwrap();
     let facts = store.list_facts_for_record("default#1").unwrap();
     assert_eq!(facts.len(), 2);
-    assert_eq!(facts[1].supersedes.as_deref(), Some(facts[0].id.as_str()));
+    assert_eq!(
+        facts.get(1).expect("in range").supersedes.as_deref(),
+        Some(facts.first().expect("in range").id.as_str())
+    );
     let _ = f2;
 }
 
@@ -180,7 +194,7 @@ fn add_fact_rejects_bad_kind() {
     let (engine, _store) = fixture();
     let r = join(&engine, "r-tok", "gpt-5", "reviewer", "j1");
     let res = engine.add_fact(&r, "default#1", "bogus", "x", None, "f1");
-    assert!(res.is_err());
+    res.unwrap_err();
 }
 
 // N1: the three required acceptance names. The older names above stay.
@@ -203,10 +217,14 @@ fn reject_can_cite_a_rule_id() {
             "v1",
         )
         .unwrap();
-    assert_eq!(v["state"], "queued");
+    assert_eq!(v.json_field("state"), "queued");
     let verdicts = engine.store.list_verdicts_for_record("default#1").unwrap();
     assert_eq!(
-        verdicts[0].failing_clause.as_deref(),
+        verdicts
+            .first()
+            .expect("in range")
+            .failing_clause
+            .as_deref(),
         Some("rule:no-unwrap")
     );
 }
@@ -217,12 +235,12 @@ fn failing_sentinel_files_exactly_one_open_item() {
     let r1 = engine
         .file_sentinel_failure("roadmap-review", "coverage 40%", "80%", "s1")
         .unwrap();
-    let id1 = r1["record_id"].as_str().unwrap().to_string();
+    let id1 = r1.json_field("record_id").as_str().unwrap().to_string();
     let r2 = engine
         .file_sentinel_failure("roadmap-review", "coverage 41%", "80%", "s2")
         .unwrap();
-    assert_eq!(r2["attached"], true);
-    assert_eq!(r2["record_id"], id1);
+    assert_eq!(r2.json_field("attached"), true);
+    assert_eq!(*r2.json_field("record_id"), id1);
     let open = store
         .list_records(&hboard_core::store::RecordFilter {
             kind: None,
@@ -259,32 +277,47 @@ fn judgement_fact_only_from_holder_or_coordinator() {
         })
         .unwrap();
     // Builder claims step-1: it is the lease holder of the record.
-    let b = join(&engine, "b-tok", "claude-sonnet", "builder", "j1");
-    engine.claim_next(&b, Some("default#1"), "c1").unwrap();
+    let builder = join(&engine, "b-tok", "claude-sonnet", "builder", "j1");
+    engine
+        .claim_next(&builder, Some("default#1"), "c1")
+        .unwrap();
     let step = store.get_step("step-1").unwrap();
-    assert_eq!(step.lease_owner.as_deref(), Some(b.as_str()));
+    assert_eq!(step.lease_owner.as_deref(), Some(builder.as_str()));
 
     // Holder may write a judgement fact.
-    let f = engine
-        .add_fact(&b, "default#1", "judgement", "accept with note", None, "f1")
+    let fact = engine
+        .add_fact(
+            &builder,
+            "default#1",
+            "judgement",
+            "accept with note",
+            None,
+            "f1",
+        )
         .unwrap();
-    assert_eq!(f["kind"], "judgement");
+    assert_eq!(fact.json_field("kind"), "judgement");
 
     // Reviewer is neither holder nor coordinator: refused with a typed error.
-    let r = join(&engine, "r-tok", "gpt-5", "reviewer", "j2");
-    let res = engine.add_fact(&r, "default#1", "judgement", "looks fine", None, "f2");
-    let e = res.unwrap_err();
+    let reviewer = join(&engine, "r-tok", "gpt-5", "reviewer", "j2");
+    let res = engine.add_fact(
+        &reviewer,
+        "default#1",
+        "judgement",
+        "looks fine",
+        None,
+        "f2",
+    );
+    let err = res.unwrap_err();
     assert!(
-        format!("{:?}", e).contains("judgement_not_allowed"),
-        "expected judgement_not_allowed, got: {:?}",
-        e
+        format!("{err:?}").contains("judgement_not_allowed"),
+        "expected judgement_not_allowed, got: {err:?}"
     );
 
     // Coordinator may write a judgement fact.
-    let c = join(&engine, "c-tok", "gpt-5", "coordinator", "j3");
+    let coordinator = join(&engine, "c-tok", "gpt-5", "coordinator", "j3");
     let f3 = engine
         .add_fact(
-            &c,
+            &coordinator,
             "default#1",
             "judgement",
             "coordinator judgement",
@@ -292,11 +325,11 @@ fn judgement_fact_only_from_holder_or_coordinator() {
             "f3",
         )
         .unwrap();
-    assert_eq!(f3["kind"], "judgement");
+    assert_eq!(f3.json_field("kind"), "judgement");
 
     // Other kinds are unaffected by the rule.
     let f4 = engine
-        .add_fact(&r, "default#1", "note", "reviewer note", None, "f4")
+        .add_fact(&reviewer, "default#1", "note", "reviewer note", None, "f4")
         .unwrap();
-    assert_eq!(f4["kind"], "note");
+    assert_eq!(f4.json_field("kind"), "note");
 }

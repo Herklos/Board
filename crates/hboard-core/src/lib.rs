@@ -8,7 +8,7 @@ pub mod store;
 pub mod testing;
 
 /// H1 crash-test hook. With the `failpoints` cargo feature, aborts the process
-/// when HBOARD_FAILPOINT equals the given name. Without the feature this
+/// when `HBOARD_FAILPOINT` equals the given name. Without the feature this
 /// expands to nothing, so production builds contain no failpoint code path.
 #[cfg(feature = "failpoints")]
 #[macro_export]
@@ -20,6 +20,9 @@ macro_rules! failpoint {
     };
 }
 
+/// H1 crash-test hook. With the `failpoints` cargo feature, aborts the process
+/// when `HBOARD_FAILPOINT` equals the given name. Without the feature this
+/// expands to nothing, so production builds contain no failpoint code path.
 #[cfg(not(feature = "failpoints"))]
 #[macro_export]
 macro_rules! failpoint {

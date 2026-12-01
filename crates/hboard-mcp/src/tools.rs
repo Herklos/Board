@@ -1,4 +1,4 @@
-//! The single source of truth for HBoard's board tools.
+//! The single source of truth for `HBoard`'s board tools.
 //!
 //! The MCP shim's `tools/list` is derived from `TOOLS` here, and the hboard
 //! binary imports this table to generate the per-role harness grant files
@@ -22,12 +22,16 @@ pub enum ToolGate {
 }
 
 /// One board tool: name, role gate, description, and whether it is
-/// experimental (listed only when HBOARD_EXPERIMENTAL=1).
+/// experimental (listed only when `HBOARD_EXPERIMENTAL=1`).
 #[derive(Debug, Clone, Copy)]
 pub struct ToolSpec {
+    /// Tool name, also the daemon route.
     pub name: &'static str,
+    /// Which role category grants this tool.
     pub gate: ToolGate,
+    /// Text shown in `tools/list`.
     pub description: &'static str,
+    /// Listed only when `HBOARD_EXPERIMENTAL=1`.
     pub experimental: bool,
 }
 
@@ -108,11 +112,13 @@ pub const TOOLS: &[ToolSpec] = &[
 ];
 
 /// Names of every board tool, in table order.
+#[must_use]
 pub fn tool_names() -> Vec<&'static str> {
     TOOLS.iter().map(|t| t.name).collect()
 }
 
 /// Names of the tools the shim lists by default (experimental tools excluded).
+#[must_use]
 pub fn listed_tool_names() -> Vec<&'static str> {
     TOOLS
         .iter()
@@ -121,66 +127,63 @@ pub fn listed_tool_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether experimental tools are listed (HBOARD_EXPERIMENTAL=1).
+/// Whether experimental tools are listed (`HBOARD_EXPERIMENTAL=1`).
+#[must_use]
 pub fn experimental_enabled() -> bool {
-    std::env::var("HBOARD_EXPERIMENTAL")
-        .map(|v| v == "1")
-        .unwrap_or(false)
+    std::env::var("HBOARD_EXPERIMENTAL").is_ok_and(|v| v == "1")
 }
 
-fn props(p: Value) -> Value {
+fn props(p: &Value) -> Value {
     json!({ "type": "object", "properties": p })
 }
 
 /// Full MCP tool definitions for `tools/list`, built from `TOOLS`.
 /// Experimental tools are included only when `include_experimental` is set
-/// (the shim sets it from HBOARD_EXPERIMENTAL=1).
+/// (the shim sets it from `HBOARD_EXPERIMENTAL=1`).
+#[must_use]
 pub fn board_tool_definitions(include_experimental: bool) -> Vec<Value> {
     let schema = |name: &str| -> Value {
         match name {
-            "join" => props(json!({
+            "join" => props(&json!({
                 "harness": {"type":"string"}, "model": {"type":"string"}, "model_family": {"type":"string"},
                 "team": {"type":"string"}, "role": {"type":"string"}
             })),
-            "claim_next" => props(json!({
+            "claim_next" | "read_item" => props(&json!({
                 "session_id": {"type":"string"}, "record_id": {"type":"string"}
             })),
-            "heartbeat" => props(json!({
+            "heartbeat" => props(&json!({
                 "session_id": {"type":"string"}, "step_id": {"type":"string"}
             })),
-            "submit" => props(json!({
+            "submit" => props(&json!({
                 "session_id": {"type":"string"}, "step_id": {"type":"string"},
                 "commit": {"type":"string"}, "evidence": {"type":"string"}
             })),
-            "verify" => props(json!({
+            "verify" => props(&json!({
                 "session_id": {"type":"string"}, "step_id": {"type":"string"}, "decision": {"type":"string"},
                 "note": {"type":"string"}, "reason_code": {"type":"string"}, "failing_clause": {"type":"string"}
             })),
-            "request_approval" => props(json!({
+            "request_approval" => props(&json!({
                 "session_id": {"type":"string"}, "step_id": {"type":"string"}, "summary": {"type":"string"}
             })),
-            "record_learning" => props(json!({
+            "record_learning" => props(&json!({
                 "session_id": {"type":"string"}, "text": {"type":"string"}, "record_id": {"type":"string"}
             })),
-            "add_fact" => props(json!({
+            "add_fact" => props(&json!({
                 "session_id": {"type":"string"}, "record_id": {"type":"string"},
                 "kind": {"type":"string"}, "text": {"type":"string"}, "supersedes": {"type":"string"}
             })),
-            "read_item" => props(json!({
-                "session_id": {"type":"string"}, "record_id": {"type":"string"}
-            })),
-            "list_items" => props(json!({
+            "list_items" => props(&json!({
                 "session_id": {"type":"string"}, "kind": {"type":"string"}, "status": {"type":"string"},
                 "team": {"type":"string"}, "limit": {"type":"number"}
             })),
-            "landing_acquire" => props(json!({
+            "landing_acquire" => props(&json!({
                 "session_id": {"type":"string"}, "record_id": {"type":"string"}, "trunk": {"type":"string"}
             })),
-            "landing_record" => props(json!({
+            "landing_record" => props(&json!({
                 "session_id": {"type":"string"}, "record_id": {"type":"string"},
                 "trunk": {"type":"string"}, "landed_commit": {"type":"string"}
             })),
-            other => props(json!({ "session_id": {"type":"string"}, "_unknown": other })),
+            other => props(&json!({ "session_id": {"type":"string"}, "_unknown": other })),
         }
     };
     TOOLS

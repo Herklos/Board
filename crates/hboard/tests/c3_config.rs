@@ -3,10 +3,11 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
-//! C3: the daemon loads .hboard/ — build_engine_config derives families,
+//! C3: the daemon loads .hboard/ — `build_engine_config` derives families,
 //! role tools and independent roles from the YAML; daemon --check gates start.
 
 use hboard::build_engine_config;
+use hboard::JsonField;
 use hboard_core::config::daemon::ProjectConfig;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
@@ -41,7 +42,7 @@ fn hash_token(token: &str) -> String {
 
 fn grants_tools_for(role: &str, dir: &std::path::Path, tmp: &std::path::Path) -> Vec<String> {
     // hboard grants reads ./.hboard/roles.yaml, so stage the config there.
-    let proj = tmp.join(format!("proj-{}", role));
+    let proj = tmp.join(format!("proj-{role}"));
     let _ = std::fs::remove_dir_all(&proj);
     std::fs::create_dir_all(proj.join(".hboard")).unwrap();
     copy_dir(dir, &proj.join(".hboard")).unwrap();
@@ -51,14 +52,15 @@ fn grants_tools_for(role: &str, dir: &std::path::Path, tmp: &std::path::Path) ->
         .output()
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    v["permissions"]["allow"]
+    v.json_field("permissions")
+        .json_field("allow")
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|a| {
             a.as_str()
                 .and_then(|s| s.strip_prefix("mcp__hboard__"))
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
         })
         .collect()
 }
@@ -100,15 +102,16 @@ fn planner_session_can_claim_next() {
     let dir = repo_root().join("examples/hboard");
     let cfg = build_engine_config(&project_for(&dir)).unwrap();
     assert!(
-        cfg.role_tools
-            .get("planner")
-            .map(|t| !t.is_empty())
-            .unwrap_or(false),
+        cfg.role_tools.get("planner").is_some_and(|t| !t.is_empty()),
         "planner must have board tools from roles.yaml"
     );
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let engine = Engine::new(store.clone(), clock, cfg);
+    let engine = Engine::new(
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        clock,
+        cfg,
+    );
     store
         .create_agent(&Agent {
             id: "planner-laptop".into(),
@@ -170,9 +173,9 @@ fn planner_session_can_claim_next() {
             "j1",
         )
         .unwrap();
-    let sid = sess["session_id"].as_str().unwrap().to_string();
+    let sid = sess.json_field("session_id").as_str().unwrap().to_string();
     let claim = engine.claim_next(&sid, None, "c1").unwrap();
-    assert_eq!(claim["step_id"].as_str().unwrap(), "step-plan");
+    assert_eq!(claim.json_field("step_id").as_str().unwrap(), "step-plan");
 }
 
 fn write_daemon_home(home: &std::path::Path, repo: &std::path::Path) {
@@ -205,8 +208,7 @@ fn daemon_check_exit_codes() {
     assert_eq!(
         out.status.code(),
         Some(0),
-        "good config must exit 0: {:?}",
-        out
+        "good config must exit 0: {out:?}"
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("ok"));
 
@@ -229,14 +231,12 @@ fn daemon_check_exit_codes() {
     assert_eq!(
         out2.status.code(),
         Some(2),
-        "broken config must exit 2: {:?}",
-        out2
+        "broken config must exit 2: {out2:?}"
     );
     let err = String::from_utf8_lossy(&out2.stderr);
     assert!(
         err.contains("broken.yaml") && err.contains(':'),
-        "stderr must name file:line, got: {}",
-        err
+        "stderr must name file:line, got: {err}"
     );
 }
 

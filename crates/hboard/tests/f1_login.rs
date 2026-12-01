@@ -14,7 +14,11 @@ use std::sync::Arc;
 async fn start() -> (String, String) {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let engine = Arc::new(Engine::new(store, clock.clone(), EngineConfig::default()));
+    let engine = Arc::new(Engine::new(
+        store,
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        EngineConfig::default(),
+    ));
     let ui_secret = "s3cret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -27,9 +31,9 @@ async fn start() -> (String, String) {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
-    (format!("http://{}", addr), ui_secret)
+    (format!("http://{addr}"), ui_secret)
 }
 
 #[tokio::test]
@@ -37,7 +41,7 @@ async fn wrong_secret_gives_401_and_no_cookie() {
     let (base, _) = start().await;
     let client = reqwest::Client::new();
     let resp = client
-        .post(format!("{}/login", base))
+        .post(format!("{base}/login"))
         .json(&serde_json::json!({"secret": "wrong"}))
         .send()
         .await
@@ -51,7 +55,7 @@ async fn right_secret_sets_cookie_with_attributes() {
     let (base, secret) = start().await;
     let client = reqwest::Client::new();
     let resp = client
-        .post(format!("{}/login", base))
+        .post(format!("{base}/login"))
         .json(&serde_json::json!({"secret": secret}))
         .send()
         .await
@@ -74,7 +78,7 @@ async fn foreign_origin_refused() {
     let (base, secret) = start().await;
     let client = reqwest::Client::new();
     let resp = client
-        .post(format!("{}/login", base))
+        .post(format!("{base}/login"))
         .header("Origin", "https://evil.example.com")
         .header("Host", "127.0.0.1:1234")
         .json(&serde_json::json!({"secret": secret}))
@@ -105,9 +109,9 @@ async fn logout_clears_cookie() {
     let (base, secret) = start().await;
     let client = reqwest::Client::new();
     let resp = client
-        .post(format!("{}/logout", base))
+        .post(format!("{base}/logout"))
         // S4 amendment: /logout is gated; the test sends the cookie (input only).
-        .header("Cookie", format!("hboard_ui={}", secret))
+        .header("Cookie", format!("hboard_ui={secret}"))
         .header("Origin", &base)
         .send()
         .await

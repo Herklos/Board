@@ -20,7 +20,7 @@ fn mcp_version_output_matches_format() {
         let (semver, tail) = rest.split_once(' ').unwrap();
         assert_eq!(semver, env!("CARGO_PKG_VERSION"));
         assert!(tail.starts_with('(') && tail.ends_with(')'), "{}", tail);
-        let inner = &tail[1..tail.len() - 1];
+        let inner = tail.get(1..tail.len() - 1).expect("in range");
         let (sha, schema) = inner.split_once(", schema ").unwrap();
         let sha_clean = sha.strip_suffix("-dirty").unwrap_or(sha);
         assert!(

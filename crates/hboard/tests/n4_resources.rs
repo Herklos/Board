@@ -3,12 +3,14 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! N4: resources with capacity, queue and lease. A step entry may list
 //! `uses: [name, ...]`; the names must exist in .hboard/resources.yaml.
 //! Claiming acquires every listed resource all-or-nothing; a full resource
 //! leaves the step queued. Leases are renewed by heartbeat, released at
 //! submit, on expiry (sweeper), on hold and on withdraw.
 
+use hboard::JsonField;
 use hboard_core::config::validator::validate_dir;
 use hboard_core::config::workflows::{BoardConfig, FlowEntry, ResourceDef};
 use hboard_core::engine::clock::FakeClock;
@@ -70,8 +72,8 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
         board.workflows.push(wf);
     }
     let engine = Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -102,7 +104,8 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
 fn join(engine: &Engine, token: &str, model: &str, role: &str, key: &str) -> String {
     engine
         .join(token, "test", model, None, "implementation", role, key)
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string()
@@ -111,7 +114,8 @@ fn join(engine: &Engine, token: &str, model: &str, role: &str, key: &str) -> Str
 fn file(engine: &Engine, title: &str, workflow: &str, key: &str) -> String {
     engine
         .file_record("task", workflow, title, "[test] x", &[], "default#src", key)
-        .unwrap()["record_id"]
+        .unwrap()
+        .json_field("record_id")
         .as_str()
         .unwrap()
         .to_string()
@@ -130,26 +134,35 @@ fn third_step_waits_until_a_resource_is_free() {
 
     // Oldest first: b1 gets A and its test-db lease.
     let cl = engine.claim_next(&b1, None, "c1").unwrap();
-    assert_eq!(cl["record_id"], a);
+    assert_eq!(*cl.json_field("record_id"), a);
     assert_eq!(store.list_resource_leases("test-db").unwrap().len(), 1);
 
     // While A holds test-db (capacity 1), b2 cannot claim B or C.
     let e = engine.claim_next(&b2, None, "c2").unwrap_err();
     assert!(
-        format!("{:?}", e).contains("resource_busy"),
-        "expected resource_busy, got {:?}",
-        e
+        format!("{e:?}").contains("resource_busy"),
+        "expected resource_busy, got {e:?}"
     );
     let e = engine.claim_next(&b2, Some(&c), "c3").unwrap_err();
-    assert!(format!("{:?}", e).contains("resource_busy"), "{:?}", e);
+    assert!(format!("{e:?}").contains("resource_busy"), "{e:?}");
 
     // Submitting A releases the resource; b2 then gets the next oldest, B.
     engine
-        .submit(&b1, cl["step_id"].as_str().unwrap(), "aaa111", EV_OK, "s1")
+        .submit(
+            &b1,
+            cl.json_field("step_id").as_str().unwrap(),
+            "aaa111",
+            EV_OK,
+            "s1",
+        )
         .unwrap();
     assert!(store.list_resource_leases("test-db").unwrap().is_empty());
     let cl2 = engine.claim_next(&b2, None, "c4").unwrap();
-    assert_eq!(cl2["record_id"], b, "next oldest queued step is B: {}", cl2);
+    assert_eq!(
+        *cl2.json_field("record_id"),
+        b,
+        "next oldest queued step is B: {cl2}"
+    );
 }
 
 #[test]
@@ -160,7 +173,13 @@ fn resource_released_on_submit() {
     let cl = engine.claim_next(&b1, Some(&a), "c1").unwrap();
     assert_eq!(store.list_resource_leases("test-db").unwrap().len(), 1);
     engine
-        .submit(&b1, cl["step_id"].as_str().unwrap(), "aaa111", EV_OK, "s1")
+        .submit(
+            &b1,
+            cl.json_field("step_id").as_str().unwrap(),
+            "aaa111",
+            EV_OK,
+            "s1",
+        )
         .unwrap();
     assert!(
         store.list_resource_leases("test-db").unwrap().is_empty(),
@@ -176,15 +195,17 @@ fn resource_released_on_expiry() {
     let b1 = join(&engine, "b-one-tok", "claude-sonnet", "builder", "j1");
     let b2 = join(&engine, "b-two-tok", "claude-sonnet", "builder", "j2");
     let cl = engine.claim_next(&b1, Some(&a), "c1").unwrap();
-    let step_a = cl["step_id"].as_str().unwrap().to_string();
-    let lease = &store.list_resource_leases("test-db").unwrap()[0];
+    let step_a = cl.json_field("step_id").as_str().unwrap().to_string();
+    let leases = store.list_resource_leases("test-db").unwrap();
+    let lease = leases.first().expect("in range");
     assert_eq!(lease.step_id, step_a);
     let exp = lease.expires_at.clone();
 
     // Heartbeat renews the resource lease (lease_minutes = 30 -> +1800s).
     clock.advance(1000);
     engine.heartbeat(&b1, &step_a, "h1").unwrap();
-    let renewed = &store.list_resource_leases("test-db").unwrap()[0];
+    let renewed_leases = store.list_resource_leases("test-db").unwrap();
+    let renewed = renewed_leases.first().expect("in range");
     assert!(
         renewed.expires_at > exp,
         "heartbeat must renew the resource lease: {} -> {}",
@@ -205,7 +226,7 @@ fn resource_released_on_expiry() {
 
     // Now the third step can proceed: b2 claims B.
     let cl2 = engine.claim_next(&b2, Some(&b), "c2").unwrap();
-    assert_eq!(cl2["record_id"], b);
+    assert_eq!(*cl2.json_field("record_id"), b);
 }
 
 #[test]
@@ -219,13 +240,13 @@ fn all_or_nothing_acquisition() {
 
     // b1 takes gpu via G. test-db is still free.
     let cg = engine.claim_next(&b1, Some(&g), "c1").unwrap();
-    assert_eq!(cg["record_id"], g);
+    assert_eq!(*cg.json_field("record_id"), g);
     assert_eq!(store.list_resource_leases("gpu").unwrap().len(), 1);
     assert!(store.list_resource_leases("test-db").unwrap().is_empty());
 
     // W needs gpu too -> refused, and all-or-nothing: NO lease on test-db.
     let e = engine.claim_next(&b2, Some(&w), "c2").unwrap_err();
-    assert!(format!("{:?}", e).contains("resource_busy"), "{:?}", e);
+    assert!(format!("{e:?}").contains("resource_busy"), "{e:?}");
     assert!(
         store.list_resource_leases("test-db").unwrap().is_empty(),
         "all-or-nothing: a busy second resource must leave no lease on the first"
@@ -234,10 +255,16 @@ fn all_or_nothing_acquisition() {
 
     // Release gpu by submitting G; now W acquires both.
     engine
-        .submit(&b1, cg["step_id"].as_str().unwrap(), "aaa111", EV_OK, "s1")
+        .submit(
+            &b1,
+            cg.json_field("step_id").as_str().unwrap(),
+            "aaa111",
+            EV_OK,
+            "s1",
+        )
         .unwrap();
     let cw = engine.claim_next(&b2, Some(&w), "c3").unwrap();
-    assert_eq!(cw["record_id"], w);
+    assert_eq!(*cw.json_field("record_id"), w);
     assert_eq!(store.list_resource_leases("test-db").unwrap().len(), 1);
     assert_eq!(store.list_resource_leases("gpu").unwrap().len(), 1);
 }

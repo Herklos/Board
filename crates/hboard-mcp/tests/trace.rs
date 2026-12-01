@@ -3,7 +3,7 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
-//! HBOARD_TRACE tests: spawned shim binary, JSON-lines trace file.
+//! `HBOARD_TRACE` tests: spawned shim binary, JSON-lines trace file.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -32,7 +32,7 @@ fn run_shim(lines: &[&str], trace: Option<&std::path::Path>) -> String {
     {
         let stdin = child.stdin.as_mut().unwrap();
         for l in lines {
-            writeln!(stdin, "{}", l).unwrap();
+            writeln!(stdin, "{l}").unwrap();
         }
     }
     let out = child.wait_with_output().unwrap();
@@ -66,7 +66,7 @@ fn trace_records_methods_and_versions() {
     let content = std::fs::read_to_string(&trace).unwrap();
     let lines: Vec<&str> = content.lines().collect();
     // 3 in + 2 out (notification gets no reply).
-    assert_eq!(lines.len(), 5, "trace lines: {}", content);
+    assert_eq!(lines.len(), 5, "trace lines: {content}");
     assert!(content.contains("\"method\":\"initialize\""));
     assert!(content.contains("\"protocol_version\":\"2024-11-05\""));
     assert!(content.contains("\"protocol_version\":\"2025-06-18\""));
@@ -87,13 +87,11 @@ fn trace_never_contains_token_or_arguments() {
     let content = std::fs::read_to_string(&trace).unwrap();
     assert!(
         !content.contains("sentinel-token-xyz"),
-        "token leaked: {}",
-        content
+        "token leaked: {content}"
     );
     assert!(
         !content.contains("sentinel-arg-123"),
-        "argument leaked: {}",
-        content
+        "argument leaked: {content}"
     );
     // The method name itself is metadata and is allowed.
     assert!(content.contains("\"method\":\"tools/call\""));

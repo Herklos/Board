@@ -1,6 +1,6 @@
 //! S5: the SQLite implementation of the device store (`~/.hboard/devices.db`).
 //! rusqlite stays in this crate. Only hashes are ever stored. The file is
-//! created by the daemon only, mode 0600, with its own schema_migrations
+//! created by the daemon only, mode 0600, with its own `schema_migrations`
 //! table (schema version 1).
 
 use hboard_core::store::devices::{Device, DeviceStore, PairCode};
@@ -8,6 +8,7 @@ use hboard_core::store::StoreError;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
+/// Schema version of `devices.db`.
 pub const DEVICES_SCHEMA_VERSION: i64 = 1;
 
 const DEVICES_V1: &str = "
@@ -18,6 +19,10 @@ CREATE TABLE IF NOT EXISTS pair_codes (code_hash TEXT PRIMARY KEY, label TEXT NO
   created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
 ";
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "map_err passes the rusqlite error by value"
+)]
 fn sql_err(e: rusqlite::Error) -> StoreError {
     StoreError::Backend(e.to_string())
 }
@@ -28,9 +33,20 @@ pub struct DevicesDb {
     conn: Arc<Mutex<Connection>>,
 }
 
+impl std::fmt::Debug for DevicesDb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DevicesDb").finish_non_exhaustive()
+    }
+}
+
 impl DevicesDb {
     /// Open (creating if needed) the devices database at `path`, apply
     /// migrations, and tighten the file (and WAL sidecars) to mode 0600.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Backend`] when the file cannot be opened or the
+    /// schema migration fails.
     pub fn open(path: &str) -> Result<Self, StoreError> {
         let conn = Connection::open(path).map_err(sql_err)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
@@ -55,6 +71,11 @@ impl DevicesDb {
     }
 
     /// In-memory device store for tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Backend`] when the in-memory database cannot be
+    /// created or migrated.
     pub fn in_memory() -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory().map_err(sql_err)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
@@ -68,7 +89,7 @@ impl DevicesDb {
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, StoreError> {
         self.conn
             .lock()
-            .map_err(|_| StoreError::Backend("lock poisoned".into()))
+            .map_err(|_err| StoreError::Backend("lock poisoned".into()))
     }
 }
 

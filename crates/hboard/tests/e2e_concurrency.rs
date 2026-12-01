@@ -3,11 +3,13 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! Work order 7, E2: concurrency and crash. Real daemon process, real HTTP
 //! concurrency, real kill -9 + restart on the same database. Seeded with an
-//! in-file xorshift (no new crate); HBOARD_SEED overrides the seed, the seed is
+//! in-file xorshift (no new crate); `HBOARD_SEED` overrides the seed, the seed is
 //! printed on failure.
 
+use hboard::JsonField;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -56,10 +58,12 @@ impl Rng {
         x ^= x << 25;
         x ^= x >> 27;
         self.0 = x;
-        x.wrapping_mul(0x2545F4914F6CDD1D)
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
     fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
+        let width = u64::try_from(n).expect("len fits in u64");
+        let drawn = self.next() % width;
+        usize::try_from(drawn).expect("drawn fits in usize")
     }
     fn shuffle<T>(&mut self, v: &mut [T]) {
         for i in (1..v.len()).rev() {
@@ -81,8 +85,8 @@ struct Fx {
 impl Fx {
     /// Start the daemon on the existing temp HOME (first call creates it).
     async fn start(tag: &str) -> Fx {
-        let home = temp_dir(&format!("{}-home", tag));
-        let project = temp_dir(&format!("{}-proj", tag));
+        let home = temp_dir(&format!("{tag}-home"));
+        let project = temp_dir(&format!("{tag}-proj"));
         Fx::start_in(&home, &project).await
     }
 
@@ -132,7 +136,7 @@ impl Fx {
             loop {
                 match reader.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => continue,
+                    Ok(_) => {}
                 }
             }
         });
@@ -155,7 +159,7 @@ impl Fx {
             ],
             home: home.to_path_buf(),
             project: project.to_path_buf(),
-            base: format!("http://{}", addr),
+            base: format!("http://{addr}"),
             secret,
             child,
         }
@@ -225,7 +229,7 @@ impl Fx {
             .send()
             .await
             .unwrap();
-        assert_eq!(r.status(), 200);
+        assert_eq!(r.status(), 200, "login");
         let cookie = r
             .headers()
             .get("set-cookie")
@@ -249,7 +253,7 @@ impl Fx {
     ) -> (u16, Value) {
         let resp = client
             .post(format!("{}/v1/call/{}", self.base, tool))
-            .header("Authorization", format!("Bearer {}", token))
+            .header("Authorization", format!("Bearer {token}"))
             .header("Idempotency-Key", key)
             .json(&body)
             .send()
@@ -309,13 +313,17 @@ async fn e2_concurrent_claims_no_double_lease_seeded() {
             let (_, v) = fx
                 .call(&client, "join", tok, &format!("j{i}"), json!({"harness":"claude-code","model":"claude-sonnet-4","team":"implementation","role":"builder"}))
                 .await;
-            assert_eq!(v["ok"], true, "join: {v}");
-            sessions.push(v["result"]["session_id"].as_str().unwrap().to_string());
+            assert_eq!(v.json_field("ok"), true, "join: {v}");
+            sessions.push(v.json_field("result").json_field("session_id").as_str().unwrap().to_string());
         }
         // Shuffle the (session, key) claim order with the seeded PRNG.
         let mut rng = Rng(seed | 1);
         let mut claims: Vec<(String, String, String)> = (0..n_records)
-            .map(|i| (sessions[i % n_sessions].clone(), tokens[i % n_sessions].clone(), format!("c{i}")))
+            .map(|i| {
+                let session = sessions.get(i % n_sessions).expect("session");
+                let token = tokens.get(i % n_sessions).expect("token");
+                (session.clone(), token.clone(), format!("c{i}"))
+            })
             .collect();
         rng.shuffle(&mut claims);
         // Fire all claim_next calls concurrently.
@@ -325,15 +333,15 @@ async fn e2_concurrent_claims_no_double_lease_seeded() {
             let base = fx.base.clone();
             handles.push(tokio::spawn(async move {
                 let resp = client
-                    .post(format!("{}/v1/call/claim_next", base))
-                    .header("Authorization", format!("Bearer {}", tok))
+                    .post(format!("{base}/v1/call/claim_next"))
+                    .header("Authorization", format!("Bearer {tok}"))
                     .header("Idempotency-Key", key)
                     .json(&json!({"session_id": sid}))
                     .send()
                     .await
                     .unwrap();
                 let v: Value = resp.json().await.unwrap();
-                (v["ok"].as_bool().unwrap_or(false), v["result"]["step_id"].as_str().map(|s| s.to_string()))
+                (v.json_field("ok").as_bool().unwrap_or(false), v.json_field("result").json_field("step_id").as_str().map(std::string::ToString::to_string))
             }));
         }
         let mut step_ids: Vec<String> = Vec::new();
@@ -357,20 +365,20 @@ async fn e2_concurrent_claims_no_double_lease_seeded() {
         // The board shows all 20 records; events are monotonic (count >= 20).
         let (ui, cookie) = fx.ui().await;
         let board = fx.get(&ui, &cookie, "/v1/board?project=default").await;
-        assert_eq!(board["records"].as_array().unwrap().len(), n_records);
+        assert_eq!(board.json_field("records").as_array().unwrap().len(), n_records);
         let ev = fx.get(&ui, &cookie, "/v1/events?project=default&limit=100000").await;
-        let n_ev = ev["events"].as_array().unwrap().len();
-        let seqs: Vec<i64> = ev["events"]
+        let n_ev = ev.json_field("events").as_array().unwrap().len();
+        let seqs: Vec<i64> = ev.json_field("events")
             .as_array()
             .unwrap()
             .iter()
-            .map(|e| e["seq"].as_i64().unwrap())
+            .map(|e| e.json_field("seq").as_i64().unwrap())
             .collect();
         let mut sorted_seqs = seqs.clone();
-        sorted_seqs.sort();
+        sorted_seqs.sort_unstable();
         assert_eq!(sorted_seqs, seqs, "event seq not monotonic, seed {seed}");
         assert!(n_ev >= n_records, "events: {n_ev}");
-        let _ = fx.kill9().await;
+        let () = fx.kill9().await;
     })
     .await
     .unwrap();
@@ -378,7 +386,7 @@ async fn e2_concurrent_claims_no_double_lease_seeded() {
 
 /// E2b: SIGKILL the daemon with an approval pending, restart on the same
 /// database, decide it — and decide again: the second decide is a typed
-/// already_decided conflict, exactly one decide event exists.
+/// `already_decided` conflict, exactly one decide event exists.
 #[tokio::test]
 async fn e2_kill9_restart_nothing_decided_twice() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
@@ -389,15 +397,15 @@ async fn e2_kill9_restart_nothing_decided_twice() {
         let b_tok = fx.token("builder", "laptop-a");
         let rec = fx.file("Kill9 task");
         let (_, v) = fx.call(&client, "join", &b_tok, "j1", json!({"harness":"claude-code","model":"claude-sonnet-4","team":"implementation","role":"builder"})).await;
-        let sid = v["result"]["session_id"].as_str().unwrap().to_string();
+        let sid = v.json_field("result").json_field("session_id").as_str().unwrap().to_string();
         let (_, v) = fx.call(&client, "claim_next", &b_tok, "c1", json!({"session_id": sid, "record_id": rec})).await;
-        let step = v["result"]["step_id"].as_str().unwrap().to_string();
+        let step = v.json_field("result").json_field("step_id").as_str().unwrap().to_string();
         let (status, v) = fx.call(&client, "request_approval", &b_tok, "a1", json!({"session_id": sid, "step_id": step, "summary": "pending before kill"})).await;
         assert_eq!(status, 200, "request_approval: {v}");
         let appr_id = {
             let (ui, cookie) = fx.ui().await;
             let ny = fx.get(&ui, &cookie, "/v1/needs-you?project=default").await;
-            ny["approvals"][0]["id"].as_str().unwrap().to_string()
+            ny.json_field("approvals").get(0).expect("in range").json_field("id").as_str().unwrap().to_string()
         };
         // SIGKILL the daemon with the approval pending.
         fx.kill9().await;
@@ -405,12 +413,12 @@ async fn e2_kill9_restart_nothing_decided_twice() {
         let mut fx = Fx::start_in(&home, &project).await;
         let (ui, cookie) = fx.ui().await;
         let ny = fx.get(&ui, &cookie, "/v1/needs-you?project=default").await;
-        let apprs = ny["approvals"].as_array().unwrap();
+        let apprs = ny.json_field("approvals").as_array().unwrap();
         assert_eq!(apprs.len(), 1, "approval survives kill -9: {ny}");
-        assert_eq!(apprs[0]["id"], appr_id);
-        let hash = apprs[0]["summary_hash"].as_str().unwrap().to_string();
+        assert_eq!(*apprs.first().expect("in range").json_field("id"), appr_id);
+        let hash = apprs.first().expect("in range").json_field("summary_hash").as_str().unwrap().to_string();
         let before = fx.get(&ui, &cookie, "/v1/events?project=default&limit=100000").await;
-        let n_before = before["events"].as_array().unwrap().len();
+        let n_before = before.json_field("events").as_array().unwrap().len();
         // Decide approve, then decide again (double tap after a restart).
         let r = ui.post(format!("{}/v1/approvals/{}/decide?project=default", fx.base, appr_id))
             .header(reqwest::header::COOKIE, &cookie)
@@ -423,16 +431,16 @@ async fn e2_kill9_restart_nothing_decided_twice() {
             .send().await.unwrap();
         assert_eq!(r.status(), 409, "second decide must conflict");
         let v: Value = r.json().await.unwrap();
-        assert_eq!(v["error"]["code"], "already_decided", "{v}");
+        assert_eq!(v.json_field("error").json_field("code"), "already_decided", "{v}");
         let after = fx.get(&ui, &cookie, "/v1/events?project=default&limit=100000").await;
-        let evs = after["events"].as_array().unwrap();
+        let evs = after.json_field("events").as_array().unwrap();
         let decides = evs
             .iter()
-            .filter(|e| e["kind"] == "decide" || e["kind"] == "approval_decided")
+            .filter(|e| e.json_field("kind") == "decide" || e.json_field("kind") == "approval_decided")
             .count();
         assert_eq!(decides, 1, "exactly one decide event, got {decides}");
         assert!(evs.len() > n_before, "decide wrote its event");
-        let _ = fx.kill9().await;
+        let () = fx.kill9().await;
     })
     .await
     .unwrap();

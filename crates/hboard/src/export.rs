@@ -2,7 +2,7 @@
 //! writes one JSON object per line (UTF-8, \n line ends, keys in a fixed
 //! order, records by id, events by seq) for events, records, runs, steps,
 //! verdicts, approvals, facts and sessions, plus manifest.json with the
-//! schema version, exported_at, project, row counts and the SHA-256 of each
+//! schema version, `exported_at`, project, row counts and the SHA-256 of each
 //! file. Token hashes and secrets are never exported (the agents table is
 //! not exported at all). --since limits events only.
 
@@ -12,8 +12,12 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+/// Result of one export: the written files and the manifest object.
+#[derive(Debug)]
 pub struct Manifest {
-    pub files: Vec<(String, usize, String)>, // (name, row count, sha256 hex)
+    /// Each written file as (name, row count, sha256 hex).
+    pub files: Vec<(String, usize, String)>,
+    /// The manifest object written to `manifest.json`.
     pub value: Value,
 }
 
@@ -42,6 +46,15 @@ fn row<T: serde::Serialize>(v: &T) -> Value {
 }
 
 /// Export one project. `since` filters events only (seq > since).
+///
+/// # Errors
+///
+/// Returns a string when the output directory or a file cannot be written,
+/// permissions cannot be set, or a store read fails.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the export writes one file per table in a fixed order"
+)]
 pub fn export_project(
     store: &dyn Store,
     project: &str,
@@ -124,8 +137,7 @@ pub fn export_project(
         .filter(|a| {
             store
                 .get_step(&a.step_id)
-                .map(|s| record_ids.contains(s.record_id.as_str()))
-                .unwrap_or(false)
+                .is_ok_and(|s| record_ids.contains(s.record_id.as_str()))
         })
         .map(|a| row(&a))
         .collect();
@@ -208,7 +220,8 @@ pub fn export_project(
         "files": files.iter().map(|(n, _, d)| json!({"name": n, "sha256": d})).collect::<Vec<_>>(),
     });
     let mpath = out_dir.join("manifest.json");
-    let mtext = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())? + "\n";
+    let mut mtext = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+    mtext.push('\n');
     std::fs::write(&mpath, mtext.as_bytes()).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
@@ -222,7 +235,11 @@ pub fn export_project(
     })
 }
 
-/// Convenience for the CLI: exported_at from a clock.
+/// Convenience for the CLI: `exported_at` from a clock.
+///
+/// # Errors
+///
+/// Returns a string when `export_project` cannot write the files or read the store.
 pub fn export_with_clock(
     store: &dyn Store,
     project: &str,
@@ -243,6 +260,7 @@ pub fn export_with_clock(
 }
 
 /// Default output dir name.
+#[must_use]
 pub fn default_out(project: &str) -> PathBuf {
-    PathBuf::from(format!("hboard-export-{}", project))
+    PathBuf::from(format!("hboard-export-{project}"))
 }

@@ -7,6 +7,7 @@
 //! in a throwaway HOME; plus real-binary exit-code tests.
 
 use hboard::doctor::{exit_code, run_doctor, Level};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::{format_epoch, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -110,13 +111,13 @@ fn make_home(tag: &str, listen: &str) -> (PathBuf, PathBuf) {
 }
 
 fn lines(checks: &[hboard::doctor::Check]) -> Vec<String> {
-    checks.iter().map(|c| c.line()).collect()
+    checks.iter().map(hboard::doctor::Check::line).collect()
 }
 
-fn has(checks: &[hboard::doctor::Check], level: Level, needle: &str) -> bool {
+fn has(checks: &[hboard::doctor::Check], level: &Level, needle: &str) -> bool {
     checks
         .iter()
-        .any(|c| c.level == level && c.subject.contains(needle))
+        .any(|c| c.level == *level && c.subject.contains(needle))
 }
 
 fn hash_token(token: &str) -> String {
@@ -131,7 +132,7 @@ fn scenario(home: &Path, project: &Path) -> (Arc<SqliteStore>, Engine, String, S
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let board = BoardConfig::load(&project.join(".hboard")).unwrap();
     let engine = Engine::new(
-        store.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
         clock,
         EngineConfig {
             board,
@@ -162,7 +163,7 @@ fn scenario(home: &Path, project: &Path) -> (Arc<SqliteStore>, Engine, String, S
             "f1",
         )
         .unwrap();
-    let rec = r["record_id"].as_str().unwrap().to_string();
+    let rec = r.json_field("record_id").as_str().unwrap().to_string();
     let sid = engine
         .join(
             "b-tok-secret",
@@ -173,11 +174,15 @@ fn scenario(home: &Path, project: &Path) -> (Arc<SqliteStore>, Engine, String, S
             "builder",
             "j1",
         )
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string();
-    let step = engine.claim_next(&sid, Some(&rec), "c1").unwrap()["step_id"]
+    let step = engine
+        .claim_next(&sid, Some(&rec), "c1")
+        .unwrap()
+        .json_field("step_id")
         .as_str()
         .unwrap()
         .to_string();
@@ -194,19 +199,19 @@ fn doctor_clean_project_has_no_failures() {
         !ls.iter().any(|l| l.starts_with("fail")),
         "unexpected fail: {ls:?}"
     );
-    assert!(has(&checks, Level::Ok, "daemon.yaml parses"));
-    assert!(has(&checks, Level::Ok, "loopback"));
-    assert!(has(&checks, Level::Ok, "ui-secret mode"));
-    assert!(has(&checks, Level::Ok, ".hboard validates"));
-    assert!(has(&checks, Level::Ok, "db integrity ok"));
-    assert!(has(&checks, Level::Ok, "schema version"));
-    assert!(has(&checks, Level::Ok, "no stale leases"));
-    assert!(has(&checks, Level::Ok, "no orphan steps or verdicts"));
-    assert!(has(&checks, Level::Ok, "no holds"));
-    assert!(has(&checks, Level::Ok, "no long-pending approvals"));
-    assert!(has(&checks, Level::Ok, "db mode"));
-    assert!(has(&checks, Level::Ok, "git repository"));
-    assert!(has(&checks, Level::Ok, "trunk branch 'main'"));
+    assert!(has(&checks, &Level::Ok, "daemon.yaml parses"));
+    assert!(has(&checks, &Level::Ok, "loopback"));
+    assert!(has(&checks, &Level::Ok, "ui-secret mode"));
+    assert!(has(&checks, &Level::Ok, ".hboard validates"));
+    assert!(has(&checks, &Level::Ok, "db integrity ok"));
+    assert!(has(&checks, &Level::Ok, "schema version"));
+    assert!(has(&checks, &Level::Ok, "no stale leases"));
+    assert!(has(&checks, &Level::Ok, "no orphan steps or verdicts"));
+    assert!(has(&checks, &Level::Ok, "no holds"));
+    assert!(has(&checks, &Level::Ok, "no long-pending approvals"));
+    assert!(has(&checks, &Level::Ok, "db mode"));
+    assert!(has(&checks, &Level::Ok, "git repository"));
+    assert!(has(&checks, &Level::Ok, "trunk branch 'main'"));
     // Every warn/fail line carries a remedy.
     for c in &checks {
         if c.level == Level::Warn || c.level == Level::Fail {
@@ -220,7 +225,7 @@ fn doctor_bad_daemon_yaml_fails() {
     let (home, _p) = make_home("badyaml", "127.0.0.1:0");
     std::fs::write(home.join(".hboard/daemon.yaml"), "listen: [broken\n").unwrap();
     let checks = run_doctor(&home, None);
-    assert!(has(&checks, Level::Fail, "daemon.yaml parses"));
+    assert!(has(&checks, &Level::Fail, "daemon.yaml parses"));
     assert_eq!(exit_code(&checks), 2);
 }
 
@@ -231,8 +236,8 @@ fn doctor_non_loopback_listen_warns() {
     // the old warn-only check. Assertion changed in S4 (Deviations).
     let (home, _p) = make_home("wildcard", "0.0.0.0:7878");
     let checks = run_doctor(&home, None);
-    assert!(has(&checks, Level::Warn, "not loopback"));
-    assert!(has(&checks, Level::Fail, "listen"));
+    assert!(has(&checks, &Level::Warn, "not loopback"));
+    assert!(has(&checks, &Level::Fail, "listen"));
     assert!(checks
         .iter()
         .any(|c| c.line().contains("listen_not_private")));
@@ -249,7 +254,7 @@ fn doctor_non_loopback_listen_warns() {
     )
     .unwrap();
     let checks2 = run_doctor(&home2, None);
-    assert!(has(&checks2, Level::Warn, "not loopback"));
+    assert!(has(&checks2, &Level::Warn, "not loopback"));
     assert!(!checks2.iter().any(|c| c.level == Level::Fail));
     assert_eq!(exit_code(&checks2), 1);
     // S4: non-loopback listen without public_url gets the public_url warning.
@@ -267,11 +272,14 @@ fn doctor_wildcard_listen_without_public_url_warns() {
     assert!(
         has(
             &checks,
-            Level::Warn,
+            &Level::Warn,
             "wildcard address and public_url is not set"
         ),
         "{:?}",
-        checks.iter().map(|c| c.line()).collect::<Vec<_>>()
+        checks
+            .iter()
+            .map(hboard::doctor::Check::line)
+            .collect::<Vec<_>>()
     );
     // With public_url set, no such warning.
     let (home2, _p2) = make_home("wild-pub", "0.0.0.0:7878");
@@ -300,7 +308,7 @@ fn doctor_ui_secret_mode_fails() {
         .unwrap();
     }
     let checks = run_doctor(&home, None);
-    assert!(has(&checks, Level::Fail, "ui-secret mode"));
+    assert!(has(&checks, &Level::Fail, "ui-secret mode"));
     assert_eq!(exit_code(&checks), 2);
 }
 
@@ -309,7 +317,7 @@ fn doctor_missing_ui_secret_warns() {
     let (home, _p) = make_home("nosecret", "127.0.0.1:0");
     std::fs::remove_file(home.join(".hboard/ui-secret")).unwrap();
     let checks = run_doctor(&home, None);
-    assert!(has(&checks, Level::Warn, "ui-secret missing"));
+    assert!(has(&checks, &Level::Warn, "ui-secret missing"));
     assert!(!checks.iter().any(|c| c.level == Level::Fail));
 }
 
@@ -326,7 +334,7 @@ fn doctor_db_mode_fails() {
         .unwrap();
     }
     let checks = run_doctor(&home, None);
-    assert!(has(&checks, Level::Fail, "db mode"));
+    assert!(has(&checks, &Level::Fail, "db mode"));
     assert_eq!(exit_code(&checks), 2);
 }
 
@@ -360,7 +368,7 @@ fn doctor_stale_lease_warns() {
     // The claim was made at FakeClock 2023; real now (2026) is past expiry.
     let checks = run_doctor(&home, None);
     assert!(
-        has(&checks, Level::Warn, "lease(s) past expiry"),
+        has(&checks, &Level::Warn, "lease(s) past expiry"),
         "step {step}: {:?}",
         lines(&checks)
     );
@@ -373,14 +381,14 @@ fn doctor_hold_warns_with_reason() {
     let (store, _e, rec, _step) = scenario(&home, &project);
     store
         .set_hold(&Hold {
-            target: rec.clone(),
+            target: rec,
             reason: "waiting on the owner".into(),
             who: "owner".into(),
             since: format_epoch(1_700_000_000),
         })
         .unwrap();
     let checks = run_doctor(&home, None);
-    assert!(has(&checks, Level::Warn, "hold on"));
+    assert!(has(&checks, &Level::Warn, "hold on"));
     let line = checks
         .iter()
         .find(|c| c.subject.contains("hold on"))
@@ -415,7 +423,7 @@ fn doctor_long_pending_approval_warns() {
         .unwrap();
     let checks = run_doctor(&home, None);
     assert!(
-        has(&checks, Level::Warn, "pending over 24h"),
+        has(&checks, &Level::Warn, "pending over 24h"),
         "step {step}: {:?}",
         lines(&checks)
     );
@@ -444,7 +452,7 @@ fn doctor_missing_trunk_warns() {
     .unwrap();
     let _ = SqliteStore::open(db_path.to_str().unwrap()).unwrap();
     let checks = run_doctor(&home, None);
-    assert!(has(&checks, Level::Warn, "trunk branch 'main' missing"));
+    assert!(has(&checks, &Level::Warn, "trunk branch 'main' missing"));
     assert!(!checks.iter().any(|c| c.level == Level::Fail));
 }
 
@@ -470,7 +478,7 @@ fn doctor_not_a_git_repo_warns() {
     .unwrap();
     let _ = SqliteStore::open(db_path.to_str().unwrap()).unwrap();
     let checks = run_doctor(&home, None);
-    assert!(has(&checks, Level::Warn, "not a git repository"));
+    assert!(has(&checks, &Level::Warn, "not a git repository"));
     assert!(!checks.iter().any(|c| c.level == Level::Fail));
 }
 
@@ -478,7 +486,7 @@ fn doctor_not_a_git_repo_warns() {
 fn doctor_unknown_project_fails() {
     let (home, _p) = make_home("noproj", "127.0.0.1:0");
     let checks = run_doctor(&home, Some("nope"));
-    assert!(has(&checks, Level::Fail, "project 'nope'"));
+    assert!(has(&checks, &Level::Fail, "project 'nope'"));
     assert_eq!(exit_code(&checks), 2);
 }
 
@@ -531,7 +539,7 @@ fn doctor_binary_json_and_bad_yaml_exit_2() {
     assert!(arr.len() > 10);
     assert!(arr
         .iter()
-        .all(|c| c["level"].is_string() && c["subject"].is_string()));
+        .all(|c| c.json_field("level").is_string() && c.json_field("subject").is_string()));
 
     std::fs::write(home.join(".hboard/daemon.yaml"), "nope: [").unwrap();
     let out = spawn_doctor(&home, &[]);
@@ -553,7 +561,7 @@ fn doctor_reports_pre_migration_backup_as_info() {
     std::fs::write(&bak, "x").unwrap();
     let checks = run_doctor(&home, None);
     assert!(
-        has(&checks, Level::Info, "pre-v5.bak"),
+        has(&checks, &Level::Info, "pre-v5.bak"),
         "info row missing: {:?}",
         lines(&checks)
     );

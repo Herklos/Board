@@ -3,8 +3,10 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! M1 acceptance tests (section 19).
 
+use hboard::JsonField;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{compute_bar_digest, Engine, EngineConfig};
 use hboard_core::store::{Agent, Record, Step, Store};
@@ -27,7 +29,11 @@ struct Fixture {
 fn fixture() -> Fixture {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let engine = Engine::new(store.clone(), clock.clone(), EngineConfig::default());
+    let engine = Engine::new(
+        Arc::<SqliteStore>::clone(&store),
+        Arc::<FakeClock>::clone(&clock),
+        EngineConfig::default(),
+    );
     // Register two agents (builder + reviewer tokens).
     store
         .create_agent(&Agent {
@@ -132,10 +138,10 @@ fn join(engine: &Engine, token: &str, model: &str, role: &str, team: &str) -> St
             None,
             team,
             role,
-            &format!("join-{}-{}", role, model),
+            &format!("join-{role}-{model}"),
         )
         .unwrap();
-    r["session_id"].as_str().unwrap().to_string()
+    r.json_field("session_id").as_str().unwrap().to_string()
 }
 
 #[test]
@@ -149,13 +155,13 @@ fn two_families_accept_one_task() {
         "implementation",
     );
     let claim = f.engine.claim_next(&builder, None, "c1").unwrap();
-    let step_id = claim["step_id"].as_str().unwrap().to_string();
+    let step_id = claim.json_field("step_id").as_str().unwrap().to_string();
     assert_eq!(step_id, "step-build");
     let sub = f
         .engine
         .submit(&builder, &step_id, "abc123", "tests passed", "s1")
         .unwrap();
-    assert_eq!(sub["state"], "verifying");
+    assert_eq!(sub.json_field("state"), "verifying");
     // Reviewer step still queued; builder can't claim it (role mismatch). Reviewer claims the review step.
     let reviewer = join(
         &f.engine,
@@ -166,7 +172,7 @@ fn two_families_accept_one_task() {
     );
     let claim2 = f.engine.claim_next(&reviewer, None, "c2").unwrap();
     // The review step is queued; but note the build step is now "verifying", so claim_next picks step-review.
-    assert_eq!(claim2["step_id"], "step-review");
+    assert_eq!(claim2.json_field("step_id"), "step-review");
     // The verifying step is what the reviewer should verify; use step-build id.
     let v = f
         .engine
@@ -180,7 +186,7 @@ fn two_families_accept_one_task() {
             "v1",
         )
         .unwrap();
-    assert_eq!(v["state"], "accepted");
+    assert_eq!(v.json_field("state"), "accepted");
 }
 
 #[test]
@@ -206,7 +212,7 @@ fn same_family_verifier_refused() {
         "implementation",
     );
     let r = f.engine.claim_next(&reviewer, None, "c2");
-    assert!(r.is_err());
+    r.unwrap_err();
 }
 
 #[test]
@@ -226,14 +232,14 @@ fn builder_cannot_verify_own_work() {
     let r = f
         .engine
         .verify(&builder, "step-build", "accept", None, None, None, "v1");
-    assert!(r.is_err());
+    r.unwrap_err();
 }
 
 #[test]
 fn claim_before_join_refused() {
     let f = fixture();
     let r = f.engine.claim_next("nonexistent", None, "c1");
-    assert!(r.is_err());
+    r.unwrap_err();
 }
 
 #[test]
@@ -251,7 +257,7 @@ fn bar_is_frozen() {
     let rec = f.store.get_record("default#1").unwrap();
     assert!(rec.frozen_digest.is_some());
     // Change title -> digest changes -> submit refused.
-    let mut rec2 = rec.clone();
+    let mut rec2 = rec;
     rec2.fields_json = serde_json::json!({
         "title": "CHANGED", "criterion": "[test] GET /ping returns 200", "cited": []
     })
@@ -259,7 +265,7 @@ fn bar_is_frozen() {
     rec2.version += 1;
     f.store.update_record(&rec2).unwrap();
     let r = f.engine.submit(&builder, "step-build", "abc", "ok", "s1");
-    assert!(r.is_err());
+    r.unwrap_err();
 }
 
 #[test]
@@ -273,7 +279,7 @@ fn any_call_renews_lease() {
         "implementation",
     );
     let claim = f.engine.claim_next(&builder, None, "c1").unwrap();
-    let step_id = claim["step_id"].as_str().unwrap().to_string();
+    let step_id = claim.json_field("step_id").as_str().unwrap().to_string();
     let before = f
         .store
         .get_step(&step_id)
@@ -325,7 +331,7 @@ fn role_grants_enforced() {
         "implementation",
     );
     let r = f.engine.submit(&reviewer, "step-build", "abc", "ok", "s1");
-    assert!(r.is_err());
+    r.unwrap_err();
 }
 
 #[test]

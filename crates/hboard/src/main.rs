@@ -1,8 +1,9 @@
-//! hboard: the HBoard v0 binary. Subcommands: daemon, mcp, init, validate, token, grants, status.
+//! hboard: the `HBoard` v0 binary. Subcommands: daemon, mcp, init, validate, token, grants, status.
 
 use hboard::api;
 use hboard::cli::{Cli, Commands, DevicesAction, TokenAction};
 use hboard::hlog;
+use hboard::JsonField;
 use hboard_core::{config, engine, engine::machine::Engine};
 
 use clap::Parser;
@@ -12,6 +13,26 @@ use engine::lease::LeaseConfig;
 use hboard_sqlite::SqliteStore;
 use std::sync::Arc;
 
+/// Missing object fields read as null, the same value `Value`'s index operator yields.
+const JSON_NULL: serde_json::Value = serde_json::Value::Null;
+
+#[expect(
+    clippy::print_stdout,
+    reason = "the hboard CLI writes user-facing results to stdout"
+)]
+fn stdout_println(args: std::fmt::Arguments<'_>) {
+    println!("{args}");
+}
+
+#[expect(
+    clippy::print_stdout,
+    reason = "the hboard CLI writes user-facing results to stdout"
+)]
+fn stdout_print(args: std::fmt::Arguments<'_>) {
+    print!("{args}");
+}
+
+#[expect(clippy::too_many_lines, reason = "subcommand dispatch is one match")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     hboard::log::init();
@@ -19,14 +40,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     // H11: hboard --version prints <name> <semver> (<sha>[-dirty], schema <n>).
     if cli.version {
-        println!("hboard {}", hboard::VERSION_STRING);
+        stdout_println(format_args!("hboard {}", hboard::VERSION_STRING));
         return Ok(());
     }
     let Some(command) = cli.command else {
         use clap::CommandFactory as _;
         let mut cmd = Cli::command();
         cmd.print_help()?;
-        println!();
+        stdout_println(format_args!(""));
         std::process::exit(2);
     };
     match command {
@@ -87,17 +108,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 project,
                 url,
             })
-            .await?
+            .await?;
         }
         Commands::Status { json, url } => cmd_status(json, url.as_deref()).await?,
         Commands::Doctor { project, json } => {
             let checks = hboard::doctor::run_doctor(&home_dir(), project.as_deref());
             if json {
-                let arr: Vec<serde_json::Value> = checks.iter().map(|c| c.to_json()).collect();
-                println!("{}", serde_json::to_string_pretty(&arr)?);
+                let arr: Vec<serde_json::Value> =
+                    checks.iter().map(hboard::doctor::Check::to_json).collect();
+                stdout_println(format_args!("{}", serde_json::to_string_pretty(&arr)?));
             } else {
                 for c in &checks {
-                    println!("{}", c.line());
+                    stdout_println(format_args!("{}", c.line()));
                 }
             }
             std::process::exit(hboard::doctor::exit_code(&checks));
@@ -116,16 +138,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Devices { action, url } => cmd_devices(action, url.as_deref()).await?,
         Commands::Backup { project, out } => {
             let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-                .map_err(|e| format!("daemon.yaml: {}", e))?;
+                .map_err(|e| format!("daemon.yaml: {e}"))?;
             let p = daemon_projects(&cfg)
                 .into_iter()
                 .find(|p| p.name == project)
-                .ok_or_else(|| format!("no project '{}' in daemon.yaml", project))?;
+                .ok_or_else(|| format!("no project '{project}' in daemon.yaml"))?;
             let store = hboard_sqlite::SqliteStore::open(&p.db_path)?;
             let (sha, schema) = store.backup(std::path::Path::new(&out))?;
-            println!("backup: {}", out);
-            println!("sha256: {}", sha);
-            println!("schema_version: {}", schema);
+            stdout_println(format_args!("backup: {out}"));
+            stdout_println(format_args!("sha256: {sha}"));
+            stdout_println(format_args!("schema_version: {schema}"));
         }
         Commands::Restore {
             project,
@@ -133,17 +155,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             force,
         } => {
             let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-                .map_err(|e| format!("daemon.yaml: {}", e))?;
+                .map_err(|e| format!("daemon.yaml: {e}"))?;
             let p = daemon_projects(&cfg)
                 .into_iter()
                 .find(|p| p.name == project)
-                .ok_or_else(|| format!("no project '{}' in daemon.yaml", project))?;
+                .ok_or_else(|| format!("no project '{project}' in daemon.yaml"))?;
             hboard_sqlite::restore(
                 std::path::Path::new(&p.db_path),
                 std::path::Path::new(&from),
                 force,
             )?;
-            println!("restored {} from {}", p.db_path, from);
+            stdout_println(format_args!("restored {} from {}", p.db_path, from));
         }
     }
     Ok(())
@@ -157,11 +179,11 @@ fn cmd_export(
     since: Option<i64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {}", e))?;
+        .map_err(|e| format!("daemon.yaml: {e}"))?;
     let p = daemon_projects(&cfg)
         .into_iter()
         .find(|p| p.name == project)
-        .ok_or_else(|| format!("no project '{}' in daemon.yaml", project))?;
+        .ok_or_else(|| format!("no project '{project}' in daemon.yaml"))?;
     let store = hboard_sqlite::SqliteStore::open(&p.db_path)?;
     let schema = store.schema_version()?;
     let clock = hboard_core::engine::clock::real_clock();
@@ -173,9 +195,9 @@ fn cmd_export(
         clock.as_ref(),
         schema,
     )?;
-    println!("exported {} files to {}", m.files.len(), out);
+    stdout_println(format_args!("exported {} files to {}", m.files.len(), out));
     for (name, n, _) in &m.files {
-        println!("  {} {} rows", name, n);
+        stdout_println(format_args!("  {name} {n} rows"));
     }
     Ok(())
 }
@@ -189,6 +211,10 @@ fn home_dir() -> std::path::PathBuf {
 }
 
 /// S2: `hboard up [--foreground] [--json]`. Returns the exit code.
+#[expect(
+    clippy::too_many_lines,
+    reason = "foreground and background startup share one probe"
+)]
 async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error::Error>> {
     let version = env!("CARGO_PKG_VERSION");
     hboard::up::init_missing()?;
@@ -200,7 +226,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
             );
         let addr = rx
             .await
-            .map_err(|_| "daemon exited before listening".to_string())?;
+            .map_err(|_err| "daemon exited before listening".to_string())?;
         let home = home_dir();
         print_up_display(
             &format!("http://{addr}"),
@@ -224,7 +250,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
     let probe_url = hboard::up::local_probe_url(&url);
     let probe = client
         .get(format!("{}/v1/status", probe_url.trim_end_matches('/')))
-        .header(reqwest::header::COOKIE, format!("hboard_ui={}", secret))
+        .header(reqwest::header::COOKIE, format!("hboard_ui={secret}"))
         .send()
         .await;
     match probe {
@@ -233,8 +259,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
             let body = resp.text().await.unwrap_or_default();
             let is_hboard = status == 200
                 && serde_json::from_str::<serde_json::Value>(&body)
-                    .map(|v| v["ok"] == true)
-                    .unwrap_or(false);
+                    .is_ok_and(|v| v.json_field("ok").as_bool() == Some(true));
             if is_hboard {
                 // Attach: print with started: false.
                 print_up_display(&url, lock_pid(&home), false, version, json, &home);
@@ -268,7 +293,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
         .create(true)
         .append(true)
         .open(&log_path)?;
-    let log_len = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+    let log_len = std::fs::metadata(&log_path).map_or(0, |m| m.len());
     let log_err = log_file.try_clone()?;
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
     cmd.arg("daemon")
@@ -307,7 +332,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     };
-    let url = format!("http://{}", addr);
+    let url = format!("http://{addr}");
     print_up_display(&url, Some(child.id()), true, version, json, &home);
     Ok(0)
 }
@@ -327,20 +352,19 @@ fn print_up_display(
         Ok(shown) => print_up_lines(shown, pid, started, version, json, home),
         Err(why) => {
             if json {
-                println!(
+                stdout_println(format_args!(
                     "{}",
                     serde_json::json!({
                         "url": null, "pid": pid, "started": started, "version": version,
                         "error": why,
                         "next": next
                     })
-                );
+                ));
             } else {
-                println!(
-                    "HBoard {} is running, but no usable address can be printed",
-                    version
-                );
-                println!("{why}; next: {next}");
+                stdout_println(format_args!(
+                    "HBoard {version} is running, but no usable address can be printed"
+                ));
+                stdout_println(format_args!("{why}; next: {next}"));
             }
         }
     }
@@ -355,19 +379,24 @@ fn print_up_lines(
     home: &std::path::Path,
 ) {
     if json {
-        println!(
+        stdout_println(format_args!(
             "{}",
             serde_json::json!({"url": url, "pid": pid, "started": started, "version": version})
-        );
+        ));
         return;
     }
-    println!("HBoard {} is running at {}/", version, url);
-    println!("log: {}", home.join(".hboard/daemon.log").display());
-    println!(
+    stdout_println(format_args!("HBoard {version} is running at {url}/"));
+    stdout_println(format_args!(
+        "log: {}",
+        home.join(".hboard/daemon.log").display()
+    ));
+    stdout_println(format_args!(
         "sign in: open the address; on this machine the secret in {} works",
         home.join(".hboard/ui-secret").display()
-    );
-    println!("pair another device (phone, tablet): hboard pair");
+    ));
+    stdout_println(format_args!(
+        "pair another device (phone, tablet): hboard pair"
+    ));
 }
 
 /// The pid of the daemon holding the first project's database lock, if any.
@@ -388,7 +417,9 @@ fn lock_pid(home: &std::path::Path) -> Option<u32> {
 /// The "listening on <addr>" line beyond byte offset `from`, if present.
 fn scan_new_listening(log: &std::path::Path, from: u64) -> Option<String> {
     let bytes = std::fs::read(log).ok()?;
-    let tail = &bytes[from.min(bytes.len() as u64) as usize..];
+    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let start = usize::try_from(from.min(len)).unwrap_or(bytes.len());
+    let tail = bytes.get(start..).unwrap_or(b"");
     let text = String::from_utf8_lossy(tail);
     for line in text.lines() {
         if let Some(a) = line.strip_prefix("listening on ") {
@@ -403,7 +434,7 @@ fn tail_file(path: &std::path::Path, n: usize) -> String {
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     let from = lines.len().saturating_sub(n);
-    lines[from..].join("\n")
+    lines.get(from..).unwrap_or(&[]).join("\n")
 }
 
 fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
@@ -411,9 +442,9 @@ fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
     // installed hboard works with no source tree. Never overwrites.
     for created in hboard::up::init_missing()? {
         if created == ".hboard/" {
-            println!("Created .hboard/ from examples");
+            stdout_println(format_args!("Created .hboard/ from examples"));
         } else {
-            println!("Created {}", created);
+            stdout_println(format_args!("Created {created}"));
         }
     }
     Ok(())
@@ -433,7 +464,7 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if problems.is_empty() && daemon_err.is_none() {
-        println!("OK");
+        stdout_println(format_args!("OK"));
     } else {
         for p in problems {
             eprintln!("{}:{}: {}", p.file, p.line, p.message);
@@ -482,7 +513,7 @@ async fn owner_post(
     body: &serde_json::Value,
 ) -> Result<reqwest::Response, reqwest::Error> {
     client
-        .post(format!("{}{}", url, path))
+        .post(format!("{url}{path}"))
         .header("Cookie", cookie)
         .json(body)
         .send()
@@ -513,7 +544,7 @@ enum TokenOp {
 /// S3: `hboard token ...` — when a daemon answers at the resolved URL (S2),
 /// the CLI is a client of its owner routes and prints exactly what it printed
 /// before; otherwise it uses the database directly. The direct path emits one
-/// {"event":"direct_db"} line on stderr. `--direct` forces the database path,
+/// {"`event":"direct_db`"} line on stderr. `--direct` forces the database path,
 /// with a warning when a daemon answers. Returns the process exit code.
 async fn cmd_token(action: TokenAction) -> Result<i32, Box<dyn std::error::Error>> {
     let (direct, op) = match action {
@@ -559,10 +590,7 @@ async fn cmd_token(action: TokenAction) -> Result<i32, Box<dyn std::error::Error
         }
     }
     if direct && daemon_up {
-        eprintln!(
-            "warning: a daemon answers at {}; --direct uses the database anyway",
-            url
-        );
+        eprintln!("warning: a daemon answers at {url}; --direct uses the database anyway");
     }
     eprintln!("{}", serde_json::json!({"event": "direct_db"}));
     cmd_token_direct(&op)
@@ -572,16 +600,20 @@ async fn cmd_token(action: TokenAction) -> Result<i32, Box<dyn std::error::Error
 /// lines the direct path prints. Ok(Some(code)) when the exchange finished
 /// (route errors included, as a printed message and a non-zero code);
 /// Ok(None) on a transport failure, so the caller can fall back to direct.
+#[expect(
+    clippy::too_many_lines,
+    reason = "each token operation prints the same lines as the direct path"
+)]
 async fn cmd_token_client(
     url: &str,
     op: &TokenOp,
 ) -> Result<Option<i32>, Box<dyn std::error::Error>> {
-    let secret = match read_ui_secret() {
-        Ok(s) => s,
-        Err(_) => return Ok(None), // no UI secret: behave as if no daemon
+    // No UI secret: behave as if no daemon.
+    let Ok(secret) = read_ui_secret() else {
+        return Ok(None);
     };
     let client = reqwest::Client::new();
-    let cookie = format!("hboard_ui={}", secret);
+    let cookie = format!("hboard_ui={secret}");
     match op {
         TokenOp::Create {
             role,
@@ -589,84 +621,96 @@ async fn cmd_token_client(
             project,
         } => {
             let body = serde_json::json!({"role": role, "machine": machine, "project": project});
-            let resp = match owner_post(&client, url, &cookie, "/v1/owner/tokens", &body).await {
-                Ok(r) => r,
-                Err(_) => return Ok(None),
+            let Ok(resp) = owner_post(&client, url, &cookie, "/v1/owner/tokens", &body).await
+            else {
+                return Ok(None);
             };
             let status = resp.status();
             let v: serde_json::Value = resp.json().await?;
-            if status == 200 && v["ok"] == true {
-                println!("token: {}", v["result"]["token"].as_str().unwrap_or(""));
-                println!("project: {}", v["result"]["project"].as_str().unwrap_or(""));
+            if status == 200 && v.json_field("ok").as_bool() == Some(true) {
+                stdout_println(format_args!(
+                    "token: {}",
+                    v.json_field("result")
+                        .json_field("token")
+                        .as_str()
+                        .unwrap_or("")
+                ));
+                stdout_println(format_args!(
+                    "project: {}",
+                    v.json_field("result")
+                        .json_field("project")
+                        .as_str()
+                        .unwrap_or("")
+                ));
                 Ok(Some(0))
             } else {
-                let e = &v["error"];
+                let e = v.json_field("error");
                 eprintln!(
                     "{} — {} Next: {}",
-                    e["code"].as_str().unwrap_or("error"),
-                    e["rule"].as_str().unwrap_or(""),
-                    e["next"].as_str().unwrap_or("")
+                    e.json_field("code").as_str().unwrap_or("error"),
+                    e.json_field("rule").as_str().unwrap_or(""),
+                    e.json_field("next").as_str().unwrap_or("")
                 );
                 Ok(Some(1))
             }
         }
         TokenOp::Revoke { role, machine } => {
             let body = serde_json::json!({"role": role, "machine": machine});
-            let resp =
-                match owner_post(&client, url, &cookie, "/v1/owner/tokens/revoke", &body).await {
-                    Ok(r) => r,
-                    Err(_) => return Ok(None),
-                };
+            let Ok(resp) =
+                owner_post(&client, url, &cookie, "/v1/owner/tokens/revoke", &body).await
+            else {
+                return Ok(None);
+            };
             let v: serde_json::Value = resp.json().await?;
-            if v["ok"] == true {
-                println!("revoked {}/{}", role, machine);
+            if v.json_field("ok").as_bool() == Some(true) {
+                stdout_println(format_args!("revoked {role}/{machine}"));
                 Ok(Some(0))
             } else {
-                let e = &v["error"];
+                let e = v.json_field("error");
                 eprintln!(
                     "{} — {} Next: {}",
-                    e["code"].as_str().unwrap_or("error"),
-                    e["rule"].as_str().unwrap_or(""),
-                    e["next"].as_str().unwrap_or("")
+                    e.json_field("code").as_str().unwrap_or("error"),
+                    e.json_field("rule").as_str().unwrap_or(""),
+                    e.json_field("next").as_str().unwrap_or("")
                 );
                 Ok(Some(1))
             }
         }
         TokenOp::List { project } => {
-            let mut link = format!("{}/v1/owner/tokens", url);
+            let mut link = format!("{url}/v1/owner/tokens");
             if let Some(p) = project {
-                link.push_str(&format!("?project={}", p));
+                link.push_str("?project=");
+                link.push_str(p);
             }
-            let resp = match client.get(&link).header("Cookie", &cookie).send().await {
-                Ok(r) => r,
-                Err(_) => return Ok(None),
+            let Ok(resp) = client.get(&link).header("Cookie", &cookie).send().await else {
+                return Ok(None);
             };
             let v: serde_json::Value = resp.json().await?;
-            if v["ok"] == true {
+            if v.json_field("ok").as_bool() == Some(true) {
                 // Today's line, for active tokens only (revoked rows are not
                 // printed; the hash and the token never leave the daemon).
-                if let Some(arr) = v["result"].as_array() {
+                if let Some(arr) = v.json_field("result").as_array() {
                     for a in arr {
-                        if a["revoked"].is_null() {
-                            println!(
+                        if a.json_field("revoked").is_null() {
+                            stdout_println(format_args!(
                                 "{} role={} machine={} project={} last_seen={}",
-                                a["id"].as_str().unwrap_or(""),
-                                a["role"].as_str().unwrap_or(""),
-                                a["machine"].as_str().unwrap_or(""),
-                                a["project"].as_str().unwrap_or(""),
-                                a["last_seen"].as_str().unwrap_or("never")
-                            );
+                                a.json_field("id").as_str().unwrap_or(""),
+                                a.json_field("role").as_str().unwrap_or(""),
+                                a.json_field("machine").as_str().unwrap_or(""),
+                                a.json_field("project").as_str().unwrap_or(""),
+                                a.json_field("last_seen").as_str().unwrap_or("never")
+                            ));
                         }
                     }
                 }
                 Ok(Some(0))
             } else {
-                let e = &v["error"];
+                let e = v.json_field("error");
                 eprintln!(
                     "{} — {} Next: {}",
-                    e["code"].as_str().unwrap_or("error"),
-                    e["rule"].as_str().unwrap_or(""),
-                    e["next"].as_str().unwrap_or("")
+                    e.json_field("code").as_str().unwrap_or("error"),
+                    e.json_field("rule").as_str().unwrap_or(""),
+                    e.json_field("next").as_str().unwrap_or("")
                 );
                 Ok(Some(1))
             }
@@ -677,28 +721,37 @@ async fn cmd_token_client(
             project,
         } => {
             let body = serde_json::json!({"role": role, "machine": machine, "project": project});
-            let resp =
-                match owner_post(&client, url, &cookie, "/v1/owner/tokens/rotate", &body).await {
-                    Ok(r) => r,
-                    Err(_) => return Ok(None),
-                };
+            let Ok(resp) =
+                owner_post(&client, url, &cookie, "/v1/owner/tokens/rotate", &body).await
+            else {
+                return Ok(None);
+            };
             let v: serde_json::Value = resp.json().await?;
-            if v["ok"] == true {
-                println!("token: {}", v["result"]["token"].as_str().unwrap_or(""));
-                println!(
+            if v.json_field("ok").as_bool() == Some(true) {
+                stdout_println(format_args!(
+                    "token: {}",
+                    v.json_field("result")
+                        .json_field("token")
+                        .as_str()
+                        .unwrap_or("")
+                ));
+                stdout_println(format_args!(
                     "rotated {}/{} in project {}",
                     role,
                     machine,
-                    v["result"]["project"].as_str().unwrap_or("")
-                );
+                    v.json_field("result")
+                        .json_field("project")
+                        .as_str()
+                        .unwrap_or("")
+                ));
                 Ok(Some(0))
             } else {
-                let e = &v["error"];
+                let e = v.json_field("error");
                 eprintln!(
                     "{} — {} Next: {}",
-                    e["code"].as_str().unwrap_or("error"),
-                    e["rule"].as_str().unwrap_or(""),
-                    e["next"].as_str().unwrap_or("")
+                    e.json_field("code").as_str().unwrap_or("error"),
+                    e.json_field("rule").as_str().unwrap_or(""),
+                    e.json_field("next").as_str().unwrap_or("")
                 );
                 Ok(Some(1))
             }
@@ -707,10 +760,14 @@ async fn cmd_token_client(
 }
 
 /// S3: the direct database path — what `hboard token ...` did before the
-/// daemon routes existed (B8 semantics), now sharing hboard::tokens.
+/// daemon routes existed (B8 semantics), now sharing `hboard::tokens`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "create, revoke, list, and rotate share one database path"
+)]
 fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
     let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {}", e))?;
+        .map_err(|e| format!("daemon.yaml: {e}"))?;
     let projects = daemon_projects(&cfg);
     let now = engine::clock::format_epoch(real_clock().now_epoch());
     match op {
@@ -724,8 +781,11 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
                     .iter()
                     .find(|p| &p.name == name)
                     .cloned()
-                    .ok_or_else(|| format!("unknown_project '{}': not in daemon.yaml", name))?,
-                None if projects.len() == 1 => projects[0].clone(),
+                    .ok_or_else(|| format!("unknown_project '{name}': not in daemon.yaml"))?,
+                None if projects.len() == 1 => projects
+                    .first()
+                    .cloned()
+                    .ok_or("internal: project list was empty")?,
                 None => {
                     return Err(
                         "project_required: pass --project <name> (daemon.yaml lists several)"
@@ -739,8 +799,8 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
             let store = SqliteStore::open(&p.db_path)?;
             let (token, _) = hboard::tokens::create_token(&store, role, machine, &p.name, &now)
                 .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
-            println!("token: {}", token);
-            println!("project: {}", p.name);
+            stdout_println(format_args!("token: {token}"));
+            stdout_println(format_args!("project: {}", p.name));
         }
         TokenOp::Revoke { role, machine } => {
             // Revoke in every hosted project's database. The token is refused
@@ -751,7 +811,7 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
                     let _ = hboard::tokens::revoke_token(&store, role, machine, &now);
                 }
             }
-            println!("revoked {}/{}", role, machine);
+            stdout_println(format_args!("revoked {role}/{machine}"));
         }
         TokenOp::List { project } => {
             // B8: list never prints a secret — only id/role/machine/project/
@@ -766,14 +826,14 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
                 any = true;
                 let store = SqliteStore::open(&p.db_path)?;
                 for a in hboard::tokens::list_tokens(&store).map_err(|e| e.message())? {
-                    println!(
+                    stdout_println(format_args!(
                         "{} role={} machine={} project={} last_seen={}",
                         a.id,
                         a.role,
                         a.machine,
                         a.project,
                         a.last_seen_at.unwrap_or_else(|| "never".into())
-                    );
+                    ));
                 }
             }
             if !any {
@@ -794,8 +854,11 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
                     .iter()
                     .find(|p| &p.name == name)
                     .cloned()
-                    .ok_or_else(|| format!("unknown_project '{}': not in daemon.yaml", name))?,
-                None if projects.len() == 1 => projects[0].clone(),
+                    .ok_or_else(|| format!("unknown_project '{name}': not in daemon.yaml"))?,
+                None if projects.len() == 1 => projects
+                    .first()
+                    .cloned()
+                    .ok_or("internal: project list was empty")?,
                 None => {
                     return Err(
                         "project_required: pass --project <name> (daemon.yaml lists several)"
@@ -810,8 +873,11 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
             let new_token = hboard::tokens::rotate_token(&store, role, machine, &p.name, &now)
                 .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
             // Printed exactly once, after the commit.
-            println!("token: {}", new_token);
-            println!("rotated {}/{} in project {}", role, machine, p.name);
+            stdout_println(format_args!("token: {new_token}"));
+            stdout_println(format_args!(
+                "rotated {}/{} in project {}",
+                role, machine, p.name
+            ));
         }
     }
     Ok(0)
@@ -834,42 +900,62 @@ struct EnrollArgs {
 /// otherwise); the token is created through the owner route and shown exactly
 /// once (in the env block, the --json object, or the --env-file), never
 /// written into a harness file.
+#[expect(
+    clippy::too_many_lines,
+    reason = "enroll prints the token once across json, env-file, and stdout"
+)]
 async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
     let url = hboard::up::resolve_url(None);
     if !hboard::up::url_answers(&url) {
-        eprintln!("no daemon answers at {} — start it with: hboard up", url);
+        eprintln!("no daemon answers at {url} — start it with: hboard up");
         return Ok(2);
     }
     let secret = read_ui_secret()?;
     let client = reqwest::Client::new();
-    let cookie = format!("hboard_ui={}", secret);
+    let cookie = format!("hboard_ui={secret}");
     let body = serde_json::json!({"role": a.role, "machine": a.machine, "project": a.project});
     let resp = match owner_post(&client, &url, &cookie, "/v1/owner/tokens", &body).await {
         Ok(r) => r,
-        Err(e) => return Err(format!("daemon at {} unreachable: {}", url, e).into()),
+        Err(e) => return Err(format!("daemon at {url} unreachable: {e}").into()),
     };
     let status = resp.status();
     let v: serde_json::Value = resp.json().await?;
-    let (token, project) = if status == 200 && v["ok"] == true {
+    let (token, project) = if status == 200 && v.json_field("ok").as_bool() == Some(true) {
         (
-            v["result"]["token"].as_str().unwrap_or("").to_string(),
-            v["result"]["project"].as_str().unwrap_or("").to_string(),
+            v.json_field("result")
+                .json_field("token")
+                .as_str()
+                .unwrap_or("")
+                .to_string(),
+            v.json_field("result")
+                .json_field("project")
+                .as_str()
+                .unwrap_or("")
+                .to_string(),
         )
     } else if status == 409 && a.rotate {
         let resp = owner_post(&client, &url, &cookie, "/v1/owner/tokens/rotate", &body).await?;
         let v: serde_json::Value = resp.json().await?;
-        if v["ok"] == true {
+        if v.json_field("ok").as_bool() == Some(true) {
             (
-                v["result"]["token"].as_str().unwrap_or("").to_string(),
-                v["result"]["project"].as_str().unwrap_or("").to_string(),
+                v.json_field("result")
+                    .json_field("token")
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+                v.json_field("result")
+                    .json_field("project")
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
             )
         } else {
-            let e = &v["error"];
+            let e = v.json_field("error");
             eprintln!(
                 "{} — {} Next: {}",
-                e["code"].as_str().unwrap_or("error"),
-                e["rule"].as_str().unwrap_or(""),
-                e["next"].as_str().unwrap_or("")
+                e.json_field("code").as_str().unwrap_or("error"),
+                e.json_field("rule").as_str().unwrap_or(""),
+                e.json_field("next").as_str().unwrap_or("")
             );
             return Ok(1);
         }
@@ -880,12 +966,12 @@ async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
         );
         return Ok(4);
     } else {
-        let e = &v["error"];
+        let e = v.json_field("error");
         eprintln!(
             "{} — {} Next: {}",
-            e["code"].as_str().unwrap_or("error"),
-            e["rule"].as_str().unwrap_or(""),
-            e["next"].as_str().unwrap_or("")
+            e.json_field("code").as_str().unwrap_or("error"),
+            e.json_field("rule").as_str().unwrap_or(""),
+            e.json_field("next").as_str().unwrap_or("")
         );
         return Ok(1);
     };
@@ -912,7 +998,7 @@ async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
                     .ok_or_else(|| format!("unknown role '{}' in .hboard/roles.yaml", a.role))?;
                 ("config.toml", format!("{}\n", grants_codex(role, &a.role)))
             }
-            other => return Err(format!("unsupported harness '{}'", other).into()),
+            other => return Err(format!("unsupported harness '{other}'").into()),
         };
         let fpath = std::path::Path::new(&dir).join(fname);
         if fpath.exists() {
@@ -923,7 +1009,7 @@ async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
         }
     }
     if a.json {
-        println!(
+        stdout_println(format_args!(
             "{}",
             serde_json::json!({
                 "token": token,
@@ -934,14 +1020,13 @@ async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
                 "written": written,
                 "kept": kept,
             })
-        );
+        ));
         return Ok(0);
     }
     // The env block, in bash and fish form — printed once; with --env-file it
     // goes to a mode 600 file and only the path is printed.
     let block = format!(
-        "# bash\nexport HBOARD_TOKEN='{}'\nexport HBOARD_URL='{}'\nexport HBOARD_PROJECT='{}'\n# fish\nset -gx HBOARD_TOKEN '{}'\nset -gx HBOARD_URL '{}'\nset -gx HBOARD_PROJECT '{}'\n",
-        token, url, project, token, url, project
+        "# bash\nexport HBOARD_TOKEN='{token}'\nexport HBOARD_URL='{url}'\nexport HBOARD_PROJECT='{project}'\n# fish\nset -gx HBOARD_TOKEN '{token}'\nset -gx HBOARD_URL '{url}'\nset -gx HBOARD_PROJECT '{project}'\n"
     );
     if let Some(path) = &a.env_file {
         #[cfg(unix)]
@@ -960,16 +1045,19 @@ async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
         {
             std::fs::write(path, &block)?;
         }
-        println!("env file: {}", path);
+        stdout_println(format_args!("env file: {path}"));
     } else {
-        println!("enrolled {}/{} in project {}", a.role, a.machine, project);
+        stdout_println(format_args!(
+            "enrolled {}/{} in project {}",
+            a.role, a.machine, project
+        ));
         for f in &written {
-            println!("wrote {}", f);
+            stdout_println(format_args!("wrote {f}"));
         }
         for f in &kept {
-            println!("kept {}", f);
+            stdout_println(format_args!("kept {f}"));
         }
-        print!("{}", block);
+        stdout_print(format_args!("{block}"));
     }
     Ok(0)
 }
@@ -983,15 +1071,15 @@ fn cmd_grants(
     let r = roles
         .roles
         .get(role)
-        .ok_or_else(|| format!("unknown role '{}' in .hboard/roles.yaml", role))?;
+        .ok_or_else(|| format!("unknown role '{role}' in .hboard/roles.yaml"))?;
     let text = match harness {
         "claude-code" => serde_json::to_string_pretty(&grants_claude_code(r))?,
         "codex" => grants_codex(r, role),
-        other => return Err(format!("unsupported harness '{}'", other).into()),
+        other => return Err(format!("unsupported harness '{other}'").into()),
     };
     match out {
         Some(path) => std::fs::write(path, &text)?,
-        None => println!("{}", text),
+        None => stdout_println(format_args!("{text}")),
     }
     Ok(())
 }
@@ -1008,15 +1096,15 @@ fn grants_claude_code(role: &config::workflows::Role) -> serde_json::Value {
             .worktree_glob
             .clone()
             .unwrap_or_else(|| ".hboard/worktrees/**".into());
-        allow.push(format!("Edit({})", glob));
+        allow.push(format!("Edit({glob})"));
     } else {
         deny.push("Edit".into());
     }
     if let Some(check) = &role.check {
-        allow.push(format!("Bash({})", check));
+        allow.push(format!("Bash({check})"));
     }
     for tool in board_tools_for(role) {
-        allow.push(format!("mcp__hboard__{}", tool));
+        allow.push(format!("mcp__hboard__{tool}"));
     }
     serde_json::json!({
         "permissions": { "deny": deny, "allow": allow },
@@ -1024,17 +1112,16 @@ fn grants_claude_code(role: &config::workflows::Role) -> serde_json::Value {
     })
 }
 
-/// Generate Codex CLI TOML for a role: [mcp_servers.hboard] with enabled_tools inside.
+/// Generate Codex CLI TOML for a role: [`mcp_servers.hboard`] with `enabled_tools` inside.
 fn grants_codex(role: &config::workflows::Role, role_name: &str) -> String {
     let tools = board_tools_for(role);
     let tools_list = tools
         .iter()
-        .map(|t| format!("\"{}\"", t))
+        .map(|t| format!("\"{t}\""))
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "# Guardrail for role '{}', not a security boundary.\n[mcp_servers.hboard]\ncommand = \"hboard\"\nargs = [\"mcp\"]\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\", \"HBOARD_PROJECT\"]\nenabled_tools = [{}]\n",
-        role_name, tools_list
+        "# Guardrail for role '{role_name}', not a security boundary.\n[mcp_servers.hboard]\ncommand = \"hboard\"\nargs = [\"mcp\"]\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\", \"HBOARD_PROJECT\"]\nenabled_tools = [{tools_list}]\n"
     )
 }
 
@@ -1056,17 +1143,24 @@ fn cmd_mcp_config(harness: &str) -> Result<(), Box<dyn std::error::Error>> {
     match harness {
         // .mcp.json for Claude Code: JSON, token only via the environment.
         "claude-code" => {
-            println!("{}", serde_json::to_string_pretty(&mcp_json_claude_code())?);
+            stdout_println(format_args!(
+                "{}",
+                serde_json::to_string_pretty(&mcp_json_claude_code())?
+            ));
         }
         // C11: Codex wants TOML, not JSON — [mcp_servers.hboard] block.
         "codex" => {
-            println!("# Starts the hboard MCP shim. Guardrail, not a security boundary.");
-            println!("[mcp_servers.hboard]");
-            println!("command = \"hboard\"");
-            println!("args = [\"mcp\"]");
-            println!("env_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\", \"HBOARD_PROJECT\"]");
+            stdout_println(format_args!(
+                "# Starts the hboard MCP shim. Guardrail, not a security boundary."
+            ));
+            stdout_println(format_args!("[mcp_servers.hboard]"));
+            stdout_println(format_args!("command = \"hboard\""));
+            stdout_println(format_args!("args = [\"mcp\"]"));
+            stdout_println(format_args!(
+                "env_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\", \"HBOARD_PROJECT\"]"
+            ));
         }
-        other => return Err(format!("unsupported harness '{}'", other).into()),
+        other => return Err(format!("unsupported harness '{other}'").into()),
     }
     Ok(())
 }
@@ -1130,9 +1224,10 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
     let secret = std::fs::read_to_string(&secret_path)?.trim().to_string();
     // S2: shared resolution order (--url, HBOARD_URL, daemon.addr, listen, default).
     let base = hboard::up::resolve_url(url);
-    let mut link = format!("{}/v1/records", base);
+    let mut link = format!("{base}/v1/records");
     if let Some(p) = project {
-        link.push_str(&format!("?project={}", p));
+        link.push_str("?project=");
+        link.push_str(p);
     }
     let body = serde_json::json!({
         "kind": kind,
@@ -1145,24 +1240,33 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
     let client = reqwest::Client::new();
     let resp = client
         .post(&link)
-        .header("Cookie", format!("hboard_ui={}", secret))
+        .header("Cookie", format!("hboard_ui={secret}"))
         .json(&body)
         .send()
         .await?;
     let v: serde_json::Value = resp.json().await?;
-    if v["ok"] == true {
-        let r = &v["result"];
-        println!("record: {}", r["record_id"].as_str().unwrap_or(""));
-        println!("run: {}", r["run_id"].as_str().unwrap_or(""));
-        println!("step: {}", r["step_id"].as_str().unwrap_or(""));
+    if v.json_field("ok").as_bool() == Some(true) {
+        let r = v.json_field("result");
+        stdout_println(format_args!(
+            "record: {}",
+            r.json_field("record_id").as_str().unwrap_or("")
+        ));
+        stdout_println(format_args!(
+            "run: {}",
+            r.json_field("run_id").as_str().unwrap_or("")
+        ));
+        stdout_println(format_args!(
+            "step: {}",
+            r.json_field("step_id").as_str().unwrap_or("")
+        ));
         Ok(())
     } else {
-        let e = &v["error"];
+        let e = v.json_field("error");
         Err(format!(
             "{} — {} Next: {}",
-            e["code"].as_str().unwrap_or("error"),
-            e["rule"].as_str().unwrap_or(""),
-            e["next"].as_str().unwrap_or("")
+            e.json_field("code").as_str().unwrap_or("error"),
+            e.json_field("rule").as_str().unwrap_or(""),
+            e.json_field("next").as_str().unwrap_or("")
         )
         .into())
     }
@@ -1172,6 +1276,10 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
 /// with the UI secret from ~/.hboard/ui-secret as the cookie. Exit 0 when
 /// healthy, 2 when the daemon is unreachable (with one line saying how to
 /// start it).
+#[expect(
+    clippy::too_many_lines,
+    reason = "status prints one block per project from a single payload"
+)]
 async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     // S2: shared resolution order (--url, HBOARD_URL, daemon.addr, listen, default).
     let url = hboard::up::resolve_url(url);
@@ -1184,7 +1292,7 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
     })?;
     let client = reqwest::Client::new();
     let resp = match client
-        .get(format!("{}/v1/status", url))
+        .get(format!("{url}/v1/status"))
         .header(
             reqwest::header::COOKIE,
             format!("hboard_ui={}", secret.trim()),
@@ -1204,68 +1312,95 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
     }
     let v: serde_json::Value = resp.json().await?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&v)?);
+        stdout_println(format_args!("{}", serde_json::to_string_pretty(&v)?));
         return Ok(());
     }
-    let up = v["uptime_secs"].as_i64().unwrap_or(0);
-    println!(
+    let up = v.json_field("uptime_secs").as_i64().unwrap_or(0);
+    stdout_println(format_args!(
         "hboard {} — up {} ({}s), started {}, last sweeper {}",
-        v["version"].as_str().unwrap_or("?"),
+        v.json_field("version").as_str().unwrap_or("?"),
         if up >= 60 {
             format!("{}m{}s", up / 60, up % 60)
         } else {
-            format!("{}s", up)
+            format!("{up}s")
         },
         up,
-        v["started_at"].as_str().unwrap_or("?"),
-        v["last_sweep_at"].as_str().unwrap_or("never"),
-    );
-    if let Some(source) = v["app"]["source"].as_str() {
-        println!("app.source: {source}");
-        let embedded = v["app"]["embedded_source"]
+        v.json_field("started_at").as_str().unwrap_or("?"),
+        v.json_field("last_sweep_at").as_str().unwrap_or("never"),
+    ));
+    if let Some(source) = v.json_field("app").json_field("source").as_str() {
+        stdout_println(format_args!("app.source: {source}"));
+        let embedded = v
+            .json_field("app")
+            .json_field("embedded_source")
             .as_str()
             .unwrap_or(if source == "dir" { "unknown" } else { source });
-        println!("{}", hboard::doctor::embedded_app_check(embedded).line());
+        stdout_println(format_args!(
+            "{}",
+            hboard::doctor::embedded_app_check(embedded).line()
+        ));
     }
-    for p in v["projects"].as_array().cloned().unwrap_or_default() {
-        println!("project {}", p["name"].as_str().unwrap_or("?"));
-        let recs = p["records"].as_object().cloned().unwrap_or_default();
+    for p in v
+        .json_field("projects")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        stdout_println(format_args!(
+            "project {}",
+            p.json_field("name").as_str().unwrap_or("?")
+        ));
+        let recs = p
+            .json_field("records")
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
         if recs.is_empty() {
-            println!("  records: none");
+            stdout_println(format_args!("  records: none"));
         } else {
             let parts: Vec<String> = recs
                 .iter()
                 .map(|(k, n)| format!("{}={}", k, n.as_i64().unwrap_or(0)))
                 .collect();
-            println!("  records: {}", parts.join(" "));
+            stdout_println(format_args!("  records: {}", parts.join(" ")));
         }
-        println!(
+        stdout_println(format_args!(
             "  open approvals: {}",
-            p["open_approvals"].as_i64().unwrap_or(0)
-        );
-        for h in p["holds"].as_array().cloned().unwrap_or_default() {
-            println!(
+            p.json_field("open_approvals").as_i64().unwrap_or(0)
+        ));
+        for h in p
+            .json_field("holds")
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            stdout_println(format_args!(
                 "  hold: {} — {} (by {}, since {})",
-                h["target"].as_str().unwrap_or("?"),
-                h["reason"].as_str().unwrap_or("?"),
-                h["who"].as_str().unwrap_or("?"),
-                h["since"].as_str().unwrap_or("?"),
-            );
+                h.json_field("target").as_str().unwrap_or("?"),
+                h.json_field("reason").as_str().unwrap_or("?"),
+                h.json_field("who").as_str().unwrap_or("?"),
+                h.json_field("since").as_str().unwrap_or("?"),
+            ));
         }
-        for l in p["leases"].as_array().cloned().unwrap_or_default() {
-            println!(
+        for l in p
+            .json_field("leases")
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            stdout_println(format_args!(
                 "  lease: {} holder {} expires {} (age {}s)",
-                l["step_id"].as_str().unwrap_or("?"),
-                l["holder"].as_str().unwrap_or("?"),
-                l["expires_at"].as_str().unwrap_or("?"),
-                l["age_secs"].as_i64().unwrap_or(0),
-            );
+                l.json_field("step_id").as_str().unwrap_or("?"),
+                l.json_field("holder").as_str().unwrap_or("?"),
+                l.json_field("expires_at").as_str().unwrap_or("?"),
+                l.json_field("age_secs").as_i64().unwrap_or(0),
+            ));
         }
-        println!(
+        stdout_println(format_args!(
             "  db: {} bytes, schema {}",
-            p["db_bytes"].as_i64().unwrap_or(0),
-            p["schema_version"].as_i64().unwrap_or(0),
-        );
+            p.json_field("db_bytes").as_i64().unwrap_or(0),
+            p.json_field("schema_version").as_i64().unwrap_or(0),
+        ));
     }
     Ok(())
 }
@@ -1304,7 +1439,8 @@ async fn cmd_pair(
         std::process::exit(1);
     }
     let v: serde_json::Value = resp.json().await?;
-    let code = v["code"]
+    let code = v
+        .json_field("code")
         .as_str()
         .ok_or("daemon answer without a code")?
         .to_string();
@@ -1315,12 +1451,12 @@ async fn cmd_pair(
         .and_then(|c| c.public_url)
         .unwrap_or_else(|| resolved.clone());
     let link = format!("{}/pair?code={}", base.trim_end_matches('/'), code);
-    println!("open on the other device: {link}");
+    stdout_println(format_args!("open on the other device: {link}"));
     // QR: explicit --qr, or a terminal without --no-qr.
     let want_qr = qr || (!no_qr && std::io::IsTerminal::is_terminal(&std::io::stdout()));
     if want_qr {
         match render_qr(&link) {
-            Some(out) => print!("{out}"),
+            Some(out) => stdout_print(format_args!("{out}")),
             None => eprintln!("qrencode not available; the link above is the pairing link"),
         }
     }
@@ -1363,7 +1499,7 @@ async fn cmd_devices(
     let cookie = format!("hboard_ui={secret}");
     let client = reqwest::Client::new();
     let resp = client
-        .get(format!("{}/v1/owner/devices", resolved))
+        .get(format!("{resolved}/v1/owner/devices"))
         .header(reqwest::header::COOKIE, &cookie)
         .send()
         .await
@@ -1373,57 +1509,66 @@ async fn cmd_devices(
         std::process::exit(1);
     }
     let v: serde_json::Value = resp.json().await?;
-    let devices: Vec<serde_json::Value> = v["result"].as_array().cloned().unwrap_or_default();
+    let devices: Vec<serde_json::Value> = v
+        .json_field("result")
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     match action {
         DevicesAction::List => {
             if devices.is_empty() {
-                println!("no paired devices");
+                stdout_println(format_args!("no paired devices"));
             }
             for d in &devices {
-                let state = match d["revoked"].as_str() {
+                let state = match d.json_field("revoked").as_str() {
                     Some(at) => format!("revoked {at}"),
                     None => "active".to_string(),
                 };
-                println!(
+                stdout_println(format_args!(
                     "{}  {}  created {}  last seen {}  {}",
-                    d["id"].as_str().unwrap_or("?"),
-                    d["label"].as_str().unwrap_or("?"),
-                    d["created"].as_str().unwrap_or("?"),
-                    d["last_seen"].as_str().unwrap_or("-"),
+                    d.json_field("id").as_str().unwrap_or("?"),
+                    d.json_field("label").as_str().unwrap_or("?"),
+                    d.json_field("created").as_str().unwrap_or("?"),
+                    d.json_field("last_seen").as_str().unwrap_or("-"),
                     state,
-                );
+                ));
             }
         }
         DevicesAction::Revoke { target } => {
             // Exact id wins; otherwise a unique id prefix is accepted.
             let exact = devices
                 .iter()
-                .find(|d| d["id"].as_str() == Some(target.as_str()));
-            let id = match exact {
-                Some(d) => d["id"].as_str().unwrap_or("?").to_string(),
-                None => {
-                    let prefix: Vec<&serde_json::Value> = devices
-                        .iter()
-                        .filter(|d| {
-                            d["id"]
-                                .as_str()
-                                .map(|i| i.starts_with(&target))
-                                .unwrap_or(false)
-                        })
-                        .collect();
-                    match prefix.len() {
-                        1 => prefix[0]["id"].as_str().unwrap_or("?").to_string(),
-                        0 => {
-                            eprintln!("no device matches '{target}'");
-                            std::process::exit(1);
-                        }
-                        _ => {
-                            eprintln!(
-                                "'{target}' is ambiguous ({} devices match); use the full id",
-                                prefix.len()
-                            );
-                            std::process::exit(1);
-                        }
+                .find(|d| d.json_field("id").as_str() == Some(target.as_str()));
+            let id = if let Some(d) = exact {
+                d.json_field("id").as_str().unwrap_or("?").to_string()
+            } else {
+                let prefix: Vec<&serde_json::Value> = devices
+                    .iter()
+                    .filter(|d| {
+                        d.json_field("id")
+                            .as_str()
+                            .is_some_and(|i| i.starts_with(&target))
+                    })
+                    .collect();
+                match prefix.len() {
+                    1 => prefix
+                        .first()
+                        .copied()
+                        .unwrap_or(&JSON_NULL)
+                        .json_field("id")
+                        .as_str()
+                        .unwrap_or("?")
+                        .to_string(),
+                    0 => {
+                        eprintln!("no device matches '{target}'");
+                        std::process::exit(1);
+                    }
+                    _ => {
+                        eprintln!(
+                            "'{target}' is ambiguous ({} devices match); use the full id",
+                            prefix.len()
+                        );
+                        std::process::exit(1);
                     }
                 }
             };
@@ -1440,7 +1585,7 @@ async fn cmd_devices(
                 eprintln!("daemon refused the revoke: HTTP {}", resp.status());
                 std::process::exit(1);
             }
-            println!("revoked {id}; its next request is refused");
+            stdout_println(format_args!("revoked {id}; its next request is refused"));
         }
     }
     Ok(())
@@ -1464,6 +1609,10 @@ fn daemon_projects(cfg: &config::DaemonConfig) -> Vec<config::daemon::ProjectCon
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "startup, the sweeper, and shutdown share the daemon's process state"
+)]
 async fn run_daemon(
     check: bool,
     announce: Option<tokio::sync::oneshot::Sender<String>>,
@@ -1471,12 +1620,12 @@ async fn run_daemon(
     let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
     // S4: validate daemon.yaml itself (public_url shape) with B3-style codes.
     if let Err(e) = config::validator::validate_daemon(&cfg) {
-        eprint!("{}", e);
+        eprint!("{e}");
         std::process::exit(2);
     }
     // S4: the listen rule is decided BEFORE binding; a refusal binds nothing.
     if let Err(e) = api::server::check_listen(&cfg.listen, cfg.listen_all_interfaces) {
-        eprint!("{}", e);
+        eprint!("{e}");
         std::process::exit(2);
     }
     let projects = daemon_projects(&cfg);
@@ -1491,11 +1640,11 @@ async fn run_daemon(
     if check {
         for p in &projects {
             if let Err(e) = hboard::build_engine_config(p) {
-                eprint!("{}", e);
+                eprint!("{e}");
                 std::process::exit(2);
             }
         }
-        println!("ok");
+        stdout_println(format_args!("ok"));
         return Ok(());
     }
     let clock = real_clock();
@@ -1516,24 +1665,21 @@ async fn run_daemon(
             .read(true)
             .write(true)
             .open(&lock_path)?;
-        match lock_file.try_lock() {
-            Ok(()) => {
-                use std::io::Write as _;
-                let mut f = lock_file;
-                f.set_len(0)?;
-                writeln!(f, "{}", std::process::id())?;
-                f.sync_all()?;
-                locks.push(f);
-            }
-            Err(_) => {
-                let holder = std::fs::read_to_string(&lock_path).unwrap_or_default();
-                let holder = holder.trim();
-                eprintln!(
-                    "database {} is locked by pid {} ({}); refusing to start a second daemon",
-                    project_cfg.db_path, holder, lock_path
-                );
-                std::process::exit(3);
-            }
+        if let Ok(()) = lock_file.try_lock() {
+            use std::io::Write as _;
+            let mut f = lock_file;
+            f.set_len(0)?;
+            writeln!(f, "{}", std::process::id())?;
+            f.sync_all()?;
+            locks.push(f);
+        } else {
+            let holder = std::fs::read_to_string(&lock_path).unwrap_or_default();
+            let holder = holder.trim();
+            eprintln!(
+                "database {} is locked by pid {} ({}); refusing to start a second daemon",
+                project_cfg.db_path, holder, lock_path
+            );
+            std::process::exit(3);
         }
         let store = Arc::new(SqliteStore::open(&project_cfg.db_path)?);
         // W4-2: one log line when this start wrote a pre-migration backup copy.
@@ -1544,18 +1690,19 @@ async fn run_daemon(
                 serde_json::json!({ "path": bak.display().to_string() })
             );
         }
-        stores.push(store.clone());
-        let engine = match hboard::build_engine(project_cfg, store, clock.clone(), lease.clone()) {
-            Ok(mut e) => {
-                // H2: the daemon config's [limits] apply to every engine.
-                e.config.limits = cfg.limits.clone();
-                Arc::new(e)
-            }
-            Err(e) => {
-                eprint!("{}", e);
-                std::process::exit(2);
-            }
-        };
+        stores.push(Arc::clone(&store));
+        let engine =
+            match hboard::build_engine(project_cfg, store, Arc::clone(&clock), lease.clone()) {
+                Ok(mut e) => {
+                    // H2: the daemon config's [limits] apply to every engine.
+                    e.config.limits = cfg.limits.clone();
+                    Arc::new(e)
+                }
+                Err(e) => {
+                    eprint!("{e}");
+                    std::process::exit(2);
+                }
+            };
         // C4: create schedule rows for schedule-triggered workflows at start.
         if let Ok(r) = engine.ensure_schedules() {
             hlog!(
@@ -1572,9 +1719,9 @@ async fn run_daemon(
     let sweeping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let last_sweep = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let sweeper_engines = engines.clone();
-    let sweeper_flag = sweeping.clone();
-    let sweeper_last = last_sweep.clone();
-    let sweeper_clock = clock.clone();
+    let sweeper_flag = Arc::clone(&sweeping);
+    let sweeper_last = Arc::clone(&last_sweep);
+    let sweeper_clock = Arc::clone(&clock);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(
             cfg.sweep_interval_secs.max(1),
@@ -1619,7 +1766,10 @@ async fn run_daemon(
     // S1: resolve the /app/ bundle (HBOARD_APP_DIR must contain an index.html,
     // else E-CFG-041 and the daemon refuses to start before binding anything).
     let (app_info, app_dir) = hboard::app::startup_app()?;
-    let default = engines[0].clone();
+    let default = engines
+        .first()
+        .map(Arc::clone)
+        .ok_or("daemon has no project engine")?;
     // F3: create the signal streams BEFORE binding and before the
     // "listening on" line. tokio registers the process handler when the
     // stream is created, not when it is first polled; creating them here
@@ -1691,8 +1841,8 @@ async fn run_daemon(
         let _ = tx.send(addr.to_string());
     } else {
         // First stdout line for daemon mode, also read by background up.
-        println!("listening on {}", addr);
         use std::io::Write as _;
+        stdout_println(format_args!("listening on {addr}"));
         std::io::stdout().flush()?;
     }
     hlog!(
@@ -1707,13 +1857,13 @@ async fn run_daemon(
     // registered when this future is first polled.
     let shutdown = async move {
         tokio::select! {
-            _ = async {
+            () = async {
                 match &mut sigterm {
                     Some(s) => { s.recv().await; }
                     None => std::future::pending::<()>().await,
                 }
             } => {}
-            _ = async {
+            () = async {
                 match &mut sigint {
                     Some(s) => { s.recv().await; }
                     None => std::future::pending::<()>().await,
@@ -1734,7 +1884,9 @@ async fn run_daemon(
         "shutdown",
         serde_json::json!({ "msg": "signal received, draining" })
     );
-    let grace = std::time::Duration::from_secs(cfg.shutdown_grace_seconds.max(0) as u64);
+    let grace = std::time::Duration::from_secs(
+        u64::try_from(cfg.shutdown_grace_seconds.max(0)).unwrap_or(0),
+    );
     let deadline = std::time::Instant::now() + grace;
     while sweeping.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < deadline
     {
@@ -1778,7 +1930,7 @@ fn load_or_create_ui_secret() -> Result<String, Box<dyn std::error::Error>> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::write(&path, format!("{}\n", secret))?;
+            std::fs::write(&path, format!("{secret}\n"))?;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
         #[cfg(not(unix))]

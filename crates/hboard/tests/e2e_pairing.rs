@@ -3,10 +3,12 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! Work order 7, E6: pairing and devices against a real daemon — 50
 //! concurrent POSTs of one code (exactly one wins), 200 devices listed,
 //! revoke racing later calls, hostile labels.
 
+use hboard::JsonField;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -47,8 +49,8 @@ fn copy_dir(src: &Path, dst: &Path) {
 }
 
 async fn start_daemon(tag: &str) -> (String, String, PathBuf, PathBuf, tokio::process::Child) {
-    let home = temp_dir(&format!("{}-home", tag));
-    let project = temp_dir(&format!("{}-proj", tag));
+    let home = temp_dir(&format!("{tag}-home"));
+    let project = temp_dir(&format!("{tag}-proj"));
     copy_dir(
         &repo_root().join("examples/hboard"),
         &project.join(".hboard"),
@@ -90,7 +92,7 @@ async fn start_daemon(tag: &str) -> (String, String, PathBuf, PathBuf, tokio::pr
         loop {
             match reader.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(_) => continue,
+                Ok(_) => {}
             }
         }
     });
@@ -113,25 +115,29 @@ async fn start_daemon(tag: &str) -> (String, String, PathBuf, PathBuf, tokio::pr
 
 async fn mint_code(client: &reqwest::Client, base: &str, secret: &str, label: &str) -> String {
     let r = client
-        .post(format!("{}/v1/owner/pair-codes", base))
-        .header(reqwest::header::COOKIE, format!("hboard_ui={}", secret))
+        .post(format!("{base}/v1/owner/pair-codes"))
+        .header(reqwest::header::COOKIE, format!("hboard_ui={secret}"))
         .json(&json!({"label": label}))
         .send()
         .await
         .unwrap();
-    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(r.status().as_u16(), 200, "pair code minted");
     let v: Value = r.json().await.unwrap();
-    v["code"].as_str().unwrap().to_string()
+    v.json_field("code").as_str().unwrap().to_string()
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the pairing race is one scripted sequence"
+)]
 async fn e6_pairing_race_200_devices_revoke_race_hostile_label() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
         let (base, secret, home, project, mut child) = start_daemon("e6").await;
         let _g_project = CleanDir(project.clone());
         let _g_home = CleanDir(home.clone());
         let client = reqwest::Client::new();
-        let cookie = format!("hboard_ui={}", secret);
+        let cookie = format!("hboard_ui={secret}");
 
         // --- 50 concurrent POSTs of ONE code: exactly one wins ---
         let code = mint_code(&client, &base, &secret, "race-phone").await;
@@ -142,14 +148,20 @@ async fn e6_pairing_race_200_devices_revoke_race_hostile_label() {
             let code = code.clone();
             handles.push(tokio::spawn(async move {
                 let r = client
-                    .post(format!("{}/pair", base))
+                    .post(format!("{base}/pair"))
                     .json(&json!({"code": code, "i": i}))
                     .send()
                     .await
                     .unwrap();
                 let status = r.status().as_u16();
                 let v: Value = r.json().await.unwrap();
-                (status, v["error"]["code"].as_str().map(|s| s.to_string()))
+                (
+                    status,
+                    v.json_field("error")
+                        .json_field("code")
+                        .as_str()
+                        .map(std::string::ToString::to_string),
+                )
             }));
         }
         let mut wins = 0;
@@ -176,7 +188,7 @@ async fn e6_pairing_race_200_devices_revoke_race_hostile_label() {
         for i in 0..199 {
             let code = mint_code(&client, &base, &secret, &format!("dev-{i}")).await;
             let r = client
-                .post(format!("{}/pair", base))
+                .post(format!("{base}/pair"))
                 .json(&json!({"code": code}))
                 .send()
                 .await
@@ -184,33 +196,40 @@ async fn e6_pairing_race_200_devices_revoke_race_hostile_label() {
             assert_eq!(r.status().as_u16(), 200, "pair {i}");
         }
         let r = client
-            .get(format!("{}/v1/owner/devices", base))
+            .get(format!("{base}/v1/owner/devices"))
             .header(reqwest::header::COOKIE, &cookie)
             .send()
             .await
             .unwrap();
         let v: Value = r.json().await.unwrap();
-        assert_eq!(v["result"].as_array().unwrap().len(), 200, "200 devices");
+        assert_eq!(
+            v.json_field("result").as_array().unwrap().len(),
+            200,
+            "200 devices"
+        );
 
         // --- hostile label: HTML + long text, stored, listed, never executed ---
-        let evil_label = "<script>alert(2)</script>".to_string() + &"L".repeat(500);
+        let mut evil_label = "<script>alert(2)</script>".to_string();
+        evil_label.push_str(&"L".repeat(500));
         let code = mint_code(&client, &base, &secret, &evil_label).await;
         let r = client
-            .post(format!("{}/pair", base))
+            .post(format!("{base}/pair"))
             .json(&json!({"code": code}))
             .send()
             .await
             .unwrap();
-        assert_eq!(r.status().as_u16(), 200);
+        assert_eq!(r.status().as_u16(), 200, "hostile label paired");
         let r = client
-            .get(format!("{}/v1/owner/devices", base))
+            .get(format!("{base}/v1/owner/devices"))
             .header(reqwest::header::COOKIE, &cookie)
             .send()
             .await
             .unwrap();
         let body = r.text().await.unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&body).unwrap()["result"]
+            serde_json::from_str::<Value>(&body)
+                .unwrap()
+                .json_field("result")
                 .as_array()
                 .unwrap()
                 .len(),
@@ -220,7 +239,7 @@ async fn e6_pairing_race_200_devices_revoke_race_hostile_label() {
         // the HTML UI page must escape it: /legacy or devices page is JSON here;
         // check the legacy HTML does not contain a raw script tag from the label
         let r = client
-            .get(format!("{}/legacy", base))
+            .get(format!("{base}/legacy"))
             .header(reqwest::header::COOKIE, &cookie)
             .send()
             .await
@@ -233,51 +252,60 @@ async fn e6_pairing_race_200_devices_revoke_race_hostile_label() {
 
         // --- revoke racing later calls: after revoke, the very next call is refused ---
         let r = client
-            .get(format!("{}/v1/owner/devices", base))
+            .get(format!("{base}/v1/owner/devices"))
             .header(reqwest::header::COOKIE, &cookie)
             .send()
             .await
             .unwrap();
         let v: Value = r.json().await.unwrap();
-        let target = v["result"][0]["id"].as_str().unwrap().to_string();
+        let target = v
+            .json_field("result")
+            .get(0)
+            .expect("in range")
+            .json_field("id")
+            .as_str()
+            .unwrap()
+            .to_string();
         // mint one more code, pair it, keep its token, then revoke
         let code = mint_code(&client, &base, &secret, "racing").await;
         let r = client
-            .post(format!("{}/pair", base))
+            .post(format!("{base}/pair"))
             .json(&json!({"code": code}))
             .send()
             .await
             .unwrap();
         let v: Value = r.json().await.unwrap();
-        let racing_cookie = format!("hboard_ui={}", v["token"].as_str().unwrap());
+        let racing_cookie = format!("hboard_ui={}", v.json_field("token").as_str().unwrap());
         let r = client
-            .get(format!("{}/v1/owner/devices", base))
+            .get(format!("{base}/v1/owner/devices"))
             .header(reqwest::header::COOKIE, &cookie)
             .send()
             .await
             .unwrap();
         let v: Value = r.json().await.unwrap();
-        let rid = v["result"]
+        let rid = v
+            .json_field("result")
             .as_array()
             .unwrap()
             .iter()
-            .find(|d| d["label"] == "racing")
-            .unwrap()["id"]
+            .find(|d| d.json_field("label") == "racing")
+            .unwrap()
+            .json_field("id")
             .as_str()
             .unwrap()
             .to_string();
         let _ = target;
         let r = client
-            .post(format!("{}/v1/owner/devices/{}/revoke", base, rid))
+            .post(format!("{base}/v1/owner/devices/{rid}/revoke"))
             .header(reqwest::header::COOKIE, &cookie)
             .json(&json!({}))
             .send()
             .await
             .unwrap();
-        assert_eq!(r.status().as_u16(), 200);
+        assert_eq!(r.status().as_u16(), 200, "device revoked");
         // the racing device's very next call is refused
         let r = client
-            .get(format!("{}/v1/status", base))
+            .get(format!("{base}/v1/status"))
             .header(reqwest::header::COOKIE, &racing_cookie)
             .send()
             .await
@@ -289,7 +317,11 @@ async fn e6_pairing_race_200_devices_revoke_race_hostile_label() {
             r.status()
         );
         let v: Value = r.json().await.unwrap();
-        assert_eq!(v["error"]["code"], "device_expired", "{v}");
+        assert_eq!(
+            v.json_field("error").json_field("code"),
+            "device_expired",
+            "{v}"
+        );
 
         let _ = child.kill().await;
         let _ = child.wait().await;

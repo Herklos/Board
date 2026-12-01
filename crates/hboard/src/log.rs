@@ -1,22 +1,29 @@
-//! H5: in-tree JSON-lines logger (no tracing crate). Levels from HBOARD_LOG
+//! H5: in-tree JSON-lines logger (no tracing crate). Levels from `HBOARD_LOG`
 //! (default info). One JSON object per line with ts/level/msg plus structured
 //! fields; request and response bodies, tokens and secrets are never logged —
 //! callers pass only ids and codes. Output goes to stderr, or is appended to
-//! HBOARD_LOG_FILE (created with mode 0600).
+//! `HBOARD_LOG_FILE` (created with mode 0600).
 
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 
+/// Log severity, ordered from most severe (`Error`) to least (`Debug`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Level {
+    /// A failure the operator should see.
     Error,
+    /// A recoverable problem.
     Warn,
+    /// A normal operational event.
     Info,
+    /// Extra detail for debugging.
     Debug,
 }
 
 impl Level {
+    /// Returns the lowercase name written into each log line.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Level::Error => "error",
@@ -83,15 +90,15 @@ fn open_log_file(path: &str) -> Option<std::fs::File> {
         .ok()
 }
 
-/// Initialize from the environment: HBOARD_LOG (level), HBOARD_LOG_FILE (path).
+/// Initialize from the environment: `HBOARD_LOG` (level), `HBOARD_LOG_FILE` (path).
 pub fn init() {
-    let level = std::env::var("HBOARD_LOG")
-        .map(|s| Level::parse(&s))
-        .unwrap_or(Level::Info);
+    let level = std::env::var("HBOARD_LOG").map_or(Level::Info, |s| Level::parse(&s));
     let file = std::env::var("HBOARD_LOG_FILE")
         .ok()
         .and_then(|p| open_log_file(&p));
-    let mut s = sink().lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = sink()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     s.level = level;
     s.file = file;
 }
@@ -100,7 +107,9 @@ pub fn init() {
 #[doc(hidden)]
 pub fn set_sink_for_test(path: &str, level: Level) {
     let file = open_log_file(path);
-    let mut s = sink().lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = sink()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     s.level = level;
     s.file = file;
 }
@@ -108,38 +117,39 @@ pub fn set_sink_for_test(path: &str, level: Level) {
 fn now_string() -> String {
     let epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs().cast_signed());
     hboard_core::engine::clock::format_epoch(epoch)
 }
 
 /// Emit one JSON line. `fields` is merged into the top-level object.
 pub fn emit(level: Level, msg: &str, fields: Value) {
-    let mut s = match sink().lock() {
-        Ok(g) => g,
-        Err(_) => return, // a poisoned log lock must never take the daemon down
+    // A poisoned log lock must never take the daemon down.
+    let Ok(mut s) = sink().lock() else {
+        return;
     };
     if level > s.level {
         return;
     }
     let mut rec = json!({ "ts": now_string(), "level": level.as_str(), "msg": msg });
-    if let (Some(obj), Some(extra)) = (rec.as_object_mut(), fields.as_object()) {
+    if let (Some(obj), Value::Object(extra)) = (rec.as_object_mut(), fields) {
         for (k, v) in extra {
-            obj.insert(k.clone(), v.clone());
+            obj.insert(k, v);
         }
     }
     let line = rec.to_string();
     match &mut s.file {
         Some(f) => {
-            let _ = writeln!(f, "{}", line);
+            let _ = writeln!(f, "{line}");
             let _ = f.flush();
         }
         None => {
-            let _ = writeln!(std::io::stderr(), "{}", line);
+            let _ = writeln!(std::io::stderr(), "{line}");
         }
     }
 }
 
+/// Writes one JSON log line at `$lvl` (`Error`, `Warn`, `Info`, or `Debug`).
+/// `$msg` is the message and `$fields` is a JSON object merged into the line.
 #[macro_export]
 macro_rules! hlog {
     ($lvl:ident, $msg:expr, $fields:expr) => {

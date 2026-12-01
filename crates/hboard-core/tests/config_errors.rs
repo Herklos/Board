@@ -4,9 +4,9 @@
     reason = "integration tests use panics as assertions"
 )]
 //! B3: the config error catalogue. Every validator error carries a stable
-//! E-CFG-nnn code at the front of its message; docs/CONFIG_ERRORS.md lists
+//! E-CFG-nnn code at the front of its message; `docs/CONFIG_ERRORS.md` lists
 //! cause and fix per code. This file holds at least one bad config per code,
-//! and every_error_code_is_documented checks the source codes and the doc
+//! and `every_error_code_is_documented` checks the source codes and the doc
 //! are the same set.
 
 use hboard_core::config::daemon::DaemonConfig;
@@ -33,7 +33,7 @@ fn dir_with(roles: &str, teams: &str, workflows: &[(&str, &str)]) -> PathBuf {
     d
 }
 
-/// Run validate_dir and return the joined "file:line: message" string.
+/// Run `validate_dir` and return the joined "<file:line>: message" string.
 fn run(dir: &Path) -> String {
     match validate_dir(dir) {
         Ok(ps) => ps
@@ -60,6 +60,10 @@ fn case(roles: &str, teams: &str, workflows: &[(&str, &str)], code: &str) {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one case per error code; splitting the catalogue splits the list"
+)]
 #[test]
 fn config_error_catalogue() {
     // E-CFG-001 / 002: load-level errors.
@@ -293,6 +297,34 @@ fn config_error_catalogue() {
     );
 }
 
+/// `E-CFG-` codes in `text`, in the order they appear.
+fn e_cfg_codes(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut codes = Vec::new();
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        if bytes.get(i..i + 6) == Some(b"E-CFG-".as_slice()) {
+            let mut j = i + 6;
+            while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+                j += 1;
+            }
+            if j == i + 6 {
+                i += 1;
+                continue;
+            }
+            let Some(code) = text.get(i..j) else {
+                i += 1;
+                continue;
+            };
+            codes.push(code.to_string());
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    codes
+}
+
 /// The codes found in the sources must be exactly the codes in the doc.
 #[test]
 fn every_error_code_is_documented() {
@@ -309,25 +341,7 @@ fn every_error_code_is_documented() {
     ] {
         src.push_str(&std::fs::read_to_string(root.join(f)).unwrap());
     }
-    let mut codes: Vec<String> = Vec::new();
-    let bytes = src.as_bytes();
-    let mut i = 0;
-    while i + 8 <= bytes.len() {
-        if &bytes[i..i + 6] == b"E-CFG-" {
-            let mut j = i + 6;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if j == i + 6 {
-                i += 1;
-                continue;
-            }
-            codes.push(src[i..j].to_string());
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
+    let mut codes = e_cfg_codes(&src);
     codes.sort();
     codes.dedup();
     assert!(
@@ -343,25 +357,7 @@ fn every_error_code_is_documented() {
         );
     }
     // And the reverse: no documented code that is not in the source.
-    let mut doc_codes: Vec<String> = Vec::new();
-    let db = doc.as_bytes();
-    let mut i = 0;
-    while i + 8 <= db.len() {
-        if &db[i..i + 6] == b"E-CFG-" {
-            let mut j = i + 6;
-            while j < db.len() && db[j].is_ascii_digit() {
-                j += 1;
-            }
-            if j == i + 6 {
-                i += 1;
-                continue;
-            }
-            doc_codes.push(doc[i..j].to_string());
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
+    let doc_codes = e_cfg_codes(&doc);
     for c in &doc_codes {
         assert!(codes.contains(c), "doc code {c} not found in source");
     }
@@ -384,8 +380,7 @@ fn public_url_shape_is_validated() {
         };
         assert!(
             hboard_core::config::validator::validate_daemon(&cfg).is_ok(),
-            "{} must be accepted",
-            u
+            "{u} must be accepted"
         );
     }
     let bad = [
@@ -405,7 +400,7 @@ fn public_url_shape_is_validated() {
             ..DaemonConfig::default()
         };
         let e = hboard_core::config::validator::validate_daemon(&cfg).unwrap_err();
-        assert!(e.contains("E-CFG-042"), "{} -> {}", u, e);
+        assert!(e.contains("E-CFG-042"), "{u} -> {e}");
     }
 }
 
@@ -413,13 +408,13 @@ fn public_url_shape_is_validated() {
 #[test]
 fn device_idle_days_is_validated() {
     use hboard_core::config::daemon::DaemonConfig;
-    assert!(hboard_core::config::validator::validate_daemon(&DaemonConfig::default()).is_ok());
+    hboard_core::config::validator::validate_daemon(&DaemonConfig::default()).unwrap();
     for bad in [0, -1, -90] {
         let cfg = DaemonConfig {
             device_idle_days: bad,
             ..DaemonConfig::default()
         };
         let e = hboard_core::config::validator::validate_daemon(&cfg).unwrap_err();
-        assert!(e.contains("E-CFG-044"), "{} -> {}", bad, e);
+        assert!(e.contains("E-CFG-044"), "{bad} -> {e}");
     }
 }

@@ -7,6 +7,7 @@
 
 use hboard::api::server::summary_hash;
 use hboard::web::escape_html;
+use hboard::JsonField;
 use hboard_core::config::validator;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
@@ -25,7 +26,11 @@ fn hash_token(token: &str) -> String {
 fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let engine = Engine::new(store.clone(), clock.clone(), EngineConfig::default());
+    let engine = Engine::new(
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        EngineConfig::default(),
+    );
     store
         .create_agent(&Agent {
             id: "planner-laptop".into(),
@@ -94,14 +99,14 @@ fn approval_flow_via_engine() {
             "j1",
         )
         .unwrap();
-    let sid = sid["session_id"].as_str().unwrap().to_string();
+    let sid = sid.json_field("session_id").as_str().unwrap().to_string();
     let claim = engine.claim_next(&sid, None, "c1").unwrap();
-    let step_id = claim["step_id"].as_str().unwrap().to_string();
+    let step_id = claim.json_field("step_id").as_str().unwrap().to_string();
     let appr = engine
         .request_approval(&sid, &step_id, "Please approve this spec row", "a1")
         .unwrap();
-    assert_eq!(appr["state"], "awaiting_approval");
-    let appr_id = appr["approval_id"].as_str().unwrap();
+    assert_eq!(appr.json_field("state"), "awaiting_approval");
+    let appr_id = appr.json_field("approval_id").as_str().unwrap();
     clock.advance(60);
     assert_eq!(
         store.get_approval(appr_id).unwrap().created_at.as_deref(),
@@ -132,8 +137,7 @@ fn examples_validate() {
     let problems = validator::validate_dir(&dir).unwrap();
     assert!(
         problems.is_empty(),
-        "example config has problems: {:?}",
-        problems
+        "example config has problems: {problems:?}"
     );
 }
 

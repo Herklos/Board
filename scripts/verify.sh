@@ -54,6 +54,9 @@ cargo fmt --check || fail "cargo fmt --check"
 step "cargo clippy --workspace --all-targets -- -D warnings"
 timeout 900 cargo clippy --workspace --all-targets -- -D warnings >"$LOG" 2>&1 || { tail -30 "$LOG"; fail "clippy"; }
 
+step "cargo clippy -p hboard --all-targets --features failpoints -- -D warnings"
+timeout 900 cargo clippy -p hboard --all-targets --features failpoints -- -D warnings >"$LOG" 2>&1 || { tail -30 "$LOG"; fail "clippy failpoints"; }
+
 step "dependency rules"
 # rusqlite may only be a DIRECT dependency of hboard-sqlite (depth 1).
 for c in hboard-core hboard-mcp hboard hboard-sqlite; do

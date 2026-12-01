@@ -3,10 +3,12 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! C5: guards are evaluated from the table (D9), the verification stage is not
 //! a second step row (D4), independence uses the actual submitter (D5), loops
-//! are counted from verdicts (D6), on_exhausted human/fail (D7).
+//! are counted from verdicts (D6), `on_exhausted` human/fail (D7).
 
+use hboard::JsonField;
 use hboard_core::config::workflows::{
     BoardConfig, FlowEntry, Role, RolesFile, StepEntry, WorkflowFile,
 };
@@ -34,19 +36,23 @@ struct F {
 }
 
 fn fixture() -> F {
-    fixture_with(repo_root().join("examples/hboard"))
+    fixture_with(&repo_root().join("examples/hboard"))
 }
 
-fn fixture_with(dir: std::path::PathBuf) -> F {
+fn fixture_with(dir: &std::path::Path) -> F {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let board = BoardConfig::load(&dir).unwrap();
+    let board = BoardConfig::load(dir).unwrap();
     let cfg = EngineConfig {
         board,
         project: "default".into(),
         ..EngineConfig::default()
     };
-    let engine = Engine::new(store.clone(), clock, cfg);
+    let engine = Engine::new(
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        clock,
+        cfg,
+    );
     for (id, role, token) in [
         ("b-lap", "builder", "b-tok"),
         ("r-lap", "reviewer", "r-tok"),
@@ -70,7 +76,8 @@ fn fixture_with(dir: std::path::PathBuf) -> F {
 fn join(f: &F, token: &str, model: &str, role: &str, key: &str) -> String {
     f.engine
         .join(token, "t", model, None, "implementation", role, key)
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string()
@@ -113,13 +120,17 @@ fn file_task(f: &F) -> (String, String, String) {
         )
         .unwrap();
     (
-        r["record_id"].as_str().unwrap().to_string(),
-        r["run_id"].as_str().unwrap().to_string(),
-        r["step_id"].as_str().unwrap().to_string(),
+        r.json_field("record_id").as_str().unwrap().to_string(),
+        r.json_field("run_id").as_str().unwrap().to_string(),
+        r.json_field("step_id").as_str().unwrap().to_string(),
     )
 }
 
 #[test]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the scenario uses one-letter record ids"
+)]
 fn coding_task_end_to_end() {
     let f = fixture();
     let (rec_id, run_id, step_id) = file_task(&f);
@@ -129,27 +140,27 @@ fn coding_task_end_to_end() {
         .list_queued_steps("default", "builder", "implementation")
         .unwrap();
     assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].name, "builder.implement");
+    assert_eq!(queued.first().expect("in range").name, "builder.implement");
 
     let b = join(&f, "b-tok", "claude-sonnet", "builder", "j1");
     let claim = f.engine.claim_next(&b, Some(&rec_id), "c1").unwrap();
-    assert_eq!(claim["step_id"], step_id);
+    assert_eq!(*claim.json_field("step_id"), step_id);
     let s = f
         .engine
         .submit(&b, &step_id, "abc123", EV_OK, "s1")
         .unwrap();
-    assert_eq!(s["state"], "verifying");
+    assert_eq!(s.json_field("state"), "verifying");
 
     // The reviewer claims the verifying step through claim_next (D4).
     let r = join(&f, "r-tok", "gpt-5", "reviewer", "j2");
     let claim = f.engine.claim_next(&r, Some(&rec_id), "c2").unwrap();
-    assert_eq!(claim["step_id"], step_id);
-    assert_eq!(claim["state"], "verifying");
+    assert_eq!(*claim.json_field("step_id"), step_id);
+    assert_eq!(claim.json_field("state"), "verifying");
     let v = f
         .engine
         .verify(&r, &step_id, "accept", Some("looks good"), None, None, "v1")
         .unwrap();
-    assert_eq!(v["state"], "accepted");
+    assert_eq!(v.json_field("state"), "accepted");
     // The run is done and the record status was updated.
     assert_eq!(f.store.get_run(&run_id).unwrap().state, "done");
     assert_eq!(f.store.get_record(&rec_id).unwrap().status, "done");
@@ -226,19 +237,19 @@ fn loop_limit_then_fail() {
         serde_yaml::to_string(&wf).unwrap(),
     )
     .unwrap();
-    let f = fixture_with(dir.clone());
+    let f = fixture_with(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 
     f.store.create_record(&task_record("default#1")).unwrap();
     let run = f.engine.start_run("default#1", "wf-fail", "sr").unwrap();
-    let step_id = run["step_id"].as_str().unwrap().to_string();
-    let run_id = run["run_id"].as_str().unwrap().to_string();
+    let step_id = run.json_field("step_id").as_str().unwrap().to_string();
+    let run_id = run.json_field("run_id").as_str().unwrap().to_string();
     let b = join(&f, "b-tok", "claude-sonnet", "builder", "j1");
     f.engine.claim_next(&b, None, "c0").unwrap();
     f.engine.submit(&b, &step_id, "c0", EV_OK, "s0").unwrap();
     let r = join(&f, "r-tok", "gpt-5", "reviewer", "j2");
     for i in 0..2 {
-        let clause = format!("[test] c{}", i);
+        let clause = format!("[test] c{i}");
         f.engine
             .verify(
                 &r,
@@ -247,7 +258,7 @@ fn loop_limit_then_fail() {
                 None,
                 None,
                 Some(&clause),
-                &format!("v{}", i),
+                &format!("v{i}"),
             )
             .unwrap();
         if i == 0 {
@@ -270,7 +281,7 @@ fn loop_base_resets_after_release() {
     let r = join(&f, "r-tok", "gpt-5", "reviewer", "j2");
     // Three rejects with distinct clauses: loop_exhausted hold at max_loops 3.
     for i in 0..3 {
-        let clause = format!("[test] c{}", i);
+        let clause = format!("[test] c{i}");
         f.engine
             .verify(
                 &r,
@@ -279,7 +290,7 @@ fn loop_base_resets_after_release() {
                 None,
                 None,
                 Some(&clause),
-                &format!("v{}", i),
+                &format!("v{i}"),
             )
             .unwrap();
         if i < 2 {
@@ -306,13 +317,13 @@ fn loop_base_resets_after_release() {
     let st = f.store.get_step(&step_id).unwrap();
     let payload: serde_json::Value =
         serde_json::from_str(st.payload_json.as_ref().unwrap()).unwrap();
-    assert_eq!(payload["loop_base"], 3);
+    assert_eq!(payload.json_field("loop_base"), 3);
     assert_eq!(f.store.get_run(&run_id).unwrap().state, "running");
     // Two more rejects: count 5 - base 3 = 2 < 3, no new hold.
     f.engine.claim_next(&b, Some(&rec_id), "c10").unwrap();
     f.engine.submit(&b, &step_id, "c10", EV_OK, "s10").unwrap();
     for i in 3..5 {
-        let clause = format!("[test] c{}", i);
+        let clause = format!("[test] c{i}");
         f.engine
             .verify(
                 &r,
@@ -321,7 +332,7 @@ fn loop_base_resets_after_release() {
                 None,
                 None,
                 Some(&clause),
-                &format!("v{}", i),
+                &format!("v{i}"),
             )
             .unwrap();
         if i == 3 {
@@ -354,7 +365,9 @@ fn tests_pass_refuses_submit_without_passing_evidence() {
         .unwrap_err();
     let te = match e {
         hboard_core::engine::machine::EngineError::Tool(t) => t,
-        other => panic!("expected tool error, got {:?}", other),
+        other @ hboard_core::engine::machine::EngineError::Store(_) => {
+            panic!("expected tool error, got {other:?}")
+        }
     };
     assert_eq!(te.code, "tests_not_passing");
     assert_eq!(f.store.get_step(&step_id).unwrap().state, "leased");
@@ -398,7 +411,7 @@ fn tests_pass_refuses_submit_without_passing_evidence() {
         .engine
         .submit(&b, &step_id, "abc123", EV_OK, "s4")
         .unwrap();
-    assert_eq!(s["state"], "verifying");
+    assert_eq!(s.json_field("state"), "verifying");
 }
 
 #[test]
@@ -426,7 +439,7 @@ fn same_family_verifier_refused_by_actual_submitter() {
         .engine
         .verify(&r_ok, &step_id, "accept", None, None, None, "v2")
         .unwrap();
-    assert_eq!(v["state"], "accepted");
+    assert_eq!(v.json_field("state"), "accepted");
 }
 
 #[test]
@@ -439,8 +452,7 @@ fn all_guards_have_an_evaluator() {
             Ok(()) => {}
             Err(f) => assert_ne!(
                 f.code, "unknown_guard",
-                "guard '{}' has no evaluator in guards::evaluate",
-                g
+                "guard '{g}' has no evaluator in guards::evaluate"
             ),
         }
     }

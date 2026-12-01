@@ -3,10 +3,12 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! Work order 7, E8: the real MCP stdio shim against a real daemon (malformed,
 //! partial, oversized and concurrent frames; every tool x role grant) plus
-//! CLI subcommand misuse (no daemon, dead URL, HBOARD_URL), exit codes.
+//! CLI subcommand misuse (no daemon, dead URL, `HBOARD_URL`), exit codes.
 
+use hboard::JsonField;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -63,7 +65,7 @@ fn shim_exchange(url: &str, token: &str, lines: &[String]) -> (Vec<Value>, i32) 
     {
         let mut stdin = child.stdin.take().unwrap();
         for l in lines {
-            let _ = writeln!(stdin, "{}", l);
+            let _ = writeln!(stdin, "{l}");
         }
     }
     let out = child.wait_with_output().unwrap();
@@ -92,8 +94,8 @@ fn cli(
 }
 
 async fn start_daemon(tag: &str) -> (String, PathBuf, PathBuf, tokio::process::Child) {
-    let home = temp_dir(&format!("{}-home", tag));
-    let project = temp_dir(&format!("{}-proj", tag));
+    let home = temp_dir(&format!("{tag}-home"));
+    let project = temp_dir(&format!("{tag}-proj"));
     copy_dir(
         &repo_root().join("examples/hboard"),
         &project.join(".hboard"),
@@ -135,7 +137,7 @@ async fn start_daemon(tag: &str) -> (String, PathBuf, PathBuf, tokio::process::C
         loop {
             match reader.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(_) => continue,
+                Ok(_) => {}
             }
         }
     });
@@ -162,7 +164,7 @@ fn token(home: &Path, project: &Path, role: &str, machine: &str) -> String {
         ],
         &[],
     );
-    assert!(out.status.success());
+    assert!(out.status.success(), "token created");
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .find_map(|l| l.strip_prefix("token: "))
@@ -181,7 +183,7 @@ fn e8_shim_frames_and_grants_real_daemon() {
         let r_tok = token(&home, &project, "reviewer", "r1");
         // file one record so claim/read have something
         let out = cli(&home, &project, &["file", "--url", &base, "--project", "default", "--kind", "task", "--title", "T", "--criterion", "[test] x", "--workflow", "coding-task"], &[]);
-        assert!(out.status.success());
+        assert!(out.status.success(), "file created");
         let rec = String::from_utf8_lossy(&out.stdout)
             .lines()
             .find_map(|l| l.strip_prefix("record: "))
@@ -201,8 +203,6 @@ fn e8_shim_frames_and_grants_real_daemon() {
                 let args = match *t {
                     "join" => json!({"harness":"claude-code","model":"m","team":"implementation","role":role}),
                     "read_item" => json!({"record_id": rec}),
-                    "list_items" => json!({}),
-                    "claim_next" => json!({}),
                     _ => json!({}),
                 };
                 lines.push(json!({"jsonrpc":"2.0","id":10+i,"method":"tools/call","params":{"name":t,"arguments":args}}).to_string());
@@ -211,20 +211,20 @@ fn e8_shim_frames_and_grants_real_daemon() {
             assert_eq!(code, 0, "shim exit code {code}");
             // initialize + tools/list + 1 notification (no response) + join + 10 calls
             assert!(resp.len() >= 12, "responses: {}", resp.len());
-            let list = resp.iter().find(|r| r["id"] == 2).unwrap();
-            let listed: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+            let list = resp.iter().find(|r| r.json_field("id") == 2).unwrap();
+            let listed: Vec<&str> = list.json_field("result").json_field("tools").as_array().unwrap().iter().map(|t| t.json_field("name").as_str().unwrap()).collect();
             for t in tools {
                 assert!(listed.contains(&t), "tools/list has {t}");
             }
             for (i, t) in tools.iter().enumerate() {
-                let r = resp.iter().find(|r| r["id"] == json!(10 + i)).unwrap_or_else(|| panic!("no response for {t}"));
-                assert_eq!(r["jsonrpc"], "2.0");
-                if r.get("result").and_then(|x| x.get("isError")).and_then(|b| b.as_bool()).unwrap_or(false) {
+                let r = resp.iter().find(|r| r.json_field("id") == &json!(10 + i)).unwrap_or_else(|| panic!("no response for {t}"));
+                assert_eq!(r.json_field("jsonrpc"), "2.0");
+                if r.get("result").and_then(|x| x.get("isError")).and_then(serde_json::Value::as_bool).unwrap_or(false) {
                     // a denial must carry code + rule + next in the text
-                    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+                    let text = r.json_field("result").json_field("content").get(0).expect("in range").json_field("text").as_str().unwrap();
                     let e: Value = serde_json::from_str(text).unwrap();
-                    assert!(e["code"].is_string(), "{t}: {text}");
-                    assert!(e["rule"].is_string() && e["next"].is_string(), "{t} denial explains itself: {text}");
+                    assert!(e.json_field("code").is_string(), "{t}: {text}");
+                    assert!(e.json_field("rule").is_string() && e.json_field("next").is_string(), "{t} denial explains itself: {text}");
                 }
             }
         }
@@ -235,11 +235,11 @@ fn e8_shim_frames_and_grants_real_daemon() {
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"verify","arguments":{}}}).to_string(),
         ];
         let (resp, _) = shim_exchange(&base, &b_tok, &lines);
-        let v = resp.iter().find(|r| r["id"] == 3).unwrap();
-        assert_eq!(v["result"]["isError"], true, "builder verify denied: {v}");
-        let text = v["result"]["content"][0]["text"].as_str().unwrap();
+        let v = resp.iter().find(|r| r.json_field("id") == 3).unwrap();
+        assert_eq!(v.json_field("result").json_field("isError"), true, "builder verify denied: {v}");
+        let text = v.json_field("result").json_field("content").get(0).expect("in range").json_field("text").as_str().unwrap();
         let e: Value = serde_json::from_str(text).unwrap();
-        assert!(e["rule"].is_string() && e["next"].is_string(), "gate denial explains itself: {text}");
+        assert!(e.json_field("rule").is_string() && e.json_field("next").is_string(), "gate denial explains itself: {text}");
 
         // --- malformed / partial / oversized / concurrent frames ---
         let mut lines = vec![
@@ -257,12 +257,12 @@ fn e8_shim_frames_and_grants_real_daemon() {
         assert_eq!(code, 0, "shim survives abuse, exit {code}");
         // every id 100..150 answered, the valid initialize answered, garbage answered with an error
         for i in 100..150 {
-            assert!(resp.iter().any(|r| r["id"] == json!(i)), "missing response {i}");
+            assert!(resp.iter().any(|r| r.json_field("id") == &json!(i)), "missing response {i}");
         }
-        assert!(resp.iter().any(|r| r["id"] == 200 && r.get("result").is_some()), "valid frame after garbage answered");
+        assert!(resp.iter().any(|r| r.json_field("id") == 200 && r.get("result").is_some()), "valid frame after garbage answered");
         let err_count = resp.iter().filter(|r| r.get("error").is_some()).count();
         assert!(err_count >= 2, "garbage lines got JSON-RPC errors: {err_count}");
-        let oversized = resp.iter().find(|r| r["id"] == 99);
+        let oversized = resp.iter().find(|r| r.json_field("id") == 99);
         if let Some(r) = oversized {
             assert!(r.get("error").is_some() || r.get("result").is_some(), "oversized answered: {r}");
         }
@@ -332,9 +332,7 @@ fn e8_cli_misuse_exit_codes_no_daemon() {
         // prints the raw reqwest error instead of the "no daemon" hint)
         assert!(
             !all.is_empty() && !all.contains("panicked"),
-            "message for {:?}: {}",
-            args,
-            all
+            "message for {args:?}: {all}"
         );
         // --json answers must be valid JSON when they print JSON
         if args.contains(&"--json") {

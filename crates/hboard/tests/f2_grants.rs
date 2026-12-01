@@ -3,8 +3,10 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! F2.7: grants fully derived from roles.yaml, with golden files.
 
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -12,7 +14,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn stage(test_name: &str) -> std::path::PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let tmp = std::env::temp_dir().join(format!("hboard-f2grants-{}-{}", test_name, n));
+    let tmp = std::env::temp_dir().join(format!("hboard-f2grants-{test_name}-{n}"));
     let dst = tmp.join(".hboard");
     if dst.exists() {
         let _ = std::fs::remove_dir_all(&tmp);
@@ -47,7 +49,8 @@ fn run_grants(dir: &std::path::Path, role: &str, harness: &str) -> String {
 }
 
 fn allow_list(json: &serde_json::Value) -> Vec<String> {
-    json["permissions"]["allow"]
+    json.json_field("permissions")
+        .json_field("allow")
         .as_array()
         .unwrap()
         .iter()
@@ -84,8 +87,7 @@ fn reviewer_can_run_check_command() {
     // check comes from roles.yaml: reviewer check = "cargo test"
     assert!(
         allow.iter().any(|a| a == "Bash(cargo test)"),
-        "allow was {:?}",
-        allow
+        "allow was {allow:?}"
     );
     assert!(!allow.iter().any(|a| a == "Bash"));
 }
@@ -108,10 +110,10 @@ fn codex_mcp_config_is_toml_not_json() {
         .unwrap();
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(s.contains("[mcp_servers.hboard]"), "not TOML: {}", s);
+    assert!(s.contains("[mcp_servers.hboard]"), "not TOML: {s}");
     assert!(s.contains("command = \"hboard\""));
     assert!(s.contains("env_vars = [\"HBOARD_TOKEN\""));
-    assert!(!s.trim_start().starts_with('{'), "still JSON: {}", s);
+    assert!(!s.trim_start().starts_with('{'), "still JSON: {s}");
     // The claude-code twin stays JSON (.mcp.json).
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
         .args(["mcp-config", "--harness", "claude-code"])
@@ -119,7 +121,12 @@ fn codex_mcp_config_is_toml_not_json() {
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout).to_string();
     let v: serde_json::Value = serde_json::from_str(&s).unwrap();
-    assert!(v["mcpServers"]["hboard"]["command"] == "hboard");
+    assert_eq!(
+        v.json_field("mcpServers")
+            .json_field("hboard")
+            .json_field("command"),
+        "hboard"
+    );
 }
 
 #[test]
@@ -154,9 +161,7 @@ fn golden_files_match() {
                 assert_eq!(
                     out.trim(),
                     golden.trim(),
-                    "golden mismatch for {} {}",
-                    role,
-                    harness
+                    "golden mismatch for {role} {harness}"
                 );
             } else {
                 panic!("missing golden file {}", golden_path.display());

@@ -7,25 +7,39 @@ use std::path::Path;
 /// roles.yaml
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RolesFile {
+    /// Roles keyed by name.
     #[serde(default)]
     pub roles: HashMap<String, Role>,
+    /// Model-name fragments mapped to a family, in file order.
+    /// The first fragment found in the lowercased model name wins.
+    /// An empty list keeps the built-in defaults.
     #[serde(default)]
     pub families: Vec<FamilyEntry>,
 }
 
+/// One role in roles.yaml.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Role {
+    /// Skill directory under `.hboard/skills/` this role's session follows.
     pub skill: String,
+    /// Tool names granted to the role (`read`, `write`, `shell`, `test`, `spec`).
+    /// `write` grants submit and `test` grants verify.
     #[serde(default)]
     pub tools: Vec<String>,
+    /// Record kinds this role reads.
     #[serde(default)]
     pub reads: Vec<String>,
+    /// Record kinds this role writes.
     #[serde(default)]
     pub writes: Vec<String>,
+    /// True when this role works in a git worktree.
     #[serde(default)]
     pub worktree: bool,
+    /// Role whose work this one verifies. Its model family must differ from the producer's.
     pub independent_of: Option<String>,
+    /// Optional harness name kept on the role (`claude-code`, `codex`).
     pub harness: Option<String>,
+    /// Optional machine name kept on the role.
     pub machine: Option<String>,
     /// The check command this role runs (used for Bash(<check>) grants).
     pub check: Option<String>,
@@ -33,32 +47,44 @@ pub struct Role {
     pub worktree_glob: Option<String>,
 }
 
+/// One model-family rule in roles.yaml `families`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FamilyEntry {
+    /// Fragment matched against the lowercased model name.
     pub contains: String,
+    /// Family assigned when the fragment matches.
     pub family: String,
 }
 
 /// teams.yaml
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TeamsFile {
+    /// Teams keyed by name.
     #[serde(default)]
     pub teams: HashMap<String, Team>,
 }
 
+/// Roles and workflows that belong to one team.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Team {
+    /// Role names that may join this team.
     pub roles: Vec<String>,
+    /// Workflow names this team runs.
     pub workflows: Vec<String>,
 }
 
 /// One workflow file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowFile {
+    /// Name other config uses to point at this workflow.
     pub name: String,
+    /// Record kind this workflow runs (`task`, `spec_row`, `roadmap_phase`).
     pub applies_to: String,
+    /// When a run starts: `created`, or `schedule:` plus a UTC cron expression.
+    /// Defaults to `created`.
     #[serde(default = "default_trigger")]
     pub trigger: String,
+    /// Entries the run walks, in order.
     pub flow: Vec<FlowEntry>,
 }
 
@@ -70,23 +96,36 @@ fn default_trigger() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum FlowEntry {
+    /// Work for one role, named `role.action`.
     Step(StepEntry),
+    /// A person approves before the run continues.
     Gate(GateEntry),
+    /// Follow-up records created from the previous step's evidence.
     File(FileEntry),
+    /// Stops the run in `awaiting_landing`.
     Land(LandEntry),
 }
 
+/// One `step` in a workflow flow.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StepEntry {
+    /// Step name, `role.action`. The role is the text before the first dot.
     pub step: String,
+    /// Guard names that must pass before the step is accepted.
     #[serde(default)]
     pub requires: Vec<String>,
+    /// Step to return to on reject. It must be the step entry immediately before.
     pub on_reject: Option<String>,
+    /// Reject count that exhausts the loop (default 3, at least 1).
     #[serde(default = "default_max_loops")]
     pub max_loops: i64,
+    /// What happens at the loop limit: `human` holds for a person,
+    /// `fail` fails the step, run, and record.
     #[serde(default)]
     pub on_exhausted: Option<String>,
+    /// Optional time limit for the step. The engine does not enforce it.
     pub timeout: Option<i64>,
+    /// N4: resource names this step holds while leased.
     pub uses: Option<serde_json::Value>,
 }
 
@@ -94,41 +133,55 @@ fn default_max_loops() -> i64 {
     3
 }
 
+/// A `gate: human.approve` entry. Reaching it waits for a person.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GateEntry {
+    /// Gate name. Only `human.approve` is accepted.
     pub gate: String,
+    /// Record status written when the person approves, when set.
     pub then: Option<GateThen>,
     /// N4: refused on gate entries (validator).
     #[serde(default)]
     pub uses: Option<serde_json::Value>,
 }
 
+/// Status applied to the record when a gate is approved.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GateThen {
+    /// Record status, such as `approved`. Empty is refused.
     pub status: String,
 }
 
+/// A `file` entry. It creates follow-up records from the previous step.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileEntry {
+    /// Kind to create and the workflow those records enter.
     pub file: FileSpec,
 }
 
+/// The `file` value of a flow entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileSpec {
+    /// Record kind to create. It must match the target workflow's `applies_to`.
     pub kind: String,
+    /// Workflow the new records start under.
     pub into: String,
     /// N4: refused on file entries (validator).
     #[serde(default)]
     pub uses: Option<serde_json::Value>,
 }
 
+/// A `land` entry. Reaching it sets the run to `awaiting_landing`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LandEntry {
+    /// Role asked to land the run.
     pub land: LandSpec,
 }
 
+/// The `land` value of a flow entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LandSpec {
+    /// Role that lands the run. It must name a role in roles.yaml.
     pub by: String,
     /// N4: refused on land entries (validator).
     #[serde(default)]
@@ -152,6 +205,7 @@ fn default_lease_minutes() -> i64 {
 /// .hboard/resources.yaml (N4, optional).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ResourcesFile {
+    /// Named resources and their capacity (N4).
     #[serde(default)]
     pub resources: std::collections::BTreeMap<String, ResourceDef>,
 }
@@ -159,8 +213,11 @@ pub struct ResourcesFile {
 /// The whole .hboard/ configuration.
 #[derive(Debug, Clone, Default)]
 pub struct BoardConfig {
+    /// Loaded roles.yaml. Stays empty when that file is absent.
     pub roles: RolesFile,
+    /// Loaded teams.yaml. Stays empty when that file is absent.
     pub teams: TeamsFile,
+    /// Workflow files loaded from `.hboard/workflows/`.
     pub workflows: Vec<WorkflowFile>,
     /// N4: optional resources.yaml.
     pub resources: ResourcesFile,
@@ -168,6 +225,11 @@ pub struct BoardConfig {
 
 impl BoardConfig {
     /// Load from a .hboard/ directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns `E-CFG-001` when a file cannot be read and `E-CFG-002` when
+    /// YAML does not match the type.
     pub fn load(dir: &Path) -> Result<Self, String> {
         let mut cfg = BoardConfig::default();
         let roles_path = dir.join("roles.yaml");
@@ -196,7 +258,7 @@ impl BoardConfig {
             for entry in std::fs::read_dir(&wf_dir).map_err(|e| e.to_string())? {
                 let entry = entry.map_err(|e| e.to_string())?;
                 let path = entry.path();
-                if path.extension().map(|e| e == "yaml").unwrap_or(false) {
+                if path.extension().is_some_and(|e| e == "yaml") {
                     let text = std::fs::read_to_string(&path)
                         .map_err(|e| format!("E-CFG-001: {}: {}", path.display(), e))?;
                     let wf: WorkflowFile = serde_yaml::from_str(&text)

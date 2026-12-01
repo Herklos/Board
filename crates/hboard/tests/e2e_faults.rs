@@ -3,12 +3,14 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! Work order 7, E7 (process part): stale lock after SIGKILL, port in use,
 //! a second daemon on the same database, 10 concurrent `hboard up`.
 //! The schema-upgrade sweep lives in hboard-sqlite/tests/migrations.rs
-//! (e7_every_historical_version_upgrades_with_one_own_version_backup,
-//! e7_downgrade_is_refused_with_a_clear_message).
+//! (`e7_every_historical_version_upgrades_with_one_own_version_backup`,
+//! `e7_downgrade_is_refused_with_a_clear_message`).
 
+use hboard::JsonField;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -48,8 +50,8 @@ fn copy_dir(src: &Path, dst: &Path) {
 }
 
 fn make_home(tag: &str, listen: &str) -> (PathBuf, PathBuf) {
-    let home = temp_dir(&format!("{}-home", tag));
-    let project = temp_dir(&format!("{}-proj", tag));
+    let home = temp_dir(&format!("{tag}-home"));
+    let project = temp_dir(&format!("{tag}-proj"));
     copy_dir(
         &repo_root().join("examples/hboard"),
         &project.join(".hboard"),
@@ -97,7 +99,7 @@ async fn spawn_daemon(home: &Path, project: &Path) -> (tokio::process::Child, St
         loop {
             match reader.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(_) => continue,
+                Ok(_) => {}
             }
         }
     });
@@ -236,10 +238,14 @@ async fn e7_ten_concurrent_up_exactly_one_daemon() {
             }
             let v: serde_json::Value = serde_json::from_str(stdout.trim())
                 .unwrap_or_else(|_| panic!("up --json not JSON: {stdout}"));
-            if v["started"] == true {
+            if v.json_field("started") == true {
                 started += 1;
             }
-            if let Some(pid) = v["pid"].as_u64().and_then(|n| u32::try_from(n).ok()) {
+            if let Some(pid) = v
+                .json_field("pid")
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+            {
                 pids.insert(pid);
                 if !kill.0.contains(&pid) {
                     kill.0.push(pid);
@@ -258,8 +264,7 @@ async fn e7_ten_concurrent_up_exactly_one_daemon() {
         let alive = std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+            .is_ok_and(|s| s.success());
         assert!(alive, "daemon {pid} is not running");
         let lock = std::fs::read_to_string(project.join("board.db.lock")).unwrap_or_default();
         assert_eq!(

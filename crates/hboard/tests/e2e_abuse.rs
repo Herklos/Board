@@ -3,10 +3,12 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! Work order 7, E4: hostile input (reality scenario D) plus protocol abuse,
 //! against a REAL daemon process. Raw TCP for the malformed/low-level cases.
 //! Invariants: no panic, no 500, no hang, no secret echoed, nothing executes.
 
+use hboard::JsonField;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,8 +60,8 @@ struct Fx {
 
 impl Fx {
     async fn start(tag: &str) -> Fx {
-        let home = temp_dir(&format!("{}-home", tag));
-        let project = temp_dir(&format!("{}-proj", tag));
+        let home = temp_dir(&format!("{tag}-home"));
+        let project = temp_dir(&format!("{tag}-proj"));
         copy_dir(
             &repo_root().join("examples/hboard"),
             &project.join(".hboard"),
@@ -101,7 +103,7 @@ impl Fx {
             loop {
                 match reader.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => continue,
+                    Ok(_) => {}
                 }
             }
         });
@@ -127,7 +129,7 @@ impl Fx {
             ],
             home,
             project,
-            base: format!("http://{}", addr),
+            base: format!("http://{addr}"),
             addr,
             secret,
             child,
@@ -176,7 +178,7 @@ impl Fx {
             .send()
             .await
             .unwrap();
-        assert_eq!(r.status(), 200);
+        assert_eq!(r.status(), 200, "login");
         let cookie = r
             .headers()
             .get("set-cookie")
@@ -209,7 +211,7 @@ async fn raw(addr: &str, request: &[u8], read_secs: u64) -> Vec<u8> {
         loop {
             match s.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
-                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Ok(n) => out.extend_from_slice(buf.get(..n).expect("in range")),
             }
         }
     })
@@ -218,7 +220,7 @@ async fn raw(addr: &str, request: &[u8], read_secs: u64) -> Vec<u8> {
 }
 
 fn status_of(resp: &[u8]) -> u16 {
-    let head = String::from_utf8_lossy(&resp[..resp.len().min(64)]);
+    let head = String::from_utf8_lossy(resp.get(..resp.len().min(64)).expect("in range"));
     head.split_whitespace()
         .nth(1)
         .and_then(|s| s.parse().ok())
@@ -226,8 +228,13 @@ fn status_of(resp: &[u8]) -> u16 {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "hostile input is one scripted sequence"
+)]
 async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        use tokio::io::AsyncWriteExt as _;
         let fx = Fx::start("abuse").await;
         let tok = fx.token();
         let client = reqwest::Client::new();
@@ -242,7 +249,7 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
         ] {
             let r = client
                 .post(format!("{}/v1/call/join", fx.base))
-                .header("Authorization", format!("Bearer {}", tok))
+                .header("Authorization", format!("Bearer {tok}"))
                 .header("Idempotency-Key", "bad1")
                 .header("Content-Type", "application/json")
                 .body(body)
@@ -254,7 +261,7 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
         // NUL byte inside a JSON string (valid JSON, must be sanitised not crash)
         let r = client
             .post(format!("{}/v1/call/join", fx.base))
-            .header("Authorization", format!("Bearer {}", tok))
+            .header("Authorization", format!("Bearer {tok}"))
             .header("Idempotency-Key", "nul1")
             .header("Content-Type", "application/json")
             .body("{\"harness\":\"a\\u0000b\"}")
@@ -266,7 +273,7 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
         // wrong content type with a JSON-looking body
         let r = client
             .post(format!("{}/v1/call/join", fx.base))
-            .header("Authorization", format!("Bearer {}", tok))
+            .header("Authorization", format!("Bearer {tok}"))
             .header("Idempotency-Key", "bad2")
             .header("Content-Type", "text/plain")
             .body(r#"{"harness":"x"}"#)
@@ -278,7 +285,7 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
         let at_limit = "x".repeat(1024 * 1024 - 200);
         let r = client
             .post(format!("{}/v1/call/join", fx.base))
-            .header("Authorization", format!("Bearer {}", tok))
+            .header("Authorization", format!("Bearer {tok}"))
             .header("Idempotency-Key", "big1")
             .header("Content-Type", "application/json")
             .body(at_limit)
@@ -289,7 +296,7 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
         let over = "x".repeat(1024 * 1024 + 1);
         let r = client
             .post(format!("{}/v1/call/join", fx.base))
-            .header("Authorization", format!("Bearer {}", tok))
+            .header("Authorization", format!("Bearer {tok}"))
             .header("Idempotency-Key", "big2")
             .header("Content-Type", "application/json")
             .body(over)
@@ -301,9 +308,7 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
             "over-limit body: {} (413 expected)",
             r.status()
         );
-        if r.status() != 413 {
-            panic!("F: over-limit body got {} not 413", r.status());
-        }
+        assert!(r.status() == 413, "F: over-limit body got {} not 413", r.status());
 
         // --- path traversal / encodings in {id} and {target} ---
         for id in [
@@ -352,14 +357,14 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
         let st = status_of(&resp);
         assert!(st == 0 || ((400..500).contains(&st)), "giant header: {st}");
         // HTTP/1.0
-        let resp = raw(&addr, format!("GET /v1/status HTTP/1.0\r\nHost: {}\r\n\r\n", addr).as_bytes(), 10).await;
+        let resp = raw(&addr, format!("GET /v1/status HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes(), 10).await;
         let st = status_of(&resp);
         assert!(st == 0 || st < 500, "http/1.0: {st}");
         // HEAD and OPTIONS and method-override on an owner route
         for line in [
-            format!("HEAD /v1/board?project=default HTTP/1.1\r\nHost: {}\r\n\r\n", addr),
-            format!("OPTIONS /v1/board?project=default HTTP/1.1\r\nHost: {}\r\n\r\n", addr),
-            format!("POST /v1/board?project=default HTTP/1.1\r\nHost: {}\r\nX-HTTP-Method-Override: DELETE\r\nContent-Length: 0\r\n\r\n", addr),
+            format!("HEAD /v1/board?project=default HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+            format!("OPTIONS /v1/board?project=default HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+            format!("POST /v1/board?project=default HTTP/1.1\r\nHost: {addr}\r\nX-HTTP-Method-Override: DELETE\r\nContent-Length: 0\r\n\r\n"),
         ] {
             let resp = raw(&addr, line.as_bytes(), 10).await;
             let st = status_of(&resp);
@@ -390,7 +395,6 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
             .unwrap();
         assert_eq!(r.status().as_u16(), 200, "daemon unhealthy after many cookies");
         // half-open connection: send half a request, hold, meanwhile the daemon answers others
-        use tokio::io::AsyncWriteExt as _;
         let mut half = tokio::net::TcpStream::connect(&addr).await.unwrap();
         half.write_all(b"POST /v1/call/join HTTP/1.1\r\nHost: x\r\nContent-Len").await.unwrap();
         let r = client
@@ -454,7 +458,7 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(r.status(), 200);
+            assert_eq!(r.status(), 200, "record {rec} readable");
             // JSON API: the payload may carry the text, but it must be served
             // as JSON (no HTML execution context), and never echo a secret.
             let ct = r
@@ -469,7 +473,7 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
             assert!(!body.contains(&fx.secret), "secret echoed");
             let v: Value = serde_json::from_str(&body).unwrap();
             // stored verbatim (sanitised) server-side: the JSON fields carry the text
-            let stored = v["record"]["fields_json"].as_str().unwrap();
+            let stored = v.json_field("record").json_field("fields_json").as_str().unwrap();
             assert!(stored.contains(needle), "content must be stored, not dropped: {stored}");
         }
         let r = ui
@@ -488,7 +492,7 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
             .await
             .unwrap();
         let v: Value = ny.json().await.unwrap();
-        assert_eq!(v["approvals"].as_array().unwrap().len(), 0, "injection created an approval: {v}");
+        assert_eq!(v.json_field("approvals").as_array().unwrap().len(), 0, "injection created an approval: {v}");
         // daemon still healthy
         let r = ui
             .get(format!("{}/v1/status?project=default", fx.base))
@@ -496,7 +500,7 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
             .send()
             .await
             .unwrap();
-        assert_eq!(r.status(), 200);
+        assert_eq!(r.status(), 200, "daemon still healthy");
         fx.stop().await;
     })
     .await

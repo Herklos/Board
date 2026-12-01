@@ -11,18 +11,24 @@ use std::path::{Path, PathBuf};
 
 include!(concat!(env!("OUT_DIR"), "/examples_hboard.rs"));
 
+/// Returns `$HOME`, or `.` when that variable is unset.
 pub fn home_dir() -> PathBuf {
-    std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
+    std::env::var("HOME").map_or_else(|_| PathBuf::from("."), PathBuf::from)
 }
 
+/// Returns the relative `.hboard` directory of the current project.
+#[must_use]
 pub fn hboard_dir() -> PathBuf {
     PathBuf::from(".hboard")
 }
 
 /// Write the embedded examples/hboard/ tree (S2: the binary carries it, so
 /// src/ never references the manifest dir).
+///
+/// # Errors
+///
+/// Returns an I/O error when a parent directory cannot be created or a file
+/// cannot be written.
 pub fn write_examples(dir: &Path) -> std::io::Result<()> {
     for (rel, bytes) in EXAMPLES_FILES {
         let to = dir.join(rel);
@@ -36,6 +42,11 @@ pub fn write_examples(dir: &Path) -> std::io::Result<()> {
 
 /// init for anything missing; never overwrites. Returns a description of
 /// each thing created.
+///
+/// # Errors
+///
+/// Returns an I/O error when `.hboard/` or `daemon.yaml` cannot be created,
+/// and a YAML error when the default daemon config cannot be serialized.
 pub fn init_missing() -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut created = vec![];
     let dir = hboard_dir();
@@ -57,6 +68,8 @@ pub fn init_missing() -> Result<Vec<String>, Box<dyn std::error::Error>> {
     Ok(created)
 }
 
+/// Returns the path of the `daemon.addr` discovery file under `home`.
+#[must_use]
 pub fn daemon_addr_path(home: &Path) -> PathBuf {
     home.join(".hboard/daemon.addr")
 }
@@ -78,6 +91,7 @@ fn wildcard_loopback(url: &reqwest::Url) -> Option<IpAddr> {
 
 /// A wildcard listener is reachable locally on the loopback address of the
 /// same family. Keep the original URL for presentation and configuration.
+#[must_use]
 pub fn local_probe_url(url: &str) -> Cow<'_, str> {
     let Ok(mut parsed) = reqwest::Url::parse(url) else {
         return Cow::Borrowed(url);
@@ -92,6 +106,10 @@ pub fn local_probe_url(url: &str) -> Cow<'_, str> {
 }
 
 /// Prefer the configured public URL and refuse to display a wildcard.
+///
+/// # Errors
+///
+/// Returns an error when the address shown is a wildcard (`0.0.0.0` or `[::]`).
 pub fn display_url<'a>(url: &'a str, public_url: Option<&'a str>) -> Result<&'a str, &'static str> {
     let shown = public_url
         .map(str::trim)
@@ -111,6 +129,10 @@ pub fn display_url<'a>(url: &'a str, public_url: Option<&'a str>) -> Result<&'a 
 }
 
 /// Write the real bound address, one line, mode 600. Called after bind.
+///
+/// # Errors
+///
+/// Returns an I/O error when `daemon.addr` cannot be created or written.
 pub fn write_daemon_addr(home: &Path, addr: &str) -> std::io::Result<()> {
     let p = daemon_addr_path(home);
     #[cfg(unix)]
@@ -122,7 +144,7 @@ pub fn write_daemon_addr(home: &Path, addr: &str) -> std::io::Result<()> {
             .truncate(true)
             .mode(0o600)
             .open(&p)?;
-        f.write_all(format!("http://{}\n", addr).as_bytes())?;
+        f.write_all(format!("http://{addr}\n").as_bytes())?;
     }
     #[cfg(not(unix))]
     {
@@ -138,6 +160,7 @@ pub fn remove_daemon_addr(home: &Path) {
 }
 
 /// Does the URL's address answer TCP at all (300 ms ceiling)?
+#[must_use]
 pub fn url_answers(url: &str) -> bool {
     use std::net::{TcpStream, ToSocketAddrs};
     let url = local_probe_url(url.trim());
@@ -174,7 +197,7 @@ pub fn resolve_url_order(
         }
     }
     if let Some(l) = listen.filter(|s| !s.is_empty()) {
-        return format!("http://{}", l);
+        return format!("http://{l}");
     }
     "http://127.0.0.1:7878".to_string()
 }
@@ -184,7 +207,7 @@ pub fn resolve_url(explicit: Option<&str>) -> String {
     let env_url = std::env::var("HBOARD_URL").ok();
     let home = home_dir();
     let addr_file = std::fs::read_to_string(daemon_addr_path(&home)).ok();
-    let answers = addr_file.as_deref().map(url_answers).unwrap_or(false);
+    let answers = addr_file.as_deref().is_some_and(url_answers);
     let listen = DaemonConfig::load(&home.join(".hboard/daemon.yaml"))
         .ok()
         .map(|c| c.listen);

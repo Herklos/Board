@@ -10,6 +10,7 @@
 //! agent/person-written titles. All through the router in-process.
 
 use hboard::api::server::{router, ApiState};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -39,8 +40,8 @@ async fn start() -> D {
     )
     .unwrap();
     let engine = Arc::new(Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -62,7 +63,11 @@ async fn start() -> D {
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut state = ApiState::single(engine, clock.clone(), ui_secret.clone());
+    let mut state = ApiState::single(
+        engine,
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        ui_secret.clone(),
+    );
     state.own_addr = addr.to_string(); // H8: Origin/Host check target
     let app = router(Arc::new(state));
     tokio::spawn(async move {
@@ -71,10 +76,10 @@ async fn start() -> D {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
     D {
-        base: format!("http://{}", addr),
+        base: format!("http://{addr}"),
         store,
         ui_secret,
     }
@@ -101,7 +106,7 @@ async fn post_records_needs_ui_cookie_and_refuses_bearer() {
         .unwrap();
     assert_eq!(resp.status(), 401);
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "no_ui_cookie");
+    assert_eq!(v.json_field("error").json_field("code"), "no_ui_cookie");
     // Role token: refused as the wrong credential.
     let resp = client
         .post(format!("{}/v1/records", d.base))
@@ -111,8 +116,8 @@ async fn post_records_needs_ui_cookie_and_refuses_bearer() {
         .await
         .unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["ok"], false);
-    assert_eq!(v["error"]["code"], "wrong_credential");
+    assert_eq!(v.json_field("ok"), false);
+    assert_eq!(v.json_field("error").json_field("code"), "wrong_credential");
     // UI cookie: accepted, record created, run queued.
     let resp = client
         .post(format!("{}/v1/records", d.base))
@@ -123,8 +128,13 @@ async fn post_records_needs_ui_cookie_and_refuses_bearer() {
         .unwrap();
     assert_eq!(resp.status(), 200);
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["ok"], true);
-    let rec_id = v["result"]["record_id"].as_str().unwrap().to_string();
+    assert_eq!(v.json_field("ok"), true);
+    let rec_id = v
+        .json_field("result")
+        .json_field("record_id")
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(rec_id.starts_with("default#"));
     let rec = d.store.get_record(&rec_id).unwrap();
     assert_eq!(rec.kind, "task");
@@ -134,7 +144,7 @@ async fn post_records_needs_ui_cookie_and_refuses_bearer() {
         .list_queued_steps("default", "builder", "implementation")
         .unwrap();
     assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].record_id, rec_id);
+    assert_eq!(queued.first().expect("in range").record_id, rec_id);
 }
 
 #[tokio::test]
@@ -149,11 +159,7 @@ async fn new_item_form_posts_urlencoded_redirects_and_escapes() {
         .await
         .unwrap();
     let html = resp.text().await.unwrap();
-    assert!(
-        html.contains("<h2>New item</h2>"),
-        "form missing:\n{}",
-        html
-    );
+    assert!(html.contains("<h2>New item</h2>"), "form missing:\n{html}");
     assert!(html.contains("action='/v1/records?project=default'"));
     // Form post (urlencoded) with the cookie: 303 back to the board.
     // (No-redirect client: the default client would follow the 303 to / .)
@@ -196,7 +202,7 @@ async fn new_item_form_posts_urlencoded_redirects_and_escapes() {
     let html = resp.text().await.unwrap();
     assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(!html.contains("<script>alert(1)</script>"));
-    assert!(rec.workflow.as_deref() == Some("coding-task"));
+    assert_eq!(rec.workflow.as_deref(), Some("coding-task"));
 }
 
 #[tokio::test]
@@ -218,7 +224,7 @@ async fn post_records_refuses_foreign_origin() {
         .unwrap();
     assert_eq!(resp.status(), 403);
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "foreign_origin");
+    assert_eq!(v.json_field("error").json_field("code"), "foreign_origin");
     // Same request with a matching Origin is accepted.
     let resp = client
         .post(format!("{}/v1/records", d.base))
@@ -231,5 +237,5 @@ async fn post_records_refuses_foreign_origin() {
         .unwrap();
     assert_eq!(resp.status(), 200);
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["ok"], true);
+    assert_eq!(v.json_field("ok"), true);
 }

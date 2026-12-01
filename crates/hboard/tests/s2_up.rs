@@ -8,6 +8,7 @@
 //! tests use a temporary HOME, a temporary project cwd and port 0.
 
 use hboard::up::{resolve_url_order, url_answers};
+use hboard::JsonField;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -128,12 +129,11 @@ impl Drop for Foreground {
 
 async fn status_answers(url: &str, secret: &str) -> bool {
     let c = reqwest::Client::new();
-    c.get(format!("{}/v1/status", url))
-        .header("cookie", format!("hboard_ui={}", secret))
+    c.get(format!("{url}/v1/status"))
+        .header("cookie", format!("hboard_ui={secret}"))
         .send()
         .await
-        .map(|r| r.status() == 200)
-        .unwrap_or(false)
+        .is_ok_and(|r| r.status() == 200)
 }
 
 fn secret_of(home: &Path) -> String {
@@ -153,7 +153,7 @@ fn no_cargo_manifest_dir_in_hboard_src() {
             let p = e.unwrap().path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p.extension().map(|x| x == "rs").unwrap_or(false) {
+            } else if p.extension().is_some_and(|x| x == "rs") {
                 let text = std::fs::read_to_string(&p).unwrap();
                 assert!(
                     !text.contains("CARGO_MANIFEST_DIR"),
@@ -214,7 +214,7 @@ fn resolve_url_order_priority() {
 fn url_answers_checks_tcp() {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
-    assert!(url_answers(&format!("http://{}", addr)));
+    assert!(url_answers(&format!("http://{addr}")));
     drop(l);
     // Port 1 is never bound in tests: connect is refused there.
     assert!(
@@ -233,10 +233,10 @@ async fn up_on_empty_home_starts_daemon_and_status_answers() {
         String::from_utf8_lossy(&out.stderr)
     );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["started"], true);
-    let url = v["url"].as_str().unwrap();
-    assert!(v["pid"].as_u64().unwrap() > 0);
-    assert_eq!(v["pid"], fixture.daemon_pid().unwrap());
+    assert_eq!(v.json_field("started"), true);
+    let url = v.json_field("url").as_str().unwrap();
+    assert!(v.json_field("pid").as_u64().unwrap() > 0);
+    assert_eq!(v.json_field("pid"), fixture.daemon_pid().unwrap());
     // init ran: config + example tree created, never overwritten.
     assert!(fixture.proj.join(".hboard/roles.yaml").exists());
     assert!(fixture
@@ -288,8 +288,8 @@ async fn second_up_attaches_and_after_kill9_starts_new() {
         String::from_utf8_lossy(&first.stderr)
     );
     let v1: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
-    let url1 = v1["url"].as_str().unwrap();
-    let pid1 = v1["pid"].as_u64().unwrap();
+    let url1 = v1.json_field("url").as_str().unwrap();
+    let pid1 = v1.json_field("pid").as_u64().unwrap();
     // Second up attaches: same URL, started false, same pid (from the db lock).
     let out = fixture.up(&["--json"]);
     assert_eq!(
@@ -300,10 +300,10 @@ async fn second_up_attaches_and_after_kill9_starts_new() {
     );
     let v2: serde_json::Value =
         serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
-    assert_eq!(v2["started"], false);
-    assert_eq!(v2["url"].as_str().unwrap(), url1);
+    assert_eq!(v2.json_field("started"), false);
+    assert_eq!(v2.json_field("url").as_str().unwrap(), url1);
     assert_eq!(
-        v2["pid"].as_u64().unwrap(),
+        v2.json_field("pid").as_u64().unwrap(),
         pid1,
         "attach reports the lock holder pid"
     );
@@ -318,10 +318,16 @@ async fn second_up_attaches_and_after_kill9_starts_new() {
     );
     let v3: serde_json::Value =
         serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
-    assert_eq!(v3["started"], true);
-    let pid3 = v3["pid"].as_u64().unwrap();
+    assert_eq!(v3.json_field("started"), true);
+    let pid3 = v3.json_field("pid").as_u64().unwrap();
     assert_ne!(pid3, pid1);
-    assert!(status_answers(v3["url"].as_str().unwrap(), &secret_of(&fixture.home)).await);
+    assert!(
+        status_answers(
+            v3.json_field("url").as_str().unwrap(),
+            &secret_of(&fixture.home)
+        )
+        .await
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -342,7 +348,7 @@ async fn up_exit_3_on_foreign_listener() {
     assert_eq!(out.status.code(), Some(3), "status: {:?}", out.status);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains(&format!("http://{}", addr)),
+        err.contains(&format!("http://{addr}")),
         "names the address: {err}"
     );
     // Nothing was started: no discovery file, no log.
@@ -458,7 +464,7 @@ fn fixture_stops_daemon_and_cleans_up_on_unwind() {
         String::from_utf8_lossy(&out.stderr)
     );
     let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let url = status["url"].as_str().unwrap();
+    let url = status.json_field("url").as_str().unwrap();
     assert!(url_answers(url));
     let unwind = std::panic::catch_unwind(move || {
         let _fixture = fixture;
@@ -506,8 +512,8 @@ fn display_url_rules() {
             hboard::up::display_url(bad, None).is_err(),
             "{bad} must be refused"
         );
-        assert!(hboard::up::display_url(bad, Some("")).is_err());
-        assert!(hboard::up::display_url("http://127.0.0.1:7878", Some(bad)).is_err());
+        hboard::up::display_url(bad, Some("")).unwrap_err();
+        hboard::up::display_url("http://127.0.0.1:7878", Some(bad)).unwrap_err();
     }
 }
 
@@ -531,10 +537,16 @@ fn up_wildcard_listen_starts_and_attaches_without_printing_wildcard_url() {
     let attach = fixture.up(&["--json"]);
     assert!(attach.status.success(), "{attach:?}");
     let v: serde_json::Value = serde_json::from_slice(&attach.stdout).unwrap();
-    assert!(v["url"].is_null(), "{v}");
-    assert_eq!(v["started"], false, "{v}");
-    assert_eq!(v["pid"], daemon_pid, "{v}");
-    assert!(v["next"].as_str().unwrap().contains("public_url"), "{v}");
+    assert!(v.json_field("url").is_null(), "{v}");
+    assert_eq!(v.json_field("started"), false, "{v}");
+    assert_eq!(*v.json_field("pid"), daemon_pid, "{v}");
+    assert!(
+        v.json_field("next")
+            .as_str()
+            .unwrap()
+            .contains("public_url"),
+        "{v}"
+    );
 }
 
 #[test]
@@ -550,9 +562,9 @@ fn up_wildcard_listen_with_public_url_prints_public_url() {
         String::from_utf8_lossy(&up.stderr)
     );
     let v: serde_json::Value = serde_json::from_slice(&up.stdout).unwrap();
-    assert_eq!(v["url"], "https://h.tailnet.ts.net");
-    assert_eq!(v["started"], true);
-    assert_eq!(v["pid"], fixture.daemon_pid().unwrap());
+    assert_eq!(v.json_field("url"), "https://h.tailnet.ts.net");
+    assert_eq!(v.json_field("started"), true);
+    assert_eq!(v.json_field("pid"), fixture.daemon_pid().unwrap());
 }
 
 #[tokio::test]
@@ -582,10 +594,16 @@ async fn foreground_wildcard_json_stdout_contains_only_the_status() {
     .unwrap()
     .unwrap();
     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert!(v["url"].is_null(), "{v}");
-    assert_eq!(v["started"], true, "{v}");
-    assert_eq!(v["pid"], child.id().unwrap(), "{v}");
-    assert!(v["next"].as_str().unwrap().contains("public_url"), "{v}");
+    assert!(v.json_field("url").is_null(), "{v}");
+    assert_eq!(v.json_field("started"), true, "{v}");
+    assert_eq!(v.json_field("pid"), child.id().unwrap(), "{v}");
+    assert!(
+        v.json_field("next")
+            .as_str()
+            .unwrap()
+            .contains("public_url"),
+        "{v}"
+    );
     assert!(!line.contains("0.0.0.0"), "{line}");
     child.kill().await.unwrap();
     line.clear();

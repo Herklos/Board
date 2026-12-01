@@ -3,8 +3,10 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! M3 acceptance tests (section 19).
 
+use hboard::JsonField;
 use hboard_core::engine::clock::{Clock, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
 use hboard_core::store::{Agent, Record, Step, Store};
@@ -21,7 +23,11 @@ fn hash_token(token: &str) -> String {
 fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let engine = Engine::new(store.clone(), clock.clone(), EngineConfig::default());
+    let engine = Engine::new(
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        EngineConfig::default(),
+    );
     store
         .create_agent(&Agent {
             id: "builder-laptop".into(),
@@ -87,7 +93,7 @@ fn join_builder(engine: &Engine) -> String {
             "j",
         )
         .unwrap();
-    r["session_id"].as_str().unwrap().to_string()
+    r.json_field("session_id").as_str().unwrap().to_string()
 }
 
 #[test]
@@ -99,7 +105,7 @@ fn silent_session_goes_to_needs_check() {
     // Move back to leased to test inactivity: directly set state.
     let mut st = store.get_step("step-1").unwrap();
     st.state = "leased".into();
-    st.lease_owner = Some(sid.clone());
+    st.lease_owner = Some(sid);
     st.lease_expires_at = Some(clock.plus_seconds(7200));
     st.last_activity_at = Some(clock.now_string());
     store.update_step(&st).unwrap();
@@ -119,7 +125,7 @@ fn sweeper_is_idempotent() {
     engine.claim_next(&sid, None, "c1").unwrap();
     let mut st = store.get_step("step-1").unwrap();
     st.state = "leased".into();
-    st.lease_owner = Some(sid.clone());
+    st.lease_owner = Some(sid);
     st.lease_expires_at = Some(clock.plus_seconds(10));
     st.last_activity_at = Some(clock.now_string());
     store.update_step(&st).unwrap();
@@ -142,10 +148,10 @@ fn hold_blocks_claims() {
         .hold("default#1", "criterion unclear", "person", "h1")
         .unwrap();
     let r = engine.claim_next(&sid, None, "c1").unwrap();
-    assert_eq!(r["step_id"], serde_json::Value::Null);
+    assert_eq!(*r.json_field("step_id"), serde_json::Value::Null);
     engine.release("default#1", "h2").unwrap();
     let r2 = engine.claim_next(&sid, None, "c2").unwrap();
-    assert_eq!(r2["step_id"], "step-1");
+    assert_eq!(r2.json_field("step_id"), "step-1");
     let _ = store;
 }
 
@@ -183,6 +189,6 @@ fn refreeze_changes_digest() {
     rec.version += 1;
     store.update_record(&rec).unwrap();
     let r = engine.refreeze("default#1", "f1").unwrap();
-    let d2 = r["frozen_digest"].as_str().unwrap().to_string();
+    let d2 = r.json_field("frozen_digest").as_str().unwrap().to_string();
     assert_ne!(d1, d2);
 }

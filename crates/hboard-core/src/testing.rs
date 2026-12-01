@@ -6,7 +6,10 @@
 //! tables (approvals, agents, sessions, schedules, holds, facts, landing
 //! leases).
 
-use crate::store::*;
+use crate::store::{
+    Agent, Approval, Event, Fact, Hold, LandingLease, Record, RecordFilter, Run, Schedule, Session,
+    Step, Store, StoreError, Verdict,
+};
 
 fn ok<T, E>(r: Result<T, E>) -> Result<T, String>
 where
@@ -56,6 +59,15 @@ fn sample_step() -> Step {
 }
 
 /// Run the full conformance suite against any `Store` implementation.
+///
+/// # Errors
+///
+/// Returns a string naming the first `Store` behavior that does not match
+/// the suite.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one sequence covers every Store method; splitting it hides a skipped table"
+)]
 pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
     // Records: create, get, update (including frozen digest), filter.
     let mut rec = sample_record();
@@ -121,7 +133,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
     }
 
     // Verdicts.
-    let v = Verdict {
+    let verdict = Verdict {
         id: "v1".into(),
         step_id: "default#1:0".into(),
         record_id: "default#1".into(),
@@ -134,7 +146,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
         verifier_session: "sess-2".into(),
         created_at: "2026-11-30T00:01:00Z".into(),
     };
-    ok(store.create_verdict(&v))?;
+    ok(store.create_verdict(&verdict))?;
     let found = ok(store.find_verdict("default#1:0", "c0ffee", "accept"))?;
     if found.is_none() {
         return Err("verdict not found".into());
@@ -156,10 +168,8 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
         result_json: Some("{}".into()),
     };
     let seq = ok(store.append_event(&ev))?;
-    let again = ok(store.get_event_by_key("key-1"))?;
-    let again = match again {
-        Some(e) => e,
-        None => return Err("event idempotency key lookup failed".into()),
+    let Some(again) = ok(store.get_event_by_key("key-1"))? else {
+        return Err("event idempotency key lookup failed".into());
     };
     if again.seq != seq {
         return Err("event idempotency key lookup failed".into());
@@ -169,7 +179,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
     }
 
     // Approvals.
-    let a = Approval {
+    let approval = Approval {
         id: "appr-1".into(),
         step_id: "default#1:0".into(),
         summary: "spec change".into(),
@@ -180,7 +190,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
         note: None,
         created_at: None,
     };
-    ok(store.create_approval(&a))?;
+    ok(store.create_approval(&approval))?;
     if ok(store.list_pending_approvals("default"))?.len() != 1 {
         return Err("pending approvals wrong".into());
     }
@@ -235,7 +245,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
     }
 
     // Sessions.
-    let s = Session {
+    let session = Session {
         id: "sess-1".into(),
         agent_id: "builder-laptop".into(),
         role: "builder".into(),
@@ -247,7 +257,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
         joined_at: "2026-11-30T00:00:00Z".into(),
         last_call_at: "2026-11-30T00:00:00Z".into(),
     };
-    ok(store.create_session(&s))?;
+    ok(store.create_session(&session))?;
     ok(store.update_session_activity("sess-1", "2026-11-30T00:03:00Z"))?;
     if ok(store.list_sessions())?.len() != 1 {
         return Err("session listing wrong".into());
@@ -268,13 +278,13 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
     ok(store.update_schedule_fire("sched-1", "2026-12-01T09:00:00Z"))?;
 
     // Holds.
-    let h = Hold {
+    let hold = Hold {
         target: "default#1".into(),
         reason: "review".into(),
         who: "owner".into(),
         since: "2026-11-30T00:00:00Z".into(),
     };
-    ok(store.set_hold(&h))?;
+    ok(store.set_hold(&hold))?;
     if ok(store.get_hold("default#1"))?.is_none() {
         return Err("hold not set".into());
     }
@@ -284,7 +294,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
     }
 
     // Facts.
-    let f = Fact {
+    let fact = Fact {
         id: "fact-1".into(),
         record_id: "default#1".into(),
         kind: "judgement".into(),
@@ -293,22 +303,22 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
         supersedes: None,
         created_at: "2026-11-30T00:04:00Z".into(),
     };
-    ok(store.create_fact(&f))?;
+    ok(store.create_fact(&fact))?;
     if ok(store.list_facts_for_record("default#1"))?.len() != 1 {
         return Err("fact listing wrong".into());
     }
 
     // Landing leases.
-    let l = LandingLease {
+    let lease = LandingLease {
         project: "default".into(),
         trunk: "main".into(),
         holder_session: Some("sess-1".into()),
         lease_expires_at: Some("2026-11-30T01:00:00Z".into()),
     };
-    ok(store.set_landing_lease(&l))?;
+    ok(store.set_landing_lease(&lease))?;
     let got = ok(store.get_landing_lease("default", "main"))?;
     match got {
-        Some(l) if l.holder_session.as_deref() == Some("sess-1") => {}
+        Some(lease) if lease.holder_session.as_deref() == Some("sess-1") => {}
         _ => return Err("landing lease not persisted".into()),
     }
 
@@ -316,6 +326,17 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
 }
 
 /// Transaction semantics every adapter must satisfy (C2).
+///
+/// # Errors
+///
+/// Returns a string naming the first transaction behavior that does not match
+/// the suite.
+///
+/// # Panics
+///
+/// Panics inside a `catch_unwind` to prove a panic rolls the transaction back.
+/// That panic is caught. A panic that escapes the catch is a failed suite, not
+/// an adapter error.
 pub fn run_transaction_conformance<S: Store>(store: &S) -> Result<(), String> {
     // Commit is visible.
     let v = store
@@ -325,7 +346,7 @@ pub fn run_transaction_conformance<S: Store>(store: &S) -> Result<(), String> {
             Ok(serde_json::json!({"done": true}))
         })
         .map_err(|e| e.to_string())?;
-    if v["done"] != true {
+    if v.get("done").and_then(serde_json::Value::as_bool) != Some(true) {
         return Err("commit did not return the closure value".into());
     }
     if store.get_record("default#1").is_err() {
@@ -369,7 +390,7 @@ pub fn run_transaction_conformance<S: Store>(store: &S) -> Result<(), String> {
         }
     });
     match nested {
-        Ok(v) if v["nested_refused"] == true => {}
+        Ok(v) if v.get("nested_refused").and_then(serde_json::Value::as_bool) == Some(true) => {}
         _ => return Err("nested transaction was not refused".into()),
     }
     // Panic rolls back.
@@ -394,6 +415,10 @@ pub fn run_transaction_conformance<S: Store>(store: &S) -> Result<(), String> {
 
 /// H1/H4 board invariants, checked against any Store after a crash or a
 /// random sequence of calls. Returns one string per violated invariant.
+#[expect(
+    clippy::too_many_lines,
+    reason = "each invariant is one block in a single pass over the store"
+)]
 pub fn check_invariants<S: Store>(store: &S, project: &str) -> Vec<String> {
     let mut violations = Vec::new();
     let states = [
@@ -459,9 +484,8 @@ pub fn check_invariants<S: Store>(store: &S, project: &str) -> Vec<String> {
     // record's frozen digest when one is frozen.
     for rec in &records {
         if let Some(frozen) = &rec.frozen_digest {
-            let verdicts = match store.list_verdicts_for_record(&rec.id) {
-                Ok(v) => v,
-                Err(_) => continue,
+            let Ok(verdicts) = store.list_verdicts_for_record(&rec.id) else {
+                continue;
             };
             for v in verdicts {
                 if v.digest != *frozen {
@@ -482,7 +506,7 @@ pub fn check_invariants<S: Store>(store: &S, project: &str) -> Vec<String> {
                 if batch.is_empty() {
                     break;
                 }
-                since = batch.last().map(|e| e.seq).unwrap_or(since) + 1;
+                since = batch.last().map_or(since, |e| e.seq) + 1;
                 events.extend(batch);
             }
             Err(e) => {
@@ -499,7 +523,7 @@ pub fn check_invariants<S: Store>(store: &S, project: &str) -> Vec<String> {
             keys.insert(k.as_str());
         }
     }
-    if keyed != keys.len() as i64 {
+    if i64::try_from(keys.len()).ok() != Some(keyed) {
         violations.push(format!(
             "I4: {keyed} events carry keys but only {} distinct keys",
             keys.len()

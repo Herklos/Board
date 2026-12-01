@@ -13,15 +13,20 @@ use crate::store::{
 /// A structured refusal: code, rule, next.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolError {
+    /// Stable refusal code.
     pub code: String,
+    /// The rule the caller shows.
     pub rule: String,
+    /// What the caller should do next.
     pub next: String,
 }
 
 /// Engine error wraps tool errors and store errors.
 #[derive(Debug)]
 pub enum EngineError {
+    /// The call was refused.
     Tool(ToolError),
+    /// The store failed.
     Store(StoreError),
 }
 
@@ -48,6 +53,16 @@ fn err(code: &str, rule: &str, next: &str) -> EngineError {
     })
 }
 
+/// Lengths that fit in `i64` pass through. A longer collection saturates.
+fn to_i64_len(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// Index into `items` when `idx` is non-negative and in range.
+fn nth<T>(items: &[T], idx: i64) -> Option<&T> {
+    usize::try_from(idx).ok().and_then(|i| items.get(i))
+}
+
 fn err_to_value(e: &EngineError) -> serde_json::Value {
     match e {
         EngineError::Tool(t) => serde_json::json!({
@@ -64,9 +79,21 @@ fn value_to_err(s: &str) -> EngineError {
     };
     if let Some(t) = v.get("tool") {
         return EngineError::Tool(ToolError {
-            code: t["code"].as_str().unwrap_or("internal").to_string(),
-            rule: t["rule"].as_str().unwrap_or("").to_string(),
-            next: t["next"].as_str().unwrap_or("").to_string(),
+            code: t
+                .get("code")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("internal")
+                .to_string(),
+            rule: t
+                .get("rule")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            next: t
+                .get("next")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         });
     }
     EngineError::Store(StoreError::Backend(
@@ -80,6 +107,7 @@ fn value_to_err(s: &str) -> EngineError {
 /// Model family mapping: fragments -> family.
 #[derive(Debug, Clone)]
 pub struct FamilyMap {
+    /// Lowercase model-name fragment, then the family it maps to.
     pub entries: Vec<(String, String)>,
 }
 
@@ -100,6 +128,8 @@ impl Default for FamilyMap {
 }
 
 impl FamilyMap {
+    #[must_use]
+    /// Family for `model`, when a fragment of its lowercased name is mapped.
     pub fn family_for(&self, model: &str) -> Option<String> {
         let m = model.to_lowercase();
         for (frag, fam) in &self.entries {
@@ -115,9 +145,13 @@ impl FamilyMap {
 pub const M1_FLOW: &[(&str, &str)] = &[("builder", "implement"), ("reviewer", "verify")];
 
 /// Engine configuration.
+#[derive(Debug)]
 pub struct EngineConfig {
+    /// Project this engine serves.
     pub project: String,
+    /// Lease lengths and the harness cap.
     pub lease: LeaseConfig,
+    /// Model-name fragments mapped to families.
     pub families: FamilyMap,
     /// Role -> granted board tools.
     pub role_tools: HashMap<String, Vec<String>>,
@@ -172,31 +206,35 @@ impl Default for EngineConfig {
 
 /// H2: strip NUL and control characters (except newline and tab) and ANSI
 /// escape sequences from agent-supplied text before it is stored.
+#[must_use]
 pub fn sanitize_text(s: &str) -> String {
     let b = s.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == 0x1b && i + 1 < b.len() {
-            match b[i + 1] {
+        let Some(&cur) = b.get(i) else { break };
+        if cur == 0x1b && b.get(i + 1).is_some() {
+            match b.get(i + 1).copied() {
                 // CSI: ESC [ params... final-byte (0x40..=0x7e)
-                b'[' => {
+                Some(b'[') => {
                     i += 2;
-                    while i < b.len() && !(0x40..=0x7e).contains(&b[i]) {
+                    while b.get(i).is_some_and(|c| !(0x40..=0x7e).contains(c)) {
                         i += 1;
                     }
-                    i += 1;
+                    if i < b.len() {
+                        i += 1;
+                    }
                     continue;
                 }
                 // OSC: ESC ] ... terminated by BEL or ST (ESC \)
-                b']' => {
+                Some(b']') => {
                     i += 2;
-                    while i < b.len() {
-                        if b[i] == 0x07 {
+                    while let Some(&c) = b.get(i) {
+                        if c == 0x07 {
                             i += 1;
                             break;
                         }
-                        if b[i] == 0x1b && i + 1 < b.len() && b[i + 1] == b'\\' {
+                        if c == 0x1b && b.get(i + 1) == Some(&b'\\') {
                             i += 2;
                             break;
                         }
@@ -205,18 +243,18 @@ pub fn sanitize_text(s: &str) -> String {
                     continue;
                 }
                 // other two-byte escape
-                _ => {
+                Some(_) => {
                     i += 2;
                     continue;
                 }
+                None => {}
             }
         }
-        let c = b[i];
-        if c == 0 || (c < 0x20 && c != b'\n' && c != b'\t') || c == 0x7f {
+        if cur == 0 || (cur < 0x20 && cur != b'\n' && cur != b'\t') || cur == 0x7f {
             i += 1;
             continue;
         }
-        out.push(c);
+        out.push(cur);
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -224,11 +262,11 @@ pub fn sanitize_text(s: &str) -> String {
 
 impl Engine {
     /// H2: byte limit for a text field.
-    fn limit_bytes(&self, s: &str, max: usize, field: &str) -> Result<(), EngineError> {
+    fn limit_bytes(s: &str, max: usize, field: &str) -> Result<(), EngineError> {
         if s.len() > max {
             Err(err(
                 "too_large",
-                &format!("{} is over the {} byte limit.", field, max),
+                &format!("{field} is over the {max} byte limit."),
                 "Shorten the text and retry.",
             ))
         } else {
@@ -242,7 +280,7 @@ impl Engine {
         if s.chars().count() > max {
             Err(err(
                 "too_large",
-                &format!("title is over the {} character limit.", max),
+                &format!("title is over the {max} character limit."),
                 "Shorten the title and retry.",
             ))
         } else {
@@ -255,12 +293,11 @@ impl Engine {
         let max = self.config.limits.max_pending_approvals;
         let n = store
             .list_pending_approvals(&self.config.project)
-            .map(|v| v.len() as i64)
-            .unwrap_or(0);
+            .map_or(0, |v| to_i64_len(v.len()));
         if n >= max {
             Err(err(
                 "too_many_approvals",
-                &format!("This project already has {} pending approvals.", max),
+                &format!("This project already has {max} pending approvals."),
                 "Decide the pending approvals first.",
             ))
         } else {
@@ -271,12 +308,24 @@ impl Engine {
 
 /// The engine.
 pub struct Engine {
+    /// Store every call reads and writes.
     pub store: Arc<dyn Store>,
+    /// Clock that decides lease expiry.
     pub clock: SharedClock,
+    /// Project, leases, roles, and limits loaded at start.
     pub config: EngineConfig,
 }
 
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Engine {
+    /// Build an engine over `store` and `clock`.
     pub fn new(store: Arc<dyn Store>, clock: SharedClock, config: EngineConfig) -> Self {
         Engine {
             store,
@@ -310,7 +359,9 @@ impl Engine {
         let mut h = Sha256::new();
         h.update(self.now().as_bytes());
         h.update(rand::random::<u64>().to_string().as_bytes());
-        format!("{}-{}", prefix, hex::encode(&h.finalize()[..8]))
+        let digest = h.finalize();
+        let head = digest.get(..8).unwrap_or(digest.as_slice());
+        format!("{prefix}-{}", hex::encode(head))
     }
 
     fn hash_token(token: &str) -> String {
@@ -353,19 +404,19 @@ impl Engine {
             seq: 0,
             at: self.now(),
             project: project.to_string(),
-            record_id: record_id.map(|s| s.to_string()),
-            step_id: step_id.map(|s| s.to_string()),
-            session_id: session_id.map(|s| s.to_string()),
+            record_id: record_id.map(std::string::ToString::to_string),
+            step_id: step_id.map(std::string::ToString::to_string),
+            session_id: session_id.map(std::string::ToString::to_string),
             kind: kind.to_string(),
-            idempotency_key: key.map(|s| s.to_string()),
-            result_json: result.map(|s| s.to_string()),
+            idempotency_key: key.map(std::string::ToString::to_string),
+            result_json: result.map(std::string::ToString::to_string),
         };
         store.append_event(&ev)?;
         Ok(())
     }
 
     /// Idempotency check: if the key was used, return the stored result.
-    fn check_idem(&self, store: &dyn Store, key: &str) -> Result<Option<CallResult>, EngineError> {
+    fn check_idem(store: &dyn Store, key: &str) -> Result<Option<CallResult>, EngineError> {
         if let Some(ev) = store.get_event_by_key(key)? {
             if let Some(r) = ev.result_json {
                 return Ok(Some(
@@ -377,21 +428,31 @@ impl Engine {
     }
 
     /// Resolve a role token to an agent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn authenticate(&self, token: &str) -> Result<crate::store::Agent, EngineError> {
-        self.authenticate_store(&*self.store, token)
+        Self::authenticate_store(&*self.store, token)
     }
 
     /// B8: authenticate one tool call: the role token must be known (so a
     /// revoked or rotated-out token is refused on its next call), and when a
     /// session id is given it must belong to that token's agent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn authenticate_call(
         &self,
         token: &str,
         session_id: &str,
     ) -> Result<crate::store::Agent, EngineError> {
-        let agent = self.authenticate_store(&*self.store, token)?;
+        let agent = Self::authenticate_store(&*self.store, token)?;
         if !session_id.is_empty() {
-            let s = self.store.get_session(session_id).map_err(|_| {
+            let s = self.store.get_session(session_id).map_err(|_err| {
                 err(
                     "no_session",
                     "No session with that id. Join first.",
@@ -410,7 +471,6 @@ impl Engine {
     }
 
     fn authenticate_store(
-        &self,
         store: &dyn Store,
         token: &str,
     ) -> Result<crate::store::Agent, EngineError> {
@@ -426,6 +486,11 @@ impl Engine {
     }
 
     /// join: create a session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     #[expect(
         clippy::too_many_arguments,
         reason = "the parameter list is the call contract"
@@ -460,10 +525,10 @@ impl Engine {
         role: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
-        let agent = self.authenticate_store(store, token)?;
+        let agent = Self::authenticate_store(store, token)?;
         // C8: a token bound to another project cannot join here. Legacy rows
         // with an empty project match any single-project daemon.
         if !agent.project.is_empty() && agent.project != self.config.project {
@@ -477,10 +542,9 @@ impl Engine {
             ));
         }
         // H2: at most max_sessions_per_agent open sessions per agent.
-        let open = store
-            .list_sessions()
-            .map(|v| v.iter().filter(|s| s.agent_id == agent.id).count() as i64)
-            .unwrap_or(0);
+        let open = store.list_sessions().map_or(0, |v| {
+            to_i64_len(v.iter().filter(|s| s.agent_id == agent.id).count())
+        });
         if open >= self.config.limits.max_sessions_per_agent {
             return Err(err(
                 "too_many_sessions",
@@ -503,10 +567,7 @@ impl Engine {
             None => self.config.families.family_for(model).ok_or_else(|| {
                 err(
                     "unknown_model",
-                    &format!(
-                        "Model '{}' is not in the families list; supply model_family.",
-                        model
-                    ),
+                    &format!("Model '{model}' is not in the families list; supply model_family."),
                     "Pass model_family explicitly at join.",
                 )
             })?,
@@ -556,7 +617,7 @@ impl Engine {
 
     /// Get a session and renew its activity.
     fn session(&self, store: &dyn Store, session_id: &str) -> Result<Session, EngineError> {
-        let s = store.get_session(session_id).map_err(|_| {
+        let s = store.get_session(session_id).map_err(|_err| {
             err(
                 "no_session",
                 "No session with that id. Join first.",
@@ -582,7 +643,7 @@ impl Engine {
                 st.last_activity_at = Some(self.now());
                 store.update_step(&st)?;
                 // N4: renew the resource leases of this step as well.
-                for name in self.uses_of_step(store, &st) {
+                for name in Self::uses_of_step(store, &st) {
                     if let Some(def) = self.config.board.resources.resources.get(&name) {
                         let exp = self.clock.plus_seconds(def.lease_minutes * 60);
                         store.set_resource_lease_expiry(&st.id, &exp)?;
@@ -594,22 +655,26 @@ impl Engine {
     }
 
     /// N4: the resources a step's pinned flow entry declares via `uses`.
-    fn uses_of_step(&self, store: &dyn Store, step: &Step) -> Vec<String> {
-        let Some(flow) = self.flow_of_run(store, &step.run_id) else {
+    fn uses_of_step(store: &dyn Store, step: &Step) -> Vec<String> {
+        let Some(flow) = Self::flow_of_run(store, &step.run_id) else {
             return vec![];
         };
-        match flow.flow.get(step.flow_index as usize) {
+        match nth(&flow.flow, step.flow_index) {
             Some(crate::config::workflows::FlowEntry::Step(se)) => se
                 .uses
                 .as_ref()
                 .and_then(|u| u.as_array())
-                .map(|a| {
+                .map_or_else(Vec::new, |a| {
                     a.iter()
                         .filter_map(|v| v.as_str().map(String::from))
                         .collect()
-                })
-                .unwrap_or_default(),
-            _ => vec![],
+                }),
+            Some(
+                crate::config::workflows::FlowEntry::Gate(_)
+                | crate::config::workflows::FlowEntry::File(_)
+                | crate::config::workflows::FlowEntry::Land(_),
+            )
+            | None => vec![],
         }
     }
 
@@ -622,7 +687,7 @@ impl Engine {
         step: &Step,
         now: &str,
     ) -> Result<bool, EngineError> {
-        let uses = self.uses_of_step(store, step);
+        let uses = Self::uses_of_step(store, step);
         if uses.is_empty() {
             return Ok(true);
         }
@@ -631,18 +696,17 @@ impl Engine {
             let Some(def) = self.config.board.resources.resources.get(name) else {
                 return Err(err(
                     "unknown_resource",
-                    &format!(
-                        "Step uses resource '{}' which is not in resources.yaml.",
-                        name
-                    ),
+                    &format!("Step uses resource '{name}' which is not in resources.yaml."),
                     "Add it to .hboard/resources.yaml or remove the uses entry.",
                 ));
             };
-            let active = store
-                .list_resource_leases(name)?
-                .iter()
-                .filter(|l| l.expires_at.as_str() > now)
-                .count() as i64;
+            let active = to_i64_len(
+                store
+                    .list_resource_leases(name)?
+                    .iter()
+                    .filter(|l| l.expires_at.as_str() > now)
+                    .count(),
+            );
             if active >= def.capacity {
                 return Ok(false);
             }
@@ -657,10 +721,7 @@ impl Engine {
                 .ok_or_else(|| {
                     err(
                         "unknown_resource",
-                        &format!(
-                            "Step uses resource '{}' which is not in resources.yaml.",
-                            name
-                        ),
+                        &format!("Step uses resource '{name}' which is not in resources.yaml."),
                         "Add it to .hboard/resources.yaml or remove the uses entry.",
                     )
                 })?;
@@ -690,7 +751,12 @@ impl Engine {
         Ok(())
     }
 
-    /// claim_next: pick the oldest queued step for the session's role/team.
+    /// `claim_next`: pick the oldest queued step for the session's role/team.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn claim_next(
         &self,
         session_id: &str,
@@ -700,6 +766,10 @@ impl Engine {
         self.run_tx(|store| self.claim_next_inner(store, session_id, record_id, key))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "claim is one transaction; splitting it splits the order of the writes"
+    )]
     fn claim_next_inner(
         &self,
         store: &dyn Store,
@@ -707,7 +777,7 @@ impl Engine {
         record_id: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let sess = self.session(store, session_id)?;
@@ -715,10 +785,12 @@ impl Engine {
 
         // Per-harness cap.
         let leased = store.list_steps_by_state(&self.config.project, "leased")?;
-        let held = leased
-            .iter()
-            .filter(|s| s.lease_owner.as_deref() == Some(session_id))
-            .count() as i64;
+        let held = to_i64_len(
+            leased
+                .iter()
+                .filter(|s| s.lease_owner.as_deref() == Some(session_id))
+                .count(),
+        );
         if held >= self.config.lease.max_leased_per_harness {
             return Err(err(
                 "harness_limit",
@@ -755,12 +827,11 @@ impl Engine {
                 Self::after_of(&rec)
                     .iter()
                     .any(|pid| match store.get_record(pid) {
-                        Ok(prec) => !prec
+                        Ok(prec) => prec
                             .run_id
                             .as_deref()
                             .and_then(|rid| store.get_run(rid).ok())
-                            .map(|r| r.state == "done")
-                            .unwrap_or(false),
+                            .is_none_or(|r| r.state != "done"),
                         Err(_) => true,
                     });
             if after_pending {
@@ -799,8 +870,7 @@ impl Engine {
             // Independence: verifier must not be same family as the actual
             // submitter (D5; checked at claim for reviewer steps).
             if self.config.independent_roles.contains(&sess.role) {
-                let fam = self
-                    .submitter_family_of(store, &step)?
+                let fam = Self::submitter_family_of(store, &step)
                     .or(self.builder_family_of(store, &step.record_id)?);
                 if let Some(prev) = fam {
                     if prev == sess.model_family {
@@ -831,14 +901,14 @@ impl Engine {
                     Some(&serde_json::json!({"digest": digest}).to_string()),
                 )?;
             }
-            let secs = if step.role == "builder" {
+            let lease_secs = if step.role == "builder" {
                 self.config.lease.lease_build_secs
             } else {
                 self.config.lease.lease_review_secs
             };
             step.state = "leased".into();
             step.lease_owner = Some(session_id.to_string());
-            step.lease_expires_at = Some(self.clock.plus_seconds(secs));
+            step.lease_expires_at = Some(self.clock.plus_seconds(lease_secs));
             step.last_activity_at = Some(self.now());
             store.update_step(&step)?;
             crate::failpoint!("claim_next_mid");
@@ -876,7 +946,7 @@ impl Engine {
             if store.get_hold(&step.record_id)?.is_some() {
                 continue;
             }
-            let Some(flow) = self.flow_of_run(store, &step.run_id) else {
+            let Some(flow) = Self::flow_of_run(store, &step.run_id) else {
                 continue;
             };
             let Some(ventry) = self.verification_entry(&flow.flow, step.flow_index) else {
@@ -962,7 +1032,6 @@ impl Engine {
     /// the snapshot is missing (legacy rows): callers fall back to the fixed
     /// build-then-review behavior.
     fn flow_of_run(
-        &self,
         store: &dyn Store,
         run_id: &str,
     ) -> Option<crate::config::workflows::WorkflowFile> {
@@ -974,19 +1043,19 @@ impl Engine {
     }
 
     /// D4: entry j is a verification stage when it is a step entry whose role
-    /// has independent_of and which directly follows another step entry.
+    /// has `independent_of` and which directly follows another step entry.
     fn is_verification_entry(
         &self,
         flow: &[crate::config::workflows::FlowEntry],
         j: usize,
     ) -> bool {
-        if j == 0 {
+        let Some(prev) = j.checked_sub(1) else {
             return false;
-        }
-        match (&flow[j], &flow[j - 1]) {
+        };
+        match (flow.get(j), flow.get(prev)) {
             (
-                crate::config::workflows::FlowEntry::Step(se),
-                crate::config::workflows::FlowEntry::Step(_),
+                Some(crate::config::workflows::FlowEntry::Step(se)),
+                Some(crate::config::workflows::FlowEntry::Step(_)),
             ) => {
                 let role = se.step.split('.').next().unwrap_or("");
                 self.config
@@ -997,82 +1066,104 @@ impl Engine {
                     .and_then(|r| r.independent_of.as_ref())
                     .is_some()
             }
-            _ => false,
+            (
+                Some(
+                    crate::config::workflows::FlowEntry::Step(_)
+                    | crate::config::workflows::FlowEntry::Gate(_)
+                    | crate::config::workflows::FlowEntry::File(_)
+                    | crate::config::workflows::FlowEntry::Land(_),
+                )
+                | None,
+                Some(
+                    crate::config::workflows::FlowEntry::Step(_)
+                    | crate::config::workflows::FlowEntry::Gate(_)
+                    | crate::config::workflows::FlowEntry::File(_)
+                    | crate::config::workflows::FlowEntry::Land(_),
+                )
+                | None,
+            ) => false,
         }
     }
 
-    /// D4: the verification stage of the step at flow_index, if the next entry
-    /// is one. Roles are not pinned (D2): independent_of is read live.
+    /// D4: the verification stage of the step at `flow_index`, if the next entry
+    /// is one. Roles are not pinned (D2): `independent_of` is read live.
     fn verification_entry<'a>(
         &self,
         flow: &'a [crate::config::workflows::FlowEntry],
         idx: i64,
     ) -> Option<&'a crate::config::workflows::StepEntry> {
-        let j = (idx + 1) as usize;
+        let j = idx
+            .checked_add(1)
+            .and_then(|next| usize::try_from(next).ok())?;
         if j < flow.len() && self.is_verification_entry(flow, j) {
-            if let crate::config::workflows::FlowEntry::Step(se) = &flow[j] {
+            if let Some(crate::config::workflows::FlowEntry::Step(se)) = flow.get(j) {
                 return Some(se);
             }
         }
         None
     }
 
-    /// D6: the loop limit of a producing step is the max_loops of its
-    /// verification entry when it has one, else its own entry's max_loops.
+    /// D6: the loop limit of a producing step is the `max_loops` of its
+    /// verification entry when it has one, else its own entry's `max_loops`.
     fn max_loops_for(&self, flow: &[crate::config::workflows::FlowEntry], idx: i64) -> i64 {
         if let Some(ve) = self.verification_entry(flow, idx) {
             return ve.max_loops;
         }
-        match flow.get(idx as usize) {
+        match nth(flow, idx) {
             Some(crate::config::workflows::FlowEntry::Step(se)) => se.max_loops,
-            _ => 3,
+            Some(
+                crate::config::workflows::FlowEntry::Gate(_)
+                | crate::config::workflows::FlowEntry::File(_)
+                | crate::config::workflows::FlowEntry::Land(_),
+            )
+            | None => 3,
         }
     }
 
-    /// The session that last submitted this step (D5), from payload_json.
-    fn submitter_of(&self, step: &Step) -> Option<String> {
+    /// The session that last submitted this step (D5), from `payload_json`.
+    fn submitter_of(step: &Step) -> Option<String> {
         let p = step.payload_json.as_ref()?;
         let v: serde_json::Value = serde_json::from_str(p).ok()?;
         v.get("submitter")
             .and_then(|s| s.as_str())
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
     }
 
     /// The loop base stored in the step payload (D6), default 0.
-    fn loop_base_of(&self, step: &Step) -> i64 {
+    fn loop_base_of(step: &Step) -> i64 {
         step.payload_json
             .as_ref()
             .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-            .and_then(|v| v.get("loop_base").and_then(|x| x.as_i64()))
+            .and_then(|v| v.get("loop_base").and_then(serde_json::Value::as_i64))
             .unwrap_or(0)
     }
 
     /// D5: the model family of the session that last submitted the step.
     /// Falls back to the lease owner for legacy rows.
-    fn submitter_family_of(
-        &self,
-        store: &dyn Store,
-        step: &Step,
-    ) -> Result<Option<String>, EngineError> {
-        if let Some(sid) = self.submitter_of(step) {
+    fn submitter_family_of(store: &dyn Store, step: &Step) -> Option<String> {
+        if let Some(sid) = Self::submitter_of(step) {
             if let Ok(s) = store.get_session(&sid) {
-                return Ok(Some(s.model_family));
+                return Some(s.model_family);
             }
         }
         if let Some(owner) = &step.lease_owner {
             if let Ok(s) = store.get_session(owner) {
-                return Ok(Some(s.model_family));
+                return Some(s.model_family);
             }
         }
-        Ok(None)
+        None
     }
 
     /// Advance a run past an accepted step: create the next real step, or mark
     /// the run done at the end of the flow. Verification entries never get a
     /// step (D4). Gate/file/land entries are handled by C7; until then they
-    /// leave the run running with an entry_pending event.
+    /// leave the run running with an `entry_pending` event.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "advancing a run is one pass over the flow; splitting it splits that pass"
+    )]
     fn advance_run(&self, store: &dyn Store, step: &Step) -> Result<(), EngineError> {
-        let Some(flow) = self.flow_of_run(store, &step.run_id) else {
+        let Some(flow) = Self::flow_of_run(store, &step.run_id) else {
             return Ok(());
         };
         let Ok(run) = store.get_run(&step.run_id) else {
@@ -1080,12 +1171,12 @@ impl Engine {
         };
         let mut j = step.flow_index + 1;
         loop {
-            while (j as usize) < flow.flow.len()
-                && self.is_verification_entry(&flow.flow, j as usize)
-            {
+            while usize::try_from(j).is_ok_and(|index| {
+                index < flow.flow.len() && self.is_verification_entry(&flow.flow, index)
+            }) {
                 j += 1;
             }
-            let Some(entry) = flow.flow.get(j as usize) else {
+            let Some(entry) = nth(&flow.flow, j) else {
                 store.update_run_state(&run.id, "done")?;
                 let mut rec = store.get_record(&step.record_id)?;
                 // A gate's then.status (e.g. approved) set at decide time wins.
@@ -1271,7 +1362,7 @@ impl Engine {
                         .and_then(|v| {
                             v.get("evidence")
                                 .and_then(|e| e.as_str())
-                                .map(|s| s.to_string())
+                                .map(std::string::ToString::to_string)
                         })
                         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
                         .unwrap_or(serde_json::Value::Null);
@@ -1288,12 +1379,13 @@ impl Engine {
                         let cited: Vec<String> = item
                             .get("cited")
                             .and_then(|c| c.as_array())
-                            .map(|a| {
+                            .map_or_else(Vec::new, |a| {
                                 a.iter()
-                                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                    .filter_map(|x| {
+                                        x.as_str().map(std::string::ToString::to_string)
+                                    })
                                     .collect()
-                            })
-                            .unwrap_or_default();
+                            });
                         let rec = Record {
                             id: format!("{}#{}", self.config.project, self.uid("rec")),
                             project: self.config.project.clone(),
@@ -1337,7 +1429,6 @@ impl Engine {
                 )?;
                     // A file entry does not stop the run: keep advancing.
                     j += 1;
-                    continue;
                 }
                 crate::config::workflows::FlowEntry::Land(l) => {
                     // C7: reaching a land entry only requests the landing; the
@@ -1363,6 +1454,11 @@ impl Engine {
     }
 
     /// heartbeat: renew the lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn heartbeat(
         &self,
         session_id: &str,
@@ -1379,14 +1475,14 @@ impl Engine {
         step_id: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let _sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let mut step = store
             .get_step(step_id)
-            .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
+            .map_err(|_err| err("no_step", "No such step.", "Check the step id."))?;
         if step.lease_owner.as_deref() != Some(session_id) {
             return Err(err(
                 "not_holder",
@@ -1417,6 +1513,11 @@ impl Engine {
     }
 
     /// submit: move leased -> verifying, record commit. Refused if bar changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn submit(
         &self,
         session_id: &str,
@@ -1428,6 +1529,10 @@ impl Engine {
         self.run_tx(|store| self.submit_inner(store, session_id, step_id, commit, evidence, key))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "submit is one transaction; splitting it splits the order of the writes"
+    )]
     fn submit_inner(
         &self,
         store: &dyn Store,
@@ -1437,17 +1542,17 @@ impl Engine {
         evidence: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         // H2: evidence size limit; sanitize before storing.
-        self.limit_bytes(evidence, self.config.limits.max_text_bytes, "evidence")?;
+        Self::limit_bytes(evidence, self.config.limits.max_text_bytes, "evidence")?;
         let evidence = sanitize_text(evidence);
         let _sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let mut step = store
             .get_step(step_id)
-            .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
+            .map_err(|_err| err("no_step", "No such step.", "Check the step id."))?;
         if step.state != "leased" || step.lease_owner.as_deref() != Some(session_id) {
             return Err(err(
                 "not_holder",
@@ -1469,31 +1574,34 @@ impl Engine {
         // Guards: evaluate the pinned entry's requires before any write.
         // tests_pass failure is an error with no state change; a failed gate
         // guard (human.approve, verifier.accept) holds the run.
-        let flow = self.flow_of_run(store, &step.run_id);
+        let flow = Self::flow_of_run(store, &step.run_id);
         let step_entry = flow
             .as_ref()
-            .and_then(|f| f.flow.get(step.flow_index as usize))
+            .and_then(|f| nth(&f.flow, step.flow_index))
             .and_then(|e| match e {
                 crate::config::workflows::FlowEntry::Step(se) => Some(se),
-                _ => None,
+                crate::config::workflows::FlowEntry::Gate(_)
+                | crate::config::workflows::FlowEntry::File(_)
+                | crate::config::workflows::FlowEntry::Land(_) => None,
             });
         // C7: a step directly followed by a file entry must submit evidence
         // with a valid items array; otherwise bad_evidence, no state change.
         if let Some(flow) = &flow {
             if matches!(
-                flow.flow.get((step.flow_index + 1) as usize),
+                step.flow_index
+                    .checked_add(1)
+                    .and_then(|next| nth(&flow.flow, next)),
                 Some(crate::config::workflows::FlowEntry::File(_))
             ) {
                 let ok = serde_json::from_str::<serde_json::Value>(&evidence)
                     .ok()
                     .and_then(|v| v.get("items").and_then(|i| i.as_array()).cloned())
-                    .map(|items| {
+                    .is_some_and(|items| {
                         items.iter().all(|it| {
                             it.get("title").and_then(|t| t.as_str()).is_some()
                                 && it.get("criterion").and_then(|c| c.as_str()).is_some()
                         })
-                    })
-                    .unwrap_or(false);
+                    });
                 if !ok {
                     return Err(err(
                         "bad_evidence",
@@ -1566,9 +1674,11 @@ impl Engine {
         step.state = new_state.into();
         step.commit_sha = Some(commit.to_string());
         let mut payload = serde_json::json!({ "evidence": evidence, "submitter": session_id });
-        let lb = self.loop_base_of(&step);
+        let lb = Self::loop_base_of(&step);
         if lb != 0 {
-            payload["loop_base"] = lb.into();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("loop_base".into(), lb.into());
+            }
         }
         step.payload_json = Some(payload.to_string());
         store.update_step(&step)?;
@@ -1593,7 +1703,12 @@ impl Engine {
         Ok(result)
     }
 
-    /// verify: verifier decision on a verifying (or needs_check) step.
+    /// verify: verifier decision on a verifying (or `needs_check`) step.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     #[expect(
         clippy::too_many_arguments,
         reason = "the parameter list is the call contract"
@@ -1626,6 +1741,10 @@ impl Engine {
         clippy::too_many_arguments,
         reason = "the parameter list is the call contract"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "verify is one transaction; splitting it splits the order of the writes"
+    )]
     fn verify_inner(
         &self,
         store: &dyn Store,
@@ -1637,19 +1756,19 @@ impl Engine {
         failing_clause: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         // H2: note size limit; sanitize before storing.
         if let Some(n) = note {
-            self.limit_bytes(n, self.config.limits.max_text_bytes, "note")?;
+            Self::limit_bytes(n, self.config.limits.max_text_bytes, "note")?;
         }
         let note = note.map(sanitize_text);
         let sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let mut step = store
             .get_step(step_id)
-            .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
+            .map_err(|_err| err("no_step", "No such step.", "Check the step id."))?;
         if step.state != "verifying" && step.state != "needs_check" {
             return Err(err(
                 "wrong_state",
@@ -1659,11 +1778,11 @@ impl Engine {
         }
         let rec = store.get_record(&step.record_id)?;
         let commit = step.commit_sha.clone().unwrap_or_default();
-        let digest = rec.frozen_digest.clone().unwrap_or_default();
+        let digest = rec.frozen_digest.unwrap_or_default();
 
         // Independence checks. D5: self-verify and same-family are judged
         // against the session that actually submitted the step.
-        let submitter = self.submitter_of(&step);
+        let submitter = Self::submitter_of(&step);
         if submitter.as_deref() == Some(session_id)
             || (submitter.is_none() && step.lease_owner.as_deref() == Some(session_id))
         {
@@ -1673,27 +1792,23 @@ impl Engine {
                 "A different session must verify.",
             ));
         }
-        let flow = self.flow_of_run(store, &step.run_id);
+        let flow = Self::flow_of_run(store, &step.run_id);
         let ver_role = flow
             .as_ref()
             .and_then(|f| self.verification_entry(&f.flow, step.flow_index))
             .map(|se| se.step.split('.').next().unwrap_or("").to_string());
         let need_independence = self.config.independent_roles.contains(&sess.role)
-            || ver_role
-                .as_ref()
-                .map(|r| {
-                    self.config
-                        .board
-                        .roles
-                        .roles
-                        .get(r)
-                        .and_then(|x| x.independent_of.as_ref())
-                        .is_some()
-                })
-                .unwrap_or(false);
+            || ver_role.as_ref().is_some_and(|r| {
+                self.config
+                    .board
+                    .roles
+                    .roles
+                    .get(r)
+                    .and_then(|x| x.independent_of.as_ref())
+                    .is_some()
+            });
         if need_independence {
-            let fam = self
-                .submitter_family_of(store, &step)?
+            let fam = Self::submitter_family_of(store, &step)
                 .or(self.builder_family_of(store, &step.record_id)?);
             if let Some(bf) = fam {
                 if bf == sess.model_family {
@@ -1743,11 +1858,11 @@ impl Engine {
             step_id: step.id.clone(),
             record_id: step.record_id.clone(),
             decision: decision.clone(),
-            reason_code: reason_code.map(|s| s.to_string()),
-            failing_clause: failing_clause.map(|s| s.to_string()),
-            note: note.map(|s| s.to_string()),
-            commit_sha: commit.clone(),
-            digest: digest.clone(),
+            reason_code: reason_code.map(std::string::ToString::to_string),
+            failing_clause: failing_clause.map(std::string::ToString::to_string),
+            note,
+            commit_sha: commit,
+            digest,
             verifier_session: session_id.to_string(),
             created_at: now.clone(),
         };
@@ -1763,12 +1878,12 @@ impl Engine {
                 // D6: the loop count is the number of reject verdicts on this
                 // step minus the loop base stored in the payload.
                 let prev = store.list_verdicts_for_record(&step.record_id)?;
-                let rejects = prev
-                    .iter()
-                    .filter(|v| v.step_id == step.id && v.decision == "reject")
-                    .count() as i64;
-                let loop_base = self.loop_base_of(&step);
-                let _loop_count = rejects - loop_base;
+                let rejects = to_i64_len(
+                    prev.iter()
+                        .filter(|v| v.step_id == step.id && v.decision == "reject")
+                        .count(),
+                );
+                let loop_base = Self::loop_base_of(&step);
                 step.attempt = rejects;
                 // D8: two rejects of the same failing clause hold the record.
                 let clause = failing_clause.unwrap_or("");
@@ -1781,7 +1896,7 @@ impl Engine {
                 if same_clause >= 2 {
                     let h = crate::store::Hold {
                         target: step.record_id.clone(),
-                        reason: format!("clause rejected twice: {}", clause),
+                        reason: format!("clause rejected twice: {clause}"),
                         who: session_id.to_string(),
                         since: now.clone(),
                     };
@@ -1809,15 +1924,13 @@ impl Engine {
                     let on_exhausted = ventry
                         .and_then(|se| se.on_exhausted.clone())
                         .unwrap_or_else(|| "fail".into());
-                    let entry_name = ventry
-                        .map(|se| se.step.clone())
-                        .unwrap_or_else(|| step.name.clone());
+                    let entry_name = ventry.map_or_else(|| step.name.clone(), |se| se.step.clone());
                     if on_exhausted == "human" {
                         let h = crate::store::Hold {
                             target: step.record_id.clone(),
-                            reason: format!("loop_exhausted:{}", entry_name),
+                            reason: format!("loop_exhausted:{entry_name}"),
                             who: session_id.to_string(),
-                            since: now.clone(),
+                            since: now,
                         };
                         store.set_hold(&h)?;
                         if let Ok(run) = store.get_run(&step.run_id) {
@@ -1875,7 +1988,12 @@ impl Engine {
         Ok(result)
     }
 
-    /// request_approval: leased -> awaiting_approval.
+    /// `request_approval`: leased -> `awaiting_approval`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn request_approval(
         &self,
         session_id: &str,
@@ -1894,18 +2012,18 @@ impl Engine {
         summary: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         // H2: summary size limit, sanitize, and the pending-approval cap.
-        self.limit_bytes(summary, self.config.limits.max_text_bytes, "summary")?;
+        Self::limit_bytes(summary, self.config.limits.max_text_bytes, "summary")?;
         self.check_approval_limit(store)?;
         let summary = sanitize_text(summary);
         let _sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let mut step = store
             .get_step(step_id)
-            .map_err(|_| err("no_step", "No such step.", "Check the step id."))?;
+            .map_err(|_err| err("no_step", "No such step.", "Check the step id."))?;
         if step.state != "leased" || step.lease_owner.as_deref() != Some(session_id) {
             return Err(err(
                 "not_holder",
@@ -1936,11 +2054,16 @@ impl Engine {
         Ok(result)
     }
 
-    /// decide_approval: the person's decision on an approval (UI only).
+    /// `decide_approval`: the person's decision on an approval (UI only).
     /// Gate steps (D10): approve accepts the step, writes then.status to the
     /// record and advances the run; decline holds the record with reason
-    /// approval_rejected:<note> and holds the run. Other steps keep the
-    /// request_approval behavior: back to queued (decline counts an attempt).
+    /// `approval_rejected`:<note> and holds the run. Other steps keep the
+    /// `request_approval` behavior: back to queued (decline counts an attempt).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn decide_approval(
         &self,
         approval_id: &str,
@@ -1951,6 +2074,10 @@ impl Engine {
         self.run_tx(|store| self.decide_approval_inner(store, approval_id, decision, note, key))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a decision is one transaction; splitting it splits the order of the writes"
+    )]
     fn decide_approval_inner(
         &self,
         store: &dyn Store,
@@ -1959,12 +2086,12 @@ impl Engine {
         note: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let mut appr = store
             .get_approval(approval_id)
-            .map_err(|_| err("no_approval", "No such approval.", "Check the approval id."))?;
+            .map_err(|_err| err("no_approval", "No such approval.", "Check the approval id."))?;
         let decision = decision.to_lowercase();
         if decision != "approve" && decision != "decline" {
             return Err(err(
@@ -1980,7 +2107,7 @@ impl Engine {
                 "Check the needs-you list.",
             ));
         }
-        let mut step = store.get_step(&appr.step_id).map_err(|_| {
+        let mut step = store.get_step(&appr.step_id).map_err(|_err| {
             err(
                 "no_step",
                 "No step for this approval.",
@@ -1995,7 +2122,7 @@ impl Engine {
         };
         appr.decided_by = Some("person".into());
         appr.decided_at = Some(now);
-        appr.note = note.map(|s| s.to_string());
+        appr.note = note.map(std::string::ToString::to_string);
         store.update_approval(&appr)?;
         crate::failpoint!("decide_mid");
         if step.name.starts_with("gate:") {
@@ -2003,14 +2130,14 @@ impl Engine {
                 step.state = "accepted".into();
                 store.update_step(&step)?;
                 // then.status of the gate entry in the pinned flow.
-                if let Some(flow) = self.flow_of_run(store, &step.run_id) {
+                if let Some(flow) = Self::flow_of_run(store, &step.run_id) {
                     if let Some(crate::config::workflows::FlowEntry::Gate(g)) =
-                        flow.flow.get(step.flow_index as usize)
+                        nth(&flow.flow, step.flow_index)
                     {
                         if let Some(then) = &g.then {
                             if !then.status.is_empty() {
                                 let mut rec = store.get_record(&step.record_id)?;
-                                rec.status = then.status.clone();
+                                rec.status.clone_from(&then.status);
                                 rec.updated_at = self.now();
                                 store.update_record(&rec)?;
                             }
@@ -2058,17 +2185,16 @@ impl Engine {
                 Some(&result.to_string()),
             )?;
             return Ok(result);
-        } else {
-            if decision == "approve" {
-                step.state = "queued".into();
-                step.lease_owner = None;
-            } else {
-                step.state = "queued".into();
-                step.attempt += 1;
-                step.lease_owner = None;
-            }
-            store.update_step(&step)?;
         }
+        if decision == "approve" {
+            step.state = "queued".into();
+            step.lease_owner = None;
+        } else {
+            step.state = "queued".into();
+            step.attempt += 1;
+            step.lease_owner = None;
+        }
+        store.update_step(&step)?;
         let result = serde_json::json!({
             "approval_id": appr.id, "state": appr.state, "step_id": step.id, "step_state": step.state,
         });
@@ -2085,7 +2211,12 @@ impl Engine {
         Ok(result)
     }
 
-    /// record_learning: store a learning record.
+    /// `record_learning`: store a learning record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn record_learning(
         &self,
         session_id: &str,
@@ -2104,11 +2235,11 @@ impl Engine {
         record_id: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         // H2: learning text limit; sanitize before storing.
-        self.limit_bytes(
+        Self::limit_bytes(
             text,
             self.config.limits.max_criterion_bytes,
             "learning text",
@@ -2148,14 +2279,19 @@ impl Engine {
         Ok(result)
     }
 
-    /// read_item: read a record.
+    /// `read_item`: read a record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn read_item(&self, session_id: &str, record_id: &str) -> Result<CallResult, EngineError> {
         let store: &dyn Store = &*self.store;
         let _sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let rec = store
             .get_record(record_id)
-            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+            .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
         let verdicts = store.list_verdicts_for_record(record_id)?;
         Ok(serde_json::json!({
             "record": rec,
@@ -2163,7 +2299,12 @@ impl Engine {
         }))
     }
 
-    /// list_items: list records by filter.
+    /// `list_items`: list records by filter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn list_items(
         &self,
         session_id: &str,
@@ -2181,9 +2322,9 @@ impl Engine {
             None => Some(self.config.limits.max_list_items),
         };
         let filter = RecordFilter {
-            kind: kind.map(|s| s.to_string()),
-            status: status.map(|s| s.to_string()),
-            team: team.map(|s| s.to_string()),
+            kind: kind.map(std::string::ToString::to_string),
+            status: status.map(std::string::ToString::to_string),
+            team: team.map(std::string::ToString::to_string),
             limit,
         };
         let recs = store.list_records(&filter)?;
@@ -2192,7 +2333,12 @@ impl Engine {
 
     // ---- Coordinator moves (M3) ----
 
-    /// hold: stop claim_next from offering a record or team queue.
+    /// hold: stop `claim_next` from offering a record or team queue.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn hold(
         &self,
         target: &str,
@@ -2211,7 +2357,7 @@ impl Engine {
         who: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let h = crate::store::Hold {
@@ -2240,6 +2386,11 @@ impl Engine {
     }
 
     /// release: lift a hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn release(&self, target: &str, key: &str) -> Result<CallResult, EngineError> {
         self.run_tx(|store| self.release_inner(store, target, key))
     }
@@ -2250,7 +2401,7 @@ impl Engine {
         target: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let hold = store.get_hold(target)?;
@@ -2264,17 +2415,21 @@ impl Engine {
                         if st.record_id != target {
                             continue;
                         }
-                        let rejects = store
-                            .list_verdicts_for_record(target)?
-                            .into_iter()
-                            .filter(|v| v.step_id == st.id && v.decision == "reject")
-                            .count() as i64;
+                        let rejects = to_i64_len(
+                            store
+                                .list_verdicts_for_record(target)?
+                                .into_iter()
+                                .filter(|v| v.step_id == st.id && v.decision == "reject")
+                                .count(),
+                        );
                         let mut payload: serde_json::Value = st
                             .payload_json
                             .as_ref()
                             .and_then(|p| serde_json::from_str(p).ok())
                             .unwrap_or_else(|| serde_json::json!({}));
-                        payload["loop_base"] = rejects.into();
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.insert("loop_base".into(), rejects.into());
+                        }
                         let mut st = st;
                         st.payload_json = Some(payload.to_string());
                         store.update_step(&st)?;
@@ -2310,6 +2465,11 @@ impl Engine {
     }
 
     /// reopen: return a submitted/accepted-unlanded record to queued as a fresh run.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn reopen(
         &self,
         record_id: &str,
@@ -2326,12 +2486,12 @@ impl Engine {
         reason: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let mut rec = store
             .get_record(record_id)
-            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+            .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
         let run_id = self.uid("run");
         let run = crate::store::Run {
             id: run_id.clone(),
@@ -2364,6 +2524,11 @@ impl Engine {
     }
 
     /// withdraw: end the record as withdrawn with a reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn withdraw(
         &self,
         record_id: &str,
@@ -2380,17 +2545,22 @@ impl Engine {
         reason: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let mut rec = store
             .get_record(record_id)
-            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+            .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
         rec.status = "withdrawn".into();
         rec.fields_json = {
             let mut f: serde_json::Value =
-                serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::json!({}));
-            f["withdrawn_reason"] = serde_json::Value::String(reason.to_string());
+                serde_json::from_str(&rec.fields_json).unwrap_or_else(|_err| serde_json::json!({}));
+            if let Some(obj) = f.as_object_mut() {
+                obj.insert(
+                    "withdrawn_reason".into(),
+                    serde_json::Value::String(reason.to_string()),
+                );
+            }
             f.to_string()
         };
         rec.version += 1;
@@ -2415,6 +2585,11 @@ impl Engine {
     }
 
     /// refreeze: take a new frozen digest after the criterion changed. Old verdicts become stale.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn refreeze(&self, record_id: &str, key: &str) -> Result<CallResult, EngineError> {
         self.run_tx(|store| self.refreeze_inner(store, record_id, key))
     }
@@ -2425,12 +2600,12 @@ impl Engine {
         record_id: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let mut rec = store
             .get_record(record_id)
-            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+            .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
         let digest = compute_bar_digest(&rec);
         rec.frozen_digest = Some(digest.clone());
         rec.version += 1;
@@ -2453,6 +2628,11 @@ impl Engine {
     // ---- M4: file handoff and landing ----
 
     /// file: create a record of `kind` governed by workflow `into`, enqueue its first step.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     #[expect(
         clippy::too_many_arguments,
         reason = "the parameter list is the call contract"
@@ -2473,6 +2653,11 @@ impl Engine {
     /// N2: like [`file_record`], but the record's fields carry
     /// `after: [<record id>, ...]` — the record's steps are not offered until
     /// every predecessor's run is done.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     #[expect(
         clippy::too_many_arguments,
         reason = "the parameter list is the call contract"
@@ -2509,13 +2694,22 @@ impl Engine {
     /// `{kind, title, criterion, workflow?, cited?, source?, after?}`; an
     /// `after` entry is an INDEX into the same items array and is turned into
     /// the new record id in the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a batch is one transaction; splitting it splits the order of the writes"
+    )]
     pub fn file_items(
         &self,
         items: &[serde_json::Value],
         key: &str,
     ) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
-            if let Some(r) = self.check_idem(store, key)? {
+            if let Some(r) = Self::check_idem(store, key)? {
                 return Ok(r);
             }
             if items.is_empty() {
@@ -2542,14 +2736,21 @@ impl Engine {
                                 "Use indexes into the items array.",
                             )
                         })?;
-                        let id = ids.get(j as usize).ok_or_else(|| {
+                        let Some(index) = usize::try_from(j).ok() else {
+                            return Err(err(
+                                "unknown_after",
+                                &format!("after index {j} out of range ({} items)", items.len()),
+                                "Use an index into the items array.",
+                            ));
+                        };
+                        let id = ids.get(index).ok_or_else(|| {
                             err(
                                 "unknown_after",
-                                &format!("after index {} out of range ({} items)", j, items.len()),
+                                &format!("after index {j} out of range ({} items)", items.len()),
                                 "Use an index into the items array.",
                             )
                         })?;
-                        if j as usize == i {
+                        if index == i {
                             return Err(err(
                                 "after_cycle",
                                 "An item cannot come after itself.",
@@ -2565,7 +2766,10 @@ impl Engine {
             let batch: Vec<(String, Vec<String>)> =
                 ids.iter().cloned().zip(resolved.iter().cloned()).collect();
             for (i, after) in resolved.iter().enumerate() {
-                Self::check_after_cycle(store, &ids[i], after, &batch)?;
+                let Some(record_id) = ids.get(i) else {
+                    return Err(err("internal", "file_items lost an id", "Report this."));
+                };
+                Self::check_after_cycle(store, record_id, after, &batch)?;
             }
             let mut filed = vec![];
             for (i, item) in items.iter().enumerate() {
@@ -2573,19 +2777,21 @@ impl Engine {
                 let into = item.get("workflow").and_then(|v| v.as_str()).unwrap_or("");
                 let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
                 let criterion = item.get("criterion").and_then(|v| v.as_str()).unwrap_or("");
-                let cited: Vec<String> = item
-                    .get("cited")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let cited: Vec<String> =
+                    item.get("cited")
+                        .and_then(|v| v.as_array())
+                        .map_or_else(Vec::new, |a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(String::from))
+                                .collect()
+                        });
                 let source = item.get("source").and_then(|v| v.as_str()).unwrap_or("");
                 // Per-item idempotency key derived from the batch key, so a
                 // replayed batch does not collapse onto the first item.
-                let item_key = format!("{}:{}", key, i);
+                let item_key = format!("{key}:{i}");
+                let (Some(item_after), Some(pre_id)) = (resolved.get(i), ids.get(i)) else {
+                    return Err(err("internal", "file_items lost an id", "Report this."));
+                };
                 let r = self.file_record_inner(
                     store,
                     kind,
@@ -2594,14 +2800,14 @@ impl Engine {
                     criterion,
                     &cited,
                     source,
-                    &resolved[i],
+                    item_after,
                     &item_key,
-                    Some(ids[i].clone()),
+                    Some(pre_id.clone()),
                     &batch,
                 )?;
                 filed.push(
-                    r["record_id"]
-                        .as_str()
+                    r.get("record_id")
+                        .and_then(serde_json::Value::as_str)
                         .ok_or_else(|| {
                             err("internal", "file_items: missing record_id", "Report this.")
                         })?
@@ -2639,7 +2845,7 @@ impl Engine {
     }
 
     /// N2: validate an `after` list for `new_id`: every id must exist
-    /// (unknown_after) and no path may lead back to `new_id` (after_cycle).
+    /// (`unknown_after`) and no path may lead back to `new_id` (`after_cycle`).
     /// `batch` holds (id, after) pairs for records created in the same batch
     /// that are not in the store yet.
     fn check_after_cycle(
@@ -2648,16 +2854,6 @@ impl Engine {
         after: &[String],
         batch: &[(String, Vec<String>)],
     ) -> Result<(), EngineError> {
-        for pid in after {
-            let known = batch.iter().any(|(b, _)| b == pid) || store.get_record(pid).is_ok();
-            if !known {
-                return Err(err(
-                    "unknown_after",
-                    &format!("after names unknown record '{}'.", pid),
-                    "File the predecessor first, or fix the after list.",
-                ));
-            }
-        }
         fn reaches(
             store: &dyn Store,
             batch: &[(String, Vec<String>)],
@@ -2679,6 +2875,16 @@ impl Engine {
                 .unwrap_or_default();
             edges.iter().any(|e| reaches(store, batch, e, target, seen))
         }
+        for pid in after {
+            let known = batch.iter().any(|(b, _)| b == pid) || store.get_record(pid).is_ok();
+            if !known {
+                return Err(err(
+                    "unknown_after",
+                    &format!("after names unknown record '{pid}'."),
+                    "File the predecessor first, or fix the after list.",
+                ));
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         for e in after {
             if reaches(store, batch, e, new_id, &mut seen) {
@@ -2693,7 +2899,7 @@ impl Engine {
     }
 
     /// N2: when a record ends failed or withdrawn, every record whose `after`
-    /// names it gets a hold with reason predecessor_failed:<id> (and so
+    /// names it gets a hold with reason `predecessor_failed`:<id> (and so
     /// appears in the needs-you list).
     fn hold_successors_of_failed(
         store: &dyn Store,
@@ -2712,8 +2918,8 @@ impl Engine {
             }
             if Self::after_of(&rec).iter().any(|a| a == pred_id) {
                 store.set_hold(&crate::store::Hold {
-                    target: rec.id.clone(),
-                    reason: format!("predecessor_failed:{}", pred_id),
+                    target: rec.id,
+                    reason: format!("predecessor_failed:{pred_id}"),
                     who: "board".into(),
                     since: now.to_string(),
                 })?;
@@ -2740,12 +2946,12 @@ impl Engine {
         pre_id: Option<String>,
         batch: &[(String, Vec<String>)],
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         // H2: title and criterion limits; sanitize before storing.
         self.limit_title(title)?;
-        self.limit_bytes(
+        Self::limit_bytes(
             criterion,
             self.config.limits.max_criterion_bytes,
             "criterion",
@@ -2760,7 +2966,9 @@ impl Engine {
             "title": title, "criterion": criterion, "cited": cited,
         });
         if !after.is_empty() {
-            fields["after"] = serde_json::json!(after);
+            if let Some(obj) = fields.as_object_mut() {
+                obj.insert("after".into(), serde_json::json!(after));
+            }
         }
         let rec = Record {
             id: id.clone(),
@@ -2793,34 +3001,29 @@ impl Engine {
                 .filter(|w| {
                     w.applies_to == kind
                         && w.trigger == "created"
-                        && src_team
-                            .as_ref()
-                            .map(|t| {
-                                self.config
-                                    .board
-                                    .teams
-                                    .teams
-                                    .get(t)
-                                    .map(|tm| tm.workflows.contains(&w.name))
-                                    .unwrap_or(true)
-                            })
-                            .unwrap_or(true)
+                        && src_team.as_ref().is_none_or(|t| {
+                            self.config
+                                .board
+                                .teams
+                                .teams
+                                .get(t)
+                                .is_none_or(|tm| tm.workflows.contains(&w.name))
+                        })
                 })
                 .collect();
-            match candidates.len() {
-                1 => candidates[0].name.clone(),
-                _ => {
-                    let names: Vec<&str> = candidates.iter().map(|w| w.name.as_str()).collect();
-                    return Err(err(
-                        "ambiguous_workflow",
-                        &format!(
-                            "No unique created-trigger workflow for kind '{}' (candidates: {})",
-                            kind,
-                            names.join(", ")
-                        ),
-                        "Pass the workflow name explicitly.",
-                    ));
-                }
+            if let [only] = candidates.as_slice() {
+                only.name.clone()
+            } else {
+                let names: Vec<&str> = candidates.iter().map(|w| w.name.as_str()).collect();
+                return Err(err(
+                    "ambiguous_workflow",
+                    &format!(
+                        "No unique created-trigger workflow for kind '{}' (candidates: {})",
+                        kind,
+                        names.join(", ")
+                    ),
+                    "Pass the workflow name explicitly.",
+                ));
             }
         } else {
             into.to_string()
@@ -2834,14 +3037,19 @@ impl Engine {
             None,
             None,
             "file",
-            Some(&format!("file:{}", key)),
+            Some(&format!("file:{key}")),
             Some(&result.to_string()),
         )?;
         Ok(result)
     }
 
-    /// start_run: pin a run to its workflow snapshot (D2) and create the step
+    /// `start_run`: pin a run to its workflow snapshot (D2) and create the step
     /// for flow index 0 (D3), all in the caller's transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn start_run(
         &self,
         record_id: &str,
@@ -2851,6 +3059,10 @@ impl Engine {
         self.run_tx(|store| self.start_run_inner(store, record_id, workflow_name, key))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "starting a run is one transaction; splitting it splits the order of the writes"
+    )]
     fn start_run_inner(
         &self,
         store: &dyn Store,
@@ -2858,7 +3070,7 @@ impl Engine {
         workflow_name: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let wf = self
@@ -2870,16 +3082,13 @@ impl Engine {
             .ok_or_else(|| {
                 err(
                     "unknown_workflow",
-                    &format!(
-                        "No workflow named '{}' in .hboard/workflows/.",
-                        workflow_name
-                    ),
+                    &format!("No workflow named '{workflow_name}' in .hboard/workflows/."),
                     "Check the workflow name.",
                 )
             })?;
         let mut rec = store
             .get_record(record_id)
-            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+            .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
         if wf.applies_to != rec.kind {
             return Err(err(
                 "workflow_kind_mismatch",
@@ -2931,7 +3140,9 @@ impl Engine {
         })?;
         let step_entry = match first {
             crate::config::workflows::FlowEntry::Step(s) => s,
-            _ => {
+            crate::config::workflows::FlowEntry::Gate(_)
+            | crate::config::workflows::FlowEntry::File(_)
+            | crate::config::workflows::FlowEntry::Land(_) => {
                 return Err(err(
                     "flow_must_start_with_step",
                     &format!("Workflow '{}' must start with a step entry.", wf.name),
@@ -2981,8 +3192,13 @@ impl Engine {
         Ok(result)
     }
 
-    /// ensure_schedules: at daemon start, create a Schedule row for every
+    /// `ensure_schedules`: at daemon start, create a Schedule row for every
     /// workflow whose trigger is `schedule: <cron>` (idempotent by name).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn ensure_schedules(&self) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
             let mut created = 0i64;
@@ -2994,10 +3210,9 @@ impl Engine {
                     let all = store.list_due_schedules("9999-12-31T00:00:00Z")?;
                     if !all.into_iter().any(|s| s.id == id) {
                         let next = cron_next(cron, self.clock.now_epoch())
-                            .map(fmt_epoch_pub)
-                            .unwrap_or_else(|| self.clock.plus_seconds(86400));
+                            .map_or_else(|| self.clock.plus_seconds(86400), fmt_epoch_pub);
                         store.create_schedule(&crate::store::Schedule {
-                            id: id.clone(),
+                            id,
                             workflow: wf.name.clone(),
                             cron: cron.to_string(),
                             next_fire_at: next,
@@ -3011,7 +3226,12 @@ impl Engine {
         })
     }
 
-    /// landing_acquire: take the per-trunk landing lease for one accepted record.
+    /// `landing_acquire`: take the per-trunk landing lease for one accepted record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn landing_acquire(
         &self,
         session_id: &str,
@@ -3030,7 +3250,7 @@ impl Engine {
         trunk: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let _sess = self.session(store, session_id)?;
@@ -3040,8 +3260,7 @@ impl Engine {
             let held = l.holder_session.is_some()
                 && l.lease_expires_at
                     .as_deref()
-                    .map(|e| parse_epoch(e).map(|t| t > now_ep).unwrap_or(false))
-                    .unwrap_or(false);
+                    .is_some_and(|e| parse_epoch(e).is_some_and(|t| t > now_ep));
             if held {
                 return Err(err(
                     "landing_lease_held",
@@ -3071,7 +3290,12 @@ impl Engine {
         Ok(result)
     }
 
-    /// landing_record: store the landed commit and release the lease.
+    /// `landing_record`: store the landed commit and release the lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn landing_record(
         &self,
         session_id: &str,
@@ -3094,7 +3318,7 @@ impl Engine {
         landed_commit: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let _sess = self.session(store, session_id)?;
@@ -3111,11 +3335,16 @@ impl Engine {
         }
         let mut rec = store
             .get_record(record_id)
-            .map_err(|_| err("no_record", "No such record.", "Check the record id."))?;
+            .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
         rec.fields_json = {
             let mut f: serde_json::Value =
-                serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::json!({}));
-            f["landed_commit"] = serde_json::Value::String(landed_commit.to_string());
+                serde_json::from_str(&rec.fields_json).unwrap_or_else(|_err| serde_json::json!({}));
+            if let Some(obj) = f.as_object_mut() {
+                obj.insert(
+                    "landed_commit".into(),
+                    serde_json::Value::String(landed_commit.to_string()),
+                );
+            }
             f.to_string()
         };
         rec.status = "landed".into();
@@ -3145,7 +3374,12 @@ impl Engine {
 
     // ---- M5: facts, rules, sentinels ----
 
-    /// add_fact: append a typed fact to a record's thread.
+    /// `add_fact`: append a typed fact to a record's thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn add_fact(
         &self,
         session_id: &str,
@@ -3174,11 +3408,11 @@ impl Engine {
         supersedes: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         // H2: fact text limit; sanitize before storing.
-        self.limit_bytes(text, self.config.limits.max_criterion_bytes, "fact text")?;
+        Self::limit_bytes(text, self.config.limits.max_criterion_bytes, "fact text")?;
         let text = sanitize_text(text);
         let sess = self.session(store, session_id)?;
         let valid_kinds = [
@@ -3192,7 +3426,7 @@ impl Engine {
         if !valid_kinds.contains(&kind) {
             return Err(err(
                 "bad_fact_kind",
-                &format!("Fact kind must be one of {:?}.", valid_kinds),
+                &format!("Fact kind must be one of {valid_kinds:?}."),
                 "Use a valid fact kind.",
             ));
         }
@@ -3202,12 +3436,11 @@ impl Engine {
             let is_coordinator = sess.role == "coordinator";
             let is_holder = store
                 .list_steps_by_state(&self.config.project, "leased")
-                .map(|steps| {
+                .is_ok_and(|steps| {
                     steps.iter().any(|s| {
                         s.record_id == record_id && s.lease_owner.as_deref() == Some(session_id)
                     })
-                })
-                .unwrap_or(false);
+                });
             if !is_coordinator && !is_holder {
                 return Err(err(
                     "judgement_not_allowed",
@@ -3221,8 +3454,8 @@ impl Engine {
             record_id: record_id.to_string(),
             kind: kind.to_string(),
             author_session: session_id.to_string(),
-            text: text.to_string(),
-            supersedes: supersedes.map(|s| s.to_string()),
+            text,
+            supersedes: supersedes.map(std::string::ToString::to_string),
             created_at: self.now(),
         };
         store.create_fact(&fact)?;
@@ -3240,7 +3473,12 @@ impl Engine {
         Ok(result)
     }
 
-    /// file_sentinel_failure: a failing sentinel files exactly one open record, or attaches to the existing open one.
+    /// `file_sentinel_failure`: a failing sentinel files exactly one open record, or attaches to the existing open one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
     pub fn file_sentinel_failure(
         &self,
         workflow: &str,
@@ -3261,7 +3499,7 @@ impl Engine {
         limit: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = self.check_idem(store, key)? {
+        if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         // Look for an existing open sentinel record for this workflow.
@@ -3288,7 +3526,7 @@ impl Engine {
                 record_id: rec.id.clone(),
                 kind: "attempt".into(),
                 author_session: "sentinel".into(),
-                text: format!("repeat failure: {} (limit {})", measurement, limit),
+                text: format!("repeat failure: {measurement} (limit {limit})"),
                 supersedes: None,
                 created_at: self.now(),
             };
@@ -3334,7 +3572,16 @@ impl Engine {
         Ok(result)
     }
 
-    /// tick: the sweeper pass. Moves expired/inactive leases to needs_check, fires schedules.
+    /// tick: the sweeper pass. Moves expired/inactive leases to `needs_check`, fires schedules.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the sweeper is one pass; splitting it splits the order of the sweeps"
+    )]
     pub fn tick(&self) -> Result<serde_json::Value, EngineError> {
         let store: &dyn Store = &*self.store;
         let now = self.now();
@@ -3347,24 +3594,17 @@ impl Engine {
             let expired = step
                 .lease_expires_at
                 .as_deref()
-                .map(|e| e <= now.as_str())
-                .unwrap_or(false);
-            let inactive = step
-                .last_activity_at
-                .as_deref()
-                .map(|a| {
-                    // Compare via string is fine for our ISO format, but use epoch for safety:
-                    parse_epoch(a)
-                        .map(|t| now_ep - t >= self.config.lease.inactivity_secs)
-                        .unwrap_or(false)
-                })
-                .unwrap_or(false);
+                .is_some_and(|e| e <= now.as_str());
+            let inactive = step.last_activity_at.as_deref().is_some_and(|a| {
+                // Compare via string is fine for our ISO format, but use epoch for safety:
+                parse_epoch(a).is_some_and(|t| now_ep - t >= self.config.lease.inactivity_secs)
+            });
             if expired || inactive {
                 let key = format!("sweep:{}:{}:needs_check", step.id, step.attempt);
                 if store.get_event_by_key(&key)?.is_none() {
                     // One transaction per swept item.
                     let step_id = step.id.clone();
-                    let rec_id = step.record_id.clone();
+                    let rec_id = step.record_id;
                     let project = self.config.project.clone();
                     self.run_tx(|tx| {
                         let mut st = tx.get_step(&step_id)?;
@@ -3401,12 +3641,10 @@ impl Engine {
                 // kind; with none, log schedule_skipped and advance.
                 let sched_id = sched.id.clone();
                 let workflow_name = sched.workflow.clone();
-                let cron = sched.cron.clone();
+                let cron = sched.cron;
                 let project = self.config.project.clone();
                 self.run_tx(|tx| {
-                    let next = cron_next(&cron, now_ep)
-                        .map(fmt_epoch_pub)
-                        .unwrap_or_else(|| self.clock.plus_seconds(86400));
+                    let next = cron_next(&cron, now_ep).map_or_else(|| self.clock.plus_seconds(86400), fmt_epoch_pub);
                     tx.update_schedule_fire(&sched_id, &next)?;
                     let wf = self
                         .config
@@ -3429,7 +3667,7 @@ impl Engine {
                     match target {
                         Some(rec) => {
                             let r = self
-                                .start_run_inner(tx, &rec.id, &workflow_name, &format!("{}:run", key))?;
+                                .start_run_inner(tx, &rec.id, &workflow_name, &format!("{key}:run"))?;
                             self.log_event(
                                 tx,
                                 &project,
@@ -3467,6 +3705,7 @@ impl Engine {
 }
 
 /// Compute the frozen bar digest over title, criterion, cited rows.
+#[must_use]
 pub fn compute_bar_digest(rec: &Record) -> String {
     let fields: serde_json::Value =
         serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::Value::Null);
@@ -3477,8 +3716,7 @@ pub fn compute_bar_digest(rec: &Record) -> String {
         .unwrap_or("");
     let cited = fields
         .get("cited")
-        .map(|v| v.to_string())
-        .unwrap_or_default();
+        .map_or_else(String::new, std::string::ToString::to_string);
     let mut h = Sha256::new();
     h.update(title.as_bytes());
     h.update(b"\0");
@@ -3506,56 +3744,64 @@ fn parse_epoch(s: &str) -> Option<i64> {
     let mp = if mo > 2 { mo - 3 } else { mo + 9 };
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
+    let days = era * 146_097 + doe - 719_468;
     Some(days * 86400 + h * 3600 + mi * 60 + sec)
 }
 
 /// Compute the next fire time (epoch seconds) for a five-field cron expression
 /// (minute hour day-of-month month day-of-week), starting after `from_epoch`.
 /// Supports `*`, `*/n`, `a`, `a-b`, and comma lists. Day-of-week 0/7 = Sunday.
+#[expect(
+    clippy::too_many_lines,
+    reason = "parsing and the civil-time scan share one field contract"
+)]
+#[must_use]
 pub fn cron_next(expr: &str, from_epoch: i64) -> Option<i64> {
     let fields: Vec<&str> = expr.split_whitespace().collect();
     if fields.len() != 5 {
         return None;
     }
-    let parse_field = |f: &str, min: u32, max: u32, names: &[(&str, u32)]| -> Option<Vec<bool>> {
-        let mut out = vec![false; (max + 1) as usize];
-        let resolve = |s: &str| -> Option<u32> {
-            let low = s.to_lowercase();
-            for (n, v) in names {
-                if low == *n {
-                    return Some(*v);
+    let parse_field =
+        |field: &str, min: u32, max: u32, names: &[(&str, u32)]| -> Option<Vec<bool>> {
+            let slots = usize::try_from(u64::from(max).saturating_add(1)).unwrap_or(0);
+            let mut out = vec![false; slots];
+            let resolve = |token: &str| -> Option<u32> {
+                let low = token.to_lowercase();
+                for (name, value) in names {
+                    if low == *name {
+                        return Some(*value);
+                    }
+                }
+                token.parse().ok()
+            };
+            for part in field.split(',') {
+                let (range, step) = match part.split_once('/') {
+                    Some((head, step_text)) => (head, step_text.parse::<u32>().ok()?),
+                    None => (part, 1),
+                };
+                if step == 0 {
+                    return None;
+                }
+                let (lo, hi) = if range == "*" {
+                    (min, max)
+                } else if let Some((start, end)) = range.split_once('-') {
+                    (resolve(start)?, resolve(end)?)
+                } else {
+                    let value = resolve(range)?;
+                    (value, value)
+                };
+                if lo < min || hi > max || lo > hi {
+                    return None;
+                }
+                let mut value = lo;
+                while value <= hi {
+                    let slot = usize::try_from(value).ok().and_then(|i| out.get_mut(i))?;
+                    *slot = true;
+                    value += step;
                 }
             }
-            s.parse().ok()
+            Some(out)
         };
-        for part in f.split(',') {
-            let (range, step) = match part.split_once('/') {
-                Some((r, s)) => (r, s.parse::<u32>().ok()?),
-                None => (part, 1),
-            };
-            if step == 0 {
-                return None;
-            }
-            let (lo, hi) = if range == "*" {
-                (min, max)
-            } else if let Some((a, b)) = range.split_once('-') {
-                (resolve(a)?, resolve(b)?)
-            } else {
-                let v = resolve(range)?;
-                (v, v)
-            };
-            if lo < min || hi > max || lo > hi {
-                return None;
-            }
-            let mut v = lo;
-            while v <= hi {
-                out[v as usize] = true;
-                v += step;
-            }
-        }
-        Some(out)
-    };
     let dow_names = [
         ("sun", 0),
         ("mon", 1),
@@ -3579,46 +3825,56 @@ pub fn cron_next(expr: &str, from_epoch: i64) -> Option<i64> {
         ("nov", 11),
         ("dec", 12),
     ];
-    let minutes = parse_field(fields[0], 0, 59, &[])?;
-    let hours = parse_field(fields[1], 0, 23, &[])?;
-    let doms = parse_field(fields[2], 1, 31, &[])?;
-    let months = parse_field(fields[3], 1, 12, &month_names)?;
-    let dows = parse_field(fields[4], 0, 7, &dow_names)?;
+    let minutes = parse_field(fields.first().copied()?, 0, 59, &[])?;
+    let hours = parse_field(fields.get(1).copied()?, 0, 23, &[])?;
+    let days_of_month = parse_field(fields.get(2).copied()?, 1, 31, &[])?;
+    let months = parse_field(fields.get(3).copied()?, 1, 12, &month_names)?;
+    let weekdays = parse_field(fields.get(4).copied()?, 0, 7, &dow_names)?;
+    let sunday_as_seven = weekdays.get(7).copied().unwrap_or(false);
+    let on = |bits: &[bool], n: i64| -> bool {
+        usize::try_from(n)
+            .ok()
+            .and_then(|i| bits.get(i).copied())
+            .unwrap_or(false)
+    };
 
     // Scan forward minute by minute from from_epoch+60, up to ~5 years.
-    let mut t = from_epoch + 60 - (from_epoch + 60).rem_euclid(60);
-    let limit = from_epoch + 5 * 366 * 86400;
-    while t < limit {
-        let days = t.div_euclid(86400);
-        let secs = t.rem_euclid(86400);
-        let (h, m) = (secs / 3600, (secs % 3600) / 60);
+    let mut instant = from_epoch + 60 - (from_epoch + 60).rem_euclid(60);
+    let limit = from_epoch + 5 * 366 * 86_400;
+    while instant < limit {
+        let days = instant.div_euclid(86_400);
+        let secs = instant.rem_euclid(86_400);
+        let hour = secs / 3600;
+        let minute = (secs % 3600) / 60;
         // civil from days
-        let z = days + 719468;
-        let era = z.div_euclid(146097);
-        let doe = z.rem_euclid(146097);
-        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-        let y = yoe + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let mo = if mp < 10 { mp + 3 } else { mp - 9 };
-        let yr = if mo <= 2 { y + 1 } else { y };
-        let dow = (days + 4).rem_euclid(7); // 1970-01-01 was Thursday
-        if minutes[m as usize]
-            && hours[h as usize]
-            && months[mo as usize]
-            && doms[d as usize]
-            && (dows[dow as usize] || (dow == 0 && dows[7]))
+        let days_z = days + 719_468;
+        let day_of_era = days_z.rem_euclid(146_097);
+        let year_of_era =
+            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let month_prime = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+        let month = if month_prime < 10 {
+            month_prime + 3
+        } else {
+            month_prime - 9
+        };
+        let weekday = (days + 4).rem_euclid(7); // 1970-01-01 was Thursday
+        if on(&minutes, minute)
+            && on(&hours, hour)
+            && on(&months, month)
+            && on(&days_of_month, day)
+            && (on(&weekdays, weekday) || (weekday == 0 && sunday_as_seven))
         {
-            let _ = yr;
-            return Some(t);
+            return Some(instant);
         }
-        t += 60;
+        instant += 60;
     }
     None
 }
 
 /// Format epoch seconds as ISO 8601 UTC (public wrapper).
+#[must_use]
 pub fn fmt_epoch_pub(epoch: i64) -> String {
     crate::engine::clock::format_epoch(epoch)
 }

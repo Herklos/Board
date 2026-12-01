@@ -3,13 +3,14 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
-//! C9: the web UI shows the new states. Needs-you lists holds (loop_exhausted:*,
-//! approval_rejected:*, guard_failed:*, clause rejected twice), gate approvals,
-//! needs_check steps and spec rows waiting for approval; hold rows carry
+//! C9: the web UI shows the new states. Needs-you lists holds (`loop_exhausted`:*,
+//! `approval_rejected`:*, `guard_failed`:*, clause rejected twice), gate approvals,
+//! `needs_check` steps and spec rows waiting for approval; hold rows carry
 //! release/reopen/withdraw forms; every form needs the UI cookie; agent text is
 //! escaped. All through the router in-process.
 
 use hboard::api::server::{router, summary_hash, ApiState};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -71,6 +72,7 @@ fn step(id: &str, record_id: &str, state: &str) -> Step {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "daemon setup is one sequence")]
 async fn start() -> D {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
@@ -80,8 +82,8 @@ async fn start() -> D {
     )
     .unwrap();
     let engine = Arc::new(Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -161,7 +163,11 @@ async fn start() -> D {
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut state = ApiState::single(engine.clone(), clock, ui_secret.clone());
+    let mut state = ApiState::single(
+        std::sync::Arc::<hboard_core::engine::Engine>::clone(&engine),
+        clock,
+        ui_secret.clone(),
+    );
     state.own_addr = addr.to_string(); // H8: Origin/Host check target
     let app = router(Arc::new(state));
     tokio::spawn(async move {
@@ -170,10 +176,10 @@ async fn start() -> D {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
     D {
-        base: format!("http://{}", addr),
+        base: format!("http://{addr}"),
         store,
         ui_secret,
     }
@@ -193,11 +199,12 @@ async fn needs_you_shows_holds_gate_approvals_needs_check_and_waiting_spec() {
         .json()
         .await
         .unwrap();
-    let holds: Vec<String> = v["holds"]
+    let holds: Vec<String> = v
+        .json_field("holds")
         .as_array()
         .unwrap()
         .iter()
-        .map(|h| h["reason"].as_str().unwrap().to_string())
+        .map(|h| h.json_field("reason").as_str().unwrap().to_string())
         .collect();
     for needle in [
         "loop_exhausted:reviewer.verify",
@@ -205,15 +212,16 @@ async fn needs_you_shows_holds_gate_approvals_needs_check_and_waiting_spec() {
         "guard_failed:human.approve",
         "clause rejected twice: [test] c",
     ] {
-        assert!(holds.iter().any(|r| r == needle), "missing hold {}", needle);
+        assert!(holds.iter().any(|r| r == needle), "missing hold {needle}");
     }
-    assert_eq!(v["approvals"].as_array().unwrap().len(), 1);
-    assert_eq!(v["needs_check"].as_array().unwrap().len(), 1);
-    assert!(v["waiting_spec_rows"]
+    assert_eq!(v.json_field("approvals").as_array().unwrap().len(), 1);
+    assert_eq!(v.json_field("needs_check").as_array().unwrap().len(), 1);
+    assert!(v
+        .json_field("waiting_spec_rows")
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r["id"] == "default#spec1"));
+        .any(|r| r.json_field("id") == "default#spec1"));
 
     // HTML view: reasons visible, hold action forms present, script escaped.
     let html = client
@@ -253,7 +261,7 @@ async fn hold_forms_need_the_ui_cookie_and_act() {
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "no_ui_cookie");
+    assert_eq!(v.json_field("error").json_field("code"), "no_ui_cookie");
     assert!(d.store.get_hold("default#1").unwrap().is_some());
     // With a role token instead: wrong credential.
     let resp = client
@@ -273,7 +281,7 @@ async fn hold_forms_need_the_ui_cookie_and_act() {
         .await
         .unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["ok"], true);
+    assert_eq!(v.json_field("ok"), true);
     assert!(d.store.get_hold("default#1").unwrap().is_none());
     // Reopen and withdraw work with the cookie.
     let resp = client
@@ -284,7 +292,7 @@ async fn hold_forms_need_the_ui_cookie_and_act() {
         .await
         .unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["ok"], true);
+    assert_eq!(v.json_field("ok"), true);
     store_check_record(&d, "default#2", "open");
     let resp = client
         .post(format!("{}/v1/holds/default%234/withdraw", d.base))
@@ -294,10 +302,14 @@ async fn hold_forms_need_the_ui_cookie_and_act() {
         .await
         .unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["ok"], true);
+    assert_eq!(v.json_field("ok"), true);
     store_check_record(&d, "default#4", "withdrawn");
 }
 
 fn store_check_record(d: &D, id: &str, status: &str) {
-    assert_eq!(d.store.get_record(id).unwrap().status, status);
+    assert_eq!(
+        d.store.get_record(id).unwrap().status,
+        status,
+        "record {id} status"
+    );
 }

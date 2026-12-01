@@ -6,6 +6,7 @@
 //! F1.1: person-only approval boundary tests at HTTP and shim level.
 
 use hboard::api::server::{router, summary_hash, ApiState};
+use hboard::JsonField;
 use hboard_core::engine::clock::{Clock, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
 use hboard_core::store::{Agent, Record, Step, Store};
@@ -32,8 +33,8 @@ async fn start_daemon() -> Daemon {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let engine = Arc::new(Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig::default(),
     ));
     for (id, role, token) in [
@@ -95,7 +96,11 @@ async fn start_daemon() -> Daemon {
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut state = ApiState::single(engine.clone(), clock.clone(), ui_secret.clone());
+    let mut state = ApiState::single(
+        std::sync::Arc::<hboard_core::engine::Engine>::clone(&engine),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
+        ui_secret.clone(),
+    );
     state.own_addr = addr.to_string(); // H8: Origin/Host check target
     let app = router(Arc::new(state));
     tokio::spawn(async move {
@@ -104,10 +109,10 @@ async fn start_daemon() -> Daemon {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
     Daemon {
-        base: format!("http://{}", addr),
+        base: format!("http://{addr}"),
         engine,
         store,
         clock,
@@ -143,7 +148,11 @@ async fn join(d: &Daemon, token: &str, role: &str, model: &str, team: &str) -> S
         }),
     )
     .await;
-    r["result"]["session_id"].as_str().unwrap().to_string()
+    r.json_field("result")
+        .json_field("session_id")
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 #[tokio::test]
@@ -179,7 +188,7 @@ async fn role_token_cannot_approve() {
         .engine
         .request_approval(&sid, "step-b", "summary text", "a1")
         .unwrap();
-    let appr_id = appr["approval_id"].as_str().unwrap().to_string();
+    let appr_id = appr.json_field("approval_id").as_str().unwrap().to_string();
     // Role token to the decide endpoint is refused.
     let client = reqwest::Client::new();
     let resp = client.post(format!("{}/v1/approvals/{}/decide", d.base, appr_id))
@@ -187,7 +196,7 @@ async fn role_token_cannot_approve() {
         .json(&serde_json::json!({ "decision": "approve", "summary_hash": summary_hash("summary text") }))
         .send().await.unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "wrong_credential");
+    assert_eq!(v.json_field("error").json_field("code"), "wrong_credential");
     // Step did not move.
     let step = d.store.get_step("step-b").unwrap();
     assert_eq!(step.state, "awaiting_approval");
@@ -202,7 +211,7 @@ async fn ui_secret_cannot_call_tools() {
         .json(&serde_json::json!({ "harness": "t", "model": "claude", "team": "t", "role": "builder" }))
         .send().await.unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "wrong_credential");
+    assert_eq!(v.json_field("error").json_field("code"), "wrong_credential");
 }
 
 #[tokio::test]
@@ -231,18 +240,18 @@ async fn spec_change_needs_ui_button() {
             "jp",
         )
         .unwrap();
-    let sid = sid["session_id"].as_str().unwrap().to_string();
+    let sid = sid.json_field("session_id").as_str().unwrap().to_string();
     d.engine.claim_next(&sid, None, "c1").unwrap();
     let appr = d
         .engine
         .request_approval(&sid, "step-draft", "approve this spec", "a1")
         .unwrap();
-    let appr_id = appr["approval_id"].as_str().unwrap().to_string();
+    let appr_id = appr.json_field("approval_id").as_str().unwrap().to_string();
     // Any tool call cannot approve: try verify accept on it — refused (wrong state).
     let v = d
         .engine
         .verify(&sid, "step-draft", "accept", None, None, None, "v1");
-    assert!(v.is_err());
+    v.unwrap_err();
     // Only the UI decision moves it.
     let client = reqwest::Client::new();
     let resp = client.post(format!("{}/v1/approvals/{}/decide", d.base, appr_id))
@@ -250,13 +259,14 @@ async fn spec_change_needs_ui_button() {
         .json(&serde_json::json!({ "decision": "approve", "summary_hash": summary_hash("approve this spec") }))
         .send().await.unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["ok"], true);
+    assert_eq!(v.json_field("ok"), true);
     let step = d.store.get_step("step-draft").unwrap();
     assert_eq!(step.state, "queued");
 }
 
 #[tokio::test]
 async fn no_person_only_tool_names() {
+    use std::io::{BufRead, Write};
     // Spawn the built shim, initialize, list tools.
     let bin = env!("CARGO_BIN_EXE_hboard");
     let mut child = std::process::Command::new(bin)
@@ -267,11 +277,10 @@ async fn no_person_only_tool_names() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    use std::io::{BufRead, Write};
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
     let send = |stdin: &mut std::process::ChildStdin, line: String| {
-        let _ = writeln!(stdin, "{}", line);
+        let _ = writeln!(stdin, "{line}");
         let _ = stdin.flush();
     };
     send(
@@ -289,10 +298,15 @@ async fn no_person_only_tool_names() {
     let _ = reader.read_line(&mut line);
     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
     let re = regex_lite_person_only();
-    for t in v["result"]["tools"].as_array().unwrap() {
-        let name = t["name"].as_str().unwrap();
+    for t in v
+        .json_field("result")
+        .json_field("tools")
+        .as_array()
+        .unwrap()
+    {
+        let name = t.json_field("name").as_str().unwrap();
         if name != "request_approval" {
-            assert!(!re(name), "person-only tool name: {}", name);
+            assert!(!re(name), "person-only tool name: {name}");
         }
     }
     let _ = child.kill();
@@ -327,6 +341,7 @@ async fn ui_refuses_outside_tailnet() {
 
 #[tokio::test]
 async fn shim_refuses_person_only_call() {
+    use std::io::Write;
     let d = start_daemon().await;
     let bin = env!("CARGO_BIN_EXE_hboard");
     let mut child = std::process::Command::new(bin)
@@ -337,7 +352,6 @@ async fn shim_refuses_person_only_call() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    use std::io::Write;
     {
         let mut stdin = child.stdin.take().unwrap();
         let _ = writeln!(
@@ -366,9 +380,9 @@ async fn shim_refuses_person_only_call() {
     let resp = out
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .find(|v| v["id"] == 2)
+        .find(|v| v.json_field("id") == 2)
         .unwrap();
-    assert_eq!(resp["result"]["isError"], true);
+    assert_eq!(resp.json_field("result").json_field("isError"), true);
 }
 
 #[test]

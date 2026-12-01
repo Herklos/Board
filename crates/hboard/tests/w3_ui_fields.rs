@@ -4,9 +4,10 @@
     reason = "integration tests use panics as assertions"
 )]
 //! Work order 3 item 4: the additive UI fields G1-G5 of
-//! app/docs/UI_API_REQUESTS.md (ui/U8).
+//! `app/docs/UI_API_REQUESTS.md` (ui/U8).
 
 use hboard::api::server::{router, summary_hash, ApiState};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -44,7 +45,7 @@ fn record(project: &str, id: &str, kind: &str, status: &str, title: &str) -> Rec
 fn step(id: &str, record_id: &str, flow_index: i64, state: &str) -> Step {
     Step {
         id: id.into(),
-        run_id: format!("run-{}", record_id),
+        run_id: format!("run-{record_id}"),
         record_id: record_id.into(),
         flow_index,
         name: "builder.implement".into(),
@@ -62,7 +63,12 @@ fn step(id: &str, record_id: &str, flow_index: i64, state: &str) -> Step {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the field fixture is one setup sequence"
+)]
 async fn start(project: &str) -> D {
+    const UI_SECRET: &str = "w3-ui-secret";
     let id = |n: &str| format!("{project}#{n}");
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
@@ -72,8 +78,8 @@ async fn start(project: &str) -> D {
     )
     .unwrap();
     let engine = Arc::new(Engine::new(
-        store.clone(),
-        clock.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
+        std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: project.into(),
@@ -199,7 +205,6 @@ async fn start(project: &str) -> D {
             .unwrap();
     }
 
-    const UI_SECRET: &str = "w3-ui-secret";
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut state = ApiState::single(engine, clock, UI_SECRET.into());
@@ -211,7 +216,7 @@ async fn start(project: &str) -> D {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
@@ -250,26 +255,32 @@ async fn g1_approval_expands_step_and_record_missing_association_absent() {
     let d = start("default").await;
     let (status, v) = d.get("/v1/needs-you", &[]).await;
     assert_eq!(status, 200);
-    let approvals = v["approvals"].as_array().unwrap();
+    let approvals = v.json_field("approvals").as_array().unwrap();
     assert_eq!(approvals.len(), 2);
-    let a12 = approvals.iter().find(|a| a["id"] == "a12").unwrap();
+    let a12 = approvals
+        .iter()
+        .find(|a| a.json_field("id") == "a12")
+        .unwrap();
     // Existing fields preserved.
-    assert_eq!(a12["step_id"], "s-gate");
-    assert_eq!(a12["state"], "pending");
-    assert!(a12["summary_hash"].is_string());
+    assert_eq!(a12.json_field("step_id"), "s-gate");
+    assert_eq!(a12.json_field("state"), "pending");
+    assert!(a12.json_field("summary_hash").is_string());
     assert_eq!(
-        a12["step"],
+        *a12.json_field("step"),
         serde_json::json!({"id": "s-gate", "name": "builder.implement", "role": "builder",
             "flow_index": 3, "state": "awaiting_approval"})
     );
     assert_eq!(
-        a12["record"],
+        *a12.json_field("record"),
         serde_json::json!({"id": "default#1", "title": "Publish the release notes",
             "kind": "task", "workflow": "coding-task", "status": "on_hold"})
     );
     // The orphan approval keeps its fields but has no step/record keys.
-    let a13 = approvals.iter().find(|a| a["id"] == "a13").unwrap();
-    assert_eq!(a13["step_id"], "s-missing");
+    let a13 = approvals
+        .iter()
+        .find(|a| a.json_field("id") == "a13")
+        .unwrap();
+    assert_eq!(a13.json_field("step_id"), "s-missing");
     assert!(a13.get("step").is_none(), "{a13}");
     assert!(a13.get("record").is_none(), "{a13}");
 }
@@ -331,22 +342,33 @@ async fn g2_approval_created_at_stored_on_row_absent_for_older_rows() {
     let d = start("default").await;
     let (status, v) = d.get("/v1/needs-you", &[]).await;
     assert_eq!(status, 200);
-    let approvals = v["approvals"].as_array().unwrap();
-    let a12 = approvals.iter().find(|a| a["id"] == "a12").unwrap();
+    let approvals = v.json_field("approvals").as_array().unwrap();
+    let a12 = approvals
+        .iter()
+        .find(|a| a.json_field("id") == "a12")
+        .unwrap();
     // The event has a different time from the approval row.
-    assert_eq!(a12["created_at"], "2026-12-01T08:18:00Z", "{a12}");
+    assert_eq!(
+        a12.json_field("created_at"),
+        "2026-12-01T08:18:00Z",
+        "{a12}"
+    );
     // Legacy approvals omit the field.
-    let a13 = approvals.iter().find(|a| a["id"] == "a13").unwrap();
+    let a13 = approvals
+        .iter()
+        .find(|a| a.json_field("id") == "a13")
+        .unwrap();
     assert!(a13.get("created_at").is_none(), "{a13}");
     // A second read returns the same value (stable).
     let (_, v2) = d.get("/v1/needs-you", &[]).await;
-    let a12b = v2["approvals"]
+    let a12b = v2
+        .json_field("approvals")
         .as_array()
         .unwrap()
         .iter()
-        .find(|a| a["id"] == "a12")
+        .find(|a| a.json_field("id") == "a12")
         .unwrap();
-    assert_eq!(a12b["created_at"], "2026-12-01T08:18:00Z");
+    assert_eq!(a12b.json_field("created_at"), "2026-12-01T08:18:00Z");
 }
 
 // ---------- G3: record hold context ----------
@@ -356,29 +378,41 @@ async fn g3_record_hold_expands_record_team_and_ghost_holds_do_not() {
     let d = start("default").await;
     let (status, v) = d.get("/v1/needs-you", &[]).await;
     assert_eq!(status, 200);
-    let holds = v["holds"].as_array().unwrap();
+    let holds = v.json_field("holds").as_array().unwrap();
     // Record hold: original target preserved, record expanded.
-    let h1 = holds.iter().find(|h| h["target"] == "default#1").unwrap();
-    assert_eq!(h1["reason"], "Waiting for release notes");
-    assert_eq!(h1["record"]["id"], "default#1");
-    assert_eq!(h1["record"]["title"], "Publish the release notes");
-    assert_eq!(h1["record"]["status"], "on_hold");
-    assert!(h1["record"].get("fields_json").is_none(), "{h1}");
-    let untitled = holds.iter().find(|h| h["target"] == "default#2").unwrap();
+    let h1 = holds
+        .iter()
+        .find(|h| h.json_field("target") == "default#1")
+        .unwrap();
+    assert_eq!(h1.json_field("reason"), "Waiting for release notes");
+    assert_eq!(h1.json_field("record").json_field("id"), "default#1");
     assert_eq!(
-        untitled["record"],
+        h1.json_field("record").json_field("title"),
+        "Publish the release notes"
+    );
+    assert_eq!(h1.json_field("record").json_field("status"), "on_hold");
+    assert!(h1.json_field("record").get("fields_json").is_none(), "{h1}");
+    let untitled = holds
+        .iter()
+        .find(|h| h.json_field("target") == "default#2")
+        .unwrap();
+    assert_eq!(
+        *untitled.json_field("record"),
         serde_json::json!({
             "id": "default#2", "kind": "task", "status": "open"
         })
     );
     // Team hold: no record key.
-    let ht = holds.iter().find(|h| h["target"] == "team:core").unwrap();
-    assert_eq!(ht["reason"], "Review staffing");
+    let ht = holds
+        .iter()
+        .find(|h| h.json_field("target") == "team:core")
+        .unwrap();
+    assert_eq!(ht.json_field("reason"), "Review staffing");
     assert!(ht.get("record").is_none(), "{ht}");
     // Unresolved record hold: target preserved, no record key.
     let hg = holds
         .iter()
-        .find(|h| h["target"] == "default#ghost")
+        .find(|h| h.json_field("target") == "default#ghost")
         .unwrap();
     assert!(hg.get("record").is_none(), "{hg}");
 }
@@ -391,14 +425,15 @@ async fn slim_record_omits_title_for_malformed_fields() {
     d.store.update_record(&record).unwrap();
     let (status, body) = d.get("/v1/needs-you", &[]).await;
     assert_eq!(status, 200);
-    let hold = body["holds"]
+    let hold = body
+        .json_field("holds")
         .as_array()
         .unwrap()
         .iter()
-        .find(|hold| hold["target"] == "default#2")
+        .find(|hold| hold.json_field("target") == "default#2")
         .unwrap();
     assert_eq!(
-        hold["record"],
+        *hold.json_field("record"),
         serde_json::json!({"id": "default#2", "kind": "task", "status": "open"})
     );
 }
@@ -412,21 +447,24 @@ async fn g4_record_detail_includes_steps_in_run_flow_order() {
     // creation order.
     let (status, v) = d.get("/v1/records/default%231", &[]).await;
     assert_eq!(status, 200);
-    assert_eq!(v["record"]["id"], "default#1");
+    assert_eq!(v.json_field("record").json_field("id"), "default#1");
     assert!(v.get("verdicts").is_some(), "verdicts preserved");
-    let steps = v["steps"].as_array().unwrap();
-    let ids: Vec<&str> = steps.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    let steps = v.json_field("steps").as_array().unwrap();
+    let ids: Vec<&str> = steps
+        .iter()
+        .map(|s| s.json_field("id").as_str().unwrap())
+        .collect();
     assert_eq!(ids, vec!["s-build", "s-gate"], "flow order: {ids:?}");
-    let gate = &steps[1];
-    assert_eq!(gate["flow_index"], 3);
-    assert_eq!(gate["name"], "builder.implement");
-    assert_eq!(gate["state"], "awaiting_approval");
-    assert_eq!(gate["record_id"], "default#1");
-    assert_eq!(gate["run_id"], "run-default#1");
+    let gate = &steps.get(1).expect("in range");
+    assert_eq!(gate.json_field("flow_index"), 3);
+    assert_eq!(gate.json_field("name"), "builder.implement");
+    assert_eq!(gate.json_field("state"), "awaiting_approval");
+    assert_eq!(gate.json_field("record_id"), "default#1");
+    assert_eq!(gate.json_field("run_id"), "run-default#1");
     // A record with no steps gets steps: [].
     let (status, v) = d.get("/v1/records/default%234", &[]).await;
     assert_eq!(status, 200);
-    assert_eq!(v["steps"].as_array().unwrap().len(), 0);
+    assert_eq!(v.json_field("steps").as_array().unwrap().len(), 0);
     // Missing record: unchanged 404 shape (no steps key).
     let (status, v) = d.get("/v1/records/default%23nope", &[]).await;
     assert_eq!(status, 404);
@@ -436,20 +474,20 @@ async fn g4_record_detail_includes_steps_in_run_flow_order() {
 // ---------- G5: pagination ----------
 
 fn record_ids(body: &serde_json::Value) -> Vec<&str> {
-    body["records"]
+    body.json_field("records")
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["id"].as_str().unwrap())
+        .map(|r| r.json_field("id").as_str().unwrap())
         .collect()
 }
 
 fn event_seqs(body: &serde_json::Value) -> Vec<i64> {
-    body["events"]
+    body.json_field("events")
         .as_array()
         .unwrap()
         .iter()
-        .map(|e| e["seq"].as_i64().unwrap())
+        .map(|e| e.json_field("seq").as_i64().unwrap())
         .collect()
 }
 
@@ -464,7 +502,7 @@ async fn g5_board_pagination_stable_order_cursors_and_rejections() {
     let (status, first) = d.get("/v1/board", &[("limit", "2")]).await;
     assert_eq!(status, 200);
     assert_eq!(record_ids(&first), ["default#1", "default#2"]);
-    let cursor = first["next_after"].as_str().unwrap();
+    let cursor = first.json_field("next_after").as_str().unwrap();
 
     for query in [
         vec![("limit", "2"), ("after", cursor)],
@@ -474,7 +512,7 @@ async fn g5_board_pagination_stable_order_cursors_and_rejections() {
         let (status, last) = d.get("/v1/board", &query).await;
         assert_eq!(status, 200, "{last}");
         assert_eq!(record_ids(&last), ["default#3", "default#4"]);
-        assert!(last["next_after"].is_null(), "{last}");
+        assert!(last.json_field("next_after").is_null(), "{last}");
     }
     for (query, code) in [
         (("after", "garbage"), "bad_cursor"),
@@ -486,7 +524,7 @@ async fn g5_board_pagination_stable_order_cursors_and_rejections() {
     ] {
         let (status, body) = d.get("/v1/board", &[query]).await;
         assert_eq!(status, 400, "{query:?}");
-        assert_eq!(body["error"]["code"], code, "{body}");
+        assert_eq!(*body.json_field("error").json_field("code"), code, "{body}");
     }
 
     let (status, body) = d
@@ -494,7 +532,7 @@ async fn g5_board_pagination_stable_order_cursors_and_rejections() {
         .await;
     assert_eq!(status, 200);
     assert_eq!(record_ids(&body).len(), 4);
-    assert!(body["next_after"].is_null(), "{body}");
+    assert!(body.json_field("next_after").is_null(), "{body}");
 }
 
 #[tokio::test]
@@ -503,7 +541,7 @@ async fn board_cursor_round_trips_for_hyphenated_project() {
     let (status, first) = d.get("/v1/board", &[("limit", "2")]).await;
     assert_eq!(status, 200);
     assert_eq!(record_ids(&first), ["release-train#1", "release-train#2"]);
-    let cursor = first["next_after"].as_str().unwrap();
+    let cursor = first.json_field("next_after").as_str().unwrap();
     let (status, last) = d.get("/v1/board", &[("after", cursor)]).await;
     assert_eq!(status, 200, "{last}");
     assert_eq!(record_ids(&last), ["release-train#3", "release-train#4"]);
@@ -511,7 +549,10 @@ async fn board_cursor_round_trips_for_hyphenated_project() {
     let default = start("default").await;
     let (status, body) = default.get("/v1/board", &[("after", cursor)]).await;
     assert_eq!(status, 400, "{body}");
-    assert_eq!(body["error"]["code"], "wrong_project_cursor");
+    assert_eq!(
+        body.json_field("error").json_field("code"),
+        "wrong_project_cursor"
+    );
 }
 
 #[tokio::test]
@@ -525,8 +566,8 @@ async fn g5_events_pagination_since_exclusive_and_cursors() {
     let (status, first) = d.get("/v1/events", &[("limit", "1"), ("since", "1")]).await;
     assert_eq!(status, 200);
     assert_eq!(event_seqs(&first), [2]);
-    assert_eq!(first["next_after"], "events-2");
-    let cursor = first["next_after"].as_str().unwrap();
+    assert_eq!(first.json_field("next_after"), "events-2");
+    let cursor = first.json_field("next_after").as_str().unwrap();
     let (status, last) = d
         .get(
             "/v1/events",
@@ -535,18 +576,18 @@ async fn g5_events_pagination_since_exclusive_and_cursors() {
         .await;
     assert_eq!(status, 200);
     assert_eq!(event_seqs(&last), [3]);
-    assert!(last["next_after"].is_null(), "{last}");
+    assert!(last.json_field("next_after").is_null(), "{last}");
 
     let (status, empty) = d
         .get("/v1/events", &[("since", "3"), ("after", cursor)])
         .await;
     assert_eq!(status, 200);
     assert!(event_seqs(&empty).is_empty(), "{empty}");
-    assert!(empty["next_after"].is_null(), "{empty}");
+    assert!(empty.json_field("next_after").is_null(), "{empty}");
 
     let (status, body) = d
         .get("/v1/events", &[("after", "board-default-default#1")])
         .await;
     assert_eq!(status, 400);
-    assert_eq!(body["error"]["code"], "bad_cursor");
+    assert_eq!(body.json_field("error").json_field("code"), "bad_cursor");
 }

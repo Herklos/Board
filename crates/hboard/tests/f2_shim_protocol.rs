@@ -3,8 +3,10 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! F2.11: shim protocol version negotiation (spawned binary).
 
+use hboard::JsonField;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -20,7 +22,7 @@ fn exchange(lines: &[serde_json::Value]) -> Vec<serde_json::Value> {
     {
         let mut stdin = child.stdin.take().unwrap();
         for l in lines {
-            let _ = writeln!(stdin, "{}", l);
+            let _ = writeln!(stdin, "{l}");
         }
     }
     let output = child.wait_with_output().unwrap();
@@ -43,7 +45,13 @@ fn negotiates_client_version() {
     let out = exchange(&[
         serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
     ]);
-    assert_eq!(out[0]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(
+        out.first()
+            .expect("in range")
+            .json_field("result")
+            .json_field("protocolVersion"),
+        "2025-06-18"
+    );
 }
 
 #[test]
@@ -51,7 +59,13 @@ fn unknown_version_gets_newest_supported() {
     let out = exchange(&[
         serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1900-01-01"}}),
     ]);
-    assert_eq!(out[0]["result"]["protocolVersion"], "2026-07-28");
+    assert_eq!(
+        out.first()
+            .expect("in range")
+            .json_field("result")
+            .json_field("protocolVersion"),
+        "2026-07-28"
+    );
 }
 
 #[test]
@@ -61,8 +75,19 @@ fn unsupported_meta_version_gets_32022() {
         "jsonrpc":"2.0","id":1,"method":"tools/list",
         "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}}
     })]);
-    assert_eq!(out[0]["error"]["code"], -32022);
-    assert!(out[0]["error"]["data"]["supported"]
+    assert_eq!(
+        out.first()
+            .expect("in range")
+            .json_field("error")
+            .json_field("code"),
+        -32022
+    );
+    assert!(out
+        .first()
+        .expect("in range")
+        .json_field("error")
+        .json_field("data")
+        .json_field("supported")
         .as_array()
         .unwrap()
         .contains(&serde_json::json!("2026-07-28")));
@@ -79,10 +104,15 @@ fn meta_version_supported_is_served() {
         }}
     })]);
     assert!(
-        out[0].get("result").is_some(),
+        out.first().expect("in range").get("result").is_some(),
         "supported version must be served"
     );
-    assert!(out[0]["result"]["tools"].is_array());
+    assert!(out
+        .first()
+        .expect("in range")
+        .json_field("result")
+        .json_field("tools")
+        .is_array());
 }
 
 #[test]
@@ -92,7 +122,7 @@ fn top_level_meta_is_ignored() {
         "_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}
     })]);
     assert!(
-        out[0].get("result").is_some(),
+        out.first().expect("in range").get("result").is_some(),
         "top-level _meta must be ignored"
     );
 }
@@ -109,12 +139,20 @@ fn modern_results_carry_result_type_and_server_info() {
             serde_json::json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}),
         ]);
         assert_eq!(
-            out[0]["result"]["resultType"], "complete",
-            "{} must carry resultType under 2026-07-28",
-            method
+            out.first()
+                .expect("in range")
+                .json_field("result")
+                .json_field("resultType"),
+            "complete",
+            "{method} must carry resultType under 2026-07-28"
         );
         assert_eq!(
-            out[0]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+            out.first()
+                .expect("in range")
+                .json_field("result")
+                .json_field("_meta")
+                .json_field("io.modelcontextprotocol/serverInfo")
+                .json_field("name"),
             "hboard"
         );
     }
@@ -126,7 +164,12 @@ fn legacy_results_have_no_result_type() {
         "jsonrpc":"2.0","id":1,"method":"tools/list",
         "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2025-11-25"}}
     })]);
-    assert!(out[0]["result"].get("resultType").is_none());
+    assert!(out
+        .first()
+        .expect("in range")
+        .json_field("result")
+        .get("resultType")
+        .is_none());
 }
 
 #[test]
@@ -134,16 +177,26 @@ fn server_discover_lists_supported_versions() {
     let out = exchange(&[
         serde_json::json!({"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}),
     ]);
-    let versions = out[0]["result"]["supportedVersions"].as_array().unwrap();
+    let versions = out
+        .first()
+        .expect("in range")
+        .json_field("result")
+        .json_field("supportedVersions")
+        .as_array()
+        .unwrap();
     for v in REVISIONS {
         assert!(
             versions.contains(&serde_json::json!(v)),
-            "discover must list {}",
-            v
+            "discover must list {v}"
         );
     }
     assert_eq!(
-        out[0]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        out.first()
+            .expect("in range")
+            .json_field("result")
+            .json_field("_meta")
+            .json_field("io.modelcontextprotocol/serverInfo")
+            .json_field("name"),
         "hboard"
     );
 }
@@ -157,10 +210,31 @@ fn initialize_list_call_per_revision() {
             serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
             serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"join","arguments":{}}}),
         ]);
-        assert_eq!(out.len(), 3, "revision {} must answer all three", v);
-        assert_eq!(out[0]["result"]["protocolVersion"], *v);
-        assert!(out[1]["result"]["tools"].as_array().unwrap().len() > 5);
-        assert_eq!(out[2]["result"]["isError"], true); // daemon down -> tool error, still a valid response
+        assert_eq!(out.len(), 3, "revision {v} must answer all three");
+        assert_eq!(
+            out.first()
+                .expect("in range")
+                .json_field("result")
+                .json_field("protocolVersion"),
+            *v
+        );
+        assert!(
+            out.get(1)
+                .expect("in range")
+                .json_field("result")
+                .json_field("tools")
+                .as_array()
+                .unwrap()
+                .len()
+                > 5
+        );
+        assert_eq!(
+            out.get(2)
+                .expect("in range")
+                .json_field("result")
+                .json_field("isError"),
+            true
+        ); // daemon down -> tool error, still a valid response
     }
 }
 

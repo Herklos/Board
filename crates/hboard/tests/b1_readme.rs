@@ -23,15 +23,14 @@ fn doc_files() -> Vec<PathBuf> {
     ];
     for e in std::fs::read_dir(repo_root().join("docs")).unwrap() {
         let p = e.unwrap().path();
-        if p.extension().map(|x| x == "md").unwrap_or(false) {
+        if p.extension().is_some_and(|x| x == "md") {
             // Verbatim order documents (*_ORDER*.md) are saved as received and
             // cannot be edited to satisfy path checks; they name files that
             // later items create (app/docs/UI.md, docs/OVERNIGHT_REPORT_2.md)
             // plus shorthand names (verify.sh). Skip them here (DN-11/DN-16).
             if p.file_name()
                 .and_then(|n| n.to_str())
-                .map(|n| n.contains("_ORDER"))
-                .unwrap_or(false)
+                .is_some_and(|n| n.contains("_ORDER"))
             {
                 continue;
             }
@@ -50,14 +49,13 @@ fn shell_words(line: &str) -> Vec<String> {
     for c in line.chars() {
         match quote {
             Some(q) if c == q => quote = None,
-            Some(_) => cur.push(c),
             None if c == '\'' || c == '"' => quote = Some(c),
             None if c.is_whitespace() => {
                 if !cur.is_empty() {
                     words.push(std::mem::take(&mut cur));
                 }
             }
-            None => cur.push(c),
+            Some(_) | None => cur.push(c),
         }
     }
     if !cur.is_empty() {
@@ -107,9 +105,8 @@ fn readme_commands_parse() {
         for cmd in hboard_commands(&text) {
             let words = shell_words(&cmd);
             assert!(
-                !words.is_empty() && words[0] == "hboard",
-                "not a hboard command: {}",
-                cmd
+                !words.is_empty() && words.first().expect("in range") == "hboard",
+                "not a hboard command: {cmd}"
             );
             match Cli::try_parse_from(&words) {
                 Ok(_) => {}
@@ -129,8 +126,7 @@ fn readme_commands_parse() {
     }
     assert!(
         checked >= 10,
-        "only {} hboard commands found in docs",
-        checked
+        "only {checked} hboard commands found in docs"
     );
 }
 
@@ -160,10 +156,10 @@ fn docs_paths_exist() {
         let text = std::fs::read_to_string(&f).unwrap();
         let mut rest = text.as_str();
         while let Some(i) = rest.find('`') {
-            let after = &rest[i + 1..];
+            let after = rest.get(i + 1..).expect("in range");
             match after.find('`') {
                 Some(j) => {
-                    let raw = &after[..j];
+                    let raw = after.get(..j).expect("in range");
                     // allow a shell prefix inside the backticks: `bash scripts/demo.sh`
                     let tok = raw
                         .strip_prefix("bash ")
@@ -172,10 +168,13 @@ fn docs_paths_exist() {
                         .unwrap_or(raw);
                     let is_path = ["md", "sh", "fish", "yaml"]
                         .iter()
-                        .any(|e| tok.ends_with(&format!(".{}", e)))
+                        .any(|e| tok.ends_with(&format!(".{e}")))
                         || is_app_readme
                             && !tok.contains(char::is_whitespace)
-                            && (tok.contains('/') || tok.ends_with(".rs"));
+                            && (tok.contains('/')
+                                || std::path::Path::new(tok)
+                                    .extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rs")));
                     let is_relative = !tok.starts_with('/')
                         && !tok.starts_with('~')
                         && !tok.starts_with('$')
@@ -192,13 +191,13 @@ fn docs_paths_exist() {
                         );
                         checked += 1;
                     }
-                    rest = &after[j + 1..];
+                    rest = after.get(j + 1..).expect("in range");
                 }
                 None => break,
             }
         }
     }
-    assert!(checked >= 5, "only {} doc paths checked", checked);
+    assert!(checked >= 5, "only {checked} doc paths checked");
 }
 
 #[test]

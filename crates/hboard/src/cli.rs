@@ -3,7 +3,8 @@
 
 use clap::{Parser, Subcommand};
 
-#[derive(Parser)]
+/// Parsed `hboard` command line.
+#[derive(Debug, Parser)]
 #[command(
     name = "hboard",
     disable_version_flag = true,
@@ -13,11 +14,13 @@ pub struct Cli {
     /// Print `<name> <semver> (<short git sha>[-dirty], schema <n>)` and exit.
     #[arg(long)]
     pub version: bool,
+    /// Subcommand to run. Absent when only `--version` is passed.
     #[command(subcommand)]
     pub command: Option<Commands>,
 }
 
-#[derive(Subcommand)]
+/// Subcommands of `hboard`.
+#[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Run the owner daemon.
     Daemon {
@@ -46,6 +49,7 @@ pub enum Commands {
     /// Manage role tokens. When a daemon answers, these call its owner
     /// routes; otherwise they use the database directly (S3).
     Token {
+        /// Create, revoke, list, or rotate a role token.
         #[command(subcommand)]
         action: TokenAction,
     },
@@ -80,35 +84,46 @@ pub enum Commands {
     },
     /// Write per-role harness settings.
     Grants {
+        /// Role whose harness settings are written.
         role: String,
+        /// Harness to write: `claude-code` or `codex`.
         #[arg(long, default_value = "claude-code")]
         harness: String,
+        /// File to write. Prints to stdout when omitted.
         #[arg(long)]
         out: Option<String>,
     },
     /// Print the MCP server config that starts hboard mcp.
     McpConfig {
+        /// Harness whose MCP config is printed: `claude-code` or `codex`.
         #[arg(long, default_value = "claude-code")]
         harness: String,
     },
     /// File a new item on the board via the running daemon (UI secret, not a
     /// role token).
     File {
+        /// Title of the new item.
         #[arg(long)]
         title: String,
+        /// Acceptance criterion of the new item.
         #[arg(long)]
         criterion: String,
+        /// Record kind. Defaults to `task`.
         #[arg(long, default_value = "task")]
         kind: String,
+        /// Workflow name. Empty uses the daemon default.
         #[arg(long, default_value = "")]
         workflow: String,
+        /// Cited spec row ids, comma separated.
         #[arg(long, default_value = "")]
         cited: String,
+        /// Source note stored with the item.
         #[arg(long, default_value = "")]
         source: String,
+        /// Project to file into when the daemon hosts several.
         #[arg(long)]
         project: Option<String>,
-        /// Daemon base URL; defaults to HBOARD_URL or http://127.0.0.1:7878.
+        /// Daemon base URL; defaults to `HBOARD_URL` or <http://127.0.0.1:7878>.
         #[arg(long)]
         url: Option<String>,
     },
@@ -118,23 +133,28 @@ pub enum Commands {
         /// Print the raw JSON instead of the screen.
         #[arg(long)]
         json: bool,
-        /// Daemon base URL; defaults to HBOARD_URL or http://127.0.0.1:7878.
+        /// Daemon base URL; defaults to `HBOARD_URL` or <http://127.0.0.1:7878>.
         #[arg(long)]
         url: Option<String>,
     },
     /// H6: consistent backup of a project database (VACUUM INTO).
     Backup {
+        /// Project whose database is backed up.
         #[arg(long)]
         project: String,
+        /// Path of the backup file to write.
         #[arg(long)]
         out: String,
     },
     /// H6: restore a project database from a backup file.
     Restore {
+        /// Project database to replace from the backup.
         #[arg(long)]
         project: String,
+        /// Path of the backup file to restore.
         #[arg(long)]
         from: String,
+        /// Restore even when a daemon holds the database lock.
         #[arg(long)]
         force: bool,
     },
@@ -149,6 +169,7 @@ pub enum Commands {
     },
     /// Export one project's board as NDJSON files plus manifest.json.
     Export {
+        /// Project whose board is exported.
         #[arg(long)]
         project: String,
         /// Output directory (created if missing).
@@ -170,21 +191,23 @@ pub enum Commands {
         /// Never print a QR code, even on a terminal.
         #[arg(long)]
         no_qr: bool,
-        /// Daemon base URL; defaults to the running daemon or HBOARD_URL.
+        /// Daemon base URL; defaults to the running daemon or `HBOARD_URL`.
         #[arg(long)]
         url: Option<String>,
     },
     /// S5: list paired devices, or revoke one.
     Devices {
+        /// List paired devices, or revoke one.
         #[command(subcommand)]
         action: DevicesAction,
-        /// Daemon base URL; defaults to the running daemon or HBOARD_URL.
+        /// Daemon base URL; defaults to the running daemon or `HBOARD_URL`.
         #[arg(long, global = true)]
         url: Option<String>,
     },
 }
 
-#[derive(Subcommand)]
+/// `devices` subcommands: list paired devices, or revoke one.
+#[derive(Debug, Subcommand)]
 pub enum DevicesAction {
     /// List every paired device (id, label, created, last seen, revoked).
     List,
@@ -197,11 +220,15 @@ pub enum DevicesAction {
     },
 }
 
-#[derive(Subcommand)]
+/// `token` subcommands: create, revoke, list, or rotate a role token.
+#[derive(Debug, Subcommand)]
 pub enum TokenAction {
+    /// Create a role token and print it once.
     Create {
+        /// Role the token is for. Must exist in `roles.yaml`.
         #[arg(long)]
         role: String,
+        /// Machine name stamped on the token, for example `laptop`.
         #[arg(long)]
         machine: String,
         /// The project this token belongs to (C8). Required when the daemon
@@ -209,13 +236,16 @@ pub enum TokenAction {
         #[arg(long)]
         project: Option<String>,
         /// S3: force the direct database path even when a daemon answers
-        /// (prints a stderr warning and one {"event":"direct_db"} line).
+        /// (prints a stderr warning and one {"`event":"direct_db`"} line).
         #[arg(long)]
         direct: bool,
     },
+    /// Revoke the active token for a role and machine.
     Revoke {
+        /// Role whose token is revoked.
         #[arg(long)]
         role: String,
+        /// Machine whose token is revoked.
         #[arg(long)]
         machine: String,
         /// S3: force the direct database path.
@@ -224,6 +254,7 @@ pub enum TokenAction {
     },
     /// B8: list role tokens (never prints a secret, only hashes stay in the db).
     List {
+        /// Limit the list to this project.
         #[arg(long)]
         project: Option<String>,
         /// S3: force the direct database path.
@@ -232,10 +263,13 @@ pub enum TokenAction {
     },
     /// B8: rotate: issue a new token for role+machine and revoke the old one.
     Rotate {
+        /// Role whose token is rotated.
         #[arg(long)]
         role: String,
+        /// Machine whose token is rotated.
         #[arg(long)]
         machine: String,
+        /// Project the new token belongs to.
         #[arg(long)]
         project: Option<String>,
         /// S3: force the direct database path.

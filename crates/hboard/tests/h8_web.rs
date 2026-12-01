@@ -4,12 +4,13 @@
     reason = "integration tests use panics as assertions"
 )]
 //! H8: untrusted text and the web surface. In-process daemon on port 0 with
-//! own_addr set: full security header set on every response, <script>
+//! `own_addr` set: full security header set on every response, <script>
 //! fixtures render escaped on every page, POSTs without cookie / with a
-//! foreign Origin / with a changed summary_hash are refused, and every
+//! foreign Origin / with a changed `summary_hash` are refused, and every
 //! SKILL.md carries the "Untrusted text" heading.
 
 use hboard::api::server::{router, summary_hash, ApiState, CSP};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -55,7 +56,7 @@ async fn fixture(tag: &str) -> D {
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
     let engine = Engine::new(
-        store.clone(),
+        std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
         clock,
         EngineConfig {
             board,
@@ -86,7 +87,7 @@ async fn fixture(tag: &str) -> D {
             "f1",
         )
         .unwrap();
-    let rec = r["record_id"].as_str().unwrap().to_string();
+    let rec = r.json_field("record_id").as_str().unwrap().to_string();
     let sid = engine
         .join(
             "b-tok",
@@ -97,11 +98,15 @@ async fn fixture(tag: &str) -> D {
             "builder",
             "j1",
         )
-        .unwrap()["session_id"]
+        .unwrap()
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string();
-    let step = engine.claim_next(&sid, Some(&rec), "c1").unwrap()["step_id"]
+    let step = engine
+        .claim_next(&sid, Some(&rec), "c1")
+        .unwrap()
+        .json_field("step_id")
         .as_str()
         .unwrap()
         .to_string();
@@ -123,10 +128,10 @@ async fn fixture(tag: &str) -> D {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
     D {
-        base: format!("http://{}", addr),
+        base: format!("http://{addr}"),
         ui_secret,
         store,
     }
@@ -158,27 +163,23 @@ async fn security_headers_on_every_page() {
             h.get("content-security-policy")
                 .and_then(|v| v.to_str().ok()),
             Some(CSP),
-            "CSP on {}",
-            path
+            "CSP on {path}"
         );
         assert_eq!(
             h.get("x-content-type-options")
                 .and_then(|v| v.to_str().ok()),
             Some("nosniff"),
-            "{}",
-            path
+            "{path}"
         );
         assert_eq!(
             h.get("referrer-policy").and_then(|v| v.to_str().ok()),
             Some("no-referrer"),
-            "{}",
-            path
+            "{path}"
         );
         assert_eq!(
             h.get("cache-control").and_then(|v| v.to_str().ok()),
             Some("no-store"),
-            "{}",
-            path
+            "{path}"
         );
     }
 }
@@ -199,16 +200,9 @@ async fn script_fixture_renders_escaped_on_every_page() {
             .unwrap();
         assert!(
             !body.contains("<script>alert"),
-            "raw script on {}: {}",
-            path,
-            body
+            "raw script on {path}: {body}"
         );
-        assert!(
-            !body.contains("<img src=x"),
-            "raw img on {}: {}",
-            path,
-            body
-        );
+        assert!(!body.contains("<img src=x"), "raw img on {path}: {body}");
     }
     // The index page shows the malicious record title and approval summary escaped.
     let body = client
@@ -222,21 +216,19 @@ async fn script_fixture_renders_escaped_on_every_page() {
         .unwrap();
     assert!(
         body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
-        "title escaped: {}",
-        body
+        "title escaped: {body}"
     );
     assert!(
         body.contains("&lt;script&gt;alert(&#39;approval&#39;)&lt;/script&gt;")
             || body.contains("&lt;script&gt;alert('approval')&lt;/script&gt;"),
-        "approval summary escaped: {}",
-        body
+        "approval summary escaped: {body}"
     );
     // The record detail JSON carries the criterion verbatim (data, not markup).
     let recs = d
         .store
         .list_records(&hboard_core::store::RecordFilter::default())
         .unwrap();
-    let rec = &recs[0];
+    let rec = &recs.first().expect("in range");
     assert!(
         rec.fields_json.contains("\"><img src=x onerror=alert(1)>"),
         "stored verbatim: {}",
@@ -256,7 +248,7 @@ async fn post_without_cookie_refused() {
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["error"]["code"], "no_ui_cookie");
+    assert_eq!(v.json_field("error").json_field("code"), "no_ui_cookie");
 }
 
 #[tokio::test]
@@ -278,7 +270,7 @@ async fn post_wrong_origin_refused() {
         "{}",
         resp.text().await.unwrap()
     );
-    let v: serde_json::Value = resp.json().await.unwrap_or(serde_json::json!({}));
+    let v: serde_json::Value = resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
     // Body may already be consumed; re-check via a fresh request below.
     drop(v);
     // No Origin, foreign Host -> 403.
@@ -326,9 +318,12 @@ async fn decide_changed_hash_refused() {
     let client = reqwest::Client::new();
     let approvals = d.store.list_pending_approvals("default").unwrap();
     assert_eq!(approvals.len(), 1);
-    let id = approvals[0].id.clone();
-    let good = approvals[0].summary_hash.clone();
-    assert_eq!(good, summary_hash(&approvals[0].summary));
+    let id = approvals.first().expect("in range").id.clone();
+    let good = approvals.first().expect("in range").summary_hash.clone();
+    assert_eq!(
+        good,
+        summary_hash(&approvals.first().expect("in range").summary)
+    );
     // Wrong hash -> 409 summary_changed.
     let resp = client
         .post(format!("{}/v1/approvals/{}/decide", d.base, id))
@@ -368,6 +363,6 @@ fn skills_mark_agent_text_untrusted() {
             );
             found += 1;
         }
-        assert!(found >= 3, "expected at least 3 skills in {}", dir);
+        assert!(found >= 3, "expected at least 3 skills in {dir}");
     }
 }

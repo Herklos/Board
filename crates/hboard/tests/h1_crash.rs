@@ -1,23 +1,25 @@
+//! H1 crash safety, proven by killing the real daemon process.
+//!
+//! `crash_matrix`: for every failpoint, spawn the real binary with
+//! `HBOARD_FAILPOINT`=<name>, drive a scripted sequence until the process
+//! aborts, restart a fresh daemon on the same database, then assert:
+//! PRAGMA `integrity_check` is ok, the H4 invariants hold, and a retry of the
+//! aborted call with the same idempotency key leaves exactly one effect.
+//!
+//! `sigkill_at_random_times`: 20 seeded runs, SIGKILL at a random delay during
+//! a scripted sequence, same assertions after restart.
+//!
+//! Only compiled with `--features failpoints`; the production build has no
+//! failpoint code path (proven by `h1_nofailpoints.rs`).
+
 #![cfg(feature = "failpoints")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
-//! H1 crash safety, proven by killing the real daemon process.
-//!
-//! crash_matrix: for every failpoint, spawn the real binary with
-//! HBOARD_FAILPOINT=<name>, drive a scripted sequence until the process
-//! aborts, restart a fresh daemon on the same database, then assert:
-//! PRAGMA integrity_check is ok, the H4 invariants hold, and a retry of the
-//! aborted call with the same idempotency key leaves exactly one effect.
-//!
-//! sigkill_at_random_times: 20 seeded runs, SIGKILL at a random delay during
-//! a scripted sequence, same assertions after restart.
-//!
-//! Only compiled with `--features failpoints`; the production build has no
-//! failpoint code path (proven by h1_nofailpoints.rs).
 
+use hboard::JsonField;
 use hboard_core::store::Store;
 use hboard_sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
@@ -73,6 +75,11 @@ fn repo_root() -> PathBuf {
 struct Daemon {
     child: Child,
     home: PathBuf,
+    // Kept so the project directory stays beside the child for the test.
+    #[expect(
+        dead_code,
+        reason = "the path is owned here so the fixture outlives the child"
+    )]
     proj: PathBuf,
     addr: String,
 }
@@ -102,7 +109,7 @@ fn write_home(home: &Path, proj: &Path, sweep_secs: u64, lease_minutes: i64) -> 
     db
 }
 
-/// Spawn the daemon; `failpoint` sets HBOARD_FAILPOINT for the child.
+/// Spawn the daemon; `failpoint` sets `HBOARD_FAILPOINT` for the child.
 fn spawn(home: &Path, proj: &Path, failpoint: Option<&str>) -> Daemon {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hboard"));
     cmd.arg("daemon")
@@ -121,8 +128,7 @@ fn spawn(home: &Path, proj: &Path, failpoint: Option<&str>) -> Daemon {
     reader.read_line(&mut line).unwrap();
     assert!(
         line.starts_with("listening on "),
-        "first stdout line: {:?}",
-        line
+        "first stdout line: {line:?}"
     );
     Daemon {
         child,
@@ -154,7 +160,7 @@ fn field<'a>(stdout: &'a str, prefix: &str) -> &'a str {
     stdout
         .lines()
         .find_map(|l| l.strip_prefix(prefix))
-        .unwrap_or_else(|| panic!("no '{}' line in: {}", prefix, stdout))
+        .unwrap_or_else(|| panic!("no '{prefix}' line in: {stdout}"))
 }
 
 fn tokens(home: &Path, proj: &Path) -> (String, String) {
@@ -204,8 +210,8 @@ async fn call_maybe(
     body: serde_json::Value,
 ) -> Option<(u16, serde_json::Value)> {
     let resp = client
-        .post(format!("{}/v1/call/{}", base, tool))
-        .header("Authorization", format!("Bearer {}", token))
+        .post(format!("{base}/v1/call/{tool}"))
+        .header("Authorization", format!("Bearer {token}"))
         .header("Idempotency-Key", key)
         .json(&body)
         .send()
@@ -226,10 +232,10 @@ async fn call_ok(
 ) -> serde_json::Value {
     let (status, v) = call_maybe(client, base, tool, token, key, body)
         .await
-        .unwrap_or_else(|| panic!("tool {} transport died", tool));
-    assert_eq!(status, 200, "tool {} status {}: {}", tool, status, v);
-    assert_eq!(v["ok"], true, "tool {} failed: {}", tool, v);
-    v["result"].clone()
+        .unwrap_or_else(|| panic!("tool {tool} transport died"));
+    assert_eq!(status, 200, "tool {tool} status {status}: {v}");
+    assert_eq!(v.json_field("ok"), true, "tool {tool} failed: {v}");
+    v.json_field("result").clone()
 }
 
 /// File one item over HTTP with a fixed idempotency key (UI cookie).
@@ -244,8 +250,8 @@ async fn file_item(
         .trim()
         .to_string();
     let resp = client
-        .post(format!("{}/v1/records?project=default", base))
-        .header("Cookie", format!("hboard_ui={}", secret))
+        .post(format!("{base}/v1/records?project=default"))
+        .header("Cookie", format!("hboard_ui={secret}"))
         .header("Idempotency-Key", key)
         .json(&serde_json::json!({
             "kind": "task", "title": "T", "criterion": "[test] x",
@@ -279,10 +285,9 @@ async fn decide(
         .to_string();
     let resp = client
         .post(format!(
-            "{}/v1/approvals/{}/decide?project=default",
-            base, approval_id
+            "{base}/v1/approvals/{approval_id}/decide?project=default"
         ))
-        .header("Cookie", format!("hboard_ui={}", secret))
+        .header("Cookie", format!("hboard_ui={secret}"))
         .json(&serde_json::json!({
             "decision": "approve", "note": "ok", "summary_hash": summary_hash(summary)
         }))
@@ -306,9 +311,8 @@ fn wait_abort(d: &mut Daemon, timeout_ms: u64) -> std::process::ExitStatus {
             return st;
         }
         assert!(
-            start.elapsed().as_millis() < timeout_ms as u128,
-            "daemon did not abort within {} ms",
-            timeout_ms
+            start.elapsed().as_millis() < u128::from(timeout_ms),
+            "daemon did not abort within {timeout_ms} ms"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -317,12 +321,11 @@ fn wait_abort(d: &mut Daemon, timeout_ms: u64) -> std::process::ExitStatus {
 fn assert_db_sound(db: &Path) {
     let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
     let ic = store.integrity_check().unwrap();
-    assert_eq!(ic, "ok", "integrity_check after crash: {}", ic);
+    assert_eq!(ic, "ok", "integrity_check after crash: {ic}");
     let violations = hboard_core::testing::check_invariants(&store, "default");
     assert!(
         violations.is_empty(),
-        "invariant violations: {:?}",
-        violations
+        "invariant violations: {violations:?}"
     );
 }
 
@@ -336,16 +339,23 @@ fn events_with_key(db: &Path, key: &str) -> i64 {
             break;
         }
         since = batch.last().unwrap().seq + 1;
-        n += batch
-            .iter()
-            .filter(|e| e.idempotency_key.as_deref() == Some(key))
-            .count() as i64;
+        n += i64::try_from(
+            batch
+                .iter()
+                .filter(|e| e.idempotency_key.as_deref() == Some(key))
+                .count(),
+        )
+        .expect("count fits");
     }
     n
 }
 
 /// The scripted sequence. Returns the name of the call that aborted the
 /// daemon ("tick" for the sweeper), plus the data needed to retry it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the abort script is one sequence that must stay in order"
+)]
 async fn drive_until_abort(
     d: &mut Daemon,
     b_tok: &str,
@@ -359,16 +369,20 @@ async fn drive_until_abort(
     let fr = file_item(client, &base, &home, "file-1").await;
     if fr.is_none() || !alive(d) {
         let st = wait_abort(d, 5000);
-        assert!(
-            st.code().is_none(),
-            "expected abort by signal, got {:?}",
-            st
-        );
+        assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return ("file".into(), "file-1".into(), serde_json::json!({}), None);
     }
     let (st, fv) = fr.unwrap();
-    assert!(st == 200 && fv["ok"] == true, "file failed: {}", fv);
-    let rec_id = fv["result"]["record_id"].as_str().unwrap().to_string();
+    assert!(
+        st == 200 && fv.json_field("ok") == true,
+        "file failed: {fv}"
+    );
+    let rec_id = fv
+        .json_field("result")
+        .json_field("record_id")
+        .as_str()
+        .unwrap()
+        .to_string();
     // 2. join builder
     let jb = call_maybe(
         client,
@@ -381,7 +395,7 @@ async fn drive_until_abort(
     .await;
     if jb.is_none() || !alive(d) {
         let st = wait_abort(d, 5000);
-        assert!(st.code().is_none());
+        assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return (
             "join".into(),
             "jb".into(),
@@ -389,7 +403,11 @@ async fn drive_until_abort(
             None,
         );
     }
-    let sid_b = jb.unwrap().1["result"]["session_id"]
+    let sid_b = jb
+        .unwrap()
+        .1
+        .json_field("result")
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string();
@@ -405,7 +423,7 @@ async fn drive_until_abort(
     .await;
     if cr.is_none() || !alive(d) {
         let st = wait_abort(d, 5000);
-        assert!(st.code().is_none());
+        assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return (
             "claim_next".into(),
             "cb".into(),
@@ -413,7 +431,11 @@ async fn drive_until_abort(
             None,
         );
     }
-    let step_id = cr.unwrap().1["result"]["step_id"]
+    let step_id = cr
+        .unwrap()
+        .1
+        .json_field("result")
+        .json_field("step_id")
         .as_str()
         .unwrap()
         .to_string();
@@ -421,11 +443,7 @@ async fn drive_until_abort(
         // Leave the step leased with an instantly expired lease; the
         // sweeper aborts on its next pass.
         let st = wait_abort(d, 20000);
-        assert!(
-            st.code().is_none(),
-            "expected abort by signal, got {:?}",
-            st
-        );
+        assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return ("tick".into(), "sweep".into(), serde_json::json!({}), None);
     }
     // 4. request_approval (holder of the leased step)
@@ -440,7 +458,7 @@ async fn drive_until_abort(
     .await;
     if ra.is_none() || !alive(d) {
         let st = wait_abort(d, 5000);
-        assert!(st.code().is_none());
+        assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return (
             "request_approval".into(),
             "ra".into(),
@@ -449,13 +467,21 @@ async fn drive_until_abort(
         );
     }
     let (st, rav) = ra.unwrap();
-    assert!(st == 200 && rav["ok"] == true, "request_approval: {}", rav);
-    let approval_id = rav["result"]["approval_id"].as_str().unwrap().to_string();
+    assert!(
+        st == 200 && rav.json_field("ok") == true,
+        "request_approval: {rav}"
+    );
+    let approval_id = rav
+        .json_field("result")
+        .json_field("approval_id")
+        .as_str()
+        .unwrap()
+        .to_string();
     // 5. decide through the UI
     let dr = decide(client, &base, &home, &approval_id, "spec rows").await;
     if dr.is_none() || !alive(d) {
         let st = wait_abort(d, 5000);
-        assert!(st.code().is_none());
+        assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return (
             "decide".into(),
             "decide".into(),
@@ -464,7 +490,7 @@ async fn drive_until_abort(
         );
     }
     let (st, dv) = dr.unwrap();
-    assert!(st == 200 && dv["ok"] == true, "decide: {}", dv);
+    assert!(st == 200 && dv.json_field("ok") == true, "decide: {dv}");
     // After decide, the step moved on; re-claim for submit.
     let cr2 = call_maybe(
         client,
@@ -477,7 +503,7 @@ async fn drive_until_abort(
     .await;
     if cr2.is_none() || !alive(d) {
         let st = wait_abort(d, 5000);
-        assert!(st.code().is_none());
+        assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return (
             "claim_next".into(),
             "cb2".into(),
@@ -485,7 +511,11 @@ async fn drive_until_abort(
             None,
         );
     }
-    let step2 = cr2.unwrap().1["result"]["step_id"]
+    let step2 = cr2
+        .unwrap()
+        .1
+        .json_field("result")
+        .json_field("step_id")
         .as_str()
         .unwrap()
         .to_string();
@@ -501,7 +531,7 @@ async fn drive_until_abort(
     .await;
     if sr.is_none() || !alive(d) {
         let st = wait_abort(d, 5000);
-        assert!(st.code().is_none());
+        assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return (
             "submit".into(),
             "sb".into(),
@@ -510,7 +540,7 @@ async fn drive_until_abort(
         );
     }
     let (st, sv) = sr.unwrap();
-    assert!(st == 200 && sv["ok"] == true, "submit: {}", sv);
+    assert!(st == 200 && sv.json_field("ok") == true, "submit: {sv}");
     // 7. reviewer join + claim + verify
     let jr = call_maybe(
         client,
@@ -523,7 +553,7 @@ async fn drive_until_abort(
     .await;
     if jr.is_none() || !alive(d) {
         let st = wait_abort(d, 5000);
-        assert!(st.code().is_none());
+        assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return (
             "join".into(),
             "jr".into(),
@@ -531,7 +561,11 @@ async fn drive_until_abort(
             None,
         );
     }
-    let sid_r = jr.unwrap().1["result"]["session_id"]
+    let sid_r = jr
+        .unwrap()
+        .1
+        .json_field("result")
+        .json_field("session_id")
         .as_str()
         .unwrap()
         .to_string();
@@ -546,7 +580,7 @@ async fn drive_until_abort(
     .await;
     if cr3.is_none() || !alive(d) {
         let st = wait_abort(d, 5000);
-        assert!(st.code().is_none());
+        assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return (
             "claim_next".into(),
             "cr".into(),
@@ -555,7 +589,10 @@ async fn drive_until_abort(
         );
     }
     let (st, cv) = cr3.unwrap();
-    assert!(st == 200 && cv["ok"] == true, "claim reviewer: {}", cv);
+    assert!(
+        st == 200 && cv.json_field("ok") == true,
+        "claim reviewer: {cv}"
+    );
     let vr = call_maybe(
         client,
         &base,
@@ -567,7 +604,7 @@ async fn drive_until_abort(
     .await;
     if vr.is_none() || !alive(d) {
         let st = wait_abort(d, 5000);
-        assert!(st.code().is_none());
+        assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return (
             "verify".into(),
             "vr".into(),
@@ -576,25 +613,25 @@ async fn drive_until_abort(
         );
     }
     let (st, vv) = vr.unwrap();
-    assert!(st == 200 && vv["ok"] == true, "verify: {}", vv);
+    assert!(st == 200 && vv.json_field("ok") == true, "verify: {vv}");
     // 8. tick: the sweeper aborts on the next pass (lease_build_minutes: 0
     // makes every lease expire immediately).
     let st = wait_abort(d, 20000);
-    assert!(
-        st.code().is_none(),
-        "expected abort by signal, got {:?}",
-        st
-    );
+    assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
     ("tick".into(), "sweep".into(), serde_json::json!({}), None)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the crash matrix walks every failpoint in one test"
+)]
 async fn crash_matrix() {
     tokio::time::timeout(std::time::Duration::from_secs(600), async {
         for fp in FAILPOINTS {
             let tag = fp.replace('_', "-");
-            let home = temp_dir(&format!("{}-home", tag));
-            let proj = temp_dir(&format!("{}-proj", tag));
+            let home = temp_dir(&format!("{tag}-home"));
+            let proj = temp_dir(&format!("{tag}-proj"));
             // Only the tick failpoint needs a fast sweeper and an instantly
             // expiring lease; otherwise the sweeper would evict the lease
             // before the retry.
@@ -605,12 +642,7 @@ async fn crash_matrix() {
             let client = reqwest::Client::new();
             let (aborted, key, body, approval_id) =
                 drive_until_abort(&mut d, &b_tok, &r_tok, &client, fp).await;
-            assert!(
-                !alive(&mut d),
-                "{}: daemon still alive after {}",
-                fp,
-                aborted
-            );
+            assert!(!alive(&mut d), "{fp}: daemon still alive after {aborted}");
             drop(d);
             // Restart a clean daemon on the same database and prove soundness.
             let d2 = spawn(&home, &proj, None);
@@ -621,8 +653,8 @@ async fn crash_matrix() {
                 "file" => {
                     let r = file_item(&client, &base, &home, &key).await.unwrap();
                     assert_eq!(r.0, 200, "file retry: {:?}", r.1);
-                    assert_eq!(r.1["ok"], true);
-                    assert_eq!(events_with_key(&db, &key), 1, "{}: one file event", fp);
+                    assert_eq!(r.1.json_field("ok"), true);
+                    assert_eq!(events_with_key(&db, &key), 1, "{fp}: one file event");
                     let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
                     let recs = store
                         .list_records(&hboard_core::store::RecordFilter::default())
@@ -630,8 +662,7 @@ async fn crash_matrix() {
                     assert_eq!(
                         recs.iter().filter(|r| r.project == "default").count(),
                         1,
-                        "{}: exactly one record after retry",
-                        fp
+                        "{fp}: exactly one record after retry"
                     );
                 }
                 "decide" => {
@@ -642,12 +673,13 @@ async fn crash_matrix() {
                     let r = decide(&client, &base, &home, &approval_id.unwrap(), "spec rows")
                         .await
                         .unwrap();
-                    let decided_ok = r.0 == 200 && r.1["ok"] == true;
-                    let conflict = r.0 == 409 && r.1["error"]["code"] == "already_decided";
+                    let decided_ok = r.0 == 200 && r.1.json_field("ok") == true;
+                    let conflict = r.0 == 409
+                        && r.1.json_field("error").json_field("code") == "already_decided";
                     assert!(decided_ok || conflict, "{}: decide retry was {:?}", fp, r.1);
                     let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
                     let aps = store.list_pending_approvals("default").unwrap();
-                    assert!(aps.is_empty(), "{}: no pending approvals left", fp);
+                    assert!(aps.is_empty(), "{fp}: no pending approvals left");
                     let mut n = 0i64;
                     let mut since = 0i64;
                     loop {
@@ -656,12 +688,15 @@ async fn crash_matrix() {
                             break;
                         }
                         since = batch.last().unwrap().seq + 1;
-                        n += batch
-                            .iter()
-                            .filter(|e| e.kind == "approval_decided")
-                            .count() as i64;
+                        n += i64::try_from(
+                            batch
+                                .iter()
+                                .filter(|e| e.kind == "approval_decided")
+                                .count(),
+                        )
+                        .expect("count fits");
                     }
-                    assert_eq!(n, 1, "{}: exactly one approval_decided event", fp);
+                    assert_eq!(n, 1, "{fp}: exactly one approval_decided event");
                 }
                 "tick" => {
                     // Wait until the sweeper has written its sweep event, with
@@ -670,7 +705,7 @@ async fn crash_matrix() {
                     // count assertion — a loaded box may not schedule the
                     // sweeper within any fixed delay.
                     let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
-                    let mut n = 0i64;
+                    let mut n;
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                     loop {
                         let mut since = 0i64;
@@ -681,7 +716,8 @@ async fn crash_matrix() {
                                 break;
                             }
                             since = batch.last().unwrap().seq + 1;
-                            n += batch.iter().filter(|e| e.kind == "sweep").count() as i64;
+                            n += i64::try_from(batch.iter().filter(|e| e.kind == "sweep").count())
+                                .expect("count fits");
                         }
                         if n >= 1 || std::time::Instant::now() >= deadline {
                             break;
@@ -689,7 +725,7 @@ async fn crash_matrix() {
                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     }
                     assert_db_sound(&db);
-                    assert_eq!(n, 1, "{}: exactly one sweep event", fp);
+                    assert_eq!(n, 1, "{fp}: exactly one sweep event");
                 }
                 tool => {
                     // B8: every call authenticates the token and the session
@@ -705,20 +741,22 @@ async fn crash_matrix() {
                     // rollback — never a second effect.
                     let r = call_maybe(&client, &base, tool, tok, &key, body).await;
                     if let Some((st, v)) = r {
-                        assert_eq!(st, 200, "{}: retry of {} status {}: {}", fp, tool, st, v);
-                        assert_eq!(v["ok"], true, "{}: retry of {} failed: {}", fp, tool, v);
+                        assert_eq!(st, 200, "{fp}: retry of {tool} status {st}: {v}");
+                        assert_eq!(
+                            v.json_field("ok"),
+                            true,
+                            "{fp}: retry of {tool} failed: {v}"
+                        );
                     }
                     assert_eq!(
                         events_with_key(&db, &key),
                         1,
-                        "{}: exactly one event with key {}",
-                        fp,
-                        key
+                        "{fp}: exactly one event with key {key}"
                     );
                 }
             }
             assert_db_sound(&db);
-            eprintln!("failpoint {} ok (aborted at {})", fp, aborted);
+            eprintln!("failpoint {fp} ok (aborted at {aborted})");
             drop(d2);
         }
     })
@@ -726,7 +764,7 @@ async fn crash_matrix() {
     .unwrap();
 }
 
-/// xorshift64* PRNG, seeded from HBOARD_SEED (default 42); the seed is printed.
+/// xorshift64* PRNG, seeded from `HBOARD_SEED` (default 42); the seed is printed.
 struct Rng(u64);
 
 impl Rng {
@@ -736,7 +774,7 @@ impl Rng {
         x ^= x << 25;
         x ^= x >> 27;
         self.0 = x;
-        x.wrapping_mul(0x2545F4914F6CDD1D)
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 }
 
@@ -747,19 +785,19 @@ async fn sigkill_at_random_times() {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(42);
-        eprintln!("sigkill seed: {}", seed);
+        eprintln!("sigkill seed: {seed}");
         let mut rng = Rng(seed | 1);
         for run in 0..20 {
-            let home = temp_dir(&format!("sk{}-home", run));
-            let proj = temp_dir(&format!("sk{}-proj", run));
+            let home = temp_dir(&format!("sk{run}-home"));
+            let proj = temp_dir(&format!("sk{run}-proj"));
             let db = write_home(&home, &proj, 60, 120);
             let (b_tok, _r_tok) = tokens(&home, &proj);
             let mut d = spawn(&home, &proj, None);
             let client = reqwest::Client::new();
             let base = format!("http://{}", d.addr);
             let fr = file_item(&client, &base, &home, "file-1").await.unwrap();
-            assert_eq!(fr.1["ok"], true, "file: {:?}", fr.1);
-            let rec_id = fr.1["result"]["record_id"].as_str().unwrap().to_string();
+            assert_eq!(fr.1.json_field("ok"), true, "file: {:?}", fr.1);
+            let rec_id = fr.1.json_field("result").json_field("record_id").as_str().unwrap().to_string();
             let jb = call_ok(
                 &client,
                 &base,
@@ -769,7 +807,7 @@ async fn sigkill_at_random_times() {
                 serde_json::json!({"harness":"claude-code","model":"claude-sonnet-4","team":"implementation","role":"builder"}),
             )
             .await;
-            let sid = jb["session_id"].as_str().unwrap().to_string();
+            let sid = jb.json_field("session_id").as_str().unwrap().to_string();
             // SIGKILL at a random delay mid-sequence (after join, before claim).
             let delay_ms = rng.next() % 300;
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
@@ -779,7 +817,7 @@ async fn sigkill_at_random_times() {
                 .output()
                 .unwrap();
             let st = d.child.wait().unwrap();
-            assert!(st.code().is_none(), "expected SIGKILL, got {:?}", st);
+            assert!(st.code().is_none(), "expected SIGKILL, got {st:?}");
             drop(d);
             // Restart on the same database; integrity + invariants must hold.
             let d2 = spawn(&home, &proj, None);
@@ -796,13 +834,13 @@ async fn sigkill_at_random_times() {
             )
             .await;
             if let Some((st, v)) = r {
-                assert!(st == 200, "claim retry status {}: {}", st, v);
+                assert!(st == 200, "claim retry status {st}: {v}");
             }
-            assert_eq!(events_with_key(&db, "cb"), 1, "run {}: one claim event", run);
+            assert_eq!(events_with_key(&db, "cb"), 1, "run {run}: one claim event");
             assert_db_sound(&db);
             let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
             let leased = store.list_steps_by_state("default", "leased").unwrap();
-            assert!(leased.len() <= 1, "run {}: at most one leased step", run);
+            assert!(leased.len() <= 1, "run {run}: at most one leased step");
             drop(d2);
         }
     })

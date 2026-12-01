@@ -4,12 +4,13 @@
     reason = "integration tests use panics as assertions"
 )]
 //! S1: the embedded app bundle under /app/ — content types, path safety
-//! (raw and double-encoded), the HBOARD_APP_DIR override, the /app/ header
+//! (raw and double-encoded), the `HBOARD_APP_DIR` override, the /app/ header
 //! set vs the legacy pages, cache rules, /v1/status "app" field, and a
 //! real-process refusal when the override folder has no index.html.
 
 use hboard::api::server::{router, ApiState, CSP};
 use hboard::app::{hash_files, APP_CSP, APP_FILES};
+use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -38,7 +39,7 @@ struct D {
     _listener_guard: (),
 }
 
-/// Serve the router on 127.0.0.1:0 with the given app_dir override.
+/// Serve the router on 127.0.0.1:0 with the given `app_dir` override.
 async fn fixture(tag: &str, app_dir: Option<PathBuf>) -> D {
     let dir = temp_dir(tag);
     let store = Arc::new(SqliteStore::open(dir.join("board.db").to_str().unwrap()).unwrap());
@@ -53,7 +54,7 @@ async fn fixture(tag: &str, app_dir: Option<PathBuf>) -> D {
             ..EngineConfig::default()
         },
     );
-    let ui_secret = format!("s1-secret-{}", tag);
+    let ui_secret = format!("s1-secret-{tag}");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut state = ApiState::single(
@@ -70,10 +71,10 @@ async fn fixture(tag: &str, app_dir: Option<PathBuf>) -> D {
             app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap()
+        .unwrap();
     });
     D {
-        base: format!("http://{}", addr),
+        base: format!("http://{addr}"),
         ui_secret,
         _listener_guard: (),
     }
@@ -105,11 +106,7 @@ async fn raw_get(base: &str, raw_path: &str) -> (u16, String, String) {
     let addr = base.strip_prefix("http://").unwrap();
     let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
     s.write_all(
-        format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-            raw_path, addr
-        )
-        .as_bytes(),
+        format!("GET {raw_path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
     )
     .await
     .unwrap();
@@ -145,12 +142,11 @@ async fn app_serves_dir_bundle_with_content_types() {
         ("/app/pic.png", "image/png"),
     ] {
         let r = c.get(format!("{}{}", fx.base, path)).send().await.unwrap();
-        assert_eq!(r.status().as_u16(), 200, "{}", path);
+        assert_eq!(r.status().as_u16(), 200, "{path}");
         assert_eq!(
             r.headers().get("content-type").unwrap().to_str().unwrap(),
             ct,
-            "{}",
-            path
+            "{path}"
         );
     }
 }
@@ -168,12 +164,12 @@ async fn app_traversal_and_encoded_paths_are_404() {
         "/app/%00",
     ] {
         let (status, _head, body) = raw_get(&fx.base, raw).await;
-        assert_eq!(status, 404, "{} -> {}", raw, status);
+        assert_eq!(status, 404, "{raw} -> {status}");
         assert!(
             !body.contains("root:") && !body.contains("\"ok\""),
             "{} leaked content: {}",
             raw,
-            &body[..body.len().min(120)]
+            body.get(..body.len().min(120)).expect("in range")
         );
     }
 }
@@ -201,11 +197,11 @@ async fn app_dir_symlink_out_is_404() {
     std::os::unix::fs::symlink("/etc/passwd", d.join("secret.txt")).unwrap();
     let fx = fixture("sym", Some(d)).await;
     let (status, _h, body) = raw_get(&fx.base, "/app/secret.txt").await;
-    assert_eq!(status, 404, "{}", status);
+    assert_eq!(status, 404, "{status}");
     assert!(
         !body.contains("root:"),
         "leaked: {}",
-        &body[..body.len().min(80)]
+        body.get(..body.len().min(80)).expect("in range")
     );
 }
 
@@ -293,14 +289,12 @@ async fn app_headers_cache_rules_and_legacy_pages_unchanged() {
                 .to_str()
                 .unwrap(),
             CSP,
-            "{}",
-            p
+            "{p}"
         );
         assert_eq!(
             r.headers().get("cache-control").unwrap().to_str().unwrap(),
             "no-store",
-            "{}",
-            p
+            "{p}"
         );
     }
 }
@@ -346,7 +340,10 @@ async fn embedded_bundle_served_and_status_reports_app() {
     let c = client();
     let r = c.get(format!("{}/app/", fx.base)).send().await.unwrap();
     assert_eq!(r.status(), 200);
-    assert_eq!(r.headers()["content-type"], "text/html; charset=utf-8");
+    assert_eq!(
+        r.headers().get("content-type").expect("header"),
+        "text/html; charset=utf-8"
+    );
     let (_, index) = APP_FILES
         .iter()
         .find(|(path, _)| *path == "index.html")
@@ -379,19 +376,19 @@ async fn embedded_bundle_served_and_status_reports_app() {
     assert_eq!(r.status().as_u16(), 200);
     let v: serde_json::Value = r.json().await.unwrap();
     assert_eq!(
-        v["app"]["source"].as_str().unwrap(),
+        v.json_field("app").json_field("source").as_str().unwrap(),
         env!("HB_APP_SOURCE"),
         "{}",
-        v["app"]
+        v.json_field("app")
     );
     let expected_hash = hash_files(APP_FILES.iter().map(|&(p, b)| (p, b)));
     assert_eq!(
-        v["app"]["hash"].as_str().unwrap(),
+        v.json_field("app").json_field("hash").as_str().unwrap(),
         expected_hash,
         "{}",
-        v["app"]
+        v.json_field("app")
     );
-    let h = v["app"]["hash"].as_str().unwrap();
+    let h = v.json_field("app").json_field("hash").as_str().unwrap();
     assert_eq!(h.len(), 16, "{h}");
     assert!(h.chars().all(|c| c.is_ascii_hexdigit()), "{h}");
     // /v1/* behaves as before without a cookie.
@@ -459,8 +456,7 @@ fn app_dir_missing_index_refuses_start_before_binding() {
     }
     assert!(
         status.code().is_some() && status.code() != Some(0),
-        "status: {:?}",
-        status
+        "status: {status:?}"
     );
     assert!(!out.contains("listening on"), "bound anyway: {out}");
     assert!(
@@ -494,7 +490,7 @@ async fn app_dir_override_serves_built_bundle_and_reports_status() {
         .unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(
-        r.headers()["cache-control"],
+        r.headers().get("cache-control").expect("header"),
         "public, max-age=31536000, immutable"
     );
     assert_eq!(r.text().await.unwrap(), script);
@@ -511,7 +507,7 @@ async fn app_dir_override_serves_built_bundle_and_reports_status() {
     let expected_hash =
         hash_files([(asset, script.as_bytes()), ("index.html", index.as_bytes())].into_iter());
     assert_eq!(
-        v["app"],
+        *v.json_field("app"),
         serde_json::json!({
             "source": "dir",
             "hash": expected_hash,
@@ -543,12 +539,21 @@ async fn real_app_root_redirects_allowed_peers_and_keeps_legacy_protected() {
     ] {
         let response = client.get(format!("{base}{path}")).send().await.unwrap();
         assert_eq!(response.status(), 303);
-        assert_eq!(response.headers()["location"], location);
-        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            response.headers().get("location").expect("header"),
+            location
+        );
+        assert_eq!(
+            response.headers().get("cache-control").expect("header"),
+            "no-store"
+        );
     }
     let response = client.get(format!("{base}/legacy")).send().await.unwrap();
     assert_eq!(response.status(), 303);
-    assert_eq!(response.headers()["location"], "/login");
+    assert_eq!(
+        response.headers().get("location").expect("header"),
+        "/login"
+    );
 
     // Connecting a UDP socket selects the machine's LAN address without
     // sending a packet. The HTTP probe then originates from that address.
@@ -567,7 +572,10 @@ async fn real_app_root_redirects_allowed_peers_and_keeps_legacy_protected() {
         .unwrap();
     assert_eq!(response.status(), 403);
     let body: serde_json::Value = response.json().await.unwrap();
-    assert_eq!(body["error"]["code"], "source_not_allowed");
+    assert_eq!(
+        body.json_field("error").json_field("code"),
+        "source_not_allowed"
+    );
     child.kill().await.unwrap();
 }
 
@@ -579,7 +587,10 @@ async fn root_without_override_follows_the_embedded_bundle_source() {
     let response = client.get(&url).send().await.unwrap();
     assert_eq!(response.status(), 303);
     if env!("HB_APP_SOURCE") == "placeholder" {
-        assert_eq!(response.headers()["location"], "/login");
+        assert_eq!(
+            response.headers().get("location").expect("header"),
+            "/login"
+        );
         let secret = std::fs::read_to_string(home.join(".hboard/ui-secret")).unwrap();
         let response = client
             .get(&url)
@@ -592,8 +603,14 @@ async fn root_without_override_follows_the_embedded_bundle_source() {
         assert!(html.contains("<h2>Needs you</h2>"));
         assert!(html.contains("action='/v1/records?project=default'"));
     } else {
-        assert_eq!(response.headers()["location"], "/app/?project=default");
-        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            response.headers().get("location").expect("header"),
+            "/app/?project=default"
+        );
+        assert_eq!(
+            response.headers().get("cache-control").expect("header"),
+            "no-store"
+        );
     }
     child.kill().await.unwrap();
 }
@@ -621,11 +638,14 @@ fn assert_bundle_cli(home: &Path, addr: &str, served: &str) {
             assert!(line.contains("bash app/scripts/build.sh"), "{line}");
             assert!(line.contains("cargo build --release"), "{line}");
         }
-        if args[0] == "status" {
-            assert!(out.status.success());
-            assert!(stdout
-                .lines()
-                .any(|line| line == format!("app.source: {served}")));
+        if args.first().copied() == Some("status") {
+            assert!(out.status.success(), "status command failed");
+            assert!(
+                stdout
+                    .lines()
+                    .any(|line| line == format!("app.source: {served}")),
+                "missing app.source line"
+            );
         }
     }
 }

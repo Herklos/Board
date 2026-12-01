@@ -3,6 +3,7 @@
     clippy::expect_used,
     reason = "integration tests use panics as assertions"
 )]
+
 //! C10/C11: one real-process test. The actual `hboard` binary is spawned with
 //! a temp HOME, a temp project whose .hboard/ is copied from the repo's, and
 //! listen port 0. The test reads the "listening on <addr>" first stdout line,
@@ -13,6 +14,7 @@
 //! one reject and one accept, and check the record is done. The daemon
 //! process is killed at the end.
 
+use hboard::JsonField;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -68,7 +70,7 @@ fn field<'a>(stdout: &'a str, prefix: &str) -> &'a str {
     stdout
         .lines()
         .find_map(|l| l.strip_prefix(prefix))
-        .unwrap_or_else(|| panic!("no '{}' line in: {}", prefix, stdout))
+        .unwrap_or_else(|| panic!("no '{prefix}' line in: {stdout}"))
 }
 
 async fn call(
@@ -80,19 +82,23 @@ async fn call(
     body: serde_json::Value,
 ) -> serde_json::Value {
     let resp = client
-        .post(format!("{}/v1/call/{}", base, tool))
-        .header("Authorization", format!("Bearer {}", token))
+        .post(format!("{base}/v1/call/{tool}"))
+        .header("Authorization", format!("Bearer {token}"))
         .header("Idempotency-Key", key)
         .json(&body)
         .send()
         .await
         .unwrap();
     let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(v["ok"], true, "tool {} failed: {}", tool, v);
-    v["result"].clone()
+    assert_eq!(v.json_field("ok"), true, "tool {tool} failed: {v}");
+    v.json_field("result").clone()
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one real daemon drives the whole coding task"
+)]
 async fn real_daemon_port_zero_and_full_coding_task_over_http() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
         let home = temp_dir("home");
@@ -133,17 +139,16 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             loop {
                 match reader.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => continue,
+                    Ok(_) => {}
                 }
             }
         });
         assert!(
             line.starts_with("listening on "),
-            "first stdout line was: {:?}",
-            line
+            "first stdout line was: {line:?}"
         );
         let addr = line.trim().strip_prefix("listening on ").unwrap();
-        let base = format!("http://{}", addr);
+        let base = format!("http://{addr}");
 
         // Setup uses only the binary's own subcommands: token create + file.
         let b_out = run_cli(
@@ -185,7 +190,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             serde_json::json!({"harness": "claude-code", "model": "claude-sonnet-4", "team": "implementation", "role": "builder"}),
         )
         .await;
-        let b = b["session_id"].as_str().unwrap().to_string();
+        let b = b.json_field("session_id").as_str().unwrap().to_string();
         let r = call(
             &client,
             &base,
@@ -195,7 +200,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             serde_json::json!({"harness": "codex", "model": "gpt-5", "team": "implementation", "role": "reviewer"}),
         )
         .await;
-        let r = r["session_id"].as_str().unwrap().to_string();
+        let r = r.json_field("session_id").as_str().unwrap().to_string();
 
         // Builder claims and submits.
         let claim = call(
@@ -207,7 +212,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             serde_json::json!({"session_id": b, "record_id": rec_id}),
         )
         .await;
-        let step_id = claim["step_id"].as_str().unwrap().to_string();
+        let step_id = claim.json_field("step_id").as_str().unwrap().to_string();
         let s = call(
             &client,
             &base,
@@ -217,7 +222,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             serde_json::json!({"session_id": b, "step_id": step_id, "commit": "aaa111", "evidence": EV_OK}),
         )
         .await;
-        assert_eq!(s["state"], "verifying");
+        assert_eq!(s.json_field("state"), "verifying");
 
         // Reviewer claims the verifying step and rejects once.
         let claim = call(
@@ -229,7 +234,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             serde_json::json!({"session_id": r, "record_id": rec_id}),
         )
         .await;
-        assert_eq!(claim["step_id"], step_id);
+        assert_eq!(*claim.json_field("step_id"), step_id);
         let v = call(
             &client,
             &base,
@@ -240,7 +245,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
         )
         .await;
         // on_reject loops the step back to the builder: state queued again.
-        assert_eq!(v["state"], "queued");
+        assert_eq!(v.json_field("state"), "queued");
 
         // Loop back to the builder, resubmit, reviewer accepts.
         call(
@@ -279,7 +284,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             serde_json::json!({"session_id": r, "step_id": step_id, "decision": "accept", "note": "looks good"}),
         )
         .await;
-        assert_eq!(v["state"], "accepted");
+        assert_eq!(v.json_field("state"), "accepted");
 
         // The run is done and the record status was updated (plain GET, no token).
         let secret = std::fs::read_to_string(home.join(".hboard/ui-secret")).unwrap();
@@ -290,7 +295,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             .await
             .unwrap();
         let v: serde_json::Value = resp.json().await.unwrap();
-        assert_eq!(v["record"]["status"], "done", "record: {}", v);
+        assert_eq!(v.json_field("record").json_field("status"), "done", "record: {v}");
 
         child.kill().await.unwrap();
         let _ = child.wait().await;
