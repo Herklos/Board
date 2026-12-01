@@ -238,13 +238,25 @@ A one-shot demo that does steps 1 to 3 in a throwaway directory: `bash scripts/d
 
 ### The app bundle under /app/
 
-The daemon also serves a static web-app bundle at `/app/` — no login, because the app has to
-load before it can ask for one, so the bundle contains no data and no secret. Today that is a
-committed placeholder (`app/placeholder/`); nothing builds a real app into `app/dist/` yet
-(`app/README.md` explains). The daemon embeds the bundle at build time and reports it on
-`GET /v1/status` as `"app": {"source": "placeholder"|"dist"|"dir", "hash": "<16 hex>"}`. For
-development, `HBOARD_APP_DIR=<folder>` serves that folder instead (read per request); without
-an `index.html` in it the daemon refuses to start with `E-CFG-041`.
+The daemon serves the Exact web app at `/app/`. The bundle is public so the app
+can load before asking for a login. Owner data stays behind authentication.
+
+### Build a binary with the UI
+
+From the repository root, build the pinned UI before compiling HBoard.
+
+```sh
+bash app/scripts/setup.sh
+bash app/scripts/build.sh
+cargo build --release
+```
+
+`crates/hboard/build.rs` embeds `app/dist/` only if it contains an index.html
+when Cargo builds the binary. Otherwise it embeds `app/placeholder/`.
+On a running daemon, `hboard status --json` or `GET /v1/status` shows
+`app.source` and the bundle hash. The built UI reports `dist`. For development,
+`HBOARD_APP_DIR=<folder>` serves that folder on each request and reports `dir`.
+The folder must contain an index.html. See the [app README](app/README.md).
 
 ## How work flows
 

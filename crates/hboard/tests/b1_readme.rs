@@ -2,7 +2,7 @@
 //! B1: README truth. Every fenced command line starting with `hboard ` in
 //! README.md and docs/*.md must parse with the real clap definition
 //! (placeholders <...> replaced by x, comments stripped, quotes honoured).
-//! Every relative path in backticks ending in .md/.sh/.fish/.yaml must exist.
+//! Check repository paths in backticks and document-relative app README links.
 
 use clap::Parser;
 use hboard::cli::Cli;
@@ -13,7 +13,10 @@ fn repo_root() -> PathBuf {
 }
 
 fn doc_files() -> Vec<PathBuf> {
-    let mut v = vec![repo_root().join("README.md")];
+    let mut v = vec![
+        repo_root().join("README.md"),
+        repo_root().join("app/README.md"),
+    ];
     for e in std::fs::read_dir(repo_root().join("docs")).unwrap() {
         let p = e.unwrap().path();
         if p.extension().map(|x| x == "md").unwrap_or(false) {
@@ -144,6 +147,12 @@ fn readme_has_no_stale_claims() {
 fn docs_paths_exist() {
     let mut checked = 0;
     for f in doc_files() {
+        let is_app_readme = f == repo_root().join("app/README.md");
+        let base = if is_app_readme {
+            f.parent().unwrap().to_path_buf()
+        } else {
+            repo_root()
+        };
         let text = std::fs::read_to_string(&f).unwrap();
         let mut rest = text.as_str();
         while let Some(i) = rest.find('`') {
@@ -159,7 +168,10 @@ fn docs_paths_exist() {
                         .unwrap_or(raw);
                     let is_path = ["md", "sh", "fish", "yaml"]
                         .iter()
-                        .any(|e| tok.ends_with(&format!(".{}", e)));
+                        .any(|e| tok.ends_with(&format!(".{}", e)))
+                        || is_app_readme
+                            && !tok.contains(char::is_whitespace)
+                            && (tok.contains('/') || tok.ends_with(".rs"));
                     let is_relative = !tok.starts_with('/')
                         && !tok.starts_with('~')
                         && !tok.starts_with('$')
@@ -169,7 +181,7 @@ fn docs_paths_exist() {
                         && !tok.contains('>');
                     if is_path && is_relative {
                         assert!(
-                            repo_root().join(tok).exists(),
+                            base.join(tok).exists(),
                             "path in {} does not exist: {}",
                             f.display(),
                             tok
@@ -183,4 +195,35 @@ fn docs_paths_exist() {
         }
     }
     assert!(checked >= 5, "only {} doc paths checked", checked);
+}
+
+#[test]
+fn app_readme_relative_links_exist() {
+    let f = repo_root().join("app/README.md");
+    let text = std::fs::read_to_string(&f).unwrap();
+    let mut checked = 0;
+    for (line, text) in text.lines().enumerate() {
+        for destination in text.split("](").skip(1) {
+            let Some((destination, _)) = destination.split_once(')') else {
+                continue;
+            };
+            let target = destination
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .trim_matches(['<', '>']);
+            let path = target.split(['#', '?']).next().unwrap_or_default();
+            if path.is_empty() || path.starts_with('/') || path.contains(':') {
+                continue;
+            }
+            assert!(
+                f.parent().unwrap().join(path).exists(),
+                "{}:{} links to a missing path: {path}",
+                f.display(),
+                line + 1
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no relative links checked in app/README.md");
 }
