@@ -363,6 +363,34 @@ impl Engine {
         self.authenticate_store(&*self.store, token)
     }
 
+    /// B8: authenticate one tool call: the role token must be known (so a
+    /// revoked or rotated-out token is refused on its next call), and when a
+    /// session id is given it must belong to that token's agent.
+    pub fn authenticate_call(
+        &self,
+        token: &str,
+        session_id: &str,
+    ) -> Result<crate::store::Agent, EngineError> {
+        let agent = self.authenticate_store(&*self.store, token)?;
+        if !session_id.is_empty() {
+            let s = self.store.get_session(session_id).map_err(|_| {
+                err(
+                    "no_session",
+                    "No session with that id. Join first.",
+                    "Call join first and keep the session id.",
+                )
+            })?;
+            if s.agent_id != agent.id {
+                return Err(err(
+                    "session_agent_mismatch",
+                    "This session belongs to a different role token.",
+                    "Use the token that joined this session.",
+                ));
+            }
+        }
+        Ok(agent)
+    }
+
     fn authenticate_store(
         &self,
         store: &dyn Store,

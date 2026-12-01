@@ -367,6 +367,9 @@ fn dispatch(
         .get("session_id")
         .and_then(|v| v.as_str())
         .unwrap_or("");
+    // B8: every call authenticates the role token, so a revoked or
+    // rotated-out token is refused on its next call with bad_token.
+    engine.authenticate_call(token, sid)?;
     match tool {
         "join" => engine.join(
             token,

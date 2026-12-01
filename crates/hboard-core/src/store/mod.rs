@@ -265,6 +265,10 @@ pub trait Store: Send + Sync {
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError>;
     fn get_agent_by_token_hash(&self, hash: &str) -> Result<Option<Agent>, StoreError>;
     fn delete_agent(&self, role: &str, machine: &str) -> Result<(), StoreError>;
+    /// B8: all registered agents (token hashes included — never print them).
+    fn list_agents(&self) -> Result<Vec<Agent>, StoreError> {
+        Ok(vec![])
+    }
     fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError>;
 
     // Sessions

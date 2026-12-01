@@ -277,6 +277,17 @@ async fn http_state(limits: LimitsConfig) -> (String, Arc<FakeClock>) {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    // B8: every call authenticates the token, so register one for "t".
+    store
+        .create_agent(&hboard_core::store::Agent {
+            id: "a-t".into(),
+            role: "builder".into(),
+            machine: "m".into(),
+            token_hash: hash_token("t"),
+            last_seen_at: None,
+            project: "default".into(),
+        })
+        .unwrap();
     let engine = Arc::new(Engine::new(
         store,
         clock.clone(),

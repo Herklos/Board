@@ -136,4 +136,18 @@ pub enum TokenAction {
         #[arg(long)]
         machine: String,
     },
+    /// B8: list role tokens (never prints a secret, only hashes stay in the db).
+    List {
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// B8: rotate: issue a new token for role+machine and revoke the old one.
+    Rotate {
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        machine: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
 }

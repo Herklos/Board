@@ -626,6 +626,11 @@ impl Store for SqliteStore {
         delete_agent(&c, role, machine)
     }
 
+    fn list_agents(&self) -> Result<Vec<Agent>, StoreError> {
+        let c = self.lock()?;
+        list_agents(&c)
+    }
+
     fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError> {
         let c = self.lock()?;
         update_agent_seen(&c, id, at)
@@ -1073,6 +1078,29 @@ pub(crate) fn get_agent_by_token_hash(
     .map_err(sql_err)
 }
 
+pub(crate) fn list_agents(c: &Connection) -> Result<Vec<Agent>, StoreError> {
+    let mut stmt = c
+        .prepare("SELECT id, role, machine, token_hash, last_seen_at, project FROM agents ORDER BY id ASC")
+        .map_err(sql_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Agent {
+                id: r.get(0)?,
+                role: r.get(1)?,
+                machine: r.get(2)?,
+                token_hash: r.get(3)?,
+                last_seen_at: r.get(4)?,
+                project: r.get(5)?,
+            })
+        })
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
 pub(crate) fn delete_agent(c: &Connection, role: &str, machine: &str) -> Result<(), StoreError> {
     c.execute(
         "DELETE FROM agents WHERE role=?1 AND machine=?2",
@@ -1413,6 +1441,10 @@ impl Store for TxView<'_> {
 
     fn delete_agent(&self, role: &str, machine: &str) -> Result<(), StoreError> {
         delete_agent(self.0, role, machine)
+    }
+
+    fn list_agents(&self) -> Result<Vec<Agent>, StoreError> {
+        list_agents(self.0)
     }
 
     fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError> {

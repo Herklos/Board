@@ -253,13 +253,94 @@ fn cmd_token(action: TokenAction) -> Result<(), Box<dyn std::error::Error>> {
             println!("project: {}", p.name);
         }
         TokenAction::Revoke { role, machine } => {
-            // Revoke in every hosted project's database.
+            // Revoke in every hosted project's database. The token is refused
+            // on its next call (bad_token); a lease it holds is NOT freed at
+            // once — it expires normally (docs/CONFORMANCE.md, B8).
             for p in &projects {
                 if let Ok(store) = SqliteStore::open(&p.db_path) {
                     let _ = store.delete_agent(&role, &machine);
                 }
             }
             println!("revoked {}/{}", role, machine);
+        }
+        TokenAction::List { project } => {
+            // B8: list never prints a secret — only id/role/machine/project/
+            // last_seen. The token and its hash stay in the database.
+            let mut any = false;
+            for p in &projects {
+                if let Some(name) = &project {
+                    if &p.name != name {
+                        continue;
+                    }
+                }
+                any = true;
+                let store = SqliteStore::open(&p.db_path)?;
+                for a in store.list_agents()? {
+                    println!(
+                        "{} role={} machine={} project={} last_seen={}",
+                        a.id,
+                        a.role,
+                        a.machine,
+                        a.project,
+                        a.last_seen_at.unwrap_or_else(|| "never".into())
+                    );
+                }
+            }
+            if !any {
+                return Err(format!(
+                    "unknown_project '{}': not in daemon.yaml",
+                    project.unwrap_or_default()
+                )
+                .into());
+            }
+        }
+        TokenAction::Rotate {
+            role,
+            machine,
+            project,
+        } => {
+            // B8: one transaction per project db: delete the old agent row,
+            // insert the new one. The old token is refused on its next call.
+            let p = match &project {
+                Some(name) => projects
+                    .iter()
+                    .find(|p| &p.name == name)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown_project '{}': not in daemon.yaml", name))?,
+                None if projects.len() == 1 => projects[0].clone(),
+                None => {
+                    return Err(
+                        "project_required: pass --project <name> (daemon.yaml lists several)"
+                            .into(),
+                    )
+                }
+            };
+            if let Some(parent) = std::path::Path::new(&p.db_path).parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let store = SqliteStore::open(&p.db_path)?;
+            let new_token = format!("hb-{}-{}", role, hex::encode(rand::random::<[u8; 16]>()));
+            let mut h = Sha256::new();
+            h.update(new_token.as_bytes());
+            let new_hash = hex::encode(h.finalize());
+            let pname = p.name.clone();
+            store.transact(&mut |tx| {
+                let store_err = |e: store::StoreError| serde_json::json!({"code":"store","message":e.to_string()});
+                tx.delete_agent(&role, &machine).map_err(store_err)?;
+                tx.create_agent(&store::Agent {
+                    id: format!("{}-{}", role, machine),
+                    role: role.clone(),
+                    machine: machine.clone(),
+                    token_hash: new_hash.clone(),
+                    last_seen_at: None,
+                    project: pname.clone(),
+                })
+                .map_err(store_err)?;
+                Ok(serde_json::json!({"ok": true}))
+            })?;
+            // Printed exactly once, after the commit.
+            println!("token: {}", new_token);
+            println!("rotated {}/{} in project {}", role, machine, p.name);
         }
     }
     Ok(())

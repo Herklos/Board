@@ -678,7 +678,10 @@ async fn crash_matrix() {
                     assert_eq!(n, 1, "{}: exactly one sweep event", fp);
                 }
                 tool => {
-                    let tok = if tool == "join" && key == "jr" {
+                    // B8: every call authenticates the token and the session
+                    // must belong to it — the reviewer's calls (jr/cr/vr)
+                    // replay with the reviewer token.
+                    let tok = if key == "jr" || key == "cr" || key == "vr" {
                         &r_tok
                     } else {
                         &b_tok

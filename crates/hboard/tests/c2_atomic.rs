@@ -945,6 +945,7 @@ fn method_table_covers_engine_public_api() {
     }
     let read_only = [
         "authenticate",
+        "authenticate_call",
         "read_item",
         "list_items",
         "new",

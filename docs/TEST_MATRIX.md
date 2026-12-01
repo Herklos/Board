@@ -121,3 +121,6 @@
 | version_output_matches_format_and_schema | crates/hboard/tests/h11_version.rs (spawned binary) | pass |
 | version_string_const_matches_binary | crates/hboard/tests/h11_version.rs | pass |
 | mcp_version_output_matches_format | crates/hboard-mcp/tests/version.rs (spawned hboard-mcp) | pass |
+| revoked_token_rejected_next_call_and_lease_not_freed | crates/hboard/tests/b8_tokens.rs (real daemon) | pass |
+| rotated_old_token_rejected_new_accepted | crates/hboard/tests/b8_tokens.rs (real daemon) | pass |
+| grants_list_never_prints_secret | crates/hboard/tests/b8_tokens.rs (spawned binary) | pass |
