@@ -181,3 +181,5 @@ V3 seeded both an MCP approval with a creation event and legacy workflow gates w
 V4 rebased onto main at 2723f9d, which includes G3–G5. Both real-daemon modes checked the hold and step expansions, absent-field behavior and cursor reads. The UI gate checked Show more against paged and legacy Board replies.
 
 V5 documents the phone check with fish commands. The CLI uses the loopback daemon to mint and revoke, while the phone uses the tailnet bind. Fish syntax and the CLI flags were checked locally.
+
+V6 ran the claims check with app/dist built. The UI gate passed 51 tests, both real-daemon Chrome checks passed, and the Rust gate passed 623 tests. The final evidence and commit timestamps are in [UI_REPORT_2.md](UI_REPORT_2.md).
