@@ -85,6 +85,15 @@ pub enum Commands {
         #[arg(long)]
         force: bool,
     },
+    /// H7: health checks on the daemon home and project databases.
+    Doctor {
+        /// Check only this project (from daemon.yaml).
+        #[arg(long)]
+        project: Option<String>,
+        /// Print the checks as a JSON array.
+        #[arg(long)]
+        json: bool,
+    },
     /// Export one project's board as NDJSON files plus manifest.json.
     Export {
         #[arg(long)]

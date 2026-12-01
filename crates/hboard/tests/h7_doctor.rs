@@ -1,0 +1,478 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! H7: hboard doctor. One test per check, each seeding exactly that fault
+//! in a throwaway HOME; plus real-binary exit-code tests.
+
+use hboard::doctor::{exit_code, run_doctor, Level};
+use hboard_core::config::workflows::BoardConfig;
+use hboard_core::engine::clock::{format_epoch, FakeClock};
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::{Agent, Approval, Hold, Store};
+use hboard_sqlite::SqliteStore;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let d = std::env::temp_dir().join(format!("hboard-h7-{}-{}-{}", tag, std::process::id(), n));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for e in std::fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let to = dst.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), &to).unwrap();
+        }
+    }
+}
+
+fn git(project: &Path, branch: &str) {
+    let run = |args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .args(args)
+            .current_dir(project)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&o.stderr)
+        );
+    };
+    run(&["init", "-q"]);
+    run(&["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")]);
+    run(&[
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+}
+
+/// A complete, healthy HOME: daemon.yaml (loopback), a git project with
+/// examples/hboard as its .hboard/, a 0600 ui-secret and a created db.
+fn make_home(tag: &str, listen: &str) -> (PathBuf, PathBuf) {
+    let home = temp_dir(tag);
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    copy_dir(
+        &repo_root().join("examples/hboard"),
+        &project.join(".hboard"),
+    );
+    git(&project, "main");
+    let db_path = project.join("board.db");
+    let daemon_yaml = format!(
+        "listen: {listen}\napproval_reminder_hours: 24\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+        project.display(),
+        db_path.display()
+    );
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(home.join(".hboard/daemon.yaml"), daemon_yaml).unwrap();
+    // ui-secret, mode 0600 (as the daemon creates it).
+    let secret = home.join(".hboard/ui-secret");
+    std::fs::write(&secret, "doctor-test-secret").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    // Create the db (open() migrates and tightens the mode to 0600).
+    let _store = SqliteStore::open(db_path.to_str().unwrap()).unwrap();
+    (home, project)
+}
+
+fn lines(checks: &[hboard::doctor::Check]) -> Vec<String> {
+    checks.iter().map(|c| c.line()).collect()
+}
+
+fn has(checks: &[hboard::doctor::Check], level: Level, needle: &str) -> bool {
+    checks
+        .iter()
+        .any(|c| c.level == level && c.subject.contains(needle))
+}
+
+fn hash_token(token: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(token.as_bytes());
+    hex::encode(h.finalize())
+}
+
+/// Engine scenario: one builder agent, one filed record, one leased step.
+fn scenario(home: &Path, project: &Path) -> (Arc<SqliteStore>, Engine, String, String) {
+    let store = Arc::new(SqliteStore::open(project.join("board.db").to_str().unwrap()).unwrap());
+    let clock = Arc::new(FakeClock::new(1_700_000_000));
+    let board = BoardConfig::load(&project.join(".hboard")).unwrap();
+    let engine = Engine::new(
+        store.clone(),
+        clock,
+        EngineConfig {
+            board,
+            project: "default".into(),
+            ..EngineConfig::default()
+        },
+    );
+    store
+        .create_agent(&Agent {
+            id: "b".into(),
+            role: "builder".into(),
+            machine: "m".into(),
+            token_hash: hash_token("b-tok-secret"),
+            last_seen_at: None,
+            project: "default".into(),
+        })
+        .unwrap();
+    let r = engine
+        .file_record(
+            "task",
+            "coding-task",
+            "T1",
+            "[test] x",
+            &[],
+            "default#src",
+            "f1",
+        )
+        .unwrap();
+    let rec = r["record_id"].as_str().unwrap().to_string();
+    let sid = engine
+        .join(
+            "b-tok-secret",
+            "t",
+            "claude-sonnet",
+            None,
+            "implementation",
+            "builder",
+            "j1",
+        )
+        .unwrap()["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let step = engine.claim_next(&sid, Some(&rec), "c1").unwrap()["step_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _ = home;
+    (store, engine, rec, step)
+}
+
+#[test]
+fn doctor_clean_project_has_no_failures() {
+    let (home, _project) = make_home("clean", "127.0.0.1:0");
+    let checks = run_doctor(&home, None);
+    let ls = lines(&checks);
+    assert!(
+        !ls.iter().any(|l| l.starts_with("fail")),
+        "unexpected fail: {ls:?}"
+    );
+    assert!(has(&checks, Level::Ok, "daemon.yaml parses"));
+    assert!(has(&checks, Level::Ok, "loopback"));
+    assert!(has(&checks, Level::Ok, "ui-secret mode"));
+    assert!(has(&checks, Level::Ok, ".hboard validates"));
+    assert!(has(&checks, Level::Ok, "db integrity ok"));
+    assert!(has(&checks, Level::Ok, "schema version"));
+    assert!(has(&checks, Level::Ok, "no stale leases"));
+    assert!(has(&checks, Level::Ok, "no orphan steps or verdicts"));
+    assert!(has(&checks, Level::Ok, "no holds"));
+    assert!(has(&checks, Level::Ok, "no long-pending approvals"));
+    assert!(has(&checks, Level::Ok, "db mode"));
+    assert!(has(&checks, Level::Ok, "git repository"));
+    assert!(has(&checks, Level::Ok, "trunk branch 'main'"));
+    // Every warn/fail line carries a remedy.
+    for c in &checks {
+        if c.level == Level::Warn || c.level == Level::Fail {
+            assert!(!c.remedy.is_empty(), "no remedy on: {}", c.line());
+        }
+    }
+}
+
+#[test]
+fn doctor_bad_daemon_yaml_fails() {
+    let (home, _p) = make_home("badyaml", "127.0.0.1:0");
+    std::fs::write(home.join(".hboard/daemon.yaml"), "listen: [broken\n").unwrap();
+    let checks = run_doctor(&home, None);
+    assert!(has(&checks, Level::Fail, "daemon.yaml parses"));
+    assert_eq!(exit_code(&checks), 2);
+}
+
+#[test]
+fn doctor_non_loopback_listen_warns() {
+    let (home, _p) = make_home("wildcard", "0.0.0.0:7878");
+    let checks = run_doctor(&home, None);
+    assert!(has(&checks, Level::Warn, "not loopback"));
+    assert!(!checks.iter().any(|c| c.level == Level::Fail));
+    assert_eq!(exit_code(&checks), 1);
+}
+
+#[test]
+fn doctor_ui_secret_mode_fails() {
+    let (home, _p) = make_home("secretmode", "127.0.0.1:0");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            home.join(".hboard/ui-secret"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+    }
+    let checks = run_doctor(&home, None);
+    assert!(has(&checks, Level::Fail, "ui-secret mode"));
+    assert_eq!(exit_code(&checks), 2);
+}
+
+#[test]
+fn doctor_missing_ui_secret_warns() {
+    let (home, _p) = make_home("nosecret", "127.0.0.1:0");
+    std::fs::remove_file(home.join(".hboard/ui-secret")).unwrap();
+    let checks = run_doctor(&home, None);
+    assert!(has(&checks, Level::Warn, "ui-secret missing"));
+    assert!(!checks.iter().any(|c| c.level == Level::Fail));
+}
+
+#[test]
+fn doctor_db_mode_fails() {
+    let (home, project) = make_home("dbmode", "127.0.0.1:0");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            project.join("board.db"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+    }
+    let checks = run_doctor(&home, None);
+    assert!(has(&checks, Level::Fail, "db mode"));
+    assert_eq!(exit_code(&checks), 2);
+}
+
+#[test]
+fn doctor_invalid_project_config_fails() {
+    let (home, project) = make_home("badcfg", "127.0.0.1:0");
+    // Duplicate step name in the shipped workflow breaks the validator.
+    let wf = project.join(".hboard/workflows/coding-task.yaml");
+    let text = std::fs::read_to_string(&wf).unwrap();
+    std::fs::write(&wf, format!("{text}\n# broken: duplicate flow name\n")).unwrap();
+    std::fs::write(
+        &wf,
+        "roles: {}\nworkflows:\n  coding-task:\n    flow:\n      - name: a\n        role: builder\n      - name: a\n        role: builder\n",
+    )
+    .unwrap();
+    let checks = run_doctor(&home, None);
+    assert!(
+        checks.iter().any(|c| c.level == Level::Fail
+            && c.subject.starts_with("project default:")
+            && (c.subject.contains("validates") || c.subject.contains(".hboard loads"))),
+        "expected a config fail, got: {:?}",
+        lines(&checks)
+    );
+    assert_eq!(exit_code(&checks), 2);
+}
+
+#[test]
+fn doctor_stale_lease_warns() {
+    let (home, project) = make_home("stale", "127.0.0.1:0");
+    let (_store, _engine, _rec, step) = scenario(&home, &project);
+    // The claim was made at FakeClock 2023; real now (2026) is past expiry.
+    let checks = run_doctor(&home, None);
+    assert!(
+        has(&checks, Level::Warn, "lease(s) past expiry"),
+        "step {step}: {:?}",
+        lines(&checks)
+    );
+    assert!(!checks.iter().any(|c| c.level == Level::Fail));
+}
+
+#[test]
+fn doctor_hold_warns_with_reason() {
+    let (home, project) = make_home("hold", "127.0.0.1:0");
+    let (store, _e, rec, _step) = scenario(&home, &project);
+    store
+        .set_hold(&Hold {
+            target: rec.clone(),
+            reason: "waiting on the owner".into(),
+            who: "owner".into(),
+            since: format_epoch(1_700_000_000),
+        })
+        .unwrap();
+    let checks = run_doctor(&home, None);
+    assert!(has(&checks, Level::Warn, "hold on"));
+    let line = checks
+        .iter()
+        .find(|c| c.subject.contains("hold on"))
+        .unwrap();
+    assert!(
+        line.remedy.contains("waiting on the owner"),
+        "{}",
+        line.line()
+    );
+}
+
+#[test]
+fn doctor_long_pending_approval_warns() {
+    let (home, project) = make_home("appr", "127.0.0.1:0");
+    let (store, _e, _rec, step) = scenario(&home, &project);
+    // Age the step's last activity past approval_reminder_hours (24h).
+    let mut s = store.get_step(&step).unwrap();
+    s.last_activity_at = Some(format_epoch(1_700_000_000));
+    store.update_step(&s).unwrap();
+    store
+        .create_approval(&Approval {
+            id: "ap1".into(),
+            step_id: step.clone(),
+            summary: "spec change".into(),
+            summary_hash: "abc".into(),
+            state: "pending".into(),
+            decided_by: None,
+            decided_at: None,
+            note: None,
+        })
+        .unwrap();
+    let checks = run_doctor(&home, None);
+    assert!(
+        has(&checks, Level::Warn, "pending over 24h"),
+        "step {step}: {:?}",
+        lines(&checks)
+    );
+}
+
+#[test]
+fn doctor_missing_trunk_warns() {
+    let home = temp_dir("trunk");
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    copy_dir(
+        &repo_root().join("examples/hboard"),
+        &project.join(".hboard"),
+    );
+    git(&project, "master"); // daemon expects trunk main
+    let db_path = project.join("board.db");
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:0\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            project.display(),
+            db_path.display()
+        ),
+    )
+    .unwrap();
+    let _ = SqliteStore::open(db_path.to_str().unwrap()).unwrap();
+    let checks = run_doctor(&home, None);
+    assert!(has(&checks, Level::Warn, "trunk branch 'main' missing"));
+    assert!(!checks.iter().any(|c| c.level == Level::Fail));
+}
+
+#[test]
+fn doctor_not_a_git_repo_warns() {
+    let home = temp_dir("nogit");
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    copy_dir(
+        &repo_root().join("examples/hboard"),
+        &project.join(".hboard"),
+    );
+    let db_path = project.join("board.db");
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:0\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            project.display(),
+            db_path.display()
+        ),
+    )
+    .unwrap();
+    let _ = SqliteStore::open(db_path.to_str().unwrap()).unwrap();
+    let checks = run_doctor(&home, None);
+    assert!(has(&checks, Level::Warn, "not a git repository"));
+    assert!(!checks.iter().any(|c| c.level == Level::Fail));
+}
+
+#[test]
+fn doctor_unknown_project_fails() {
+    let (home, _p) = make_home("noproj", "127.0.0.1:0");
+    let checks = run_doctor(&home, Some("nope"));
+    assert!(has(&checks, Level::Fail, "project 'nope'"));
+    assert_eq!(exit_code(&checks), 2);
+}
+
+fn spawn_doctor(home: &Path, extra: &[&str]) -> std::process::Output {
+    let bindir = PathBuf::from(env!("CARGO_BIN_EXE_hboard"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let path = std::env::var("PATH").unwrap_or_default();
+    std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .arg("doctor")
+        .args(extra)
+        .env("HOME", home)
+        .env("PATH", format!("{}:{}", bindir.display(), path))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn doctor_binary_clean_exit_0() {
+    let (home, _p) = make_home("binok", "127.0.0.1:0");
+    let out = spawn_doctor(&home, &[]);
+    assert!(
+        out.status.success(),
+        "exit {:?}: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains("\nfail ") && !stdout.starts_with("fail "),
+        "{stdout}"
+    );
+    assert!(stdout.contains("ok daemon.yaml parses"), "{stdout}");
+}
+
+#[test]
+fn doctor_binary_json_and_bad_yaml_exit_2() {
+    let (home, _p) = make_home("binjson", "127.0.0.1:0");
+    let out = spawn_doctor(&home, &["--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let arr = v.as_array().unwrap();
+    assert!(arr.len() > 10);
+    assert!(arr
+        .iter()
+        .all(|c| c["level"].is_string() && c["subject"].is_string()));
+
+    std::fs::write(home.join(".hboard/daemon.yaml"), "nope: [").unwrap();
+    let out = spawn_doctor(&home, &[]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("fail daemon.yaml parses"));
+}

@@ -89,3 +89,19 @@
 | backup_restore_round_trip_export_identical | crates/hboard/tests/h6_backup.rs | pass |
 | restore_refuses_running_daemon_and_newer_schema | crates/hboard/tests/h6_backup.rs + crates/hboard-sqlite/tests/h6_restore_schema.rs | pass |
 | backup_restore_cli_real_binary | crates/hboard/tests/h6_backup.rs | pass |
+| doctor_clean_project_has_no_failures | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_bad_daemon_yaml_fails | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_non_loopback_listen_warns | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_ui_secret_mode_fails | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_missing_ui_secret_warns | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_db_mode_fails | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_invalid_project_config_fails | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_stale_lease_warns | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_hold_warns_with_reason | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_long_pending_approval_warns | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_missing_trunk_warns | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_not_a_git_repo_warns | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_unknown_project_fails | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_binary_clean_exit_0 | crates/hboard/tests/h7_doctor.rs (spawned binary) | pass |
+| doctor_binary_json_and_bad_yaml_exit_2 | crates/hboard/tests/h7_doctor.rs (spawned binary) | pass |
+| epoch_of_known_values / exit_code_rules | crates/hboard/src/doctor.rs unit tests | pass |

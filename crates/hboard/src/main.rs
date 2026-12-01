@@ -50,6 +50,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?
         }
         Commands::Status => cmd_status().await?,
+        Commands::Doctor { project, json } => {
+            let checks = hboard::doctor::run_doctor(&home_dir(), project.as_deref());
+            if json {
+                let arr: Vec<serde_json::Value> = checks.iter().map(|c| c.to_json()).collect();
+                println!("{}", serde_json::to_string_pretty(&arr)?);
+            } else {
+                for c in &checks {
+                    println!("{}", c.line());
+                }
+            }
+            std::process::exit(hboard::doctor::exit_code(&checks));
+        }
         Commands::Export {
             project,
             out,

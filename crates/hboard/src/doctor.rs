@@ -1,0 +1,504 @@
+//! H7: `hboard doctor`. One line per check (ok/warn/fail/info, subject,
+//! remedy); exit 0 clean, 1 on warnings, 2 on failures. `--json` prints an
+//! array. Works offline: it opens the project databases directly.
+
+use hboard_core::config::daemon::DaemonConfig;
+use hboard_core::config::validator::validate_dir;
+use hboard_core::engine::clock::format_epoch;
+use hboard_core::store::Store;
+use hboard_sqlite::{SqliteStore, SCHEMA_VERSION};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+const STATES: [&str; 10] = [
+    "queued",
+    "leased",
+    "awaiting_approval",
+    "accepted",
+    "rejected",
+    "needs_check",
+    "held",
+    "done",
+    "blocked",
+    "failed",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Level {
+    Ok,
+    Warn,
+    Fail,
+    Info,
+}
+
+#[derive(Debug, Clone)]
+pub struct Check {
+    pub level: Level,
+    pub subject: String,
+    pub remedy: String,
+}
+
+impl Check {
+    fn ok(subject: impl Into<String>) -> Self {
+        Check {
+            level: Level::Ok,
+            subject: subject.into(),
+            remedy: String::new(),
+        }
+    }
+    fn warn(subject: impl Into<String>, remedy: impl Into<String>) -> Self {
+        Check {
+            level: Level::Warn,
+            subject: subject.into(),
+            remedy: remedy.into(),
+        }
+    }
+    fn fail(subject: impl Into<String>, remedy: impl Into<String>) -> Self {
+        Check {
+            level: Level::Fail,
+            subject: subject.into(),
+            remedy: remedy.into(),
+        }
+    }
+    #[allow(dead_code)]
+    fn info(subject: impl Into<String>) -> Self {
+        Check {
+            level: Level::Info,
+            subject: subject.into(),
+            remedy: String::new(),
+        }
+    }
+    pub fn line(&self) -> String {
+        let lvl = match self.level {
+            Level::Ok => "ok",
+            Level::Warn => "warn",
+            Level::Fail => "fail",
+            Level::Info => "info",
+        };
+        if self.remedy.is_empty() {
+            format!("{} {}", lvl, self.subject)
+        } else {
+            format!("{} {} -- {}", lvl, self.subject, self.remedy)
+        }
+    }
+    pub fn to_json(&self) -> Value {
+        json!({
+            "level": match self.level {
+                Level::Ok => "ok",
+                Level::Warn => "warn",
+                Level::Fail => "fail",
+                Level::Info => "info",
+            },
+            "subject": self.subject,
+            "remedy": self.remedy,
+        })
+    }
+}
+
+/// Exit code: 0 clean, 1 warnings, 2 failures.
+pub fn exit_code(checks: &[Check]) -> i32 {
+    if checks.iter().any(|c| c.level == Level::Fail) {
+        2
+    } else if checks.iter().any(|c| c.level == Level::Warn) {
+        1
+    } else {
+        0
+    }
+}
+
+fn mode_of(p: &Path) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+        None
+    }
+}
+
+fn on_path(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|d| d.join(bin).exists()))
+        .unwrap_or(false)
+}
+
+fn projects_of(cfg: &DaemonConfig, home: &Path) -> Vec<hboard_core::config::daemon::ProjectConfig> {
+    if cfg.projects.is_empty() {
+        vec![hboard_core::config::daemon::ProjectConfig {
+            name: "default".into(),
+            repo_path: ".".into(),
+            git_remote: None,
+            trunk: "main".into(),
+            adapter: "sqlite".into(),
+            db_path: format!("{}/.hboard/default/board.db", home.display()),
+            config_dir: None,
+        }]
+    } else {
+        cfg.projects.clone()
+    }
+}
+
+/// Run all checks against the daemon home `home` (the directory that holds
+/// `.hboard/`). `project` filters to one project's checks where applicable.
+pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
+    let mut out = Vec::new();
+    let daemon_yaml = home.join(".hboard/daemon.yaml");
+    let cfg = match DaemonConfig::load(&daemon_yaml) {
+        Ok(c) => {
+            out.push(Check::ok("daemon.yaml parses"));
+            c
+        }
+        Err(e) => {
+            out.push(Check::fail(
+                "daemon.yaml parses",
+                format!("fix the file: {e}"),
+            ));
+            return out;
+        }
+    };
+
+    // Listen address: loopback expected (tailnet-only ground rule).
+    if cfg.listen.starts_with("127.0.0.1:")
+        || cfg.listen.starts_with("[::1]:")
+        || cfg.listen.starts_with("localhost:")
+    {
+        out.push(Check::ok(format!("listen {} is loopback", cfg.listen)));
+    } else {
+        out.push(Check::warn(
+            format!("listen {} is not loopback", cfg.listen),
+            "bind 127.0.0.1 or a tailnet address; HBoard is tailnet-only",
+        ));
+    }
+
+    // UI secret mode (created on first daemon start / login).
+    let secret = home.join(".hboard/ui-secret");
+    if secret.exists() {
+        match mode_of(&secret) {
+            Some(m) if m & 0o077 == 0 => out.push(Check::ok("ui-secret mode is 0600 or stricter")),
+            Some(m) => out.push(Check::fail(
+                format!("ui-secret mode is {:04o}", m),
+                format!("chmod 600 {}", secret.display()),
+            )),
+            None => out.push(Check::warn("ui-secret mode unreadable", "check the file")),
+        }
+    } else {
+        out.push(Check::warn(
+            "ui-secret missing (created on first daemon start)",
+            "start the daemon once or log in to the web UI",
+        ));
+    }
+
+    // System clock sanity: leases and cron read it; anything before 2025 is wrong.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if now > 1_735_689_600 {
+        out.push(Check::ok("system clock is past 2025-01-01"));
+    } else {
+        out.push(Check::warn(
+            "system clock looks wrong (before 2025-01-01)",
+            "fix the machine clock; leases and cron depend on it",
+        ));
+    }
+
+    // Harnesses on PATH (info); hboard itself must be (warn if not).
+    for h in ["claude", "codex"] {
+        if on_path(h) {
+            out.push(Check::info(format!("{h} found on PATH")));
+        } else {
+            out.push(Check::info(format!("{h} not on PATH")));
+        }
+    }
+    if on_path("hboard") {
+        out.push(Check::ok("hboard found on PATH"));
+    } else {
+        out.push(Check::warn(
+            "hboard not on PATH",
+            "install the binary or add it to PATH so harnesses can start the shim",
+        ));
+    }
+
+    // Per project.
+    let projects = projects_of(&cfg, home);
+    let selected: Vec<_> = projects
+        .iter()
+        .filter(|p| project.map(|n| n == p.name).unwrap_or(true))
+        .cloned()
+        .collect();
+    if selected.is_empty() {
+        out.push(Check::fail(
+            format!("project '{}' listed in daemon.yaml", project.unwrap_or("")),
+            "add it under projects: or drop --project",
+        ));
+        return out;
+    }
+    for p in &selected {
+        let name = &p.name;
+        // Config validates (D1: config_dir override, else <repo_path>/.hboard/).
+        let hb = crate::config_dir_of(p);
+        match validate_dir(&hb) {
+            Ok(problems) if problems.is_empty() => {
+                out.push(Check::ok(format!("project {name}: .hboard validates")))
+            }
+            Ok(problems) => {
+                for pr in &problems {
+                    out.push(Check::fail(
+                        format!("project {name}: {}:{}: {}", pr.file, pr.line, pr.message),
+                        "fix the config file named; see docs/CONFIG_ERRORS.md",
+                    ));
+                }
+            }
+            Err(e) => out.push(Check::fail(format!("project {name}: .hboard loads"), e)),
+        }
+        // Database file mode first (SqliteStore::open tightens it to 0600,
+        // so check what is on disk before opening).
+        let db = PathBuf::from(&p.db_path);
+        if db.exists() {
+            match mode_of(&db) {
+                Some(m) if m & 0o077 == 0 => out.push(Check::ok(format!(
+                    "project {name}: db mode (and the role tokens inside, C8) is 0600 or stricter"
+                ))),
+                Some(m) => out.push(Check::fail(
+                    format!("project {name}: db mode is {:04o}", m),
+                    format!("chmod 600 {}", db.display()),
+                )),
+                None => {}
+            }
+        }
+        // Database opens, integrity, schema version.
+        match SqliteStore::open(db.to_str().unwrap_or("")) {
+            Ok(store) => {
+                match store.integrity_check() {
+                    Ok(ic) if ic == "ok" => {
+                        out.push(Check::ok(format!("project {name}: db integrity ok")))
+                    }
+                    Ok(ic) => out.push(Check::fail(
+                        format!("project {name}: db integrity"),
+                        format!(
+                            "integrity_check said {ic}; restore from a backup (hboard restore)"
+                        ),
+                    )),
+                    Err(e) => out.push(Check::fail(
+                        format!("project {name}: db integrity"),
+                        e.to_string(),
+                    )),
+                }
+                match store.schema_version() {
+                    Ok(v) if v <= SCHEMA_VERSION => out.push(Check::ok(format!(
+                        "project {name}: schema version {v} <= binary {SCHEMA_VERSION}"
+                    ))),
+                    Ok(v) => out.push(Check::fail(
+                        format!(
+                            "project {name}: schema version {v} newer than binary {SCHEMA_VERSION}"
+                        ),
+                        "upgrade the hboard binary before touching this database",
+                    )),
+                    Err(e) => out.push(Check::fail(
+                        format!("project {name}: schema version"),
+                        e.to_string(),
+                    )),
+                }
+                // Stale leases: leased steps whose lease_expires_at is in the past.
+                let now_s = format_epoch(now);
+                let stale = store
+                    .list_steps_by_state(name, "leased")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|s| {
+                        s.lease_expires_at
+                            .as_deref()
+                            .map(|e| *e < *now_s)
+                            .unwrap_or(false)
+                    })
+                    .count();
+                if stale > 0 {
+                    out.push(Check::warn(
+                        format!("project {name}: {stale} lease(s) past expiry"),
+                        "the sweeper moves them to needs_check; if it does not, restart the daemon",
+                    ));
+                } else {
+                    out.push(Check::ok(format!("project {name}: no stale leases")));
+                }
+                // Orphan steps (run missing) and orphan verdicts (step missing).
+                let mut orphan_steps = 0i64;
+                for st in STATES {
+                    for s in store.list_steps_by_state(name, st).unwrap_or_default() {
+                        if store.get_run(&s.run_id).is_err() {
+                            orphan_steps += 1;
+                        }
+                    }
+                }
+                let mut orphan_verdicts = 0i64;
+                for v in store.list_all_verdicts().unwrap_or_default() {
+                    if store.get_step(&v.step_id).is_err() {
+                        orphan_verdicts += 1;
+                    }
+                }
+                if orphan_steps + orphan_verdicts > 0 {
+                    out.push(Check::fail(
+                        format!(
+                            "project {name}: {orphan_steps} orphan step(s), {orphan_verdicts} orphan verdict(s)"
+                        ),
+                        "restore from a backup; the event log is the source of truth",
+                    ));
+                } else {
+                    out.push(Check::ok(format!(
+                        "project {name}: no orphan steps or verdicts"
+                    )));
+                }
+                // Holds, with reasons.
+                let holds = store.list_holds().unwrap_or_default();
+                if holds.is_empty() {
+                    out.push(Check::ok(format!("project {name}: no holds")));
+                } else {
+                    for h in &holds {
+                        out.push(Check::warn(
+                            format!("project {name}: hold on {} since {}", h.target, h.since),
+                            format!("reason: {} -- release it in the UI when done", h.reason),
+                        ));
+                    }
+                }
+                // Pending approvals: over the configured limit, or pending past
+                // approval_reminder_hours (measured on the step's last activity).
+                let pending = store.list_pending_approvals(name).unwrap_or_default();
+                if (pending.len() as i64) > cfg.limits.max_pending_approvals {
+                    out.push(Check::warn(
+                        format!(
+                            "project {name}: {} pending approvals over the limit {}",
+                            pending.len(),
+                            cfg.limits.max_pending_approvals
+                        ),
+                        "decide them in the needs-you list",
+                    ));
+                }
+                let reminder_secs = cfg.approval_reminder_hours * 3600;
+                let old = pending
+                    .iter()
+                    .filter(|a| {
+                        store
+                            .get_step(&a.step_id)
+                            .ok()
+                            .and_then(|s| s.last_activity_at)
+                            .map(|t| epoch_of(&t) > 0 && epoch_of(&t) + reminder_secs < now)
+                            .unwrap_or(false)
+                    })
+                    .count();
+                if old > 0 {
+                    out.push(Check::warn(
+                        format!(
+                            "project {name}: {old} approval(s) pending over {}h",
+                            cfg.approval_reminder_hours
+                        ),
+                        "decide them in the needs-you list",
+                    ));
+                } else {
+                    out.push(Check::ok(format!(
+                        "project {name}: no long-pending approvals"
+                    )));
+                }
+            }
+            Err(e) => out.push(Check::fail(
+                format!("project {name}: db opens"),
+                format!("{e}; check db_path in daemon.yaml"),
+            )),
+        }
+        // Git: repo_path is a repository and the trunk branch exists.
+        let repo = PathBuf::from(&p.repo_path);
+        let git_ok = std::process::Command::new("git")
+            .args(["-C", repo.to_str().unwrap_or("."), "rev-parse", "--git-dir"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if git_ok {
+            out.push(Check::ok(format!(
+                "project {name}: repo_path is a git repository"
+            )));
+            let trunk_ok = std::process::Command::new("git")
+                .args([
+                    "-C",
+                    repo.to_str().unwrap_or("."),
+                    "show-ref",
+                    "--verify",
+                    &format!("refs/heads/{}", p.trunk),
+                ])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if trunk_ok {
+                out.push(Check::ok(format!(
+                    "project {name}: trunk branch '{}' exists",
+                    p.trunk
+                )));
+            } else {
+                out.push(Check::warn(
+                    format!("project {name}: trunk branch '{}' missing", p.trunk),
+                    format!(
+                        "git branch {} <trunk-base> or fix trunk in daemon.yaml",
+                        p.trunk
+                    ),
+                ));
+            }
+        } else {
+            out.push(Check::warn(
+                format!(
+                    "project {name}: repo_path {} is not a git repository",
+                    repo.display()
+                ),
+                "git init / clone the project repo, or fix repo_path in daemon.yaml",
+            ));
+        }
+    }
+    out
+}
+
+/// Parse an ISO-8601-ish UTC timestamp ("YYYY-MM-DDTHH:MM:SSZ") to epoch.
+/// Returns 0 when unparseable.
+fn epoch_of(s: &str) -> i64 {
+    let s = s.strip_suffix('Z').unwrap_or(s);
+    let parts: Vec<&str> = s.split(['-', 'T', ':']).collect();
+    if parts.len() < 6 {
+        return 0;
+    }
+    let n = |i: usize| parts[i].parse::<i64>().unwrap_or(0);
+    let (y, mo, d, h, mi, sec) = (n(0), n(1), n(2), n(3), n(4), n(5));
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return 0;
+    }
+    let y_adj = if mo <= 2 { y - 1 } else { y };
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj - era * 400;
+    let mp = if mo > 2 { mo - 3 } else { mo + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719_468;
+    days * 86_400 + h * 3600 + mi * 60 + sec
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn epoch_of_known_values() {
+        assert_eq!(epoch_of("1970-01-01T00:00:00Z"), 0);
+        assert_eq!(epoch_of("2026-11-30T00:00:00Z"), 1_795_996_800);
+        assert_eq!(epoch_of("garbage"), 0);
+        assert_eq!(epoch_of("2026-13-01T00:00:00Z"), 0);
+    }
+
+    #[test]
+    fn exit_code_rules() {
+        assert_eq!(exit_code(&[Check::ok("a")]), 0);
+        assert_eq!(exit_code(&[Check::ok("a"), Check::warn("b", "fix")]), 1);
+        assert_eq!(
+            exit_code(&[Check::warn("b", "fix"), Check::fail("c", "fix")]),
+            2
+        );
+    }
+}

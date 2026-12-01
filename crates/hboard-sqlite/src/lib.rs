@@ -231,6 +231,21 @@ impl SqliteStore {
         )
         .map_err(sql_err)?;
         migrate(&conn, Some(std::path::Path::new(path)))?;
+        // H7: the db file holds the role tokens (C8), so it must not be
+        // group/world-readable; tighten it (and the WAL sidecars) to 0600.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for suffix in ["", "-wal", "-shm"] {
+                let p = format!("{path}{suffix}");
+                if let Ok(md) = std::fs::metadata(&p) {
+                    if md.permissions().mode() & 0o777 != 0o600 {
+                        let _ =
+                            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+                    }
+                }
+            }
+        }
         Ok(SqliteStore {
             conn: Arc::new(Mutex::new(conn)),
             in_tx: std::sync::atomic::AtomicBool::new(false),
