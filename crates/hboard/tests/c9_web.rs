@@ -159,7 +159,14 @@ async fn start() -> D {
     let mut state = ApiState::single(engine.clone(), clock, ui_secret.clone());
     state.own_addr = addr.to_string(); // H8: Origin/Host check target
     let app = router(Arc::new(state));
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     D {
         base: format!("http://{}", addr),
         store,

@@ -168,3 +168,16 @@
 | loopback_hosts_are_exactly_the_three | crates/hboard-mcp/tests/autostart.rs | pass |
 | autostart_allowed_needs_loopback_url_and_daemon_yaml | crates/hboard-mcp/tests/autostart.rs | pass |
 | v4_database_upgrades_to_agent_created_revoked | crates/hboard-sqlite/tests/migrations.rs | pass |
+| peer_allowed_boundaries | crates/hboard/tests/s4_peer.rs | pass |
+| check_listen_rule | crates/hboard/tests/s4_peer.rs | pass |
+| no_ui_authed_call_passes_none | crates/hboard/tests/s4_peer.rs (source grep) | pass |
+| route_table_from_loopback_passes_and_gates_credentials | crates/hboard/tests/s4_peer.rs | pass |
+| route_table_from_refused_peers_gets_403_source_not_allowed | crates/hboard/tests/s4_peer.rs (forged peer 8.8.8.8/192.168.1.5/::ffff:10.0.0.1) | pass |
+| route_table_from_tailnet_peers_passes | crates/hboard/tests/s4_peer.rs (forged peer) | pass |
+| ui_cookie_on_v1_call_is_wrong_credential_from_any_peer | crates/hboard/tests/s4_peer.rs | pass |
+| origin_check_accepts_own_addr_and_public_url_host_only | crates/hboard/tests/s4_peer.rs | pass |
+| secure_cookie_only_with_https_public_url | crates/hboard/tests/s4_peer.rs | pass |
+| five_bad_logins_then_429_then_window_resets_and_success_resets | crates/hboard/tests/s4_peer.rs (injected clock) | pass |
+| login_limiter_table_is_bounded_at_1024 | crates/hboard/tests/s4_peer.rs | pass |
+| daemon_refuses_wildcard_listen_before_binding | crates/hboard/tests/s4_peer.rs (spawned binary) | pass |
+| public_url_shape_is_validated | crates/hboard-core/tests/config_errors.rs | pass |

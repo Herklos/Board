@@ -41,3 +41,5 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-039 | A resource in resources.yaml has `capacity` below 1 | Set `capacity: 1` or more |
 | E-CFG-040 | A resource in resources.yaml has `lease_minutes` below 1 | Set `lease_minutes: 1` or more |
 | E-CFG-041 | `HBOARD_APP_DIR` is set but the folder has no `index.html` (daemon refuses to start) | Add an `index.html` to the folder or unset `HBOARD_APP_DIR` |
+| E-CFG-042 | `public_url` in daemon.yaml is not an http/https URL with a host and no path, query or fragment | Use e.g. `public_url: https://host.tailnet.ts.net` |
+| E-CFG-043 | `listen` is not loopback/tailnet and `listen_all_interfaces` is not set (daemon refuses to start, binds nothing) | Listen on 127.0.0.1/::1/100.64.0.0/10/fd7a:115c:a1e0::/48, or set `listen_all_interfaces: true` |

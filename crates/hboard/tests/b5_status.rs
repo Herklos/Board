@@ -255,6 +255,7 @@ async fn status_counts_match_board() {
         // records: one open record, matching /v1/board.
         let board: serde_json::Value = client
             .get(format!("{}/v1/board", base))
+            .header(reqwest::header::COOKIE, format!("hboard_ui={}", secret))
             .send()
             .await
             .unwrap()

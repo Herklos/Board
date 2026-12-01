@@ -218,11 +218,36 @@ fn doctor_bad_daemon_yaml_fails() {
 
 #[test]
 fn doctor_non_loopback_listen_warns() {
+    // S4: 0.0.0.0 without listen_all_interfaces is now a hard refusal
+    // (E-CFG-043 listen_not_private), so doctor fails on it — stricter than
+    // the old warn-only check. Assertion changed in S4 (Deviations).
     let (home, _p) = make_home("wildcard", "0.0.0.0:7878");
     let checks = run_doctor(&home, None);
     assert!(has(&checks, Level::Warn, "not loopback"));
-    assert!(!checks.iter().any(|c| c.level == Level::Fail));
-    assert_eq!(exit_code(&checks), 1);
+    assert!(has(&checks, Level::Fail, "listen"));
+    assert!(checks
+        .iter()
+        .any(|c| c.line().contains("listen_not_private")));
+    assert_eq!(exit_code(&checks), 2);
+    // With the flag the listen is allowed (warn only, as before).
+    let (home2, _p2) = make_home("wildcard-flag", "0.0.0.0:7878");
+    std::fs::write(
+        home2.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 0.0.0.0:7878\nlisten_all_interfaces: true\napproval_reminder_hours: 24\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            home2.join("project").display(),
+            home2.join("project/board.db").display()
+        ),
+    )
+    .unwrap();
+    let checks2 = run_doctor(&home2, None);
+    assert!(has(&checks2, Level::Warn, "not loopback"));
+    assert!(!checks2.iter().any(|c| c.level == Level::Fail));
+    assert_eq!(exit_code(&checks2), 1);
+    // S4: non-loopback listen without public_url gets the public_url warning.
+    assert!(checks2
+        .iter()
+        .any(|c| c.line().contains("public_url is not set")));
 }
 
 #[test]

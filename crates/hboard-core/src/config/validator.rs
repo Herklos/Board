@@ -470,3 +470,52 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
 
     problems
 }
+
+/// S4: validate daemon.yaml itself (currently: the shape of `public_url`).
+/// Returns a Display-able error string with the catalogue code, or Ok.
+pub fn validate_daemon(cfg: &super::daemon::DaemonConfig) -> Result<(), String> {
+    if let Some(url) = &cfg.public_url {
+        let bad = |why: &str| {
+            format!(
+                "E-CFG-042: public_url '{}' in daemon.yaml is invalid: {} (want an http or https URL with a host and no path, query or fragment)",
+                url, why
+            )
+        };
+        let rest = match url.split_once("://") {
+            Some((scheme, rest)) if scheme == "http" || scheme == "https" => rest,
+            _ => return Err(bad("missing http:// or https:// scheme")),
+        };
+        // No path, query or fragment is allowed — only the authority.
+        if rest.contains(['/', '?', '#']) {
+            return Err(bad("no path, query or fragment allowed"));
+        }
+        let authority = rest;
+        if authority.is_empty() || authority.contains('@') {
+            return Err(bad("no host"));
+        }
+        // host[:port], brackets allowed for IPv6
+        let hostport = authority;
+        let (host, port) = if let Some(r) = hostport.strip_prefix('[') {
+            match r.find(']') {
+                Some(i) => {
+                    let h = &r[..i];
+                    let p = r[i + 1..].strip_prefix(':').unwrap_or("");
+                    (h, p)
+                }
+                None => return Err(bad("unclosed IPv6 bracket")),
+            }
+        } else {
+            match hostport.rfind(':') {
+                Some(i) => (&hostport[..i], &hostport[i + 1..]),
+                None => (hostport, ""),
+            }
+        };
+        if host.is_empty() {
+            return Err(bad("empty host"));
+        }
+        if !port.is_empty() && port.parse::<u16>().is_err() {
+            return Err(bad("port is not a number"));
+        }
+    }
+    Ok(())
+}

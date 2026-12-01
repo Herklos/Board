@@ -174,6 +174,25 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
             "bind 127.0.0.1 or a tailnet address; HBoard is tailnet-only",
         ));
     }
+    // S4: a non-loopback, non-tailnet listen is refused at start unless
+    // listen_all_interfaces is set; without public_url the Origin/Host check
+    // would refuse pages opened under the tailnet name — warn about that.
+    if let Err(e) = crate::api::server::check_listen(&cfg.listen, cfg.listen_all_interfaces) {
+        out.push(Check::fail("listen is allowed", e));
+    }
+    if cfg.public_url.is_none()
+        && !cfg.listen.starts_with("127.0.0.1:")
+        && !cfg.listen.starts_with("[::1]:")
+        && !cfg.listen.starts_with("localhost:")
+    {
+        out.push(Check::warn(
+            "public_url is not set and listen is not loopback",
+            "set public_url in daemon.yaml to the http(s) URL the tailnet peers use, or UI POSTs from that name are refused by the Origin check",
+        ));
+    }
+    if let Err(e) = hboard_core::config::validator::validate_daemon(&cfg) {
+        out.push(Check::fail("daemon.yaml public_url", e));
+    }
 
     // UI secret mode (created on first daemon start / login).
     let secret = home.join(".hboard/ui-secret");

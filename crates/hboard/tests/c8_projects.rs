@@ -110,9 +110,18 @@ async fn start_two_projects() -> Daemon {
         own_addr: addr.to_string(), // H8: Origin/Host check target
         app: hboard::app::AppInfo::embedded(), // S1
         app_dir: None,              // S1
+        public_url: None,           // S4
+        login_attempts: hboard::api::server::LoginLimiter::default(), // S4
     };
     let app = router(Arc::new(state));
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     Daemon {
         base: format!("http://{}", addr),
         engines,
@@ -272,6 +281,7 @@ async fn two_projects_are_isolated() {
     // Events per project.
     let ea: serde_json::Value = client
         .get(format!("{}/v1/events?project=alpha", d.base))
+        .header("Cookie", format!("hboard_ui={}", d.ui_secret))
         .send()
         .await
         .unwrap()
@@ -280,6 +290,7 @@ async fn two_projects_are_isolated() {
         .unwrap();
     let eb: serde_json::Value = client
         .get(format!("{}/v1/events?project=beta", d.base))
+        .header("Cookie", format!("hboard_ui={}", d.ui_secret))
         .send()
         .await
         .unwrap()

@@ -31,7 +31,10 @@ test proves each row.
 - **Shim to daemon**: the stdio shim carries `HBOARD_TOKEN`; the daemon
   authenticates it per call (`/v1/call`). The shim itself is a thin pipe.
 - **Browser to daemon**: the UI cookie authenticates the person; role tokens
-  are refused on UI endpoints and vice versa.
+  are refused on UI endpoints and vice versa. S4: every owner/UI route also
+  checks the real peer address (loopback or tailnet only); `/v1/call` is the
+  exception — it takes role tokens only and is not peer-gated, which is safe
+  because the listen rule keeps the daemon on private networks.
 - **Daemon to git**: the daemon is the single writer to the repository
   (one-writer rule, enforced by transactions and leases).
 - **Harness permission files**: guardrails, not boundaries (see below).
@@ -53,7 +56,7 @@ test proves each row.
 | 11 | Duplicate/racing calls corrupt state | Idempotency keys per call; one transaction per move; B7 concurrency stress | `idempotent_replay`, `claim_exactly_once_under_contention`, `double_approve_one_winner`, `no_busy_errors_reach_clients`, H1 crash matrix | None known |
 | 12 | Daemon killed mid-move | Crash matrix with failpoints + SIGKILL at random times; replay converges | `crash_matrix`, `sigkill_at_random_times` (h1_crash.rs) | None known |
 | 13 | Another local user reads secrets or the db | ui-secret, db, WAL sidecars and backups are mode 0600; export files 0600; logs never contain secrets | `doctor_ui_secret_mode_fails`, `doctor_db_mode_fails`, `logs_never_contain_secrets`, `export_*` tests | Root or the owner's own user can always read them — accepted |
-| 14 | Network attacker outside the tailnet reaches the daemon | Default listen is 127.0.0.1; tailnet range checked on UI auth; doctor warns otherwise | `outside_tailnet_refused`, `ui_refuses_outside_tailnet`, `doctor_non_loopback_listen_warns` | Binding beyond loopback is a deliberate owner decision (see below) |
+| 14 | Network attacker outside the tailnet reaches the daemon | Default listen is 127.0.0.1; S4 refuses any non-loopback/non-tailnet listen before binding unless `listen_all_interfaces: true`; every owner/UI route checks the real peer address (403 `source_not_allowed` outside loopback+tailnet); 5 failed logins per peer per 60 s give 429 | `outside_tailnet_refused`, `route_table_from_refused_peers_gets_403_source_not_allowed`, `route_table_from_tailnet_peers_passes`, `daemon_refuses_wildcard_listen_before_binding`, `five_bad_logins_then_429_then_window_resets_and_success_resets`, `doctor_non_loopback_listen_warns` | `/v1/call/{tool}` is NOT peer-gated (role tokens only; the listen rule keeps it on private networks) |
 | 15 | Backup file leaks tokens or board | Backup via VACUUM INTO, mode 0600, sha256 printed; restore refuses a locked db or newer schema | `backup_restore_round_trip_export_identical`, `restore_refuses_running_daemon_and_newer_schema`, `backup_while_writer_commits_passes_integrity` | Accepted: the backup is as sensitive as the db |
 | 16 | Export leaks token hashes | Export never includes token hashes or secrets; verified against a fixture | `export_counts_match_db_and_no_token_hash` | None known |
 

@@ -70,7 +70,14 @@ async fn fixture(tag: &str, app_dir: Option<PathBuf>) -> D {
         state.app_dir = Some(d.clone());
     }
     let app = router(Arc::new(state));
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     D {
         base: format!("http://{}", addr),
         ui_secret,

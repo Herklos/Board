@@ -21,6 +21,14 @@ pub struct DaemonConfig {
     /// H3: seconds to wait for in-flight requests on SIGTERM/SIGINT (default 10).
     #[serde(default = "default_shutdown_grace_seconds")]
     pub shutdown_grace_seconds: i64,
+    /// S4: optional public URL (http or https, host only, no path or query).
+    /// Its host is also accepted by the Origin/Host check; https makes the
+    /// UI cookie Secure.
+    #[serde(default)]
+    pub public_url: Option<String>,
+    /// S4: allow listen on 0.0.0.0 or :: (otherwise refused before binding).
+    #[serde(default)]
+    pub listen_all_interfaces: bool,
     /// H1: sweeper interval in seconds (default 60). Tests set it to 1.
     #[serde(default = "default_sweep_interval_secs")]
     pub sweep_interval_secs: u64,
@@ -48,6 +56,8 @@ impl Default for DaemonConfig {
             limits: LimitsConfig::default(),
             shutdown_grace_seconds: default_shutdown_grace_seconds(),
             sweep_interval_secs: default_sweep_interval_secs(),
+            public_url: None,
+            listen_all_interfaces: false,
         }
     }
 }

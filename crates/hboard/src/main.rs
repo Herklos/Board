@@ -375,11 +375,25 @@ fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
 
 fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
     let problems = config::validator::validate_dir(&hboard_dir())?;
-    if problems.is_empty() {
+    // S4: daemon.yaml is validated too (public_url shape).
+    let daemon_path = home_dir().join(".hboard/daemon.yaml");
+    let mut daemon_err = None;
+    if daemon_path.exists() {
+        match config::DaemonConfig::load(&daemon_path)
+            .and_then(|cfg| config::validator::validate_daemon(&cfg))
+        {
+            Ok(()) => {}
+            Err(e) => daemon_err = Some(e),
+        }
+    }
+    if problems.is_empty() && daemon_err.is_none() {
         println!("OK");
     } else {
         for p in problems {
             eprintln!("{}:{}: {}", p.file, p.line, p.message);
+        }
+        if let Some(e) = daemon_err {
+            eprintln!("{}: {}", daemon_path.display(), e);
         }
         std::process::exit(1);
     }
@@ -1226,6 +1240,16 @@ async fn run_daemon(
     announce: Option<tokio::sync::oneshot::Sender<String>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
+    // S4: validate daemon.yaml itself (public_url shape) with B3-style codes.
+    if let Err(e) = config::validator::validate_daemon(&cfg) {
+        eprint!("{}", e);
+        std::process::exit(2);
+    }
+    // S4: the listen rule is decided BEFORE binding; a refusal binds nothing.
+    if let Err(e) = api::server::check_listen(&cfg.listen, cfg.listen_all_interfaces) {
+        eprint!("{}", e);
+        std::process::exit(2);
+    }
     let projects = daemon_projects(&cfg);
     let lease = LeaseConfig {
         lease_build_secs: cfg.lease_build_minutes * 60,
@@ -1392,6 +1416,8 @@ async fn run_daemon(
         own_addr: addr.to_string(),
         app: app_info,
         app_dir,
+        public_url: cfg.public_url.clone(),
+        login_attempts: api::server::LoginLimiter::default(),
     });
     let app = api::server::router(state);
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
@@ -1438,9 +1464,14 @@ async fn run_daemon(
             } => {}
         }
     };
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
+    // S4: serve with connect info so every owner/UI handler sees the real
+    // peer address for the source check.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await?;
     hlog!(
         Info,
         "shutdown",

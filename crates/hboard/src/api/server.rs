@@ -1,15 +1,16 @@
 //! Axum HTTP server: /v1/call/<tool> for sessions, UI endpoints for the person.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, MethodRouter},
     Json, Router,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use hboard_core::engine::clock::{format_epoch, parse_epoch, SharedClock};
@@ -41,6 +42,11 @@ pub struct ApiState {
     pub app: crate::app::AppInfo,
     /// S1: HBOARD_APP_DIR override folder, read from disk per request.
     pub app_dir: Option<std::path::PathBuf>,
+    /// S4: optional public URL (daemon.yaml `public_url`); its host is also
+    /// accepted by the Origin/Host check, and https makes the cookie Secure.
+    pub public_url: Option<String>,
+    /// S4: failed-login attempts per peer address (5 per 60 s -> 429).
+    pub login_attempts: LoginLimiter,
 }
 
 impl ApiState {
@@ -58,7 +64,17 @@ impl ApiState {
             own_addr: "127.0.0.1:7878".into(),
             app: crate::app::AppInfo::embedded(),
             app_dir: None,
+            public_url: None,
+            login_attempts: LoginLimiter::default(),
         }
+    }
+
+    /// S4: the UI cookie carries Secure when public_url is https.
+    pub fn secure_cookie(&self) -> bool {
+        self.public_url
+            .as_deref()
+            .map(|u| u.starts_with("https://"))
+            .unwrap_or(false)
     }
 
     pub fn project_names(&self) -> Vec<String> {
@@ -115,34 +131,72 @@ impl ApiState {
 }
 
 /// Build the router. H8: every response carries the security header set.
+/// S4: every owner/UI route that the peer check and the owner credential
+/// gate — one table, used to build the router and by the route-table test.
+/// `/app/` is excluded (static, public); `/v1/call/{tool}` is excluded (role
+/// tokens only, not peer-gated — the listen rule keeps it on private
+/// networks; see docs/THREAT_MODEL.md).
+pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
+    ("/", &["GET"]),
+    ("/login", &["GET", "POST"]),
+    ("/logout", &["POST"]),
+    ("/v1/needs-you", &["GET"]),
+    ("/v1/board", &["GET"]),
+    ("/v1/records", &["POST"]),
+    ("/v1/records/{id}", &["GET"]),
+    ("/v1/approvals/{id}/decide", &["POST"]),
+    ("/v1/holds/{target}/release", &["POST"]),
+    ("/v1/holds/{target}/reopen", &["POST"]),
+    ("/v1/holds/{target}/withdraw", &["POST"]),
+    ("/v1/events", &["GET"]),
+    ("/v1/status", &["GET"]),
+    ("/v1/owner/tokens", &["GET", "POST"]),
+    ("/v1/owner/tokens/revoke", &["POST"]),
+    ("/v1/owner/tokens/rotate", &["POST"]),
+];
+
+/// The MethodRouter for one (path, method) entry of OWNER_ROUTES.
+fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> {
+    match (path, method) {
+        ("/", "GET") => get(index),
+        ("/login", "GET") => get(login_form),
+        ("/login", "POST") => post(login_submit),
+        ("/logout", "POST") => post(logout),
+        ("/v1/needs-you", "GET") => get(needs_you),
+        ("/v1/board", "GET") => get(board),
+        ("/v1/records", "POST") => post(create_record),
+        ("/v1/records/{id}", "GET") => get(record_detail),
+        ("/v1/approvals/{id}/decide", "POST") => post(decide_approval),
+        ("/v1/holds/{target}/release", "POST") => post(hold_release),
+        ("/v1/holds/{target}/reopen", "POST") => post(hold_reopen),
+        ("/v1/holds/{target}/withdraw", "POST") => post(hold_withdraw),
+        ("/v1/events", "GET") => get(events),
+        ("/v1/status", "GET") => get(status),
+        ("/v1/owner/tokens", "GET") => get(owner_list_tokens),
+        ("/v1/owner/tokens", "POST") => post(owner_create_token),
+        ("/v1/owner/tokens/revoke", "POST") => post(owner_revoke_token),
+        ("/v1/owner/tokens/rotate", "POST") => post(owner_rotate_token),
+        other => unreachable!("OWNER_ROUTES entry without a handler: {:?}", other),
+    }
+}
+
 pub fn router(state: Arc<ApiState>) -> Router {
-    Router::new()
+    let mut r = Router::new()
+        // Role-token endpoint: not peer-gated (S4), never the UI cookie.
         .route("/v1/call/{tool}", post(call_tool))
-        .route("/v1/needs-you", get(needs_you))
-        .route("/v1/board", get(board))
-        .route("/v1/records", post(create_record))
-        .route("/v1/records/{id}", get(record_detail))
-        .route("/v1/approvals/{id}/decide", post(decide_approval))
-        .route("/v1/holds/{target}/release", post(hold_release))
-        .route("/v1/holds/{target}/reopen", post(hold_reopen))
-        .route("/v1/holds/{target}/withdraw", post(hold_withdraw))
-        .route("/v1/events", get(events))
-        .route("/v1/status", get(status))
-        // S3: owner token routes (UI cookie only; a role token gets wrong_credential).
-        .route(
-            "/v1/owner/tokens",
-            post(owner_create_token).get(owner_list_tokens),
-        )
-        .route("/v1/owner/tokens/revoke", post(owner_revoke_token))
-        .route("/v1/owner/tokens/rotate", post(owner_rotate_token))
-        .route("/login", get(login_form).post(login_submit))
-        .route("/logout", post(logout))
-        .route("/", get(index))
         // S1: the static app bundle on its own origin path, no login.
         .route("/app", get(crate::app::app_redirect))
         .route("/app/", get(crate::app::app_file))
-        .route("/app/{*path}", get(crate::app::app_file))
-        .layer(axum::middleware::from_fn(security_headers_mw))
+        .route("/app/{*path}", get(crate::app::app_file));
+    // S4: owner/UI routes come from the OWNER_ROUTES table.
+    for (path, methods) in OWNER_ROUTES {
+        let mut mr: MethodRouter<Arc<ApiState>> = owner_method_router(path, methods[0]);
+        for m in &methods[1..] {
+            mr = mr.merge(owner_method_router(path, m));
+        }
+        r = r.route(path, mr);
+    }
+    r.layer(axum::middleware::from_fn(security_headers_mw))
         .with_state(state)
 }
 
@@ -193,15 +247,58 @@ fn host_of(s: &str) -> String {
     no_userinfo.to_string()
 }
 
-/// H8: every UI POST must come from the daemon's own address — an Origin
-/// header matching it, or, when Origin is absent, a Host header matching it.
+/// (host, port) of a URL/Host/Origin value, filling the scheme's default
+/// port so `https://host` and `https://host:443` compare equal — and a right
+/// host on a wrong port does not (S4).
+fn host_port_of(s: &str) -> (String, u16) {
+    let scheme_port = if s.starts_with("https://") {
+        443
+    } else if s.starts_with("http://") {
+        80
+    } else {
+        0 // no scheme: the value must carry an explicit port
+    };
+    let hp = host_of(s);
+    if let Some(rest) = hp.strip_prefix('[') {
+        // [::1]:7878
+        if let Some(close) = rest.find(']') {
+            let host = &rest[..close];
+            let port = rest[close + 1..]
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .unwrap_or(scheme_port);
+            return (host.to_string(), port);
+        }
+    }
+    match hp.rfind(':') {
+        Some(i) if hp[i + 1..].parse::<u16>().is_ok() => (
+            hp[..i].to_string(),
+            hp[i + 1..].parse().unwrap_or(scheme_port),
+        ),
+        _ => (hp, scheme_port),
+    }
+}
+
+/// H8+S4: every UI POST must come from the daemon's own address or from the
+/// `public_url` host — an Origin header matching one of them, or, when
+/// Origin is absent, a Host header matching one of them. Host AND port must
+/// match.
 fn origin_ok(state: &ApiState, headers: &HeaderMap) -> bool {
+    let candidates = |v: &str| {
+        let hp = host_port_of(v);
+        hp == host_port_of(&state.own_addr)
+            || state
+                .public_url
+                .as_deref()
+                .map(|p| hp == host_port_of(p))
+                .unwrap_or(false)
+    };
     match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        Some(o) => host_of(o) == state.own_addr,
+        Some(o) => candidates(o),
         None => headers
             .get(header::HOST)
             .and_then(|v| v.to_str().ok())
-            .map(|h| host_of(h) == state.own_addr)
+            .map(candidates)
             .unwrap_or(false),
     }
 }
@@ -214,44 +311,186 @@ fn foreign_origin() -> Response {
         .into_response()
 }
 
-/// Check the UI cookie AND that the source address is loopback or in the tailnet range.
-fn ui_authed(state: &ApiState, headers: &HeaderMap, remote_addr: Option<&str>) -> bool {
+/// S4: the source-address check for every owner/UI route. Canonicalise
+/// IPv4-mapped IPv6 first, so ::ffff:127.0.0.1 is loopback and
+/// ::ffff:8.8.8.8 is not. Loopback (all of 127.0.0.0/8 and ::1), tailnet
+/// 100.64.0.0/10 and tailnet fd7a:115c:a1e0::/48 pass; everything else does not.
+pub fn peer_allowed(ip: IpAddr) -> bool {
+    let ip = match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        other => other,
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            if v4.is_loopback() {
+                return true;
+            }
+            let o = v4.octets();
+            // 100.64.0.0/10
+            o[0] == 100 && (o[1] & 0xC0) == 0x40
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return true;
+            }
+            let seg = v6.segments();
+            // fd7a:115c:a1e0::/48
+            seg[0] == 0xfd7a && seg[1] == 0x115c && seg[2] == 0xa1e0
+        }
+    }
+}
+
+/// Loopback or tailnet range (100.64.0.0/10, fd7a:115c:a1e0::/48), string
+/// form; kept for the M6/F1 tests. Names count as loopback.
+pub fn is_loopback_or_tailnet(addr: &str) -> bool {
+    if addr == "localhost" {
+        return true;
+    }
+    if let Ok(ip) = addr.parse::<IpAddr>() {
+        return peer_allowed(ip);
+    }
+    // host:port form (IPv4 with port): strip the port and retry.
+    if let Some((host, _)) = addr.rsplit_once(':') {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return peer_allowed(ip);
+        }
+    }
+    false
+}
+
+/// S4: the listen rule, decided before binding. Loopback or tailnet
+/// addresses are accepted; 0.0.0.0/:: and any other address need
+/// `listen_all_interfaces: true`. The error carries the catalogue code
+/// E-CFG-043 (listen_not_private).
+pub fn check_listen(addr: &str, allow_all: bool) -> Result<(), String> {
+    if allow_all {
+        return Ok(());
+    }
+    let (host, _port) = host_port_of(addr);
+    if host == "localhost" {
+        return Ok(());
+    }
+    if host == "0.0.0.0" || host == "::" || host.is_empty() {
+        return Err(format!(
+            "E-CFG-043 listen_not_private: '{}' binds every interface; set listen_all_interfaces: true in daemon.yaml to accept that, or listen on a loopback/tailnet address",
+            addr
+        ));
+    }
+    match host.parse::<IpAddr>() {
+        Ok(ip) if peer_allowed(ip) => Ok(()),
+        _ => Err(format!(
+            "E-CFG-043 listen_not_private: '{}' is not a loopback or tailnet address; set listen_all_interfaces: true in daemon.yaml to accept that, or listen on 127.0.0.0, ::1, 100.64.0.0/10 or fd7a:115c:a1e0::/48",
+            addr
+        )),
+    }
+}
+
+/// Check the UI cookie (S4: the peer check is separate, in `gate`).
+fn ui_authed(state: &ApiState, headers: &HeaderMap) -> bool {
     let cookie = headers
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let expected = format!("hboard_ui={}", state.ui_secret);
-    if !constant_time_eq(cookie, &expected) {
-        return false;
-    }
-    match remote_addr {
-        None => true,
-        Some(addr) => is_loopback_or_tailnet(addr),
-    }
+    constant_time_eq(cookie, &expected)
 }
 
-/// Loopback or tailnet range (100.64.0.0/10, fd7a:115c:a1e0::/48).
-pub fn is_loopback_or_tailnet(addr: &str) -> bool {
-    if addr == "127.0.0.1" || addr == "::1" || addr == "localhost" {
-        return true;
-    }
-    let ip = addr.split(':').next().unwrap_or(addr);
-    if let Some(octets) = parse_ipv4(ip) {
-        return octets[0] == 100 && (octets[1] & 0xC0) == 64;
-    }
-    addr.to_lowercase().starts_with("fd7a:115c:a1e0:")
+fn no_ui_cookie() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } })),
+    )
+        .into_response()
 }
 
-fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
-    let parts: Vec<&str> = s.split('.').collect();
-    if parts.len() != 4 {
-        return None;
+fn source_not_allowed() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({ "ok": false, "error": { "code": "source_not_allowed", "rule": "This endpoint answers loopback and tailnet peers only.", "next": "Reach the daemon over the tailnet or from the same machine." } })),
+    )
+        .into_response()
+}
+
+/// S4: the shared gate for every owner/UI route: a refused peer gets 403
+/// source_not_allowed, a role token gets 403 wrong_credential, no cookie
+/// gets 401 no_ui_cookie. Checked in this order (DN-21).
+fn gate(state: &ApiState, headers: &HeaderMap, peer: IpAddr) -> Option<Response> {
+    if !peer_allowed(peer) {
+        return Some(source_not_allowed());
     }
-    let mut out = [0u8; 4];
-    for (i, p) in parts.iter().enumerate() {
-        out[i] = p.parse().ok()?;
+    if headers.get(header::AUTHORIZATION).is_some() {
+        return Some(wrong_credential());
     }
-    Some(out)
+    if !ui_authed(state, headers) {
+        return Some(no_ui_cookie());
+    }
+    None
+}
+
+/// S4: failed /login attempts per peer: 5 within 60 s -> 429 with
+/// Retry-After; a success resets the peer; the table is bounded at 1024
+/// addresses, evicting the one with the oldest attempt. Uses the injected
+/// clock (DN-22: the H2 token-bucket limiter does not fit a sliding window
+/// with reset-on-success, so this is a small dedicated table).
+#[derive(Default)]
+pub struct LoginLimiter {
+    map: std::sync::Mutex<std::collections::BTreeMap<IpAddr, std::collections::VecDeque<i64>>>,
+}
+
+impl LoginLimiter {
+    const WINDOW_SECS: i64 = 60;
+    const MAX_FAILS: usize = 5;
+    const MAX_PEERS: usize = 1024;
+
+    /// A failed attempt at `now`: None to record it (401), Some(retry_after)
+    /// when the peer is already over the limit (429).
+    pub fn failed(&self, peer: IpAddr, now: i64) -> Option<i64> {
+        let mut map = self.map.lock().ok()?;
+        let entry = map.entry(peer).or_default();
+        while entry
+            .front()
+            .map(|t| now - t >= Self::WINDOW_SECS)
+            .unwrap_or(false)
+        {
+            entry.pop_front();
+        }
+        if entry.len() >= Self::MAX_FAILS {
+            let oldest = *entry.front().unwrap_or(&now);
+            return Some(Self::WINDOW_SECS - (now - oldest));
+        }
+        entry.push_back(now);
+        if map.len() > Self::MAX_PEERS {
+            // Evict the peer whose oldest attempt is the oldest.
+            let oldest_peer = map
+                .iter()
+                .min_by_key(|(_, q)| q.front().copied().unwrap_or(i64::MAX))
+                .map(|(p, _)| *p);
+            if let Some(p) = oldest_peer {
+                if p != peer {
+                    map.remove(&p);
+                }
+            }
+        }
+        None
+    }
+
+    /// A successful login resets the peer's counter.
+    pub fn succeeded(&self, peer: IpAddr) {
+        if let Ok(mut map) = self.map.lock() {
+            map.remove(&peer);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -296,7 +535,7 @@ async fn call_tool(
         }
     };
     // A UI cookie here is the wrong credential.
-    if ui_authed(&state, &headers, None) {
+    if ui_authed(&state, &headers) {
         return wrong_credential();
     }
     let token = headers
@@ -483,8 +722,13 @@ fn dispatch(
 
 async fn needs_you(
     State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
+    }
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
     let project = engine.config.project.clone();
     let approvals = engine
@@ -524,17 +768,21 @@ async fn needs_you(
 async fn hold_release(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
     Path(target): Path<String>,
     body: UiBody,
 ) -> Response {
     hold_action(
-        state,
-        headers,
-        q,
-        target,
-        "release",
-        body.is_form,
+        HoldReq {
+            state,
+            headers,
+            peer: peer.ip(),
+            q,
+            target,
+            action: "release",
+            is_form: body.is_form,
+        },
         |e, t, key| e.release(t, key),
     )
     .await
@@ -544,10 +792,12 @@ async fn hold_release(
 async fn hold_reopen(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
     Path(target): Path<String>,
     body: UiBody,
 ) -> Response {
+    let peer = peer.ip();
     let reason = body
         .json
         .get("reason")
@@ -555,12 +805,15 @@ async fn hold_reopen(
         .map(|s| s.to_string())
         .unwrap_or_default();
     hold_action(
-        state,
-        headers,
-        q,
-        target,
-        "reopen",
-        body.is_form,
+        HoldReq {
+            state,
+            headers,
+            peer,
+            q,
+            target,
+            action: "reopen",
+            is_form: body.is_form,
+        },
         |e, t, key| e.reopen(t, &reason, key),
     )
     .await
@@ -570,10 +823,12 @@ async fn hold_reopen(
 async fn hold_withdraw(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
     Path(target): Path<String>,
     body: UiBody,
 ) -> Response {
+    let peer = peer.ip();
     let reason = body
         .json
         .get("reason")
@@ -581,40 +836,49 @@ async fn hold_withdraw(
         .map(|s| s.to_string())
         .unwrap_or_default();
     hold_action(
-        state,
-        headers,
-        q,
-        target,
-        "withdraw",
-        body.is_form,
+        HoldReq {
+            state,
+            headers,
+            peer,
+            q,
+            target,
+            action: "withdraw",
+            is_form: body.is_form,
+        },
         |e, t, key| e.withdraw(t, &reason, key),
     )
     .await
 }
 
-async fn hold_action<F>(
+/// The shared body of the three hold POST routes (bundled to stay under the
+/// argument limit).
+struct HoldReq {
     state: Arc<ApiState>,
     headers: HeaderMap,
+    peer: IpAddr,
     q: HashMap<String, String>,
     target: String,
     action: &'static str,
     is_form: bool,
-    f: F,
-) -> Response
+}
+
+async fn hold_action<F>(req: HoldReq, f: F) -> Response
 where
     F: FnOnce(&Engine, &str, &str) -> Result<Value, EngineError>,
 {
-    if headers.get("authorization").is_some() {
-        return wrong_credential();
+    let HoldReq {
+        state,
+        headers,
+        peer,
+        q,
+        target,
+        action,
+        is_form,
+    } = req;
+    if let Some(r) = gate(&state, &headers, peer) {
+        return r;
     }
-    if !ui_authed(&state, &headers, None) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } })),
-        )
-            .into_response();
-    }
-    // H8: every UI POST must originate at the daemon's own address.
+    // H8: every UI POST must originate at the daemon.s own address.
     if !origin_ok(&state, &headers) {
         return foreign_origin();
     }
@@ -645,8 +909,13 @@ where
 
 async fn board(
     State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
+    }
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
     let records = engine
         .store
@@ -763,18 +1032,12 @@ fn parse_urlencoded(body: &[u8]) -> HashMap<String, String> {
 async fn create_record(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
     body: UiBody,
 ) -> Response {
-    if headers.get("authorization").is_some() {
-        return wrong_credential();
-    }
-    if !ui_authed(&state, &headers, None) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } })),
-        )
-            .into_response();
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
     }
     // H8: every UI POST must originate at the daemon's own address.
     if !origin_ok(&state, &headers) {
@@ -866,9 +1129,14 @@ async fn create_record(
 
 async fn record_detail(
     State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
     Path(id): Path<String>,
 ) -> Response {
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
+    }
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
     match engine.store.get_record(&id) {
         Ok(rec) => {
@@ -886,22 +1154,18 @@ async fn record_detail(
 async fn decide_approval(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
     Path(id): Path<String>,
     body: UiBody,
 ) -> Response {
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
+    }
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
     let project = engine.config.project.clone();
     let is_form = body.is_form;
     let body = body.json;
-    // Role token on this endpoint is refused.
-    let has_token = headers.get("authorization").is_some();
-    if has_token {
-        return wrong_credential();
-    }
-    if !ui_authed(&state, &headers, None) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } }))).into_response();
-    }
     // H8: every UI POST must originate at the daemon's own address.
     if !origin_ok(&state, &headers) {
         return foreign_origin();
@@ -962,8 +1226,13 @@ async fn decide_approval(
 
 async fn events(
     State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
+    }
     let since: i64 = q.get("since").and_then(|s| s.parse().ok()).unwrap_or(0);
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
     let evs = engine
@@ -973,20 +1242,16 @@ async fn events(
     Json(json!({ "events": evs })).into_response()
 }
 
-/// S3: shared gate for the /v1/owner/* routes — a role token is the wrong
-/// credential, the UI cookie is required, and POSTs pass the H8 origin check.
-fn owner_gate(state: &ApiState, headers: &HeaderMap, is_post: bool) -> Option<Response> {
-    if headers.get(header::AUTHORIZATION).is_some() {
-        return Some(wrong_credential());
-    }
-    if !ui_authed(state, headers, None) {
-        return Some(
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } })),
-            )
-                .into_response(),
-        );
+/// S3+S4: shared gate for the /v1/owner/* routes — the S4 gate (peer,
+/// role token, cookie) plus, for POSTs, the H8 origin check.
+fn owner_gate(
+    state: &ApiState,
+    headers: &HeaderMap,
+    peer: IpAddr,
+    is_post: bool,
+) -> Option<Response> {
+    if let Some(r) = gate(state, headers, peer) {
+        return Some(r);
     }
     if is_post && !origin_ok(state, headers) {
         return Some(foreign_origin());
@@ -1041,9 +1306,10 @@ fn owner_now(state: &ApiState) -> String {
 async fn owner_create_token(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(body): Json<Value>,
 ) -> Response {
-    if let Some(r) = owner_gate(&state, &headers, true) {
+    if let Some(r) = owner_gate(&state, &headers, peer.ip(), true) {
         return r;
     }
     let role = body["role"].as_str().unwrap_or("");
@@ -1083,9 +1349,10 @@ async fn owner_create_token(
 async fn owner_list_tokens(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if let Some(r) = owner_gate(&state, &headers, false) {
+    if let Some(r) = owner_gate(&state, &headers, peer.ip(), false) {
         return r;
     }
     let engines: Vec<Arc<Engine>> = match q.get("project").map(|s| s.as_str()) {
@@ -1123,9 +1390,10 @@ async fn owner_list_tokens(
 async fn owner_revoke_token(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(body): Json<Value>,
 ) -> Response {
-    if let Some(r) = owner_gate(&state, &headers, true) {
+    if let Some(r) = owner_gate(&state, &headers, peer.ip(), true) {
         return r;
     }
     let role = body["role"].as_str().unwrap_or("");
@@ -1162,9 +1430,10 @@ async fn owner_revoke_token(
 async fn owner_rotate_token(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(body): Json<Value>,
 ) -> Response {
-    if let Some(r) = owner_gate(&state, &headers, true) {
+    if let Some(r) = owner_gate(&state, &headers, peer.ip(), true) {
         return r;
     }
     let role = body["role"].as_str().unwrap_or("");
@@ -1204,16 +1473,13 @@ async fn owner_rotate_token(
 /// daemon: version, uptime, last sweeper run, and per project the record
 /// counts, open approvals, holds with reasons, active leases, db size and
 /// schema version.
-async fn status(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Response {
-    if headers.get(header::AUTHORIZATION).is_some() {
-        return wrong_credential();
-    }
-    if !ui_authed(&state, &headers, None) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } })),
-        )
-            .into_response();
+async fn status(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
     }
     let now = state.clock.now_epoch();
     let last_sweep = state.last_sweep.load(std::sync::atomic::Ordering::SeqCst);
@@ -1300,7 +1566,10 @@ async fn status(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Respo
 }
 
 /// GET /login: the login form.
-async fn login_form() -> Response {
+async fn login_form(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Response {
+    if !peer_allowed(peer.ip()) {
+        return source_not_allowed();
+    }
     with_csp(Html(
         "<!doctype html><html><head><meta charset='utf-8'><title>HBoard login</title></head><body><h1>HBoard</h1><form method='post' action='/login'><input type='password' name='secret' placeholder='UI secret'><button>Log in</button></form></body></html>",
     ).into_response())
@@ -1310,27 +1579,54 @@ async fn login_form() -> Response {
 async fn login_submit(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     body: UiBody,
 ) -> Response {
+    // S4: peer check first, then the failed-login limiter, then the secret.
+    if !peer_allowed(peer.ip()) {
+        return source_not_allowed();
+    }
+    if headers.get(header::AUTHORIZATION).is_some() {
+        return wrong_credential();
+    }
     let secret = body
         .json
         .get("secret")
         .and_then(|v| v.as_str())
         .unwrap_or("");
     if !constant_time_eq(secret, &state.ui_secret) {
+        // S4: the limiter gates failed attempts only; a correct secret always
+        // works and resets the counter (DN-22).
+        if let Some(retry_after) = state
+            .login_attempts
+            .failed(peer.ip(), state.clock.now_epoch())
+        {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after.to_string())],
+                Json(json!({"ok":false,"error":{"code":"rate_limited","rule":format!("Too many failed logins from this address; retry after {} s.", retry_after),"next":"Wait, then try again."}})),
+            )
+                .into_response();
+        }
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"ok":false,"error":{"code":"bad_secret"}})),
         )
             .into_response();
     }
+    state.login_attempts.succeeded(peer.ip());
     // H8: every UI POST must originate at the daemon's own address.
     if !origin_ok(&state, &headers) {
         return foreign_origin();
     }
+    let secure = if state.secure_cookie() {
+        "; Secure"
+    } else {
+        ""
+    };
     let cookie = format!(
-        "hboard_ui={}; HttpOnly; SameSite=Strict; Path=/",
-        state.ui_secret
+        "hboard_ui={}; HttpOnly; SameSite=Strict; Path=/{}",
+        state.ui_secret, secure
     );
     // C12: a browser form post gets a 303 to the board, keeping the cookie.
     if body.is_form {
@@ -1353,15 +1649,30 @@ async fn login_submit(
 }
 
 /// POST /logout: clear the cookie.
-async fn logout(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Response {
+async fn logout(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
+    }
     if !origin_ok(&state, &headers) {
         return foreign_origin();
     }
+    let secure = if state.secure_cookie() {
+        "; Secure"
+    } else {
+        ""
+    };
     (
         StatusCode::OK,
         [(
             header::SET_COOKIE,
-            "hboard_ui=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+            format!(
+                "hboard_ui=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
+                secure
+            ),
         )],
         Json(json!({"ok":true})),
     )
@@ -1372,10 +1683,15 @@ async fn logout(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Respo
 async fn index(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
+    // S4: the peer check applies to the page too.
+    if !peer_allowed(peer.ip()) {
+        return source_not_allowed();
+    }
     // B4: a protected page redirects to /login when there is no UI cookie.
-    if !ui_authed(&state, &headers, None) {
+    if !ui_authed(&state, &headers) {
         return (
             StatusCode::SEE_OTHER,
             [(header::LOCATION, "/login".to_string())],

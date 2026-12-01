@@ -252,7 +252,7 @@ The shim exposes 10 MCP tools by default: `join`, `claim_next`, `heartbeat`, `re
 | `<repo>/.hboard/teams.yaml` | Which roles and workflows belong to a team |
 | `<repo>/.hboard/workflows/*.yaml` | The flows |
 | `<repo>/.hboard/skills/` | The instructions each role's session follows |
-| `~/.hboard/daemon.yaml` | Listen address, projects, lease and inactivity limits |
+| `~/.hboard/daemon.yaml` | Listen address (loopback/tailnet only, else refused), `public_url`, `listen_all_interfaces`, projects, lease and inactivity limits |
 | `HBOARD_TOKEN`, `HBOARD_URL` | Used by the shim: the role token and the daemon address |
 | `HBOARD_PROJECT` | Project the shim talks to (sent as `X-HBoard-Project`) |
 | `HBOARD_AUTOSTART=1` | `hboard mcp` starts the daemon itself when a loopback URL has no answer |
@@ -315,9 +315,14 @@ An adapter must pass it unchanged.
 ## Security in one paragraph
 
 Role tokens are stored hashed. Approvals need the web UI secret cookie, and role tokens are refused
-there. The daemon binds to loopback by default. Agent sessions run commands with your rights, so HBoard
-coordinates agents and is **not a sandbox**; the permission files it generates narrow what a harness will
-try, nothing more.
+there. The daemon binds to loopback by default and refuses any non-loopback, non-tailnet `listen`
+before binding unless you set `listen_all_interfaces: true`; every UI and owner route also checks the
+caller's real address and answers `403 source_not_allowed` outside loopback and the tailnet ranges
+(`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), and five failed logins from one address within a minute get
+`429`. If the daemon is reached under a tailnet name, set `public_url` in `~/.hboard/daemon.yaml` so
+the Origin check accepts that host (and the cookie gets `Secure` when it is `https`). Agent sessions
+run commands with your rights, so HBoard coordinates agents and is **not a sandbox**; the permission
+files it generates narrow what a harness will try, nothing more.
 
 ## Roadmap
 

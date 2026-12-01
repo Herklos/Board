@@ -275,8 +275,10 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
         assert_eq!(v["state"], "accepted");
 
         // The run is done and the record status was updated (plain GET, no token).
+        let secret = std::fs::read_to_string(home.join(".hboard/ui-secret")).unwrap();
         let resp = client
             .get(format!("{}/v1/records/{}", base, rec_id.replace('#', "%23")))
+            .header(reqwest::header::COOKIE, format!("hboard_ui={}", secret.trim()))
             .send()
             .await
             .unwrap();

@@ -74,7 +74,10 @@ fn logs_never_contain_secrets() {
         let addr = listener.local_addr().unwrap();
         state.own_addr = addr.to_string(); // H8: Origin/Host check target
         let app = router(Arc::new(state));
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move { axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        ).await.unwrap() });
         let base = format!("http://{}", addr);
         let client = reqwest::Client::new();
         // join with the canary token

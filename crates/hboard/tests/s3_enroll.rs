@@ -70,7 +70,14 @@ async fn start_in_process() -> Harness {
     let mut state = ApiState::single(engine, clock, ui_secret.clone());
     state.own_addr = addr.to_string();
     let app = router(Arc::new(state));
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     Harness {
         base: format!("http://{}", addr),
         store,

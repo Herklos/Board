@@ -300,6 +300,8 @@ fn every_error_code_is_documented() {
         "crates/hboard-core/src/config/daemon.rs",
         // S1: the daemon-side startup error (HBOARD_APP_DIR) lives in hboard.
         "crates/hboard/src/app.rs",
+        // S4: the listen refusal (E-CFG-043) lives in the API server.
+        "crates/hboard/src/api/server.rs",
     ] {
         src.push_str(&std::fs::read_to_string(root.join(f)).unwrap());
     }
@@ -358,5 +360,47 @@ fn every_error_code_is_documented() {
     }
     for c in &doc_codes {
         assert!(codes.contains(c), "doc code {c} not found in source");
+    }
+}
+
+// S4: daemon.yaml's public_url is validated by validate_daemon (E-CFG-042).
+#[test]
+fn public_url_shape_is_validated() {
+    use hboard_core::config::daemon::DaemonConfig;
+    let good = [
+        "http://127.0.0.1:7878",
+        "https://host.tailnet.ts.net",
+        "https://host.tailnet.ts.net:8443",
+        "http://[fd7a:115c:a1e0::1]:7878",
+    ];
+    for u in good {
+        let cfg = DaemonConfig {
+            public_url: Some(u.to_string()),
+            ..DaemonConfig::default()
+        };
+        assert!(
+            hboard_core::config::validator::validate_daemon(&cfg).is_ok(),
+            "{} must be accepted",
+            u
+        );
+    }
+    let bad = [
+        "ftp://host",
+        "host.tailnet.ts.net",
+        "https://",
+        "https://host/path",
+        "https://host?x=1",
+        "https://host#frag",
+        "https://user@host",
+        "https://host:notaport",
+        "https://[::1",
+    ];
+    for u in bad {
+        let cfg = DaemonConfig {
+            public_url: Some(u.to_string()),
+            ..DaemonConfig::default()
+        };
+        let e = hboard_core::config::validator::validate_daemon(&cfg).unwrap_err();
+        assert!(e.contains("E-CFG-042"), "{} -> {}", u, e);
     }
 }
