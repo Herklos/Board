@@ -8,7 +8,7 @@ V7-1 through V7-3 are complete. The local `ui/V7` branch started at `3db0967`, w
 | --- | --- | --- | --- |
 | V7-1 | `cdf5001` | 2026-12-01T15:17:58Z | 2026-12-01T16:14:08Z |
 | V7-2 | `c001430` | 2026-12-01T15:25:06Z | 2026-12-01T16:14:08Z |
-| V7-3 | This report’s commit | 2026-12-01T16:18:12Z | 2026-12-01T16:18:12Z |
+| V7-3 | `ba304a4` | 2026-12-01T16:18:12Z | 2026-12-01T16:18:12Z |
 
 ## Runnable claims check
 
@@ -28,6 +28,8 @@ bash app/scripts/check-ui-order-2.sh
 
 Physical phone pairing, QR scanning, two-device tailnet connectivity, mobile-browser session behavior, the 360 px and 200% zoom walkthroughs, the on-screen keyboard, and revocation as seen on the phone remain unverified. A tailnet hostname or HTTPS front end also remains unverified. See the [owner phone guide](UI_PHONE_CHECK.md).
 
-## Waiting for W5-5
+## V8-1 phone checklist
 
-The phone checklist entry for the bare address redirecting from `/` to `/app/` is waiting for W5-5 on main.
+W5-5 landed in `ffac0a6`. The [phone guide](UI_PHONE_CHECK.md) now checks that typing the daemon’s bare address opens `/app/` and that `/legacy` shows the server-rendered board after sign-in.
+
+The local HTTP test suites `s1_app` and `b4_ui_journey` passed. They covered the root redirect, the sign-in requirement on `/legacy`, and the authenticated server-rendered board. Both checks on a physical phone remain unverified.

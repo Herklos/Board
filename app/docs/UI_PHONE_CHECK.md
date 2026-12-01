@@ -53,6 +53,8 @@ Scan the QR or open the private link on the phone within five minutes. Tap **Pai
 
 ## Check the screens
 
+- On the phone, type the daemon’s bare address. Check that `/` redirects to `/app/` and opens the app.
+- After signing in, open `/legacy` on the same daemon and check that it shows the server-rendered board.
 - At a 360 CSS-pixel viewport, use **Needs you**, **Board**, **New item** and **Devices**. Record the actual viewport width if your phone differs.
 - Open an approval and a hold. Read their titles and notes and check the back link and decision controls. Use the test project if you submit a decision.
 - Check Board status filtering, a record detail’s steps or verdicts, the New item form with the keyboard open, and your `phone-check` entry in Devices. Scroll each screen and check for clipped text, overlapping controls and page-wide horizontal scrolling.
