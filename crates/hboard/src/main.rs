@@ -675,6 +675,9 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
 
     let ui_secret = load_or_create_ui_secret()?;
     let default = engines[0].clone();
+    // Bind first: H8's Origin/Host check on UI POSTs matches the bound address.
+    let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
+    let addr = listener.local_addr()?;
     let state = Arc::new(api::ApiState {
         engine: default,
         engines,
@@ -688,10 +691,9 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .map(|p| (p.name.clone(), p.db_path.clone()))
             .collect(),
+        own_addr: addr.to_string(),
     });
     let app = api::server::router(state);
-    let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
-    let addr = listener.local_addr()?;
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
     // First stdout line: the real bound address (port 0 resolves here).
     println!("listening on {}", addr);

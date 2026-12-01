@@ -58,7 +58,7 @@ fn logs_never_contain_secrets() {
             project: String::new(),
         })
         .unwrap();
-    let state = Arc::new(ApiState::single(engine, clock, CANARY_SECRET.to_string()));
+    let mut state = ApiState::single(engine, clock, CANARY_SECRET.to_string());
 
     // Drive the API over HTTP in a tiny blocking runtime.
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -66,9 +66,10 @@ fn logs_never_contain_secrets() {
         .build()
         .unwrap();
     rt.block_on(async {
-        let app = router(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        state.own_addr = addr.to_string(); // H8: Origin/Host check target
+        let app = router(Arc::new(state));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let base = format!("http://{}", addr);
         let client = reqwest::Client::new();

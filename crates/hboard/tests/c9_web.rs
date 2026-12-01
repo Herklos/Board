@@ -152,10 +152,11 @@ async fn start() -> D {
         .unwrap();
 
     let ui_secret = "test-ui-secret".to_string();
-    let state = Arc::new(ApiState::single(engine.clone(), clock, ui_secret.clone()));
-    let app = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let mut state = ApiState::single(engine.clone(), clock, ui_secret.clone());
+    state.own_addr = addr.to_string(); // H8: Origin/Host check target
+    let app = router(Arc::new(state));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     D {
         base: format!("http://{}", addr),

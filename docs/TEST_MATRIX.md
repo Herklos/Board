@@ -109,3 +109,9 @@
 | status_counts_match_board | crates/hboard/tests/b5_status.rs (real daemon + CLI token/file) | pass |
 | status_unreachable_exit_2 | crates/hboard/tests/b5_status.rs (spawned binary) | pass |
 | parse_epoch_known_values | crates/hboard/src/doctor.rs unit test (round trip via format_epoch) | pass |
+| security_headers_on_every_page | crates/hboard/tests/h8_web.rs | pass |
+| script_fixture_renders_escaped_on_every_page | crates/hboard/tests/h8_web.rs | pass |
+| post_without_cookie_refused | crates/hboard/tests/h8_web.rs | pass |
+| post_wrong_origin_refused | crates/hboard/tests/h8_web.rs | pass |
+| decide_changed_hash_refused | crates/hboard/tests/h8_web.rs | pass |
+| skills_mark_agent_text_untrusted | crates/hboard/tests/h8_web.rs | pass |

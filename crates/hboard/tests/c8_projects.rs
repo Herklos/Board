@@ -93,7 +93,9 @@ async fn start_two_projects() -> Daemon {
         mk_engine("beta", store_b.clone(), clock.clone()),
     ];
     let ui_secret = "test-ui-secret".to_string();
-    let state = Arc::new(ApiState {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = ApiState {
         engine: engines[0].clone(),
         engines: engines.clone(),
         clock,
@@ -103,10 +105,9 @@ async fn start_two_projects() -> Daemon {
         started_at: 1_700_000_000,
         last_sweep: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
         db_paths: std::collections::HashMap::new(),
-    });
-    let app = router(state);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+        own_addr: addr.to_string(), // H8: Origin/Host check target
+    };
+    let app = router(Arc::new(state));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Daemon {
         base: format!("http://{}", addr),

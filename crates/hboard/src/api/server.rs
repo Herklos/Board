@@ -34,6 +34,9 @@ pub struct ApiState {
     pub last_sweep: Arc<std::sync::atomic::AtomicI64>,
     /// B5: project -> database file path, for the size on /v1/status.
     pub db_paths: HashMap<String, String>,
+    /// H8: the daemon's own bound address ("host:port"); every UI POST must
+    /// carry an Origin (or, absent that, a Host) matching it, else 403.
+    pub own_addr: String,
 }
 
 impl ApiState {
@@ -48,6 +51,7 @@ impl ApiState {
             started_at: hboard_core::engine::clock::real_clock().now_epoch(),
             last_sweep: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             db_paths: HashMap::new(),
+            own_addr: "127.0.0.1:7878".into(),
         }
     }
 
@@ -104,7 +108,7 @@ impl ApiState {
     }
 }
 
-/// Build the router.
+/// Build the router. H8: every response carries the security header set.
 pub fn router(state: Arc<ApiState>) -> Router {
     Router::new()
         .route("/v1/call/{tool}", post(call_tool))
@@ -121,20 +125,68 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/login", get(login_form).post(login_submit))
         .route("/logout", post(logout))
         .route("/", get(index))
+        .layer(axum::middleware::from_fn(security_headers_mw))
         .with_state(state)
 }
 
-/// CSP header value: nothing external, no inline script.
-const CSP: &str = "default-src 'none'; style-src 'self'; form-action 'self'";
+/// H8 CSP: nothing external, no frames, no base tag; inline styles allowed
+/// (the pages use style attributes), scripts never.
+pub const CSP: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+/// H8: add the full security header set to a response.
+fn add_security_headers(resp: Response) -> Response {
+    let (mut parts, body) = resp.into_parts();
+    let mut ins = |name: header::HeaderName, val: &'static str| {
+        parts
+            .headers
+            .insert(name, header::HeaderValue::from_static(val));
+    };
+    ins(header::CONTENT_SECURITY_POLICY, CSP);
+    ins(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    ins(header::REFERRER_POLICY, "no-referrer");
+    ins(header::CACHE_CONTROL, "no-store");
+    Response::from_parts(parts, body)
+}
+
+async fn security_headers_mw(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    add_security_headers(next.run(req).await)
+}
 
 fn with_csp(resp: Response) -> Response {
-    let (mut parts, body) = resp.into_parts();
-    parts.headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        CSP.parse()
-            .unwrap_or(header::HeaderValue::from_static("default-src 'none'")),
-    );
-    Response::from_parts(parts, body)
+    add_security_headers(resp)
+}
+
+/// host:port of a URL or Host header value.
+fn host_of(s: &str) -> String {
+    let no_scheme = s.split("://").last().unwrap_or(s);
+    let no_path = no_scheme.split('/').next().unwrap_or(no_scheme);
+    let no_userinfo = no_path.rsplit('@').next().unwrap_or(no_path);
+    no_userinfo.to_string()
+}
+
+/// H8: every UI POST must come from the daemon's own address — an Origin
+/// header matching it, or, when Origin is absent, a Host header matching it.
+fn origin_ok(state: &ApiState, headers: &HeaderMap) -> bool {
+    match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        Some(o) => host_of(o) == state.own_addr,
+        None => headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(|h| host_of(h) == state.own_addr)
+            .unwrap_or(false),
+    }
+}
+
+fn foreign_origin() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({"ok":false,"error":{"code":"foreign_origin","rule":"POSTs must come from the daemon's own address.","next":"Open the UI at the daemon's address."}})),
+    )
+        .into_response()
 }
 
 /// Check the UI cookie AND that the source address is loopback or in the tailnet range.
@@ -534,6 +586,10 @@ where
         )
             .into_response();
     }
+    // H8: every UI POST must originate at the daemon's own address.
+    if !origin_ok(&state, &headers) {
+        return foreign_origin();
+    }
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
     let project = engine.config.project.clone();
     let key = format!("ui-hold:{}:{}", action, target);
@@ -692,16 +748,9 @@ async fn create_record(
         )
             .into_response();
     }
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
-            if !origin.ends_with(host) && !origin.contains(host) {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({"ok":false,"error":{"code":"foreign_origin"}})),
-                )
-                    .into_response();
-            }
-        }
+    // H8: every UI POST must originate at the daemon's own address.
+    if !origin_ok(&state, &headers) {
+        return foreign_origin();
     }
     let is_form = body.is_form;
     let fields: HashMap<String, String> = match &body.json {
@@ -824,6 +873,10 @@ async fn decide_approval(
     }
     if !ui_authed(&state, &headers, None) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } }))).into_response();
+    }
+    // H8: every UI POST must originate at the daemon's own address.
+    if !origin_ok(&state, &headers) {
+        return foreign_origin();
     }
     let decision = body.get("decision").and_then(|v| v.as_str()).unwrap_or("");
     let note = body.get("note").and_then(|v| v.as_str());
@@ -1016,16 +1069,9 @@ async fn login_submit(
         )
             .into_response();
     }
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
-            if !origin.ends_with(host) && !origin.contains(host) {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({"ok":false,"error":{"code":"foreign_origin"}})),
-                )
-                    .into_response();
-            }
-        }
+    // H8: every UI POST must originate at the daemon's own address.
+    if !origin_ok(&state, &headers) {
+        return foreign_origin();
     }
     let cookie = format!(
         "hboard_ui={}; HttpOnly; SameSite=Strict; Path=/",
@@ -1052,7 +1098,10 @@ async fn login_submit(
 }
 
 /// POST /logout: clear the cookie.
-async fn logout() -> Response {
+async fn logout(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Response {
+    if !origin_ok(&state, &headers) {
+        return foreign_origin();
+    }
     (
         StatusCode::OK,
         [(
