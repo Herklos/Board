@@ -2,7 +2,7 @@ const fixtureSecret = 'fake-ui-secret';
 
 const errorStatus: Record<string, number> = {
   no_ui_cookie: 401, wrong_credential: 401, bad_secret: 401,
-  pair_required: 403, source_not_allowed: 403, foreign_origin: 403,
+  pair_required: 403, source_not_allowed: 403, device_expired: 403, foreign_origin: 403,
   bad_fields: 400, bad_decision: 400, no_approval: 404, not_found: 404,
   summary_changed: 409, already_decided: 409, engine_error: 409,
   rate_limited: 429, server_error: 500,

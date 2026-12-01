@@ -173,3 +173,5 @@
 - V1 adds real pairing, revocation and non-loopback login checks. The main risk is matching S5 device session and response shapes.
 
 V1 passed the UI gate and both real-daemon checks, including Chrome pairing and revocation and the wildcard-daemon tailnet check. The real inbox required a compatibility read for record titles carried in `fields_json`.
+
+V2 covers five owner errors in Chrome, including the numeric Retry-After header, and uses the same copy on decisions and session checks.

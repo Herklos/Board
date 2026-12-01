@@ -71,8 +71,10 @@ try {
     const submit = page.getByRole('button', { name: 'Sign in' });
     const cases = [
       ['fake-wrong', 'That UI secret did not match.'],
-      ['fake-pair_required', 'Pair this device from the machine running hboard.'],
-      ['fake-source_not_allowed', 'Open HBoard from the host or an allowed device.'],
+      ['fake-pair_required', 'This device needs to be paired. Run hboard pair on the daemon host and open its link here.'],
+      ['fake-source_not_allowed', 'HBoard cannot accept connections from this network. Connect from the daemon host or over your tailnet.'],
+      ['fake-device_expired', 'Your device session has ended. Pair this device again from the daemon host.'],
+      ['fake-foreign_origin', 'HBoard rejected the address this request came from. Open HBoard at the daemon’s address and try again.'],
       ['fake-rate_limited', 'Too many attempts. Try again in 12 seconds.'],
       ['fake-offline', 'Could not reach HBoard. Check the connection and try again.'],
     ];
@@ -99,7 +101,7 @@ try {
     }
     assert.equal(new URL(page.url()).pathname, '/app/board/r12');
     await page.close();
-    console.log('Six sign-in form scenarios passed.');
+    console.log('Eight sign-in form scenarios passed.');
   }
   if (!remote) {
     for (const width of [1280, 390]) {

@@ -1,5 +1,5 @@
 import type { Answer, Sources } from './app.contract.d.ts';
-import { createApi, requiresSignIn } from './api';
+import { createApi, requiresSignIn, type ApiError } from './api';
 import { presentBoard, presentRecord } from './board';
 import { presentPairing } from './devices';
 import { runDecision } from './decisions';
@@ -7,12 +7,17 @@ import { sanitizeText } from './text';
 import { presentInbox, recordTitle } from './inbox';
 import { finishPoll, startPolling, type PollState } from './polling';
 import { relativeAge } from './time';
-import { signInMessage, strings } from './strings';
+import { ownerErrorCopy, signInMessage, strings } from './strings';
 
 export const grants = 'net.fetch self';
 
 const api = createApi((path, options) => fetch(path, options));
 
+const errorCopy = (error: ApiError) => ownerErrorCopy(error) ?? { rule: error.rule, next: error.next };
+const errorMessage = (error: ApiError) => {
+  const { rule, next } = errorCopy(error);
+  return [rule, next].filter(Boolean).join(' ');
+};
 const polls = new Map<string, PollState>();
 const emptyInbox = {
   ok: true, unauthorized: false, rule: '', next: '', items: [], waiting: [],
@@ -39,13 +44,13 @@ const sources: Sources = {
     const reply = await api.revoke(id);
     return reply.ok
       ? { ok: true, unavailable: false, unauthorized: false, rule: '' }
-      : { ok: false, unavailable: reply.error.status === 404, unauthorized: requiresSignIn(reply.error), rule: reply.error.rule };
+      : { ok: false, unavailable: reply.error.status === 404, unauthorized: requiresSignIn(reply.error), rule: errorMessage(reply.error) };
   },
   pairDevice: async () => {
     const reply = await api.pairCode();
     if (!reply.ok) return {
       ok: false, unavailable: reply.error.status === 404, unauthorized: requiresSignIn(reply.error),
-      rule: reply.error.rule, link: '', expiresAt: 0,
+      rule: errorMessage(reply.error), link: '', expiresAt: 0,
     };
     return { ok: true, unavailable: false, unauthorized: false, rule: '', ...presentPairing(reply.data, Date.now()) };
   },
@@ -60,13 +65,13 @@ const sources: Sources = {
     }, key);
     return reply.ok
       ? { ok: true, rule: '', next: '', unauthorized: false }
-      : { ok: false, rule: reply.error.rule, next: reply.error.next, unauthorized: requiresSignIn(reply.error) };
+      : { ok: false, ...errorCopy(reply.error), unauthorized: requiresSignIn(reply.error) };
   },
   board: async ([project]) => {
     if (!project) return { ok: true, unauthorized: false, rule: '', next: '', total: 0, groups: [] };
     const reply = await api.board(project);
     if (!reply.ok) return {
-      ok: false, unauthorized: requiresSignIn(reply.error), rule: reply.error.rule, next: reply.error.next, total: 0, groups: [],
+      ok: false, unauthorized: requiresSignIn(reply.error), ...errorCopy(reply.error), total: 0, groups: [],
     };
     const records = reply.data.records ?? [];
     return { ok: true, unauthorized: false, rule: '', next: '', total: records.length, groups: presentBoard(records) };
@@ -97,7 +102,7 @@ const sources: Sources = {
     if (!project) return emptyInbox;
     const reply = await api.needsYou(project);
     if (!reply.ok) return {
-      ...emptyInbox, ok: false, unauthorized: requiresSignIn(reply.error), rule: reply.error.rule, next: reply.error.next,
+      ...emptyInbox, ok: false, unauthorized: requiresSignIn(reply.error), ...errorCopy(reply.error),
     };
     const titles = new Map<string, string>();
     if (reply.data.holds?.some(hold => !hold.record && hold.target.startsWith(project + '#'))) {
@@ -126,7 +131,7 @@ const sources: Sources = {
       return {
         state: requiresSignIn(reply.error) ? 'signed_out' : 'error',
         signedIn: false, project: '', projects: [], devices: false,
-        message: reply.error.code === 'device_expired' ? signInMessage(reply.error) : '',
+        message: ownerErrorCopy(reply.error) ? errorMessage(reply.error) : '',
       };
     }
     const projects = (Array.isArray(reply.data.projects) ? reply.data.projects : [])
@@ -147,7 +152,7 @@ const sources: Sources = {
   },
   logout: async () => {
     const reply = await api.logout();
-    return { ok: reply.ok, message: reply.ok ? '' : reply.error.rule, isLogout: true };
+    return { ok: reply.ok, message: reply.ok ? '' : errorMessage(reply.error), isLogout: true };
   },
 };
 

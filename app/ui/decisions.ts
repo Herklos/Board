@@ -1,5 +1,5 @@
-import type { createApi } from './api';
-import { decisionCopy, strings } from './strings';
+import { requiresSignIn, type createApi } from './api';
+import { decisionCopy, ownerErrorCopy, strings } from './strings';
 
 type Api = ReturnType<typeof createApi>;
 
@@ -24,15 +24,14 @@ export async function runDecision(
   const error = reply?.error;
   const code = error?.code ?? 'request_failed';
   const known = decisionCopy[code as keyof typeof decisionCopy];
-  const retryMessage = error?.status === 429 && error.retryAfter !== undefined
-    ? 'Try again in ' + error.retryAfter + ' seconds.' : '';
+  const copy = error && ownerErrorCopy(error);
   return {
     ...base,
     ok: code === 'already_decided',
     retry: error?.status === 0 || (error?.status ?? 0) >= 500,
-    unauthorized: error?.status === 401,
+    unauthorized: error !== undefined && requiresSignIn(error),
     refresh: code === 'summary_changed' || code === 'already_decided',
-    message: known || error?.rule || decisionCopy.request_failed,
-    next: retryMessage || error?.next || '',
+    message: copy?.rule || known || error?.rule || decisionCopy.request_failed,
+    next: copy?.next || error?.next || '',
   };
 }

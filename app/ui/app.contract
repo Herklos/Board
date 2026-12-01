@@ -466,7 +466,7 @@ component Ui
         column padding=24 gap=12
           text labels.brand class=PageTitle role="heading" aria-level=1
           if session.state == "error"
-            text labels.unknownSession role="status"
+            text (session.message == "" ? labels.unknownSession : session.message) role="status"
             button class=Primary press=retry align-self="start"
               text labels.retry
           else

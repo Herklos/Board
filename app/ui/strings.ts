@@ -95,21 +95,43 @@ export const strings = {
   testEvidence: 'Test evidence',
 };
 
-const signInErrors: Record<string, string> = {
-  device_expired: 'Your device session has ended. Pair this device again from the daemon host.',
-  bad_secret: 'That UI secret did not match.',
-  pair_required: 'Pair this device from the machine running hboard.',
-  source_not_allowed: 'Open HBoard from the host or an allowed device.',
-  connection_failed: 'Could not reach HBoard. Check the connection and try again.',
+const ownerErrors: Record<string, { rule: string; next: string }> = {
+  pair_required: {
+    rule: 'This device needs to be paired.',
+    next: 'Run hboard pair on the daemon host and open its link here.',
+  },
+  source_not_allowed: {
+    rule: 'HBoard cannot accept connections from this network.',
+    next: 'Connect from the daemon host or over your tailnet.',
+  },
+  device_expired: {
+    rule: 'Your device session has ended.',
+    next: 'Pair this device again from the daemon host.',
+  },
+  foreign_origin: {
+    rule: 'HBoard rejected the address this request came from.',
+    next: 'Open HBoard at the daemon’s address and try again.',
+  },
 };
 
-export function signInMessage(error: ApiError): string {
-  if (error.status === 429) {
-    return error.retryAfter === undefined
-      ? 'Too many attempts. Wait and try again.'
-      : `Too many attempts. Try again in ${error.retryAfter} seconds.`;
+export function ownerErrorCopy(error: ApiError): { rule: string; next: string } | undefined {
+  if (error.code === 'rate_limited' || error.status === 429) {
+    return {
+      rule: 'Too many attempts.',
+      next: error.retryAfter === undefined
+        ? 'Wait and try again.'
+        : `Try again in ${error.retryAfter} ${error.retryAfter === 1 ? 'second' : 'seconds'}.`,
+    };
   }
-  return signInErrors[error.code] ?? 'Could not sign in. Try again.';
+  return ownerErrors[error.code];
+}
+
+export function signInMessage(error: ApiError): string {
+  const copy = ownerErrorCopy(error);
+  if (copy) return copy.rule + ' ' + copy.next;
+  if (error.code === 'bad_secret') return 'That UI secret did not match.';
+  if (error.code === 'connection_failed') return 'Could not reach HBoard. Check the connection and try again.';
+  return 'Could not sign in. Try again.';
 }
 
 export const decisionCopy = {
@@ -120,7 +142,6 @@ export const decisionCopy = {
   withdraw: 'Item withdrawn.',
   summary_changed: 'This changed while you were reading it.',
   already_decided: 'This item has already been decided.',
-  foreign_origin: 'Open the app at the daemon’s own address.',
   request_failed: 'The decision could not be saved.',
 };
 
