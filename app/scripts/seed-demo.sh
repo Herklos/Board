@@ -66,16 +66,19 @@ env HOME="$demo/home" "$bun_bin" "$app_dir/scripts/dev-proxy.ts" --daemon "$addr
 proxy_pid=$!
 origin="$(wait_for_line "$proxy_pid" "$demo/proxy.log" '^http://127\.0\.0\.1:')"
 
-check_peer_login() {
-    local peer_home="$demo/peer-home" line peer_result
+check_wildcard_daemon() {
+    local peer_home="$demo/peer-home" public_url="http://hboard-phone.test:7878" line port peer_result
     mkdir -p "$peer_home/.hboard"
     sed -e 's/^listen: .*/listen: 0.0.0.0:0/' -e 's|project/board.db|project/peer-board.db|' \
         "$demo/home/.hboard/daemon.yaml" > "$peer_home/.hboard/daemon.yaml"
-    printf 'listen_all_interfaces: true\n' >> "$peer_home/.hboard/daemon.yaml"
+    printf 'listen_all_interfaces: true\npublic_url: %s\n' "$public_url" >> "$peer_home/.hboard/daemon.yaml"
     env HOME="$peer_home" "$binary" daemon > "$demo/peer.log" 2>&1 &
     peer_pid=$!
     line="$(wait_for_line "$peer_pid" "$demo/peer.log" '^listening on 0\.0\.0\.0:')"
-    peer_result="$(timeout 30 "$bun_bin" "$app_dir/scripts/check-peer-login.ts" "${line##*:}" "$peer_home/.hboard/ui-secret")"
+    port="${line##*:}"
+    env HOME="$peer_home" timeout 30 "$bun_bin" "$app_dir/scripts/check-wildcard-pair.ts" \
+        "$binary" "http://127.0.0.1:$port" "$public_url"
+    peer_result="$(timeout 30 "$bun_bin" "$app_dir/scripts/check-peer-login.ts" "$port" "$peer_home/.hboard/ui-secret")"
     kill "$peer_pid"
     wait "$peer_pid"
     peer_pid=''
@@ -86,7 +89,7 @@ case "${1:-}" in
     --check|--check-direct)
         if [[ "$1" == --check-direct ]]; then origin="http://$address"; fi
         timeout 120 "$bun_bin" "$app_dir/scripts/check-real-ui.ts" "$origin" "$demo" "http://$address" "$binary"
-        check_peer_login
+        check_wildcard_daemon
         ;;
     *)
         printf 'Open %sapp/\nDirect daemon: http://%s/app/\nDemo secret file: %s\n' \

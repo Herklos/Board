@@ -12,8 +12,8 @@ export async function checkPeerLogin(port: string, secretFile: string, interface
 
   const response = await fetch(`http://${tailnet.address}:${port}/login`, {
     method: 'POST',
-    // This daemon has no public_url. The actual TCP connection determines
-    // the peer, while the Origin header matches the daemon's bound address.
+    // The TCP connection determines the peer. Use the bound origin for
+    // this check so it exercises the login restriction itself.
     headers: { Origin: `http://0.0.0.0:${port}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ secret }),
     redirect: 'manual',

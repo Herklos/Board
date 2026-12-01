@@ -2,9 +2,9 @@
 
 Use a phone connected to the same tailnet as the daemon host and a test project with a few records, a pending approval and a hold. Start from the repository root with HBoard and `app/dist` built. Stop any running daemon before changing its listen address. Keep the same `HOME`, project configuration and device database for the whole check.
 
-## Start the daemon and pair
+## Start one daemon
 
-Run this in both fish terminals on the daemon host. If Tailscale provides its CLI under a different path, use that executable for `ip -4`.
+Run these commands in fish on the daemon host. If Tailscale provides its CLI under a different path, use that executable for `ip -4`.
 
 ```fish
 set -gx PATH (realpath target/debug) $PATH
@@ -16,21 +16,40 @@ set log_file "$HOME/.hboard/phone-check.jsonl"
 printf 'Phone origin %s\n' "$phone_origin"
 ```
 
-1. In `~/.hboard/daemon.yaml`, set `listen: 127.0.0.1:7878` and set `public_url` to the phone origin printed above. Keep your existing project settings. The CLI authenticates with the file secret over loopback, and `public_url` tells it which address to put in the link. If the phone uses a working tailnet hostname or HTTPS endpoint, set `public_url` to the exact origin it opens, including any non-default port.
-2. Start the loopback daemon in the first terminal.
+In `~/.hboard/daemon.yaml`, keep your project settings and set these three top-level keys. Substitute the phone origin printed above for `public_url`. If the phone uses a tailnet hostname or HTTPS endpoint, use the exact origin it opens, including any non-default port.
 
-   ```fish
-   hboard daemon --check
-   env HBOARD_APP_DIR="$bundle" HBOARD_LOG_FILE="$log_file" hboard daemon
-   ```
+```yaml
+listen: 0.0.0.0:7878
+listen_all_interfaces: true
+public_url: http://<tailnet-address-of-the-host>:7878
+```
 
-3. In the second terminal, mint the link. Keep it private. When `qrencode` is unavailable, the CLI still prints the link.
+```fish
+hboard daemon --check
+env HBOARD_APP_DIR="$bundle" HBOARD_LOG_FILE="$log_file" hboard up
+```
 
-   ```fish
-   hboard pair --qr --label phone-check --url "$host_origin"
-   ```
+Check that `hboard up` prints the phone origin. Keep this daemon running for pairing, the phone checks and revocation.
 
-4. Stop the loopback daemon with Ctrl-C. Set `listen` to the printed tailnet IP followed by `:7878`, keep `public_url`, and run the same daemon commands in the first terminal. Scan the QR or open the private link on the phone within five minutes of minting it. Tap **Pair** and check that the browser opens `/app/` with the project visible. If the code expires, repeat the loopback minting step.
+## Confirm schema and backup
+
+The current database schema is 7. Before upgrading an existing non-empty database, the daemon writes a consistent copy alongside it. For `board.db` the name is `board.db.pre-v<N>.bak`, where `<N>` is the version before the upgrade. For example, an upgrade from schema 6 creates `board.db.pre-v6.bak`. Fresh and already-current databases do not produce a new copy.
+
+```fish
+hboard doctor
+```
+
+For the test project, look for `db integrity ok` and `schema version 7 <= binary 7`. If this was an upgrade, check for the `pre-migration backup` info line and confirm the named file exists beside the project database. Keep it through the first successful paired session and Board load on the phone.
+
+## Pair from the host
+
+```fish
+hboard pair --qr --label phone-check --url "$host_origin"
+```
+
+This command uses loopback on the host. The link it prints uses `public_url`. Keep the link and QR private. If `qrencode` is unavailable, the CLI still prints the link.
+
+Scan the QR or open the private link on the phone within five minutes. Tap **Pair** and check that the browser opens `/app/` with the project visible. If the code expires, run the same pairing command again.
 
 ## Check the screens
 
@@ -41,7 +60,7 @@ printf 'Phone origin %s\n' "$phone_origin"
 
 ## Revoke and check sign-in
 
-Stop the tailnet daemon, set its listen address back to `127.0.0.1:7878`, and start it with the same commands and `HOME`. Copy the full ID for `phone-check` from the list and revoke it.
+From the daemon host, use the same loopback URL to list and revoke the phone’s device session. Copy the full ID for `phone-check` from the list.
 
 ```fish
 hboard devices list --url "$host_origin"
@@ -49,7 +68,7 @@ read -P 'Full device ID for phone-check: ' device_id
 hboard devices revoke "$device_id" --url "$host_origin"
 ```
 
-Stop the loopback daemon, restore the tailnet listen address and restart. Reload `/app/` on the phone. Expect **Sign in**, “Your device session has ended,” and instructions to pair again. Restore your original daemon settings after the check.
+Reload `/app/` on the phone with the same daemon running. Expect **Sign in**, “Your device session has ended,” and instructions to pair again. Restore your original daemon settings after the check.
 
 ## Report a bug
 

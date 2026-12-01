@@ -15,6 +15,8 @@ check_seed() {
     echo "Real daemon checks ($label)"
     timeout 240 bash app/scripts/seed-demo.sh "$mode" | tee "$log"
     ran+=("Real daemon UI ($label)")
+    grep -Fxq 'Loopback hboard pair issued a public_url link on the wildcard daemon.' "$log"
+    ran+=("Wildcard loopback pairing ($label)")
     if grep -Fxq 'NOT RUN: no tailnet address' "$log"; then
         skipped+=("Non-loopback login ($label): no tailnet address")
     elif grep -Fxq 'The real wildcard daemon returned pair_required from this machine’s tailnet address.' "$log"; then
@@ -41,6 +43,8 @@ ran+=('Rust gate with app/dist present')
 
 echo 'Phone guide CLI options'
 "$HBOARD_BIN" daemon --help | grep -q -- '--check'
+"$HBOARD_BIN" up --help >/dev/null
+"$HBOARD_BIN" doctor --help >/dev/null
 "$HBOARD_BIN" pair --help | grep -q -- '--qr'
 "$HBOARD_BIN" devices list --help | grep -q -- '--url'
 "$HBOARD_BIN" devices revoke --help | grep -q -- '<TARGET>'
