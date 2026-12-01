@@ -39,3 +39,32 @@ test('decision commands use the displayed approval hash and preserve hold target
     { url: '/v1/holds/default%23r12/withdraw?project=default', body: { reason: 'reason' } },
   ]);
 });
+
+test('real daemon hold IDs join to fully qualified Board records', () => {
+  const view = presentInbox({
+    approvals: [], needs_check: [], waiting_spec_rows: [],
+    holds: [{ target: 'default#rec-12', reason: 'Reason', since: '2026-12-01T08:18:00Z', who: 'owner' }],
+  }, 'default', new Map([['default#rec-12', 'Qualified record']]));
+  expect(view.items[0].title).toBe('Qualified record');
+  expect(view.items[0].recordId).toBe('default#rec-12');
+});
+
+test('decision conflicts, sign-out and retry are explicit and make one request', async () => {
+  const { createApi } = await import('../ui/api');
+  const { runDecision } = await import('../ui/decisions');
+  for (const [status, code, expected] of [
+    [409, 'summary_changed', { ok: false, refresh: true }],
+    [409, 'already_decided', { ok: true, refresh: true }],
+    [401, 'no_ui_cookie', { ok: false, unauthorized: true }],
+    [500, 'server_error', { ok: false, retry: true }],
+  ] as const) {
+    let calls = 0;
+    const api = createApi(async () => {
+      calls++;
+      return Response.json({ ok: false, error: { code } }, { status });
+    });
+    const result = await runDecision(api, 'default', 'approval:a0', 'a0', 'decline', 'hash', 'Reason', '');
+    expect(result).toMatchObject(expected);
+    expect(calls).toBe(1);
+  }
+});

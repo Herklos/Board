@@ -182,7 +182,7 @@ try {
       if (!changed) return route.continue();
       const response = await route.fetch();
       const inbox = await response.json();
-      inbox.approvals[0].summary += '\nUpdated evidence.';
+      inbox.approvals[0].summary += '\nUpdated evidence.\n<script>alert(1)</script>\n# Heading\n[x](http://example.com)\u202e';
       inbox.approvals[0].summary_hash = 'updated-hash';
       await route.fulfill({ response, json: inbox });
     });
@@ -201,7 +201,12 @@ try {
       element.click();
     });
     await page.getByText('This changed while you were reading it.').waitFor();
-    await page.getByTestId('inbox-detail').getByText(/Updated evidence/).waitFor();
+    const detail = page.getByTestId('inbox-detail');
+    await detail.getByText(/Updated evidence/).waitFor();
+    const rendered = await detail.innerText();
+    assert(rendered.includes('<script>alert(1)</script>') && rendered.includes('[x](http://example.com)'));
+    assert(!rendered.includes('\u202e'));
+    assert.equal(await detail.locator('script, a[href*="example.com"]').count(), 0);
     assert.equal(writes, 1);
     await approve.click();
     await page.getByText('Approved. The run moves to its next step.').waitFor();

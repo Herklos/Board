@@ -9,6 +9,7 @@ if [[ ! -x "$binary" ]]; then
     exit 1
 fi
 
+binary="$(cd "$(dirname "$binary")" && pwd -P)/$(basename "$binary")"
 demo="$(mktemp -d "${TMPDIR:-/tmp}/hboard-ui-demo.XXXXXX")"
 daemon_pid=''
 proxy_pid=''
@@ -22,6 +23,18 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$demo/home/.hboard" "$demo/project"
 cp -R "$repo/examples/hboard" "$demo/project/.hboard"
+cat > "$demo/project/.hboard/workflows/ui-demo-review.yaml" <<'YAML'
+name: ui-demo-review
+applies_to: task
+flow:
+  - step: builder.implement
+  - gate: human.approve
+    then: { status: approved }
+YAML
+git -C "$demo/project" init -q -b main
+git -C "$demo/project" -c user.name='HBoard UI fixture' -c user.email='fixture@example.invalid' \
+    -c commit.gpgsign=false commit --quiet --allow-empty -m 'HBoard UI fixture'
+
 cat > "$demo/home/.hboard/daemon.yaml" <<YAML
 listen: 127.0.0.1:0
 projects:
@@ -31,7 +44,7 @@ projects:
     adapter: sqlite
     db_path: $demo/project/board.db
 YAML
-env HOME="$demo/home" "$binary" daemon > "$demo/daemon.log" 2>&1 &
+env HOME="$demo/home" HBOARD_APP_DIR="$app_dir/dist" "$binary" daemon > "$demo/daemon.log" 2>&1 &
 daemon_pid=$!
 
 wait_for_line() {
@@ -46,13 +59,21 @@ wait_for_line() {
 }
 address="$(wait_for_line "$daemon_pid" "$demo/daemon.log" '^listening on 127\.0\.0\.1:')"
 address="${address#listening on }"
+timeout 120 "$bun_bin" "$app_dir/scripts/seed-data.ts" "$binary" "$demo" "http://$address"
 env HOME="$demo/home" "$bun_bin" "$app_dir/scripts/dev-proxy.ts" --daemon "$address" > "$demo/proxy.log" 2>&1 &
 proxy_pid=$!
 origin="$(wait_for_line "$proxy_pid" "$demo/proxy.log" '^http://127\.0\.0\.1:')"
 
-if [[ "${1:-}" == '--check' ]]; then
-    timeout 120 "$bun_bin" "$app_dir/scripts/check-web.ts" "$app_dir/dist" "$origin" "$demo/home/.hboard/ui-secret"
-else
-    printf 'Open %sapp/\nDemo secret file: %s\n' "$origin" "$demo/home/.hboard/ui-secret"
-    wait "$proxy_pid"
-fi
+case "${1:-}" in
+    --check)
+        timeout 120 "$bun_bin" "$app_dir/scripts/check-real-ui.ts" "$origin" "$demo"
+        ;;
+    --check-direct)
+        timeout 120 "$bun_bin" "$app_dir/scripts/check-real-ui.ts" "http://$address" "$demo"
+        ;;
+    *)
+        printf 'Open %sapp/\nDirect daemon: http://%s/app/\nDemo secret file: %s\n' \
+            "$origin" "$address" "$demo/home/.hboard/ui-secret"
+        wait "$proxy_pid"
+        ;;
+esac

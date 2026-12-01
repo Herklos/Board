@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { chromium } from '../.exact/node_modules/playwright-core/index.mjs';
+import { appHeaders } from './app-static';
+
+const [origin, demo] = process.argv.slice(2);
+assert(origin && demo);
+const secret = (await Bun.file(join(demo, 'home/.hboard/ui-secret')).text()).trim();
+const [approve, decline, release, reopen] = await Bun.file(join(demo, 'fixture.json')).json();
+const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true });
+let phase = 'initial load';
+try {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(7000);
+  page.setDefaultNavigationTimeout(7000);
+  const context = page.context();
+  const violations: string[] = [];
+  page.on('console', message => {
+    if (message.type() === 'error' && /Content Security Policy/i.test(message.text())) {
+      violations.push(message.text());
+    }
+  });
+  async function get(path: string) {
+    const response = await context.request.get(new URL(path, origin).href);
+    assert(response.ok(), 'Owner read failed for ' + path + ' (' + response.status() + ')');
+    return response.json();
+  }
+  async function status() {
+    const body = await get('/v1/status');
+    assert.equal(body.projects.length, 1);
+    return body.projects[0];
+  }
+
+  const app = await page.goto(new URL('/app/', origin).href);
+  assert(app?.ok(), 'App index was not served');
+  for (const [name, value] of Object.entries(appHeaders)) {
+    assert.equal(app.headers()[name.toLowerCase()], value, name);
+  }
+  phase = 'sign in';
+  await page.waitForURL(url => url.pathname === '/app/signin' && url.searchParams.get('next') === '/');
+  await page.getByLabel('UI secret').fill(secret);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  const inbox = page.getByTestId('inbox-list');
+  await inbox.waitFor();
+  await page.getByRole('button', { name: 'Approvals 2' }).waitFor();
+  await page.getByRole('button', { name: 'Holds 2' }).waitFor();
+  const before = await status();
+  assert.equal(before.open_approvals, 2);
+  assert.equal(before.holds.length, 2);
+
+  phase = 'approve';
+  await page.getByTestId('inbox-approval:' + approve.approval).click();
+  await page.getByRole('button', { name: 'Approve', exact: true }).click();
+  await page.getByText('Approved. The run moves to its next step.').waitFor();
+  assert.equal((await status()).open_approvals, 1);
+  assert.equal((await get('/v1/records/' + encodeURIComponent(approve.record))).record.status, 'approved');
+
+  phase = 'reject';
+  await page.getByTestId('inbox-approval:' + decline.approval).click();
+  await page.getByRole('button', { name: 'Reject', exact: true }).click();
+  await page.getByLabel('Tell the agent what to change').fill('Revisit the test criterion');
+  await page.getByRole('button', { name: 'Send rejection' }).click();
+  await page.getByText('Rejected. The agent gets your reason.').waitFor();
+  const rejected = await status();
+  assert.equal(rejected.open_approvals, 0);
+  assert.equal(rejected.holds.length, 3);
+
+  phase = 'release';
+  await page.getByTestId('inbox-hold:' + release.record).click();
+  await page.getByRole('button', { name: 'Release hold', exact: true }).click();
+  await page.getByText('Hold released.').waitFor();
+  assert.equal((await status()).holds.length, 2);
+
+  phase = 'reopen';
+  const reopenedBefore = (await get('/v1/records/' + encodeURIComponent(reopen.record))).record.run_id;
+  const hold = page.getByTestId('inbox-hold:' + reopen.record);
+  await hold.click();
+  const reopenButton = page.getByRole('button', { name: 'Reopen', exact: true });
+  await reopenButton.click();
+  await page.getByLabel('Reason', { exact: true }).fill('Start a fresh run');
+  await reopenButton.click();
+  await page.getByText('Item reopened.').waitFor();
+  const recordURL = '/v1/records/' + encodeURIComponent(reopen.record);
+  assert.notEqual((await get(recordURL)).record.run_id, reopenedBefore);
+
+  phase = 'withdraw';
+  await page.reload();
+  const withdraw = page.getByRole('button', { name: 'Withdraw item', exact: true });
+  await withdraw.click();
+  await page.getByLabel('Reason', { exact: true }).fill('The fixture work is no longer needed');
+  await withdraw.click();
+  await page.getByRole('button', { name: 'Confirm withdrawal' }).click();
+  await page.getByText('Item withdrawn.').waitFor();
+  assert.equal((await get(recordURL)).record.status, 'withdrawn');
+
+  phase = 'file';
+  await page.getByRole('link', { name: 'New item', exact: true }).click();
+  await page.getByLabel('Title', { exact: true }).fill('Filed through the UI integration test');
+  await page.getByLabel('Criterion', { exact: true }).fill('The daemon reports the created record');
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByLabel('Workflow', { exact: true }).fill('coding-task');
+  await page.getByRole('button', { name: 'Create item' }).click();
+  await page.getByText('Item created.').waitFor();
+  const { records } = await get('/v1/board');
+  assert(records.some(row => JSON.parse(row.fields_json).title === 'Filed through the UI integration test'));
+
+  phase = 'poll';
+  const poll = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/v1/events' && url.searchParams.has('since') && response.ok();
+  });
+  await page.getByRole('link', { name: 'Needs you', exact: true }).click();
+  assert((await poll).ok());
+  const { events } = await get('/v1/events?since=0');
+  assert(events.length > 0);
+  for (const kind of ['gate_decision', 'release', 'reopen', 'withdraw']) {
+    assert(events.some(event => event.kind === kind), 'Expected daemon event ' + kind);
+  }
+  assert.deepEqual(violations, []);
+  console.log(`Chrome ${browser.version()}: real sign-in, inbox, approve, reject, release, reopen, withdraw, file and polling passed.`);
+} catch (error) {
+  console.error("Real UI check failed during " + phase + ".");
+  throw error;
+} finally {
+  await browser.close();
+}

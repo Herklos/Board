@@ -30,3 +30,39 @@ Run `bash app/scripts/ui-verify.sh` to build the bundle, run the Contract
 and Bun tests, check source storage and token contrast, scan bundle URLs,
 and run the packaged app in the installed Chrome against a mock daemon.
 See the [report](UI_REPORT.md) for the final test matrix and gaps.
+
+## Run locally
+
+Run `cargo build -q` to build the daemon, then run
+`bash app/scripts/seed-demo.sh`. This creates a temporary project and HOME,
+starts the daemon on an OS-assigned loopback port, and seeds two approvals
+and two holds. Open the proxy or daemon URL it prints. The script prints
+the location of the fixture secret file. Stop the demo with Ctrl-C.
+
+For an existing local daemon, point `HBOARD_APP_DIR` at the absolute
+`app/dist/` directory when starting it. Its app is at `/app/`. Run
+`bun app/scripts/dev-proxy.ts --daemon http://127.0.0.1:<port>` for the
+same-origin proxy if needed. The proxy uses its own loopback port. The
+bundled Exact dev server is a separate origin.
+
+Run `bash app/scripts/seed-demo.sh --check` for the Chrome integration
+scenario through the proxy. Use `--check-direct` for the daemon's own
+static serving path. Both modes seed real records through `hboard file`
+and the MCP shim. They compare owner-read state after browser actions and
+clean up their processes and fixture directories.
+
+## Source layout and pin
+
+The Contract in `app/ui/app.contract` owns the routes and views. Its
+TypeScript answer module connects the typed transport, session, polling,
+and each screen's data projection. `app/ui/app.forma` holds the palette.
+`app/ui/strings.ts` holds app labels and decision messages.
+
+Bump Exact on `ui/exact-bump`, starting with a fresh ignored Exact
+checkout. Validate the candidate build and CSP probes before changing
+`app/exact.pin`. Record the new commit and date in the UI report.
+
+The Rust gate includes a check for the embedded placeholder. Run
+`bash scripts/verify.sh` from a checkout without `app/dist/` for that
+test, then use the UI gate and direct-daemon scenario to check the built
+bundle.

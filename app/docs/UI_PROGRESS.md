@@ -148,3 +148,20 @@
 | UTC | ID | Tests | Result |
 | --- | --- | --- | --- |
 | 2026-12-01T09:43:41Z | U7 | 47 | Tab order, 320px layout and locally hosted fonts verified in Chrome. |
+
+## U8
+
+- Seed and exercise a real daemon through the existing CLI and MCP shim.
+- Compare direct daemon and proxy headers, and assert state changes
+  through owner reads after browser actions.
+- Run the release and Rust gates and document the final contract.
+- The main risk is a test exercising the mock behavior by accident.
+  Use an OS-assigned daemon port and assert the seeded database state.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:50:16Z | U8 | 49 | Five real Chrome runs passed, including three direct-daemon and two proxy runs. |
+
+- DN-U13. Seed an isolated review workflow through the CLI and MCP shim.
+  Specify the normal coding workflow in the New item scenario because
+  the fixture adds a second workflow that applies to tasks.

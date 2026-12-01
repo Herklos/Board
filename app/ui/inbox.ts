@@ -11,6 +11,13 @@ export function recordTitle(record: BoardRecord): string {
 const first = (value: string) => value.split(/\r?\n/, 1)[0].trim();
 const sliceTitle = (value: string) => [...sanitizeText(first(value))].slice(0, 90).join('');
 
+function evidenceFrom(summary: string): string {
+  const structured = parseObject(summary).evidence;
+  return typeof structured === 'string'
+    ? sanitizeText(structured)
+    : /^test evidence:\s*(.+)$/im.exec(summary)?.[1]?.trim() ?? '';
+}
+
 export function presentInbox(
   inbox: Inbox, project: string, records: ReadonlyMap<string, string>, now: () => number = Date.now,
 ) {
@@ -23,11 +30,12 @@ export function presentInbox(
       flow: sanitizeText(approval.step?.name || approval.step_id),
       age: approval.created_at ? relativeAge(approval.created_at, now) : '',
       summary, hash: approval.summary_hash, recordId: approval.record?.id ?? '',
-      evidence: /^test evidence:\s*(.+)$/im.exec(summary)?.[1]?.trim() ?? '',
+      evidence: evidenceFrom(summary),
     };
   });
   const holds = (inbox.holds ?? []).map(hold => {
-    const id = hold.target.startsWith(project + '#') ? hold.target.slice(project.length + 1) : '';
+    const localId = hold.target.startsWith(project + '#') ? hold.target.slice(project.length + 1) : '';
+    const id = records.has(hold.target) ? hold.target : localId;
     const reason = holdExplanation(sanitizeText(hold.reason));
     return {
       key: 'hold:' + hold.target, id: hold.target, kind: 'hold',
