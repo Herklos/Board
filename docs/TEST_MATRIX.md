@@ -127,3 +127,8 @@
 | reject_can_cite_a_rule_id | crates/hboard/tests/m5.rs | pass |
 | failing_sentinel_files_exactly_one_open_item | crates/hboard/tests/m5.rs | pass |
 | judgement_fact_only_from_holder_or_coordinator | crates/hboard/tests/m5.rs | pass |
+| after_blocks_until_predecessor_done | crates/hboard/tests/n2_after.rs | pass |
+| after_unknown_id_refused | crates/hboard/tests/n2_after.rs | pass |
+| after_cycle_refused | crates/hboard/tests/n2_after.rs | pass |
+| file_items_after_by_index | crates/hboard/tests/n2_after.rs | pass |
+| failed_predecessor_holds_successor | crates/hboard/tests/n2_after.rs | pass |

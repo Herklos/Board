@@ -622,6 +622,29 @@ impl Engine {
             // Guard: spec_rows_approved — cited rows must be approved.
             // A blocked candidate is skipped, not fatal (bug B2).
             let rec = store.get_record(&step.record_id)?;
+            // N2: after ordering — skip until every predecessor's run is done.
+            let after_pending =
+                Self::after_of(&rec)
+                    .iter()
+                    .any(|pid| match store.get_record(pid) {
+                        Ok(prec) => !prec
+                            .run_id
+                            .as_deref()
+                            .and_then(|rid| store.get_run(rid).ok())
+                            .map(|r| r.state == "done")
+                            .unwrap_or(false),
+                        Err(_) => true,
+                    });
+            if after_pending {
+                if blocked_err.is_none() {
+                    blocked_err = Some(err(
+                        "after_pending",
+                        "This record waits on a predecessor (after) whose run is not done.",
+                        "Wait for the predecessor to finish, or withdraw it.",
+                    ));
+                }
+                continue;
+            }
             let gctx = super::guards::GuardCtx {
                 record: Some(&rec),
                 ..super::guards::GuardCtx::empty(store, &self.config.project)
@@ -1660,6 +1683,13 @@ impl Engine {
                         rec.status = "failed".into();
                         rec.updated_at = self.now();
                         store.update_record(&rec)?;
+                        // N2: successors of a failed record get a hold.
+                        Self::hold_successors_of_failed(
+                            store,
+                            &self.config.project,
+                            &rec.id,
+                            &now,
+                        )?;
                     }
                 }
                 step.state.clone()
@@ -2220,6 +2250,8 @@ impl Engine {
         rec.version += 1;
         rec.updated_at = self.now();
         store.update_record(&rec)?;
+        // N2: successors of a withdrawn record get a hold.
+        Self::hold_successors_of_failed(store, &self.config.project, record_id, &rec.updated_at)?;
         let result = serde_json::json!({ "record_id": record_id, "status": "withdrawn" });
         self.log_event(
             store,
@@ -2284,6 +2316,24 @@ impl Engine {
         source_record: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
+        self.file_record_with_after(kind, into, title, criterion, cited, source_record, &[], key)
+    }
+
+    /// N2: like [`file_record`], but the record's fields carry
+    /// `after: [<record id>, ...]` — the record's steps are not offered until
+    /// every predecessor's run is done.
+    #[allow(clippy::too_many_arguments)]
+    pub fn file_record_with_after(
+        &self,
+        kind: &str,
+        into: &str,
+        title: &str,
+        criterion: &str,
+        cited: &[String],
+        source_record: &str,
+        after: &[String],
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
             self.file_record_inner(
                 store,
@@ -2293,9 +2343,229 @@ impl Engine {
                 criterion,
                 cited,
                 source_record,
+                after,
                 key,
+                None,
+                &[],
             )
         })
+    }
+
+    /// N2: batch file. `items` is a JSON array of
+    /// `{kind, title, criterion, workflow?, cited?, source?, after?}`; an
+    /// `after` entry is an INDEX into the same items array and is turned into
+    /// the new record id in the same transaction.
+    pub fn file_items(
+        &self,
+        items: &[serde_json::Value],
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        self.run_tx(|store| {
+            if let Some(r) = self.check_idem(store, key)? {
+                return Ok(r);
+            }
+            if items.is_empty() {
+                return Err(err(
+                    "empty_items",
+                    "The items array is empty.",
+                    "Add at least one item.",
+                ));
+            }
+            // Pre-generate the record ids so after-indexes can be resolved and
+            // cycles checked over the whole batch before anything is written.
+            let ids: Vec<String> = (0..items.len())
+                .map(|_| format!("{}#{}", self.config.project, self.uid("rec")))
+                .collect();
+            let mut resolved: Vec<Vec<String>> = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let mut after: Vec<String> = vec![];
+                if let Some(a) = item.get("after").and_then(|v| v.as_array()) {
+                    for x in a {
+                        let j = x.as_u64().ok_or_else(|| {
+                            err(
+                                "unknown_after",
+                                "after entries must be item indexes.",
+                                "Use indexes into the items array.",
+                            )
+                        })?;
+                        let id = ids.get(j as usize).ok_or_else(|| {
+                            err(
+                                "unknown_after",
+                                &format!("after index {} out of range ({} items)", j, items.len()),
+                                "Use an index into the items array.",
+                            )
+                        })?;
+                        if j as usize == i {
+                            return Err(err(
+                                "after_cycle",
+                                "An item cannot come after itself.",
+                                "Remove the self-reference.",
+                            ));
+                        }
+                        after.push(id.clone());
+                    }
+                }
+                resolved.push(after);
+            }
+            // Cycle + unknown check over the batch graph plus existing records.
+            let batch: Vec<(String, Vec<String>)> =
+                ids.iter().cloned().zip(resolved.iter().cloned()).collect();
+            for (i, after) in resolved.iter().enumerate() {
+                Self::check_after_cycle(store, &ids[i], after, &batch)?;
+            }
+            let mut filed = vec![];
+            for (i, item) in items.iter().enumerate() {
+                let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("task");
+                let into = item.get("workflow").and_then(|v| v.as_str()).unwrap_or("");
+                let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let criterion = item.get("criterion").and_then(|v| v.as_str()).unwrap_or("");
+                let cited: Vec<String> = item
+                    .get("cited")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let source = item.get("source").and_then(|v| v.as_str()).unwrap_or("");
+                // Per-item idempotency key derived from the batch key, so a
+                // replayed batch does not collapse onto the first item.
+                let item_key = format!("{}:{}", key, i);
+                let r = self.file_record_inner(
+                    store,
+                    kind,
+                    into,
+                    title,
+                    criterion,
+                    &cited,
+                    source,
+                    &resolved[i],
+                    &item_key,
+                    Some(ids[i].clone()),
+                    &batch,
+                )?;
+                filed.push(
+                    r["record_id"]
+                        .as_str()
+                        .ok_or_else(|| {
+                            err("internal", "file_items: missing record_id", "Report this.")
+                        })?
+                        .to_string(),
+                );
+            }
+            let result = serde_json::json!({ "record_ids": filed });
+            self.log_event(
+                store,
+                &self.config.project,
+                None,
+                None,
+                None,
+                "file_items",
+                Some(key),
+                Some(&result.to_string()),
+            )?;
+            Ok(result)
+        })
+    }
+
+    /// The `after` list of a record's fields (empty when absent).
+    fn after_of(rec: &crate::store::Record) -> Vec<String> {
+        serde_json::from_str::<serde_json::Value>(&rec.fields_json)
+            .ok()
+            .and_then(|f| f.get("after").cloned())
+            .and_then(|a| {
+                a.as_array().map(|v| {
+                    v.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    /// N2: validate an `after` list for `new_id`: every id must exist
+    /// (unknown_after) and no path may lead back to `new_id` (after_cycle).
+    /// `batch` holds (id, after) pairs for records created in the same batch
+    /// that are not in the store yet.
+    fn check_after_cycle(
+        store: &dyn Store,
+        new_id: &str,
+        after: &[String],
+        batch: &[(String, Vec<String>)],
+    ) -> Result<(), EngineError> {
+        for pid in after {
+            let known = batch.iter().any(|(b, _)| b == pid) || store.get_record(pid).is_ok();
+            if !known {
+                return Err(err(
+                    "unknown_after",
+                    &format!("after names unknown record '{}'.", pid),
+                    "File the predecessor first, or fix the after list.",
+                ));
+            }
+        }
+        fn reaches(
+            store: &dyn Store,
+            batch: &[(String, Vec<String>)],
+            node: &str,
+            target: &str,
+            seen: &mut std::collections::HashSet<String>,
+        ) -> bool {
+            if node == target {
+                return true;
+            }
+            if !seen.insert(node.to_string()) {
+                return false;
+            }
+            let edges: Vec<String> = batch
+                .iter()
+                .find(|(b, _)| b == node)
+                .map(|(_, e)| e.clone())
+                .or_else(|| store.get_record(node).ok().map(|r| Engine::after_of(&r)))
+                .unwrap_or_default();
+            edges.iter().any(|e| reaches(store, batch, e, target, seen))
+        }
+        let mut seen = std::collections::HashSet::new();
+        for e in after {
+            if reaches(store, batch, e, new_id, &mut seen) {
+                return Err(err(
+                    "after_cycle",
+                    "The after list contains a cycle.",
+                    "Remove the back-reference.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// N2: when a record ends failed or withdrawn, every record whose `after`
+    /// names it gets a hold with reason predecessor_failed:<id> (and so
+    /// appears in the needs-you list).
+    fn hold_successors_of_failed(
+        store: &dyn Store,
+        project: &str,
+        pred_id: &str,
+        now: &str,
+    ) -> Result<(), StoreError> {
+        for rec in store.list_records(&crate::store::RecordFilter {
+            kind: None,
+            status: None,
+            team: None,
+            limit: None,
+        })? {
+            if rec.project != project {
+                continue;
+            }
+            if Self::after_of(&rec).iter().any(|a| a == pred_id) {
+                store.set_hold(&crate::store::Hold {
+                    target: rec.id.clone(),
+                    reason: format!("predecessor_failed:{}", pred_id),
+                    who: "board".into(),
+                    since: now.to_string(),
+                })?;
+            }
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2308,7 +2578,10 @@ impl Engine {
         criterion: &str,
         cited: &[String],
         source_record: &str,
+        after: &[String],
         key: &str,
+        pre_id: Option<String>,
+        batch: &[(String, Vec<String>)],
     ) -> Result<CallResult, EngineError> {
         if let Some(r) = self.check_idem(store, key)? {
             return Ok(r);
@@ -2323,16 +2596,21 @@ impl Engine {
         let title = sanitize_text(title);
         let criterion = sanitize_text(criterion);
         let now = self.now();
-        let id = format!("{}#{}", self.config.project, self.uid("rec"));
+        let id = pre_id.unwrap_or_else(|| format!("{}#{}", self.config.project, self.uid("rec")));
+        // N2: validate after (unknown ids, cycles) before writing anything.
+        Self::check_after_cycle(store, &id, after, batch)?;
+        let mut fields = serde_json::json!({
+            "title": title, "criterion": criterion, "cited": cited,
+        });
+        if !after.is_empty() {
+            fields["after"] = serde_json::json!(after);
+        }
         let rec = Record {
             id: id.clone(),
             project: self.config.project.clone(),
             kind: kind.to_string(),
             status: "open".into(),
-            fields_json: serde_json::json!({
-                "title": title, "criterion": criterion, "cited": cited,
-            })
-            .to_string(),
+            fields_json: fields.to_string(),
             links_json: serde_json::json!([source_record]).to_string(),
             team: None,
             workflow: Some(into.to_string()),

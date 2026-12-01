@@ -848,6 +848,33 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
         }),
     );
     add(
+        "file_record_with_after",
+        no_prep.clone(),
+        Box::new(|c| {
+            c.engine.file_record_with_after(
+                "task",
+                "coding-task",
+                "title",
+                "criterion",
+                &[],
+                "default#1",
+                &["default#1".to_string()],
+                "k",
+            )
+        }),
+    );
+    add(
+        "file_items",
+        no_prep.clone(),
+        Box::new(|c| {
+            let items = serde_json::json!([
+                {"kind": "task", "title": "t1", "criterion": "c", "workflow": "coding-task"},
+                {"kind": "task", "title": "t2", "criterion": "c", "workflow": "coding-task", "after": [0]}
+            ]);
+            c.engine.file_items(items.as_array().unwrap(), "k")
+        }),
+    );
+    add(
         "landing_acquire",
         join_b.clone(),
         Box::new(|c| {
