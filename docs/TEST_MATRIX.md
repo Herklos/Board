@@ -234,3 +234,5 @@
 | e7_downgrade_is_refused_with_a_clear_message | crates/hboard-sqlite/tests/migrations.rs | pass |
 | e7_stale_lock_after_kill9_and_second_daemon_and_port_in_use | crates/hboard/tests/e2e_faults.rs (real processes) | pass |
 | e7_ten_concurrent_up_exactly_one_daemon | crates/hboard/tests/e2e_faults.rs (10 concurrent up, pgrep count) | pass |
+| e8_shim_frames_and_grants_real_daemon | crates/hboard/tests/e2e_shim_cli.rs (real shim process: all tools x 2 roles, malformed/oversized/concurrent frames) | pass |
+| e8_cli_misuse_exit_codes_no_daemon | crates/hboard/tests/e2e_shim_cli.rs (dead URL: status/file/pair/devices; doctor offline) | pass |

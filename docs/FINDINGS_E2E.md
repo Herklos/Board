@@ -8,3 +8,6 @@ Severities: P0 data loss/corruption, auth or origin bypass, wrong decision recor
 | F-001 | P3 | E4: 100-cookie request over raw TCP | open | — |
 
 F-001 detail: a GET with 100 cookies (~1.4 KB Cookie header) gets the connection closed by hyper without a 4xx response line (observed status 0 in the test); the daemon stays healthy and answers the next request. No harm, no hang; noted for completeness.
+| F-002 | P2 | E8: `hboard file` with a dead daemon URL | open | — |
+
+F-002 detail: `hboard file --title t --criterion c` with HBOARD_URL pointing at a dead port exits 1 with the raw reqwest error ("tcp connect error ... Connection refused") instead of exit 2 "no daemon answers at ...; start it with: hboard up" which `status`/`pair`/`devices` print. Doc/behaviour mismatch in the failure message only; the command still fails safely. Repro: temp HOME with daemon.yaml + ui-secret (600), HBOARD_URL=http://127.0.0.1:1 hboard file --title t --criterion c; exit 1.
