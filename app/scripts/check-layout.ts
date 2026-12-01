@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium, type BrowserContext, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
+import { withWorld, worlds, type WorldName } from './world';
+
+const widths = [
+  [160, 400, true], [180, 400, true], [320, 740, true], [360, 800, true], [390, 844, true],
+  [740, 320, true], [800, 360, true], [844, 390, true], [768, 1024, true], [1280, 900, false],
+] as const;
+const work = join(import.meta.dir, '../.work/z2');
+const name = process.argv[2] as WorldName;
+const widthFilter = Number(process.argv[3] || 0);
+const screenFilter = process.argv[4] || '';
+const assertWidth = process.argv.includes('--assert-width');
+const widthViolations: string[] = [];
+assert(Object.hasOwn(worlds, name), 'Select a real fixture world');
+
+async function signIn(context: BrowserContext, link: string) {
+  const url = new URL(link);
+  const response = await context.request.post(new URL('/pair', url.origin).href, {
+    form: { code: url.searchParams.get('code')! }, headers: { Origin: url.origin }, maxRedirects: 0,
+  });
+  assert.equal(response.status(), 303);
+}
+
+async function inspectLayout(page: Page) {
+  return page.evaluate(() => {
+    const visible = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+    };
+    const label = (el: HTMLElement) => el.getAttribute('aria-label') || el.getAttribute('title') ||
+      [...(el as HTMLInputElement).labels ?? []].map(v => v.innerText).join(' ') || el.innerText.trim();
+    const controls = [...document.querySelectorAll<HTMLElement>('a[href],button,input:not([type=hidden]),select,textarea,[role=button]')].filter(visible);
+    const sizes = controls.map(el => {
+      const { width, height, left, right, top, bottom } = el.getBoundingClientRect();
+      return { label: label(el), role: el.tagName, width: Math.round(width), height: Math.round(height),
+        clipped: (right > innerWidth + 1 || left < -1) &&
+          !el.closest('[data-testid="board-groups"]'), viewport: top < innerHeight && bottom > 0 };
+    });
+    const clippedText = [...document.querySelectorAll<HTMLElement>('p,span,h1,h2,h3,label,[role=heading]')]
+      .filter(el => visible(el) && el.children.length === 0 && el.innerText.trim() &&
+        (el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 2) &&
+        /hidden|clip/.test(getComputedStyle(el).overflow)).map(el => el.innerText.slice(0, 80)).slice(0, 15);
+    const luminance = (rgb: number[]) => rgb.slice(0, 3).map(v => {
+      const n = v / 255;
+      return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+    }).reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i], 0);
+    const color = (css: string) => (css.match(/[\d.]+/g) || []).map(Number);
+    const insufficientContrast = [];
+    for (const el of [...document.querySelectorAll<HTMLElement>('body *')].filter(visible)) {
+      if (![...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent?.trim())) continue;
+      const style = getComputedStyle(el);
+      const ink = color(style.color);
+      let surface = [255, 255, 255];
+      for (let ancestor: HTMLElement | null = el; ancestor; ancestor = ancestor.parentElement) {
+        const bg = color(getComputedStyle(ancestor).backgroundColor);
+        if (bg.length === 3 || bg[3] === 1) { surface = bg; break; }
+        if (bg[3] > 0) break;
+      }
+      if (ink.length !== 3 || el.matches(':disabled')) continue;
+      const pair = [luminance(ink), luminance(surface)].sort((a, b) => b - a);
+      const ratio = (pair[0] + 0.05) / (pair[1] + 0.05);
+      const fontSize = parseFloat(style.fontSize);
+      const target = fontSize >= 24 || (fontSize >= 18.67 && Number(style.fontWeight) >= 700) ? 3 : 4.5;
+      if (ratio < target && insufficientContrast.length < 15) {
+        insufficientContrast.push({ text: el.innerText.slice(0, 60), ratio: Math.round(ratio * 100) / 100, target });
+      }
+    }
+    return { viewport: innerWidth, scrollWidth: document.documentElement.scrollWidth,
+      main: document.querySelectorAll('main,[role=main]').length, nav: document.querySelectorAll('nav,[role=navigation]').length,
+      sizes, clippedText, insufficientContrast };
+  });
+}
+
+await withWorld(name, async world => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true });
+  const dir = join(work, name);
+  await mkdir(dir, { recursive: true });
+  const board = await world.owner('/v1/board');
+  const inbox = await world.owner('/v1/needs-you');
+  const screens = [
+    { name: 'sign-in', path: '/app/signin' },
+    { name: 'pair', path: '', ready: 'Pair this device' },
+    { name: 'inbox', path: '/app/' },
+    { name: 'approval', path: inbox.approvals[0] && '/app/needs/' + encodeURIComponent('approval:' + inbox.approvals[0].id) },
+    { name: 'hold', path: inbox.holds[0] && '/app/needs/' + encodeURIComponent('hold:' + inbox.holds[0].target) },
+    { name: 'board', path: '/app/board' },
+    { name: 'record', path: board.records[0] && '/app/board/' + encodeURIComponent(board.records[0].id) },
+    { name: 'new', path: '/app/new' },
+    { name: 'devices', path: '/app/devices' },
+    { name: 'legacy', path: '/legacy', ready: 'HBoard' },
+  ];
+  try {
+    const signedIn = await browser.newContext();
+    await signIn(signedIn, world.pairLink('Layout test'));
+    const state = await signedIn.storageState();
+    await signedIn.close();
+    for (const [width, height, touch] of widths) {
+      if (widthFilter && width !== widthFilter) continue;
+      const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, storageState: state });
+      const guest = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
+      for (const screen of screens) {
+        if (screenFilter && screen.name !== screenFilter) continue;
+        if (screen.path === undefined) {
+          console.log(JSON.stringify({ world: name, width, height, screen: screen.name, notRun: 'fixture has no matching row' }));
+          continue;
+        }
+        const unsigned = screen.name === 'pair' || screen.name === 'sign-in';
+        const page = await (unsigned ? guest : context).newPage();
+        const errors: string[] = [];
+        const network: string[] = [];
+        page.on('pageerror', error => errors.push(error.name));
+        page.on('response', response => {
+          const url = new URL(response.url());
+          if (url.pathname !== '/pair') network.push(`${response.status()} ${url.pathname}`);
+        });
+        try {
+          const href = screen.name === 'pair' ? world.pairLink('Layout preview') : new URL(screen.path, world.url).href;
+          await page.goto(href, { timeout: 5000 });
+          if (screen.name === 'pair') await page.getByRole('heading', { name: 'Pair this device' }).waitFor({ timeout: 5000 });
+          else if (screen.name === 'legacy') await page.getByRole('heading').first().waitFor({ timeout: 5000 });
+          else await page.getByTestId('page-title').waitFor({ timeout: 5000 });
+          if (screen.name === 'inbox') await page.getByTestId('inbox-list').waitFor({ timeout: 5000 });
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          const screenshot = join(dir, `${screen.name}-${width}x${height}.png`);
+          await page.screenshot({ path: screenshot, timeout: 5000 });
+          const measured = await inspectLayout(page);
+          if (assertWidth && measured.scrollWidth > measured.viewport + 1) {
+            widthViolations.push(`${screen.name} at ${width}px needs ${measured.scrollWidth}px`);
+          }
+          const tab = [];
+          for (let i = 0; i < Math.min(7, measured.sizes.length); i++) {
+            await page.keyboard.press('Tab');
+            tab.push(await page.evaluate(() => {
+              const el = document.activeElement as HTMLElement | null;
+              if (!el) return null;
+              const css = getComputedStyle(el);
+              return { element: el.tagName, label: el.getAttribute('aria-label') || el.innerText.slice(0, 60),
+                focusVisible: el.matches(':focus-visible'), outline: css.outlineStyle, shadow: css.boxShadow !== 'none' };
+            }));
+          }
+          console.log(JSON.stringify({ world: name, screen: screen.name, width, height, touch, screenshot, ...measured,
+            small: touch ? measured.sizes.filter(size => size.width < 44 || size.height < 44) : [],
+            tab, errors, network }));
+        } catch (error) {
+          console.log(JSON.stringify({ world: name, width, height, screen: screen.name,
+            notRun: error instanceof Error ? error.name : 'browser error', errors, network }));
+        } finally {
+          await page.close();
+        }
+      }
+      await guest.close();
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+assert.deepEqual(widthViolations, [], 'The page must fit its viewport');
