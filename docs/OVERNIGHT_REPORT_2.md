@@ -1,23 +1,31 @@
 # OVERNIGHT_REPORT_2 — HBoard work order 2 (2026-12-01)
 
-Start UTC 2026-12-01T08:15:05Z · end UTC 2026-12-01T12:16:41Z · elapsed 4h01m
+Start UTC 2026-12-01T08:15:05Z · end UTC 2026-12-01T12:20:42Z (commit time of this
+report, d1adad9) · elapsed 4h05m37s
 (target was 10 h; the authorised queue Q1, F3, S1–S5, X1 was exhausted, so the
-run ended at T8). Final HEAD on origin/main: `9356008` (plus this report).
+run ended at T8). Final HEAD on origin/main at hand-off: `d1adad9`.
+Correction (work order 3 item 5): the first version of this report stated
+end 12:16:41Z / elapsed 4h01m and item minutes summing to 415; those minutes
+were timebox ceilings, not measurements, and the S5 row was logged after the
+stated end. The tables below now use the commits' own UTC times.
 Baseline at start: 478 tests, VERIFY OK, fmt/clippy clean. Final: 597 tests
 (312 default + 285 failpoint), VERIFY OK.
 
 ## 1. Done
 
-| ID | Commit | Tests added | Minutes | Status |
+| ID | Commit | Tests added | Minutes (measured) | Status |
 |----|--------|-------------|---------|--------|
-| Q1 | 8c9cc64 | 0 (baseline 478) | 5 | merged, tag checkpoint/Q1 |
-| F3 | 2f5bf61 | +2 (480) | 35 | merged, tag checkpoint/F3 |
-| S1 | 7b014b6 | +18 (498) | 45 | wip/S1 ff-merged, tag checkpoint/S1 |
-| S2 | 6857349+3e14841 | +18 (516) | 55 | wip/S2 ff-merged, tag checkpoint/S2 |
-| S3 | a4a342d | +19 (535) | 65 | wip/S3 ff-merged, tag checkpoint/S3 |
-| S4 | 501db65 | +25 (560) | 85 | wip/S4 ff-merged, tag checkpoint/S4, amendment 1 applied |
-| S5 | d1bb06e | +37 (597) | ~90 | wip/S5 ff-merged, tag checkpoint/S5 |
-| X1 | 9356008 (+ this report) | +0 (597) | ~35 | merged straight to main |
+| Q1 | 8c9cc64 | 0 (baseline 478) | 4 | merged, tag checkpoint/Q1 |
+| F3 | 2f5bf61 | +2 (480) | 12 | merged, tag checkpoint/F3 |
+| S1 | 7b014b6 | +18 (498) | 21 | wip/S1 ff-merged, tag checkpoint/S1 |
+| S2 | 6857349+3e14841 | +18 (516) | 32 | wip/S2 ff-merged, tag checkpoint/S2 |
+| S3 | a4a342d | +19 (535) | 54 | wip/S3 ff-merged, tag checkpoint/S3 |
+| S4 | 501db65 | +25 (560) | 53 | wip/S4 ff-merged, tag checkpoint/S4, amendment 1 applied |
+| S5 | d1bb06e | +37 (597) | 35 | wip/S5 ff-merged, tag checkpoint/S5 |
+| X1 | 9356008 + d1adad9 (this report) | +0 (597) | 35 | merged straight to main |
+
+Minutes are measured between consecutive item commits (UTC commit times), so
+they include each item's verify and push and sum to the 4h05m37s elapsed.
 
 Skipped (not authorised in work order 2): S6–S10, N3, N5, N8, N10–N12, B9, B10,
 N6/N7/N9/N13, R1–R4 (X1 covers R1's clean-clone part). Blocked: none.
@@ -162,17 +170,22 @@ axum|rusqlite|hboard-core; hboard-sqlite → rusqlite present (1).
 
 ## Time log
 
+UTC times are the commits' own committer times (`git log --format=%cI`), not
+estimates; the earlier version of this table mixed in timebox ceilings and had
+S5 after the stated end — corrected per work order 3 item 5.
+
 | UTC | Event |
 |-----|-------|
-| 08:15:05Z | start, baseline 478 |
-| 08:20Z | Q1 done (8c9cc64) |
-| 08:55Z | F3 done (2f5bf61, 480) |
-| 09:35Z | S1 done (7b014b6, 498) |
-| 09:50Z | S2 done (6857349+3e14841, 516) |
-| 10:40Z | S3 done (a4a342d, 535) |
-| 12:05Z | S4 done (501db65, 560) |
-| 12:40Z | S5 done (d1bb06e, 597) |
-| 12:16:41Z | X1 done (9356008), report, end |
+| 08:15:05Z | start, baseline 478 (recorded before Q1) |
+| 08:19:07Z | Q1 done (8c9cc64) |
+| 08:30:59Z | F3 done (2f5bf61, 480) |
+| 08:51:45Z | S1 done (7b014b6, 498) |
+| 09:24:00Z | S2 done (6857349+3e14841, 516) |
+| 10:18:12Z | S3 done (a4a342d, 535) |
+| 11:10:51Z | S4 done (501db65, 560) |
+| 11:45:58Z | S5 done (d1bb06e, 597) |
+| 12:00:54Z | X1 flake fix (9356008) |
+| 12:20:42Z | X1 report (d1adad9), end |
 
 ## Blocked list
 
