@@ -1,10 +1,12 @@
 import type { Answer, Sources } from './app.contract.d.ts';
 import { createApi } from './api';
 import { presentBoard, presentRecord } from './board';
+import { presentPairing } from './devices';
 import { runDecision } from './decisions';
 import { sanitizeText } from './text';
 import { presentInbox, recordTitle } from './inbox';
 import { finishPoll, startPolling, type PollState } from './polling';
+import { relativeAge } from './time';
 import { signInMessage, strings } from './strings';
 
 export const grants = 'net.fetch self';
@@ -19,6 +21,34 @@ const emptyInbox = {
 
 const sources: Sources = {
   labels: () => strings,
+  deviceRows: async () => {
+    const reply = await api.devices();
+    if (!reply.ok) return {
+      ok: false, unavailable: reply.error.status === 404, unauthorized: reply.error.status === 401, rows: [],
+    };
+    return {
+      ok: true, unavailable: false, unauthorized: false,
+      rows: (reply.data.devices ?? []).map(device => ({
+        id: device.id, label: sanitizeText(device.label || device.id),
+        created: relativeAge(device.created_at), lastSeen: device.last_seen_at ? relativeAge(device.last_seen_at) : '',
+        revoked: Boolean(device.revoked_at),
+      })),
+    };
+  },
+  revokeDevice: async ([id]) => {
+    const reply = await api.revoke(id);
+    return reply.ok
+      ? { ok: true, unavailable: false, unauthorized: false, rule: '' }
+      : { ok: false, unavailable: reply.error.status === 404, unauthorized: reply.error.status === 401, rule: reply.error.rule };
+  },
+  pairDevice: async () => {
+    const reply = await api.pairCode();
+    if (!reply.ok) return {
+      ok: false, unavailable: reply.error.status === 404, unauthorized: reply.error.status === 401,
+      rule: reply.error.rule, link: '', expiresAt: 0,
+    };
+    return { ok: true, unavailable: false, unauthorized: false, rule: '', ...presentPairing(reply.data, Date.now()) };
+  },
   formKey: ([instance]) => ({ key: instance > 0 ? crypto.randomUUID() : '' }),
   fileRecord: async ([project, key, title, criterion, kind, workflow, cited, source]) => {
     const reply = await api.createRecord(project, {

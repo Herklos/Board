@@ -38,6 +38,25 @@ shape Labels
   formRequired: string
   itemCreated: string
   createFailed: string
+  devicesUnavailable: string
+  devicesFailed: string
+  noDevices: string
+  revoke: string
+  confirmRevoke: string
+  revoked: string
+  active: string
+  createdAt: string
+  lastSeen: string
+  never: string
+  pair: string
+  pairFallback: string
+  pairLink: string
+  pairExpired: string
+  copy: string
+  copyFallback: string
+  pairFailed: string
+  revokeFailed: string
+  expiresIn: string
   all: string
   approvals: string
   holds: string
@@ -129,6 +148,33 @@ shape RecordDetails
   links: FieldRow[]
   steps: RecordLine[]
   verdicts: RecordLine[]
+
+shape Device
+  id: string
+  label: string
+  created: string
+  lastSeen: string
+  revoked: bool
+
+shape Devices
+  ok: bool
+  unavailable: bool
+  unauthorized: bool
+  rows: Device[]
+
+shape Revoked
+  ok: bool
+  unavailable: bool
+  unauthorized: bool
+  rule: string
+
+shape Pairing
+  ok: bool
+  unavailable: bool
+  unauthorized: bool
+  rule: string
+  link: string
+  expiresAt: number
 
 shape FormKey
   key: string
@@ -407,6 +453,10 @@ component Ui
               NewItem(project=session.project, labels=labels, projectQuery=projectQuery, epochAtZero=time.epochAtZero, lostSession=retry)
             else
               text labels.devices role="heading" aria-level=1 testId="page-title" class=PageTitle
+              if session.devices
+                DevicesView(labels=labels, epochAtZero=time.epochAtZero, refreshSession=retry)
+              else
+                text labels.devicesUnavailable role="status" color="muted"
           if not wide
             Navigation(labels=labels, projectQuery=projectQuery, devices=session.devices, wide=wide)
       else
@@ -799,3 +849,121 @@ component NewItem
             box
         button class=Primary press=submit disabled=(pending(filed) or token.key == "") align-self="start"
           text labels.saveItem
+
+component DevicesView
+  props
+    labels: Labels
+    epochAtZero: number
+    refreshSession: action
+  resource devices = deviceRows() as shape Devices
+  mutation revoked as shape Revoked refreshes devices then onRevoke
+  mutation paired as shape Pairing then onPair
+  state confirmedId = ""
+  state pairingOpen = false
+  state clock = 0
+  derive pairUnavailable = match paired { case some(result) => result.unavailable, case none => false }
+  derive revokeUnavailable = match revoked { case some(result) => result.unavailable, case none => false }
+
+  task countdown when pairingOpen
+    every(1000, tick)
+  task sessionLost when devices.unauthorized or devices.unavailable
+    after(1, retrySession)
+  action retrySession
+    refreshSession()
+  action tick
+    clock = epochAtZero + performanceNow()
+  action retryDevices
+    refresh devices
+  action selectRevoke(id: string)
+    confirmedId = id
+  action cancelRevoke
+    confirmedId = ""
+  action revoke(id: string)
+    if confirmedId == id and not pending(revoked)
+      send revoked = revokeDevice(id)
+      confirmedId = ""
+  action onRevoke
+    match revoked
+      case some(result)
+        if result.unauthorized
+          refreshSession()
+      case none
+        confirmedId = ""
+  action pair
+    if not pending(paired)
+      pairingOpen = true
+      tick()
+      send paired = pairDevice()
+  action onPair
+    match paired
+      case some(result)
+        if result.unauthorized
+          refreshSession()
+        tick()
+      case none
+        pairingOpen = false
+  action stopPair
+    pairingOpen = false
+  action copyLink(link: string)
+    copyText(link)
+    focus("pairing-link")
+  view
+    column gap=16 max-width="44rem"
+      if pending(devices) and devices.rows.length == 0
+        column class=Card padding=16 gap=12
+          box height=12 width="75%" background-color="border" border-radius=10
+          box height=12 width="55%" background-color="border" border-radius=10
+      else if not devices.ok
+        text (devices.unavailable ? labels.devicesUnavailable : labels.devicesFailed) role="status" color="muted"
+        if not devices.unavailable
+          button class=Secondary press=retryDevices align-self="start"
+            text labels.retry
+      else
+        if devices.rows.length == 0
+          text labels.noDevices color="muted" role="status"
+        for row in devices.rows key=row.id
+          column class=Card padding=16 gap=8
+            row gap=12 flex-wrap="wrap" align-items="center" justify-content="space-between"
+              text row.label font-weight=600 overflow-wrap="anywhere"
+              text (row.revoked ? labels.revoked : labels.active) color=(row.revoked ? "muted" : "accent-ink")
+            text `${labels.createdAt} ${row.created}` color="muted"
+            text `${labels.lastSeen} ${row.lastSeen == "" ? labels.never : row.lastSeen}` color="muted"
+            if not row.revoked and not revokeUnavailable
+              row gap=8 flex-wrap="wrap"
+                if confirmedId == row.id
+                  button class=Secondary press=cancelRevoke disabled=pending(revoked)
+                    text labels.cancel
+                  button class=Primary press=revoke(row.id) disabled=pending(revoked)
+                    text labels.confirmRevoke
+                else
+                  button class=Secondary press=selectRevoke(row.id) disabled=pending(revoked)
+                    text labels.revoke
+        match revoked
+          case some(result)
+            if not result.ok and not result.unavailable
+              text (result.rule == "" ? labels.revokeFailed : result.rule) role="status" color="danger"
+          case none
+            box
+        column class=Card padding=16 gap=10
+          if not pairUnavailable
+            button class=Primary press=pair disabled=pending(paired) align-self="start"
+              text labels.pair
+          text labels.pairFallback color="muted"
+          if pairingOpen
+            match paired
+              case some(result)
+                if result.ok and result.link != "" and result.expiresAt > clock
+                  text result.link id="pairing-link" aria-label=labels.pairLink tabindex=0 user-select="all" overflow-wrap="anywhere" background-color="ground" padding=10 border-radius=10
+                  text `${labels.expiresIn} ${ceil((result.expiresAt - clock) / 1000)} s` color="muted"
+                  row gap=8 flex-wrap="wrap"
+                    button class=Secondary press=copyLink(result.link)
+                      text labels.copy
+                    button class=Secondary press=stopPair
+                      text labels.cancel
+                  text labels.copyFallback color="muted" font-size=13
+                else if result.ok
+                  text labels.pairExpired role="status" color="muted"
+                else if not result.unavailable
+                  text (result.rule == "" ? labels.pairFailed : result.rule) role="status" color="danger"
+              case none
+                box

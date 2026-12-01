@@ -117,3 +117,15 @@
 | UTC | ID | Tests | Result |
 | --- | --- | --- | --- |
 | 2026-12-01T09:36:17Z | U5 | 44 | New item retains values after conflict and uses a fresh key after reopening. |
+
+## U6
+
+- Feature-detect the Devices destination and build the list, revoke and
+  short-lived pairing UI. The main risk is keeping a pairing code after
+  leaving its screen.
+- Exercise unsupported devices, explicit confirmation, expiry fallback
+  and clearing the code on navigation against the mock.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:38:51Z | U6 | 46 | Device visibility, revoke confirmation and ephemeral pairing checked against mock. |

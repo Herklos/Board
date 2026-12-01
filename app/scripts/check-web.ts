@@ -314,6 +314,45 @@ try {
     await signedIn.close();
     console.log('New item validation, conflict, duplicate submit and form key checks passed.');
   }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    let revocations = 0;
+    await page.route(/\/v1\/owner\/devices/, async route => {
+      if (route.request().method() === 'POST') {
+        assert(new URL(route.request().url()).pathname.endsWith('/d1/revoke'));
+        revocations++;
+        return route.fulfill({ json: { ok: true } });
+      }
+      const response = await route.fetch();
+      const data = await response.json();
+      if (revocations) data.devices[0].revoked_at = '2026-12-01T08:18:00Z';
+      return route.fulfill({ json: data });
+    });
+    await page.goto(new URL('/app/devices', root).href);
+    await page.getByText('Fixture device').waitFor();
+    await page.getByRole('button', { name: 'Revoke', exact: true }).click();
+    assert.equal(revocations, 0);
+    await page.getByRole('button', { name: 'Confirm revoke' }).click();
+    await page.getByText('Revoked', { exact: true }).waitFor();
+    assert.equal(revocations, 1);
+    await page.getByRole('button', { name: 'Pair another device' }).click();
+    await page.getByText('/pair?code=fake-pair-code', { exact: true }).waitFor();
+    await page.getByText(/Expires in [1-9]\d+ s/).waitFor();
+    assert(!page.url().includes('fake-pair-code'));
+    await page.getByRole('link', { name: 'Board', exact: true }).click();
+    await page.getByRole('link', { name: 'Devices', exact: true }).click();
+    await page.getByRole('button', { name: 'Pair another device' }).waitFor();
+    assert.equal(await page.getByText('/pair?code=fake-pair-code', { exact: true }).count(), 0);
+    await page.unroute(/\/v1\/owner\/devices/);
+    await page.route(/\/v1\/owner\/devices/, route => route.fulfill({ status: 404, json: { error: 'not found' } }));
+    await page.reload();
+    await page.getByText('Device management is unavailable.').waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Devices', exact: true }).count(), 0);
+    await signedIn.close();
+    console.log('Device feature detection, revoke confirmation and ephemeral pairing checks passed.');
+  }
   const secret = process.argv[4] ? (await Bun.file(process.argv[4]).text()).trim() : 'fake-ui-secret';
   for (const json of [true, false]) {
     const signedIn = await browser.newContext();

@@ -10,7 +10,8 @@
 | U3 | 39 in the UI gate | Approval and hold actions, conflict handling and status focus. |
 | U4 | 42 in the UI gate | Read-only Board, record detail, mobile filter and paging. |
 | U5 | 44 in the UI gate | New item form, validation and form-scoped idempotency. |
-| U6–U8 | — | Pending. |
+| U6 | 46 in the UI gate | Feature-detected Devices, revoke and temporary pairing. |
+| U7–U8 | — | Pending. |
 
 ## Evidence
 
@@ -23,6 +24,8 @@ matched byte for byte. `UI VERIFY OK 8 tests`. The current bundle is
 for outputs and per-file sizes.
 
 ## Test matrix
+
+U6 added one expiry test and one browser Devices scenario with fake pairing data.
 
 U5 added a request-body test and a browser form scenario.
 
