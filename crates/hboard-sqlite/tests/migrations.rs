@@ -243,3 +243,82 @@ fn w4_2_fresh_database_makes_no_backup() {
     assert!(store.pre_migration_backup().is_none());
     assert!(bak_files(&dir).is_empty(), "no backup for a fresh database");
 }
+
+// ---------- E7 (work order 7): every historical schema upgrades with one backup ----------
+
+#[test]
+fn e7_every_historical_version_upgrades_with_one_own_version_backup() {
+    for v in 1..SCHEMA_VERSION {
+        let (path, conn) = database_at(&format!("e7v{v}"), v);
+        // realistic data: a record and an agent
+        conn.execute(
+            "INSERT INTO records (id, project, kind, status, fields_json, links_json, version, created_at, updated_at) VALUES ('default#1','default','task','open','{}','[]',1,'t','t')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let dir = path.parent().unwrap().to_path_buf();
+        let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(
+            schema_version(&store),
+            SCHEMA_VERSION,
+            "v{v} upgrades to current"
+        );
+        // exactly one backup, named after the SOURCE version
+        let baks: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.ends_with(".bak")
+            })
+            .collect();
+        assert_eq!(baks.len(), 1, "v{v}: exactly one .bak: {baks:?}");
+        let bak = baks[0].path();
+        let expect = format!("board.db.pre-v{v}.bak");
+        assert_eq!(bak.file_name().unwrap().to_string_lossy(), expect, "v{v}");
+        // the backup opens at its own version and carries the data
+        let b = rusqlite::Connection::open(&bak).unwrap();
+        let bv: i64 = b
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(bv, v, "backup of v{v} opens at v{v}");
+        let n: i64 = b
+            .query_row("SELECT count(*) FROM records", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "v{v} backup carries the row");
+        drop(b);
+        drop(store);
+    }
+}
+
+#[test]
+fn e7_downgrade_is_refused_with_a_clear_message() {
+    // A database stamped with a version NEWER than this binary (what an
+    // older binary would face after a downgrade) is refused, and no backup
+    // is written for a refused open.
+    let (path, conn) = database_at("e7down", SCHEMA_VERSION);
+    conn.execute(
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (999, 'future', '')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let dir = path.parent().unwrap().to_path_buf();
+    let msg = match SqliteStore::open(path.to_str().unwrap()) {
+        Ok(_) => panic!("newer-than-binary database must be refused"),
+        Err(e) => format!("{e:?}"),
+    };
+    assert!(
+        msg.contains("database_newer_than_binary"),
+        "refusal names the problem: {msg}"
+    );
+    let baks: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
+        .collect();
+    assert!(baks.is_empty(), "refused open writes no backup: {baks:?}");
+}

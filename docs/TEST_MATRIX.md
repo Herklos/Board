@@ -230,3 +230,7 @@
 | e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret | crates/hboard/tests/e2e_abuse.rs (real daemon, raw TCP probes + hostile content) | pass |
 | e5_auth_matrix_route_x_credential_x_peer_x_origin | crates/hboard/tests/e2e_auth_matrix.rs (24 routes x 11 creds x 5 origins x 3 peers, real daemon) | pass |
 | e6_pairing_race_200_devices_revoke_race_hostile_label | crates/hboard/tests/e2e_pairing.rs (real daemon: 50-way race, 201 devices, revoke, hostile label) | pass |
+| e7_every_historical_version_upgrades_with_one_own_version_backup | crates/hboard-sqlite/tests/migrations.rs (v1..current sweep) | pass |
+| e7_downgrade_is_refused_with_a_clear_message | crates/hboard-sqlite/tests/migrations.rs | pass |
+| e7_stale_lock_after_kill9_and_second_daemon_and_port_in_use | crates/hboard/tests/e2e_faults.rs (real processes) | pass |
+| e7_ten_concurrent_up_exactly_one_daemon | crates/hboard/tests/e2e_faults.rs (10 concurrent up, pgrep count) | pass |
