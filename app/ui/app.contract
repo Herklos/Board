@@ -94,6 +94,7 @@ shape Labels
 
 shape Session
   state: string
+  message: string
   signedIn: bool
   project: string
   projects: string[]
@@ -399,6 +400,8 @@ component Ui
           column class=Card width="100%" max-width="27.5rem" box-sizing="border-box" padding=24 gap=16
             text labels.brand color="accent-ink" font-weight=600
             text labels.signIn role="heading" aria-level=1 testId="page-title" class=PageTitle
+            if session.message != ""
+              text session.message role="status" color="danger" testId="session-message"
             text labels.secretHelp color="ink-3" line-height=1.5
             text labels.secret font-size=14 font-weight=600
             input class=Field type="password" value=secretDraft input=writeSecret submit=signIn autocomplete="off" aria-label=labels.secret testId="ui-secret"

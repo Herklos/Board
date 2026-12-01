@@ -13,7 +13,9 @@ binary="$(cd "$(dirname "$binary")" && pwd -P)/$(basename "$binary")"
 demo="$(mktemp -d "${TMPDIR:-/tmp}/hboard-ui-demo.XXXXXX")"
 daemon_pid=''
 proxy_pid=''
+peer_pid=''
 cleanup() {
+    if [[ -n "$peer_pid" ]]; then kill "$peer_pid" 2>/dev/null || true; wait "$peer_pid" 2>/dev/null || true; fi
     if [[ -n "$proxy_pid" ]]; then kill "$proxy_pid" 2>/dev/null || true; wait "$proxy_pid" 2>/dev/null || true; fi
     if [[ -n "$daemon_pid" ]]; then kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true; fi
     rm -rf "$demo"
@@ -64,12 +66,26 @@ env HOME="$demo/home" "$bun_bin" "$app_dir/scripts/dev-proxy.ts" --daemon "$addr
 proxy_pid=$!
 origin="$(wait_for_line "$proxy_pid" "$demo/proxy.log" '^http://127\.0\.0\.1:')"
 
+check_peer_login() {
+    local peer_home="$demo/peer-home" line
+    mkdir -p "$peer_home/.hboard"
+    sed -e 's/^listen: .*/listen: 0.0.0.0:0/' -e 's|project/board.db|project/peer-board.db|' \
+        "$demo/home/.hboard/daemon.yaml" > "$peer_home/.hboard/daemon.yaml"
+    printf 'listen_all_interfaces: true\n' >> "$peer_home/.hboard/daemon.yaml"
+    env HOME="$peer_home" "$binary" daemon > "$demo/peer.log" 2>&1 &
+    peer_pid=$!
+    line="$(wait_for_line "$peer_pid" "$demo/peer.log" '^listening on 0\.0\.0\.0:')"
+    timeout 30 "$bun_bin" "$app_dir/scripts/check-peer-login.ts" "${line##*:}" "$peer_home/.hboard/ui-secret"
+    kill "$peer_pid"
+    wait "$peer_pid"
+    peer_pid=''
+}
+
 case "${1:-}" in
-    --check)
-        timeout 120 "$bun_bin" "$app_dir/scripts/check-real-ui.ts" "$origin" "$demo"
-        ;;
-    --check-direct)
-        timeout 120 "$bun_bin" "$app_dir/scripts/check-real-ui.ts" "http://$address" "$demo"
+    --check|--check-direct)
+        if [[ "$1" == --check-direct ]]; then origin="http://$address"; fi
+        timeout 120 "$bun_bin" "$app_dir/scripts/check-real-ui.ts" "$origin" "$demo" "http://$address" "$binary"
+        check_peer_login
         ;;
     *)
         printf 'Open %sapp/\nDirect daemon: http://%s/app/\nDemo secret file: %s\n' \

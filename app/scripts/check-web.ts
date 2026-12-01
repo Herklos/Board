@@ -333,7 +333,7 @@ try {
       }
       const response = await route.fetch();
       const data = await response.json();
-      if (revocations) data.devices[0].revoked_at = '2026-12-01T08:18:00Z';
+      if (revocations) data.result[0].revoked = '2026-12-01T08:18:00Z';
       return route.fulfill({ json: data });
     });
     await page.goto(new URL('/app/devices', root).href);

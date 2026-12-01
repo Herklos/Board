@@ -96,6 +96,7 @@ export const strings = {
 };
 
 const signInErrors: Record<string, string> = {
+  device_expired: 'Your device session has ended. Pair this device again from the daemon host.',
   bad_secret: 'That UI secret did not match.',
   pair_required: 'Pair this device from the machine running hboard.',
   source_not_allowed: 'Open HBoard from the host or an allowed device.',

@@ -14,7 +14,14 @@ export interface Status {
   ok: boolean;
   projects: Project[];
 }
-export interface RecordContext { id: string; title: string; kind: string; workflow: string; status: string }
+export interface RecordContext {
+  id: string;
+  title?: string;
+  fields_json?: string;
+  kind: string;
+  workflow: string | null;
+  status: string;
+}
 export interface StepContext { id: string; name: string; role: string; flow_index: number; state: string }
 export interface Approval {
   id: string;
@@ -106,10 +113,14 @@ export interface RecordInput {
 export interface Device {
   id: string;
   label: string;
-  created_at: string;
-  last_seen_at: string | null;
-  revoked_at: string | null;
+  created: string;
+  last_seen: string | null;
+  revoked: string | null;
 }
+
+export const requiresSignIn = (error: ApiError) =>
+  error.status === 401 || error.code === 'device_expired';
+
 export interface PairCode {
   code: string;
   url?: string;
@@ -195,7 +206,7 @@ export function createApi(transport: Transport) {
     withdraw: (project: string, target: string, reason: string) => hold(project, target, 'withdraw', { reason }),
     createRecord: (project: string, input: RecordInput, key: string) =>
       post<JsonObject>(scoped('/v1/records', project), input, { 'Idempotency-Key': key }),
-    devices: () => send<{ devices: Device[] }>('/v1/owner/devices'),
+    devices: () => send<{ result: Device[] }>('/v1/owner/devices'),
     revoke: (id: string) => post<JsonObject>('/v1/owner/devices/' + encodeURIComponent(id) + '/revoke'),
     pairCode: () => post<PairCode>('/v1/owner/pair-codes'),
   };

@@ -1,5 +1,5 @@
 import type { Answer, Sources } from './app.contract.d.ts';
-import { createApi } from './api';
+import { createApi, requiresSignIn } from './api';
 import { presentBoard, presentRecord } from './board';
 import { presentPairing } from './devices';
 import { runDecision } from './decisions';
@@ -24,14 +24,14 @@ const sources: Sources = {
   deviceRows: async () => {
     const reply = await api.devices();
     if (!reply.ok) return {
-      ok: false, unavailable: reply.error.status === 404, unauthorized: reply.error.status === 401, rows: [],
+      ok: false, unavailable: reply.error.status === 404, unauthorized: requiresSignIn(reply.error), rows: [],
     };
     return {
       ok: true, unavailable: false, unauthorized: false,
-      rows: (reply.data.devices ?? []).map(device => ({
+      rows: (reply.data.result ?? []).map(device => ({
         id: device.id, label: sanitizeText(device.label || device.id),
-        created: relativeAge(device.created_at), lastSeen: device.last_seen_at ? relativeAge(device.last_seen_at) : '',
-        revoked: Boolean(device.revoked_at),
+        created: relativeAge(device.created), lastSeen: device.last_seen ? relativeAge(device.last_seen) : '',
+        revoked: Boolean(device.revoked),
       })),
     };
   },
@@ -39,12 +39,12 @@ const sources: Sources = {
     const reply = await api.revoke(id);
     return reply.ok
       ? { ok: true, unavailable: false, unauthorized: false, rule: '' }
-      : { ok: false, unavailable: reply.error.status === 404, unauthorized: reply.error.status === 401, rule: reply.error.rule };
+      : { ok: false, unavailable: reply.error.status === 404, unauthorized: requiresSignIn(reply.error), rule: reply.error.rule };
   },
   pairDevice: async () => {
     const reply = await api.pairCode();
     if (!reply.ok) return {
-      ok: false, unavailable: reply.error.status === 404, unauthorized: reply.error.status === 401,
+      ok: false, unavailable: reply.error.status === 404, unauthorized: requiresSignIn(reply.error),
       rule: reply.error.rule, link: '', expiresAt: 0,
     };
     return { ok: true, unavailable: false, unauthorized: false, rule: '', ...presentPairing(reply.data, Date.now()) };
@@ -60,13 +60,13 @@ const sources: Sources = {
     }, key);
     return reply.ok
       ? { ok: true, rule: '', next: '', unauthorized: false }
-      : { ok: false, rule: reply.error.rule, next: reply.error.next, unauthorized: reply.error.status === 401 };
+      : { ok: false, rule: reply.error.rule, next: reply.error.next, unauthorized: requiresSignIn(reply.error) };
   },
   board: async ([project]) => {
     if (!project) return { ok: true, unauthorized: false, rule: '', next: '', total: 0, groups: [] };
     const reply = await api.board(project);
     if (!reply.ok) return {
-      ok: false, unauthorized: reply.error.status === 401, rule: reply.error.rule, next: reply.error.next, total: 0, groups: [],
+      ok: false, unauthorized: requiresSignIn(reply.error), rule: reply.error.rule, next: reply.error.next, total: 0, groups: [],
     };
     const records = reply.data.records ?? [];
     return { ok: true, unauthorized: false, rule: '', next: '', total: records.length, groups: presentBoard(records) };
@@ -76,7 +76,7 @@ const sources: Sources = {
     if (!project || !id) return { ok: true, missing: false, unauthorized: false, ...empty };
     const reply = await api.record(project, id);
     if (!reply.ok) return {
-      ok: false, missing: reply.error.status === 404, unauthorized: reply.error.status === 401, ...empty,
+      ok: false, missing: reply.error.status === 404, unauthorized: requiresSignIn(reply.error), ...empty,
     };
     return {
       ok: true, missing: false, unauthorized: false,
@@ -97,7 +97,7 @@ const sources: Sources = {
     if (!project) return emptyInbox;
     const reply = await api.needsYou(project);
     if (!reply.ok) return {
-      ...emptyInbox, ok: false, unauthorized: reply.error.status === 401, rule: reply.error.rule, next: reply.error.next,
+      ...emptyInbox, ok: false, unauthorized: requiresSignIn(reply.error), rule: reply.error.rule, next: reply.error.next,
     };
     const titles = new Map<string, string>();
     if (reply.data.holds?.some(hold => !hold.record && hold.target.startsWith(project + '#'))) {
@@ -117,15 +117,16 @@ const sources: Sources = {
     polls.set(project, state);
     return {
       project, refreshInbox: force || state.revision > current.revision,
-      unauthorized: !reply.ok && reply.error.status === 401, lastSuccess: state.lastSuccess ?? -1,
+      unauthorized: !reply.ok && requiresSignIn(reply.error), lastSuccess: state.lastSuccess ?? -1,
     };
   },
   session: async ([requested]) => {
     const reply = await api.status();
     if (!reply.ok) {
       return {
-        state: reply.error.status === 401 ? 'signed_out' : 'error',
+        state: requiresSignIn(reply.error) ? 'signed_out' : 'error',
         signedIn: false, project: '', projects: [], devices: false,
+        message: reply.error.code === 'device_expired' ? signInMessage(reply.error) : '',
       };
     }
     const projects = (Array.isArray(reply.data.projects) ? reply.data.projects : [])
@@ -137,6 +138,7 @@ const sources: Sources = {
       project: projects.includes(requested) ? requested : (projects[0] ?? ''),
       projects,
       devices: deviceList.ok,
+      message: '',
     };
   },
   login: async ([secret]) => {

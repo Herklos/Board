@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { chromium } from '../.exact/node_modules/playwright-core/index.mjs';
+import { checkPairing } from './check-pairing';
 import { appHeaders } from './app-static';
 
-const [origin, demo] = process.argv.slice(2);
-assert(origin && demo);
+const [origin, demo, daemon, binary] = process.argv.slice(2);
+assert(origin && demo && daemon && binary);
 const secret = (await Bun.file(join(demo, 'home/.hboard/ui-secret')).text()).trim();
 const [approve, decline, release, reopen] = await Bun.file(join(demo, 'fixture.json')).json();
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true });
@@ -117,6 +118,8 @@ try {
     assert(events.some(event => event.kind === kind), 'Expected daemon event ' + kind);
   }
   assert.deepEqual(violations, []);
+  phase = 'pairing and revocation';
+  await checkPairing(browser, origin, daemon, binary, demo);
   console.log(`Chrome ${browser.version()}: real sign-in, inbox, approve, reject, release, reopen, withdraw, file and polling passed.`);
 } catch (error) {
   console.error("Real UI check failed during " + phase + ".");

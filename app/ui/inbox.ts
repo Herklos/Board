@@ -1,4 +1,4 @@
-import type { BoardRecord, Inbox } from './api';
+import type { BoardRecord, Inbox, RecordContext } from './api';
 import { parseObject, sanitizeText } from './text';
 import { holdExplanation } from './strings';
 import { relativeAge } from './time';
@@ -6,6 +6,11 @@ import { relativeAge } from './time';
 export function recordTitle(record: BoardRecord): string {
   const title = parseObject(record.fields_json).title;
   return sanitizeText(typeof title === 'string' && title.trim() ? title : record.id);
+}
+
+function contextTitle(record: RecordContext | undefined): string | undefined {
+  const title = record?.title ?? parseObject(record?.fields_json).title;
+  return typeof title === 'string' && title.trim() ? sanitizeText(title) : undefined;
 }
 
 const first = (value: string) => value.split(/\r?\n/, 1)[0].trim();
@@ -23,7 +28,7 @@ export function presentInbox(
 ) {
   const approvals = (inbox.approvals ?? []).map(approval => {
     const summary = sanitizeText(approval.summary);
-    const title = approval.record ? sanitizeText(approval.record.title) : sliceTitle(summary);
+    const title = contextTitle(approval.record) ?? sliceTitle(summary);
     const why = first(summary.slice(summary.indexOf('\n') + 1).trim());
     return {
       key: 'approval:' + approval.id, id: approval.id, kind: 'approval', title, why: why === title ? '' : why,
@@ -39,7 +44,7 @@ export function presentInbox(
     const reason = holdExplanation(sanitizeText(hold.reason));
     return {
       key: 'hold:' + hold.target, id: hold.target, kind: 'hold',
-      title: sanitizeText(hold.record?.title || records.get(id) || hold.target),
+      title: sanitizeText(contextTitle(hold.record) || records.get(id) || hold.target),
       why: first(reason), flow: '', age: relativeAge(hold.since, now), summary: reason,
       hash: '', evidence: '', recordId: hold.record?.id ?? id,
     };

@@ -91,7 +91,7 @@ export async function mockDaemon(request: Request): Promise<Response> {
     return Response.json({ ok: true, result: { id: 'r4' } });
   }
   if (method === 'GET' && pathname === '/v1/owner/devices') {
-    return Response.json({ devices: [{ id: 'd1', label: 'Fixture device', created_at: epoch, last_seen_at: null, revoked_at: null }] });
+    return Response.json({ ok: true, result: [{ id: 'd1', label: 'Fixture device', created: epoch, last_seen: null, revoked: null }] });
   }
   if (method === 'POST' && /\/v1\/owner\/devices\/[^/]+\/revoke$/.test(pathname)) {
     return Response.json({ ok: true });
