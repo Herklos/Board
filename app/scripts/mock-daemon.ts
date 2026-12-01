@@ -10,15 +10,23 @@ const errorStatus: Record<string, number> = {
 
 const epoch = '2026-12-01T08:18:00Z';
 const titles = ['Publish the release notes', 'Check the timeout fallback', 'Approve the test plan', 'Confirm the deployment window'];
-const approvals = titles.map((title, index) => ({
-  id: 'a' + index, step_id: 's' + index, summary: title + '\nReview the criteria before deciding.',
-  summary_hash: 'fixture-hash-' + index, state: 'pending', decided_by: null, decided_at: null, note: null,
-  created_at: epoch,
-}));
 const records = ['open', 'in_progress', 'done', 'fixture_unknown'].map((status, index) => ({
   id: 'r' + index, project: 'default', kind: 'task', status, version: 1,
   fields_json: JSON.stringify({ title: titles[index] }), links_json: '{}', hold_json: null,
   team: 'core', workflow: 'coding-task', run_id: null, frozen_digest: null, created_at: epoch, updated_at: epoch,
+}));
+
+const steps = records.map((record, index) => ({
+  id: 's' + index, run_id: 'run' + index, record_id: record.id, flow_index: 1,
+  name: 'Human approval', role: 'gate', team: 'core', state: 'awaiting_approval',
+  attempt: 1, max_attempts: 1, lease_owner: null, lease_expires_at: null,
+  last_activity_at: epoch, next_run_at: null, commit_sha: null, payload_json: '{}',
+}));
+const approvals = titles.map((title, index) => ({
+  id: 'a' + index, step_id: steps[index].id, summary: title + '\nReview the criteria before deciding.',
+  summary_hash: 'fixture-hash-' + index, state: 'pending', decided_by: null, decided_at: null, note: null,
+  ...(index !== 3 && { record: records[index], step: steps[index] }),
+  ...(index === 0 && { created_at: epoch }),
 }));
 
 export async function mockDaemon(request: Request): Promise<Response> {

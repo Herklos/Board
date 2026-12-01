@@ -63,13 +63,18 @@ const commitProcess = Bun.spawnSync({
 });
 assert.equal(commitProcess.exitCode, 0, 'Fixture Git commit was missing.');
 const commit = commitProcess.stdout.toString().trim();
-for (const title of ['Approve the demo item', 'Decline the demo item', 'Release this demo hold', 'Reopen this demo hold']) {
+function claimDemo(title: string) {
   const record = value(command([
     'file', '--title', title, '--criterion', '[test] The demo check passes',
     '--kind', 'task', '--workflow', 'ui-demo-review', '--url', origin,
   ]), 'record');
   const { step_id } = call('claim_next', { session_id, record_id: record });
   assert(typeof step_id === 'string' && step_id, 'Fixture claim returned no step');
+  return { record, step_id };
+}
+
+for (const title of ['Approve the demo item', 'Decline the demo item', 'Release this demo hold', 'Reopen this demo hold']) {
+  const { record, step_id } = claimDemo(title);
   call('submit', { session_id, step_id, commit, evidence: 'Test evidence: demo checks passed' });
   const result = await owner('/v1/needs-you') as { approvals: Approval[] };
   const approval = result.approvals.find(row => !seen.has(row.id));
@@ -82,8 +87,14 @@ for (const title of ['Approve the demo item', 'Decline the demo item', 'Release 
   }
   items.push({ record, approval: approval.id, title });
 }
+const title = 'Review the dated demo item';
+const fallbackTitle = 'Confirm the demo review criteria';
+const { record, step_id } = claimDemo(title);
+const { approval_id } = call('request_approval', { session_id, step_id, summary: fallbackTitle });
+items.push({ record, approval: approval_id, title });
+
 const final = await owner('/v1/needs-you') as { approvals: Approval[]; holds: Hold[] };
-assert.equal(final.approvals.length, 2);
+assert.equal(final.approvals.length, 3);
 assert.equal(final.holds.length, 2);
 await Bun.write(join(demo, 'fixture.json'), JSON.stringify(items));
-console.log('Seeded two pending approvals and two holds through the CLI and MCP shim.');
+console.log('Seeded three pending approvals (one dated) and two holds through the CLI and MCP shim.');

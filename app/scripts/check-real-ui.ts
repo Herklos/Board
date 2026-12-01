@@ -7,7 +7,7 @@ import { appHeaders } from './app-static';
 const [origin, demo, daemon, binary] = process.argv.slice(2);
 assert(origin && demo && daemon && binary);
 const secret = (await Bun.file(join(demo, 'home/.hboard/ui-secret')).text()).trim();
-const [approve, decline, release, reopen] = await Bun.file(join(demo, 'fixture.json')).json();
+const [approve, decline, release, reopen, dated] = await Bun.file(join(demo, 'fixture.json')).json();
 const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true });
 let phase = 'initial load';
 try {
@@ -43,17 +43,54 @@ try {
   await page.getByRole('button', { name: 'Sign in' }).click();
   const inbox = page.getByTestId('inbox-list');
   await inbox.waitFor();
-  await page.getByRole('button', { name: 'Approvals 2' }).waitFor();
+  await page.getByRole('button', { name: 'Approvals 3' }).waitFor();
   await page.getByRole('button', { name: 'Holds 2' }).waitFor();
   const before = await status();
-  assert.equal(before.open_approvals, 2);
+  assert.equal(before.open_approvals, 3);
   assert.equal(before.holds.length, 2);
+
+  phase = 'approval context and age';
+  const needsYou = '/v1/needs-you';
+  const { approvals } = await get(needsYou);
+  const expanded = approvals.find(row => row.id === dated.approval);
+  assert(expanded?.created_at && Number.isFinite(Date.parse(expanded.created_at)));
+  assert.equal(expanded.record.id, dated.record);
+  assert.equal(expanded.step.id, expanded.step_id);
+  const age = /^(Just now|\d+ min ago)$/;
+  const datedRow = page.getByTestId('inbox-approval:' + dated.approval);
+  await datedRow.getByText(dated.title, { exact: true }).waitFor();
+  await datedRow.click();
+  const detail = page.getByTestId('inbox-detail');
+  await detail.getByText(expanded.step.name, { exact: true }).waitFor();
+  await datedRow.getByText(age).waitFor();
+  const undatedRow = page.getByTestId('inbox-approval:' + approve.approval);
+  assert.equal(approvals.find(row => row.id === approve.approval).created_at, undefined);
+  assert.equal(await undatedRow.getByText(age).count(), 0);
+
+  const inboxRoute = /\/v1\/needs-you(?:\?|$)/;
+  await page.route(inboxRoute, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const row = data.approvals.find(item => item.id === dated.approval);
+    delete row.record;
+    delete row.step;
+    delete row.created_at;
+    await route.fulfill({ response, json: data });
+  });
+  await page.reload();
+  await datedRow.getByText(expanded.summary, { exact: true }).waitFor();
+  await detail.getByText(expanded.step_id, { exact: true }).waitFor();
+  assert.equal(await datedRow.getByText(age).count(), 0);
+  await page.unroute(inboxRoute);
+  await page.reload();
+  await datedRow.getByText(dated.title, { exact: true }).waitFor();
+  console.log('Real approval titles, step names, ages and legacy fallbacks passed.');
 
   phase = 'approve';
   await page.getByTestId('inbox-approval:' + approve.approval).click();
   await page.getByRole('button', { name: 'Approve', exact: true }).click();
   await page.getByText('Approved. The run moves to its next step.').waitFor();
-  assert.equal((await status()).open_approvals, 1);
+  assert.equal((await status()).open_approvals, 2);
   assert.equal((await get('/v1/records/' + encodeURIComponent(approve.record))).record.status, 'approved');
 
   phase = 'reject';
@@ -63,7 +100,7 @@ try {
   await page.getByRole('button', { name: 'Send rejection' }).click();
   await page.getByText('Rejected. The agent gets your reason.').waitFor();
   const rejected = await status();
-  assert.equal(rejected.open_approvals, 0);
+  assert.equal(rejected.open_approvals, 1);
   assert.equal(rejected.holds.length, 3);
 
   phase = 'release';
