@@ -1836,3 +1836,5 @@ mod migration_tests {
         assert_eq!(v, 2);
     }
 }
+
+pub mod devices;

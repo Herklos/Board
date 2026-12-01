@@ -5,6 +5,7 @@
 use hboard_core::config::daemon::DaemonConfig;
 use hboard_core::config::validator::validate_dir;
 use hboard_core::engine::clock::{format_epoch, parse_epoch};
+use hboard_core::store::devices::DeviceStore;
 use hboard_core::store::Store;
 use hboard_sqlite::{SqliteStore, SCHEMA_VERSION};
 use serde_json::{json, Value};
@@ -209,6 +210,40 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         out.push(Check::warn(
             "ui-secret missing (created on first daemon start)",
             "start the daemon once or log in to the web UI",
+        ));
+    }
+
+    // S5: the devices database (paired devices + pairing codes, hashes only).
+    let devices_db = home.join(".hboard/devices.db");
+    if devices_db.exists() {
+        match mode_of(&devices_db) {
+            Some(m) if m & 0o077 == 0 => out.push(Check::ok("devices.db mode is 0600 or stricter")),
+            Some(m) => out.push(Check::fail(
+                format!("devices.db mode is {:04o}", m),
+                format!("chmod 600 {}", devices_db.display()),
+            )),
+            None => out.push(Check::warn("devices.db mode unreadable", "check the file")),
+        }
+        match hboard_sqlite::devices::DevicesDb::open(&devices_db.to_string_lossy()) {
+            Ok(db) => {
+                let active = db
+                    .list_devices()
+                    .map(|l| l.iter().filter(|d| d.revoked_at.is_none()).count())
+                    .unwrap_or(0);
+                out.push(Check::info(format!(
+                    "devices.db schema {} with {active} active device(s)",
+                    db.schema_version().unwrap_or(0)
+                )));
+            }
+            Err(e) => out.push(Check::fail(
+                "devices.db opens",
+                format!("{e}; move it aside and restart the daemon to recreate it"),
+            )),
+        }
+    } else {
+        out.push(Check::warn(
+            "devices.db missing (created on first daemon start)",
+            "pairing needs it; start the daemon once",
         ));
     }
 

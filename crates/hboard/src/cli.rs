@@ -158,6 +158,43 @@ pub enum Commands {
         #[arg(long)]
         since: Option<i64>,
     },
+    /// S5: mint a pairing code on the running daemon and print the link (and
+    /// optionally a QR code) to open on another device.
+    Pair {
+        /// Label for the device being paired, e.g. "phone".
+        #[arg(long)]
+        label: Option<String>,
+        /// Always print a QR code (needs qrencode on PATH).
+        #[arg(long)]
+        qr: bool,
+        /// Never print a QR code, even on a terminal.
+        #[arg(long)]
+        no_qr: bool,
+        /// Daemon base URL; defaults to the running daemon or HBOARD_URL.
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// S5: list paired devices, or revoke one.
+    Devices {
+        #[command(subcommand)]
+        action: DevicesAction,
+        /// Daemon base URL; defaults to the running daemon or HBOARD_URL.
+        #[arg(long, global = true)]
+        url: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DevicesAction {
+    /// List every paired device (id, label, created, last seen, revoked).
+    List,
+    /// Revoke a device by exact id or unique id prefix; its next call is
+    /// refused. The device is not logged out instantly — its session is
+    /// refused on the next request.
+    Revoke {
+        /// Device id or unique prefix.
+        target: String,
+    },
 }
 
 #[derive(Subcommand)]

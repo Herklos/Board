@@ -31,3 +31,5 @@
 ## Amendments
 
 - docs/WORK_ORDER_2_AMENDMENT_1.md (verbatim): S4 must also gate GET /v1/needs-you, /v1/board, /v1/records/{id}, /v1/events (401 no_ui_cookie / wrong_credential / 403 source_not_allowed); confirmed at a657ecd — none of the four handlers reads the headers. Bare-calling tests get a cookie header (input change only). /v1/events keeps no-store.
+
+| 2026-12-01T12:40Z | S5 | pending | ~90 | 597 (312+285fp) | wip/S5; VERIFY OK 597 on the wip tree; devices.db (DeviceStore in core, DevicesDb in sqlite, schema v1, 0600), /pair flow, owner pair-codes/devices routes, hboard pair/devices, device_idle_days (E-CFG-044), doctor + README + THREAT_MODEL; 16 s5 tests 3x green; h5 canaries extended; DN-25..29; deviations: h7_doctor make_home creates devices.db (input only), app/README.md one sentence reworded per UI-agent coordination |

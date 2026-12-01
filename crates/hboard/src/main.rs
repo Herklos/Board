@@ -1,7 +1,7 @@
 //! hboard: the HBoard v0 binary. Subcommands: daemon, mcp, init, validate, token, grants, status.
 
 use hboard::api;
-use hboard::cli::{Cli, Commands, TokenAction};
+use hboard::cli::{Cli, Commands, DevicesAction, TokenAction};
 use hboard::hlog;
 use hboard_core::{config, engine, engine::machine::Engine};
 
@@ -107,6 +107,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             out,
             since,
         } => cmd_export(&project, &out, since)?,
+        Commands::Pair {
+            label,
+            qr,
+            no_qr,
+            url,
+        } => cmd_pair(label, qr, no_qr, url.as_deref()).await?,
+        Commands::Devices { action, url } => cmd_devices(action, url.as_deref()).await?,
         Commands::Backup { project, out } => {
             let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
                 .map_err(|e| format!("daemon.yaml: {}", e))?;
@@ -317,11 +324,11 @@ fn print_up_lines(
     }
     println!("HBoard {} is running at {}/", version, url);
     println!("log: {}", home.join(".hboard/daemon.log").display());
-    // S5 rewords this last line to `Pair a device: hboard pair`.
     println!(
-        "sign in: open the address; on this machine the secret in {} works. To pair another device later: hboard pair",
+        "sign in: open the address; on this machine the secret in {} works",
         home.join(".hboard/ui-secret").display()
     );
+    println!("pair another device (phone, tablet): hboard pair");
 }
 
 /// The pid of the daemon holding the first project's database lock, if any.
@@ -1217,6 +1224,182 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
+/// S5: `hboard pair` — mint a pairing code on the running daemon (the CLI
+/// runs on the daemon host, so the file secret in the cookie is accepted)
+/// and print the link to open on the other device, plus a QR when possible.
+/// The code is shown once and never written to a file.
+async fn cmd_pair(
+    label: Option<String>,
+    qr: bool,
+    no_qr: bool,
+    url: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let resolved = hboard::up::resolve_url(url);
+    if !hboard::up::url_answers(&resolved) {
+        eprintln!("no daemon answers at {resolved}; start it with: hboard up");
+        std::process::exit(2);
+    }
+    let secret = read_ui_secret()?;
+    let client = reqwest::Client::new();
+    let resp = owner_post(
+        &client,
+        &resolved,
+        &format!("hboard_ui={secret}"),
+        "/v1/owner/pair-codes",
+        &serde_json::json!({ "label": label.unwrap_or_else(|| "device".to_string()) }),
+    )
+    .await
+    .map_err(|e| format!("daemon unreachable at {resolved}: {e}"))?;
+    if resp.status() != reqwest::StatusCode::OK {
+        eprintln!(
+            "daemon refused to mint a pairing code: HTTP {}",
+            resp.status()
+        );
+        std::process::exit(1);
+    }
+    let v: serde_json::Value = resp.json().await?;
+    let code = v["code"]
+        .as_str()
+        .ok_or("daemon answer without a code")?
+        .to_string();
+    // The link host prefers public_url (the address the other device can
+    // reach), else the resolved daemon URL.
+    let base = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
+        .ok()
+        .and_then(|c| c.public_url)
+        .unwrap_or_else(|| resolved.clone());
+    let link = format!("{}/pair?code={}", base.trim_end_matches('/'), code);
+    println!("open on the other device: {link}");
+    // QR: explicit --qr, or a terminal without --no-qr.
+    let want_qr = qr || (!no_qr && std::io::IsTerminal::is_terminal(&std::io::stdout()));
+    if want_qr {
+        match render_qr(&link) {
+            Some(out) => print!("{out}"),
+            None => eprintln!("qrencode not available; the link above is the pairing link"),
+        }
+    }
+    Ok(())
+}
+
+/// S5: run `qrencode -t ANSIUTF8 -o -` with the link on stdin — the link
+/// never appears in argv, so it never lands in a process list (DN-26).
+/// Returns None when qrencode is absent or fails.
+fn render_qr(link: &str) -> Option<String> {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("qrencode")
+        .args(["-t", "ANSIUTF8", "-o", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    child.stdin.take()?.write_all(link.as_bytes()).ok()?;
+    let out = child.wait_with_output().ok()?;
+    if out.status.success() && !out.stdout.is_empty() {
+        String::from_utf8(out.stdout).ok()
+    } else {
+        None
+    }
+}
+
+/// S5: `hboard devices list|revoke <target>` — a client of the daemon's
+/// owner routes, UI secret as cookie. `list` never prints a secret.
+async fn cmd_devices(
+    action: DevicesAction,
+    url: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let resolved = hboard::up::resolve_url(url);
+    if !hboard::up::url_answers(&resolved) {
+        eprintln!("no daemon answers at {resolved}; start it with: hboard up");
+        std::process::exit(2);
+    }
+    let secret = read_ui_secret()?;
+    let cookie = format!("hboard_ui={secret}");
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("{}/v1/owner/devices", resolved))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .map_err(|e| format!("daemon unreachable at {resolved}: {e}"))?;
+    if resp.status() != reqwest::StatusCode::OK {
+        eprintln!("daemon refused the device list: HTTP {}", resp.status());
+        std::process::exit(1);
+    }
+    let v: serde_json::Value = resp.json().await?;
+    let devices: Vec<serde_json::Value> = v["result"].as_array().cloned().unwrap_or_default();
+    match action {
+        DevicesAction::List => {
+            if devices.is_empty() {
+                println!("no paired devices");
+            }
+            for d in &devices {
+                let state = match d["revoked"].as_str() {
+                    Some(at) => format!("revoked {at}"),
+                    None => "active".to_string(),
+                };
+                println!(
+                    "{}  {}  created {}  last seen {}  {}",
+                    d["id"].as_str().unwrap_or("?"),
+                    d["label"].as_str().unwrap_or("?"),
+                    d["created"].as_str().unwrap_or("?"),
+                    d["last_seen"].as_str().unwrap_or("-"),
+                    state,
+                );
+            }
+        }
+        DevicesAction::Revoke { target } => {
+            // Exact id wins; otherwise a unique id prefix is accepted.
+            let exact = devices
+                .iter()
+                .find(|d| d["id"].as_str() == Some(target.as_str()));
+            let id = match exact {
+                Some(d) => d["id"].as_str().unwrap_or("?").to_string(),
+                None => {
+                    let prefix: Vec<&serde_json::Value> = devices
+                        .iter()
+                        .filter(|d| {
+                            d["id"]
+                                .as_str()
+                                .map(|i| i.starts_with(&target))
+                                .unwrap_or(false)
+                        })
+                        .collect();
+                    match prefix.len() {
+                        1 => prefix[0]["id"].as_str().unwrap_or("?").to_string(),
+                        0 => {
+                            eprintln!("no device matches '{target}'");
+                            std::process::exit(1);
+                        }
+                        _ => {
+                            eprintln!(
+                                "'{target}' is ambiguous ({} devices match); use the full id",
+                                prefix.len()
+                            );
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            };
+            let resp = owner_post(
+                &client,
+                &resolved,
+                &cookie,
+                &format!("/v1/owner/devices/{id}/revoke"),
+                &serde_json::json!({}),
+            )
+            .await
+            .map_err(|e| format!("daemon unreachable at {resolved}: {e}"))?;
+            if resp.status() != reqwest::StatusCode::OK {
+                eprintln!("daemon refused the revoke: HTTP {}", resp.status());
+                std::process::exit(1);
+            }
+            println!("revoked {id}; its next request is refused");
+        }
+    }
+    Ok(())
+}
+
 /// The projects the daemon hosts: daemon.yaml's projects, or the single
 /// default project when the file lists none.
 fn daemon_projects(cfg: &config::DaemonConfig) -> Vec<config::daemon::ProjectConfig> {
@@ -1363,6 +1546,22 @@ async fn run_daemon(
     });
 
     let ui_secret = load_or_create_ui_secret()?;
+    // S5: device sessions live in ~/.hboard/devices.db (mode 600, only token
+    // hashes stored). The in-memory active set is rebuilt here so a revoked
+    // device is refused on its very next call after a restart.
+    let home = home_dir();
+    let devices_path = home.join(".hboard").join("devices.db");
+    let devices_db = match hboard_sqlite::devices::DevicesDb::open(&devices_path.to_string_lossy())
+    {
+        Ok(d) => d,
+        Err(e) => {
+            return Err(format!("cannot open devices db {}: {e}", devices_path.display()).into())
+        }
+    };
+    let active_devices = std::sync::Arc::new(std::sync::Mutex::new(
+        api::server::load_active_devices(&devices_db),
+    ));
+    let device_idle_secs = cfg.device_idle_days.saturating_mul(86_400);
     // S1: resolve the /app/ bundle (HBOARD_APP_DIR must contain an index.html,
     // else E-CFG-041 and the daemon refuses to start before binding anything).
     let (app_info, app_dir) = hboard::app::startup_app()?;
@@ -1418,6 +1617,9 @@ async fn run_daemon(
         app_dir,
         public_url: cfg.public_url.clone(),
         login_attempts: api::server::LoginLimiter::default(),
+        devices: std::sync::Arc::new(devices_db),
+        active_devices,
+        device_idle_secs,
     });
     let app = api::server::router(state);
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();

@@ -29,6 +29,10 @@ pub struct DaemonConfig {
     /// S4: allow listen on 0.0.0.0 or :: (otherwise refused before binding).
     #[serde(default)]
     pub listen_all_interfaces: bool,
+    /// S5: days a paired device session stays valid without activity
+    /// (default 90). 0 or negative is refused with E-CFG-044.
+    #[serde(default = "default_device_idle_days")]
+    pub device_idle_days: i64,
     /// H1: sweeper interval in seconds (default 60). Tests set it to 1.
     #[serde(default = "default_sweep_interval_secs")]
     pub sweep_interval_secs: u64,
@@ -40,6 +44,10 @@ fn default_sweep_interval_secs() -> u64 {
 
 fn default_shutdown_grace_seconds() -> i64 {
     10
+}
+
+fn default_device_idle_days() -> i64 {
+    90
 }
 
 impl Default for DaemonConfig {
@@ -58,6 +66,7 @@ impl Default for DaemonConfig {
             sweep_interval_secs: default_sweep_interval_secs(),
             public_url: None,
             listen_all_interfaces: false,
+            device_idle_days: default_device_idle_days(),
         }
     }
 }

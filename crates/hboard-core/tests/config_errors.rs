@@ -404,3 +404,18 @@ fn public_url_shape_is_validated() {
         assert!(e.contains("E-CFG-042"), "{} -> {}", u, e);
     }
 }
+
+// S5: device_idle_days must be >= 1 (E-CFG-044); the default (90) is fine.
+#[test]
+fn device_idle_days_is_validated() {
+    use hboard_core::config::daemon::DaemonConfig;
+    assert!(hboard_core::config::validator::validate_daemon(&DaemonConfig::default()).is_ok());
+    for bad in [0, -1, -90] {
+        let cfg = DaemonConfig {
+            device_idle_days: bad,
+            ..DaemonConfig::default()
+        };
+        let e = hboard_core::config::validator::validate_daemon(&cfg).unwrap_err();
+        assert!(e.contains("E-CFG-044"), "{} -> {}", bad, e);
+    }
+}

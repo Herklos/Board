@@ -16,6 +16,8 @@ use std::sync::Arc;
 use hboard_core::engine::clock::{format_epoch, parse_epoch, SharedClock};
 use hboard_core::engine::machine::{Engine, EngineError};
 
+use crate::hlog;
+
 /// Shared API state. `engine` is the default (first) project; `engines` holds
 /// every hosted project in config order (C8).
 pub struct ApiState {
@@ -47,6 +49,14 @@ pub struct ApiState {
     pub public_url: Option<String>,
     /// S4: failed-login attempts per peer address (5 per 60 s -> 429).
     pub login_attempts: LoginLimiter,
+    /// S5: the device store (~/.hboard/devices.db).
+    pub devices: Arc<dyn hboard_core::store::devices::DeviceStore>,
+    /// S5: in-memory set of active device token hashes -> (device id, last
+    /// seen epoch). Updated synchronously on create/revoke, so a revoked
+    /// device is refused on its very next call.
+    pub active_devices: Arc<std::sync::Mutex<HashMap<String, (String, i64)>>>,
+    /// S5: idle expiry for device sessions (daemon.yaml `device_idle_days`).
+    pub device_idle_secs: i64,
 }
 
 impl ApiState {
@@ -66,6 +76,12 @@ impl ApiState {
             app_dir: None,
             public_url: None,
             login_attempts: LoginLimiter::default(),
+            devices: match hboard_sqlite::devices::DevicesDb::in_memory() {
+                Ok(d) => Arc::new(d),
+                Err(e) => panic!("in-memory devices db: {e}"),
+            },
+            active_devices: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            device_idle_secs: 90 * 86_400,
         }
     }
 
@@ -153,6 +169,10 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/owner/tokens", &["GET", "POST"]),
     ("/v1/owner/tokens/revoke", &["POST"]),
     ("/v1/owner/tokens/rotate", &["POST"]),
+    // S5: device sessions — pair-code minting and device management.
+    ("/v1/owner/pair-codes", &["POST"]),
+    ("/v1/owner/devices", &["GET"]),
+    ("/v1/owner/devices/{id}/revoke", &["POST"]),
 ];
 
 /// The MethodRouter for one (path, method) entry of OWNER_ROUTES.
@@ -176,6 +196,9 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/owner/tokens", "POST") => post(owner_create_token),
         ("/v1/owner/tokens/revoke", "POST") => post(owner_revoke_token),
         ("/v1/owner/tokens/rotate", "POST") => post(owner_rotate_token),
+        ("/v1/owner/pair-codes", "POST") => post(owner_create_pair_code),
+        ("/v1/owner/devices", "GET") => get(owner_list_devices),
+        ("/v1/owner/devices/{id}/revoke", "POST") => post(owner_revoke_device),
         other => unreachable!("OWNER_ROUTES entry without a handler: {:?}", other),
     }
 }
@@ -196,6 +219,9 @@ pub fn router(state: Arc<ApiState>) -> Router {
         }
         r = r.route(path, mr);
     }
+    // S5: /pair is the one cookie-less flow — the pairing code itself is the
+    // credential, so it sits outside OWNER_ROUTES (no owner cookie needed).
+    r = r.route("/pair", get(pair_page).post(pair_submit));
     r.layer(axum::middleware::from_fn(security_headers_mw))
         .with_state(state)
 }
@@ -388,14 +414,148 @@ pub fn check_listen(addr: &str, allow_all: bool) -> Result<(), String> {
     }
 }
 
-/// Check the UI cookie (S4: the peer check is separate, in `gate`).
-fn ui_authed(state: &ApiState, headers: &HeaderMap) -> bool {
-    let cookie = headers
-        .get(header::COOKIE)
+/// Value of cookie `name` in the Cookie header, if present.
+fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in cookies.split(';') {
+        let part = part.trim();
+        if let Some(v) = part.strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// S5: an owner credential is either a paired-device token (cookie
+/// `hboard_ui=<device token>` or `Authorization: Bearer <device token>`) or
+/// the file secret in the cookie — the file secret counts from loopback
+/// peers only (DN-25: a tailnet peer must pair instead).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Owner {
+    Device(String),
+    FileSecret,
+}
+
+enum DeviceFail {
+    Expired,
+    Unknown,
+}
+
+/// S5: resolve a device token hash to an active device. Refuses a revoked or
+/// idle-expired device; records activity at most once per 60 s per device.
+/// On an in-memory miss the store is consulted once, so a revoked device is
+/// reported as Expired (403 device_expired) and not as a wrong credential.
+fn device_session(state: &ApiState, hash: &str) -> Result<String, DeviceFail> {
+    let now = state.clock.now_epoch();
+    let mut map = match state.active_devices.lock() {
+        Ok(m) => m,
+        Err(_) => return Err(DeviceFail::Unknown),
+    };
+    match map.get(hash).cloned() {
+        Some((id, last_seen)) => {
+            if now - last_seen > state.device_idle_secs {
+                map.remove(hash);
+                return Err(DeviceFail::Expired);
+            }
+            if now - last_seen >= 60 {
+                map.insert(hash.to_string(), (id.clone(), now));
+                let at = hboard_core::engine::clock::format_epoch(now);
+                let _ = state.devices.touch_device(&id, &at);
+            }
+            Ok(id)
+        }
+        None => {
+            drop(map);
+            match state.devices.get_device_by_token_hash(hash) {
+                Ok(Some(d)) => {
+                    // Revoked (get_device_by_token_hash only matches active
+                    // rows, so a Some here is an active row the map missed —
+                    // re-add it); a revoked row returns None below.
+                    if let Ok(mut m) = state.active_devices.lock() {
+                        m.insert(
+                            hash.to_string(),
+                            (
+                                d.id.clone(),
+                                d.last_seen
+                                    .as_deref()
+                                    .map(parse_epoch)
+                                    .unwrap_or_else(|| parse_epoch(&d.created_at)),
+                            ),
+                        );
+                    }
+                    Ok(d.id)
+                }
+                Ok(None) => {
+                    // Either never issued, or revoked: both are refused; the
+                    // caller maps Unknown to wrong_credential (bearer) or
+                    // no_ui_cookie (cookie), Expired to device_expired.
+                    if state
+                        .devices
+                        .list_devices()
+                        .map(|l| l.iter().any(|x| x.token_hash == hash))
+                        .unwrap_or(false)
+                    {
+                        Err(DeviceFail::Expired)
+                    } else {
+                        Err(DeviceFail::Unknown)
+                    }
+                }
+                Err(_) => Err(DeviceFail::Unknown),
+            }
+        }
+    }
+}
+
+fn device_expired() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({ "ok": false, "error": { "code": "device_expired", "rule": "This device session was revoked or expired after inactivity.", "next": "Pair again: run `hboard pair` on the daemon host and open the link on this device." } })),
+    )
+        .into_response()
+}
+
+/// S5: resolve the owner credential of a request. `Authorization` always
+/// means a device token here (role tokens are rejected with
+/// wrong_credential); without it the UI cookie carries either a device token
+/// or, from loopback only, the file secret.
+fn owner_auth(state: &ApiState, headers: &HeaderMap, peer: IpAddr) -> Result<Owner, Box<Response>> {
+    if let Some(a) = headers
+        .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let expected = format!("hboard_ui={}", state.ui_secret);
-    constant_time_eq(cookie, &expected)
+    {
+        let tok = a.strip_prefix("Bearer ").unwrap_or(a);
+        let h = crate::tokens::hash_token(tok);
+        return match device_session(state, &h) {
+            Ok(id) => Ok(Owner::Device(id)),
+            Err(DeviceFail::Expired) => Err(Box::new(device_expired())),
+            Err(DeviceFail::Unknown) => Err(Box::new(wrong_credential())),
+        };
+    }
+    if let Some(val) = cookie_value(headers, "hboard_ui") {
+        let h = crate::tokens::hash_token(&val);
+        match device_session(state, &h) {
+            Ok(id) => return Ok(Owner::Device(id)),
+            Err(DeviceFail::Expired) => return Err(Box::new(device_expired())),
+            Err(DeviceFail::Unknown) => {}
+        }
+        if constant_time_eq(&val, &state.ui_secret) && peer.is_loopback() {
+            return Ok(Owner::FileSecret);
+        }
+    }
+    Err(Box::new(no_ui_cookie()))
+}
+
+/// Check for any owner credential in the UI cookie (used to reject owner
+/// credentials on the role-token endpoint /v1/call). S5: a device cookie
+/// counts too.
+fn ui_authed(state: &ApiState, headers: &HeaderMap) -> bool {
+    match cookie_value(headers, "hboard_ui") {
+        Some(val) => {
+            device_session(state, &crate::tokens::hash_token(&val)).is_ok()
+                || constant_time_eq(&val, &state.ui_secret)
+        }
+        None => false,
+    }
 }
 
 fn no_ui_cookie() -> Response {
@@ -414,20 +574,15 @@ fn source_not_allowed() -> Response {
         .into_response()
 }
 
-/// S4: the shared gate for every owner/UI route: a refused peer gets 403
-/// source_not_allowed, a role token gets 403 wrong_credential, no cookie
-/// gets 401 no_ui_cookie. Checked in this order (DN-21).
+/// S4+S5: the shared gate for every owner/UI route: a refused peer gets 403
+/// source_not_allowed, a role token gets 403 wrong_credential, a revoked or
+/// idle-expired device gets 403 device_expired, no credential gets 401
+/// no_ui_cookie. Checked in this order (DN-21).
 fn gate(state: &ApiState, headers: &HeaderMap, peer: IpAddr) -> Option<Response> {
     if !peer_allowed(peer) {
         return Some(source_not_allowed());
     }
-    if headers.get(header::AUTHORIZATION).is_some() {
-        return Some(wrong_credential());
-    }
-    if !ui_authed(state, headers) {
-        return Some(no_ui_cookie());
-    }
-    None
+    owner_auth(state, headers, peer).err().map(|r| *r)
 }
 
 /// S4: failed /login attempts per peer: 5 within 60 s -> 429 with
@@ -502,6 +657,80 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// S5: rebuild the in-memory active-device set at daemon start: every device
+/// row that is not revoked, keyed by token hash, with its last-seen epoch.
+pub fn load_active_devices(
+    devices: &dyn hboard_core::store::devices::DeviceStore,
+) -> HashMap<String, (String, i64)> {
+    let mut map = HashMap::new();
+    if let Ok(list) = devices.list_devices() {
+        for d in list {
+            if d.revoked_at.is_none() {
+                let seen = d
+                    .last_seen
+                    .as_deref()
+                    .map(hboard_core::engine::clock::parse_epoch)
+                    .unwrap_or_else(|| hboard_core::engine::clock::parse_epoch(&d.created_at));
+                map.insert(d.token_hash, (d.id, seen));
+            }
+        }
+    }
+    map
+}
+
+/// S5: create a device session: random id and 256-bit token, only the
+/// SHA-256 hash stored, and the in-memory set updated synchronously so the
+/// token works at once (and a later revoke refuses it at once).
+fn create_device_session(
+    state: &ApiState,
+    label: &str,
+) -> Result<(hboard_core::store::devices::Device, String), Box<Response>> {
+    let id = format!("dev-{}", hex::encode(rand::random::<[u8; 8]>()));
+    let token = hex::encode(rand::random::<[u8; 32]>());
+    let hash = crate::tokens::hash_token(&token);
+    let now = state.clock.now_epoch();
+    let at = hboard_core::engine::clock::format_epoch(now);
+    let dev = hboard_core::store::devices::Device {
+        id: id.clone(),
+        label: label.to_string(),
+        token_hash: hash.clone(),
+        created_at: at.clone(),
+        last_seen: Some(at),
+        revoked_at: None,
+    };
+    if let Err(e) = state.devices.create_device(&dev) {
+        return Err(Box::new(
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": { "code": "device_store", "rule": format!("Could not store the device: {e}") } })),
+            )
+                .into_response(),
+        ));
+    }
+    if let Ok(mut map) = state.active_devices.lock() {
+        map.insert(hash, (id.clone(), now));
+    }
+    Ok((dev, token))
+}
+
+/// S5: the Set-Cookie value for a device session cookie.
+fn device_cookie(state: &ApiState, token: &str) -> String {
+    let secure = if state.secure_cookie() {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!("hboard_ui={token}; HttpOnly; SameSite=Strict; Path=/{secure}")
+}
+
+/// Minimal HTML escaping for server-rendered pages.
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// The one session endpoint: POST /v1/call/<tool>. Role tokens only.
@@ -1619,15 +1848,22 @@ async fn login_submit(
     if !origin_ok(&state, &headers) {
         return foreign_origin();
     }
-    let secure = if state.secure_cookie() {
-        "; Secure"
-    } else {
-        ""
+    // S5: the file secret is accepted from loopback only; any other peer must
+    // pair a device with `hboard pair` (DN-25).
+    if !peer.ip().is_loopback() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok":false,"error":{"code":"pair_required","rule":"The UI secret is accepted from the same machine only.","next":"Run `hboard pair` on the daemon host and open the printed link on this device."}})),
+        )
+            .into_response();
+    }
+    // S5: a successful login mints a device session; the cookie carries the
+    // device token, never the file secret.
+    let (_dev, token) = match create_device_session(&state, "this browser") {
+        Ok(x) => x,
+        Err(r) => return *r,
     };
-    let cookie = format!(
-        "hboard_ui={}; HttpOnly; SameSite=Strict; Path=/{}",
-        state.ui_secret, secure
-    );
+    let cookie = device_cookie(&state, &token);
     // C12: a browser form post gets a 303 to the board, keeping the cookie.
     if body.is_form {
         (
@@ -1677,6 +1913,269 @@ async fn logout(
         Json(json!({"ok":true})),
     )
         .into_response()
+}
+
+/// S5: GET /pair?code=... — confirmation page only. It never consumes the
+/// code and never logs the query string (the code is a credential).
+async fn pair_page(
+    State(state): State<Arc<ApiState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !peer_allowed(peer.ip()) {
+        return source_not_allowed();
+    }
+    let code = q.get("code").cloned().unwrap_or_default();
+    if code.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Html("<p>Missing pairing code.</p>".to_string()),
+        )
+            .into_response();
+    }
+    let hash = crate::tokens::hash_token(&code);
+    let now = format_epoch(state.clock.now_epoch());
+    match state.devices.pair_code_label(&hash, &now) {
+        Ok(Some(label)) => Html(format!(
+            "<!doctype html><html><head><title>Pair this device</title></head><body>\
+             <h1>Pair this device</h1>\
+             <p>Pair <strong>{}</strong> with this board?</p>\
+             <form method=\"post\" action=\"/pair\">\
+             <input type=\"hidden\" name=\"code\" value=\"{}\">\
+             <button type=\"submit\">Pair</button>\
+             </form></body></html>",
+            esc(&label),
+            esc(&code)
+        ))
+        .into_response(),
+        Ok(None) => (
+            StatusCode::FORBIDDEN,
+            Html("<p>This pairing code is invalid, used or expired.</p>".to_string()),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": { "code": "device_store", "rule": format!("Could not read the pairing code: {e}") } })),
+        )
+            .into_response(),
+    }
+}
+
+/// S5: POST /pair — consume the code exactly once (atomic), mint a device
+/// session, and answer with a session cookie (browser form) or the token
+/// once (JSON). Bad codes share the /login limiter.
+async fn pair_submit(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: UiBody,
+) -> Response {
+    if !peer_allowed(peer.ip()) {
+        return source_not_allowed();
+    }
+    if headers.get(header::AUTHORIZATION).is_some() {
+        return wrong_credential();
+    }
+    // H8: a cross-site POST to /pair must not pair anything.
+    if !origin_ok(&state, &headers) {
+        return foreign_origin();
+    }
+    let code = body
+        .json
+        .get("code")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let hash = crate::tokens::hash_token(&code);
+    let now_e = state.clock.now_epoch();
+    let now = format_epoch(now_e);
+    // Label first: after a successful consume the code is no longer usable.
+    let label = state
+        .devices
+        .pair_code_label(&hash, &now)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "device".to_string());
+    let consumed = match state.devices.consume_pair_code(&hash, &now) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": { "code": "device_store", "rule": format!("Could not consume the pairing code: {e}") } })),
+            )
+                .into_response()
+        }
+    };
+    if !consumed {
+        if let Some(retry_after) = state.login_attempts.failed(peer.ip(), now_e) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after.to_string())],
+                Json(json!({"ok":false,"error":{"code":"rate_limited","rule":format!("Too many pairing attempts from this address; retry after {} s.", retry_after),"next":"Wait, then try again."}})),
+            )
+                .into_response();
+        }
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok":false,"error":{"code":"bad_code","rule":"This pairing code is invalid, used or expired.","next":"Run `hboard pair` again on the daemon host."}})),
+        )
+            .into_response();
+    }
+    state.login_attempts.succeeded(peer.ip());
+    let (dev, token) = match create_device_session(&state, &label) {
+        Ok(x) => x,
+        Err(r) => return *r,
+    };
+    hlog!(
+        Info,
+        "device_paired",
+        json!({ "device_id": dev.id, "label": dev.label })
+    );
+    let wants_html = body.is_form
+        || headers
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .map(|a| a.contains("text/html"))
+            .unwrap_or(false);
+    if wants_html {
+        (
+            StatusCode::SEE_OTHER,
+            [
+                (header::LOCATION, "/".to_string()),
+                (header::SET_COOKIE, device_cookie(&state, &token)),
+            ],
+        )
+            .into_response()
+    } else {
+        // The token is shown exactly once, here.
+        (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "token": token, "device_id": dev.id })),
+        )
+            .into_response()
+    }
+}
+
+/// S5: POST /v1/owner/pair-codes {label?} — mint a 128-bit pairing code,
+/// valid 300 s, shown once. Owner credential required.
+async fn owner_create_pair_code(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: UiBody,
+) -> Response {
+    if let Some(r) = owner_gate(&state, &headers, peer.ip(), true) {
+        return r;
+    }
+    let label = body
+        .json
+        .get("label")
+        .and_then(|v| v.as_str())
+        .unwrap_or("device")
+        .to_string();
+    let code = hex::encode(rand::random::<[u8; 16]>());
+    let hash = crate::tokens::hash_token(&code);
+    let now_e = state.clock.now_epoch();
+    let pc = hboard_core::store::devices::PairCode {
+        code_hash: hash,
+        label,
+        created_at: format_epoch(now_e),
+        expires_at: format_epoch(now_e + 300),
+        used_at: None,
+    };
+    if let Err(e) = state.devices.create_pair_code(&pc) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": { "code": "device_store", "rule": format!("Could not store the pairing code: {e}") } })),
+        )
+            .into_response();
+    }
+    hlog!(
+        Info,
+        "pair_code_created",
+        json!({ "expires_at": pc.expires_at })
+    );
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "code": code, "expires_at": pc.expires_at })),
+    )
+        .into_response()
+}
+
+/// S5: GET /v1/owner/devices — every device incl. revoked ones; never the
+/// token hash.
+async fn owner_list_devices(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Some(r) = owner_gate(&state, &headers, peer.ip(), false) {
+        return r;
+    }
+    match state.devices.list_devices() {
+        Ok(list) => {
+            let out: Vec<Value> = list
+                .iter()
+                .map(|d| {
+                    json!({
+                        "id": d.id,
+                        "label": d.label,
+                        "created": d.created_at,
+                        "last_seen": d.last_seen,
+                        "revoked": d.revoked_at,
+                    })
+                })
+                .collect();
+            (StatusCode::OK, Json(json!({ "ok": true, "result": out }))).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": { "code": "device_store", "rule": format!("Could not list devices: {e}") } })),
+        )
+            .into_response(),
+    }
+}
+
+/// S5: POST /v1/owner/devices/{id}/revoke — soft-revoke and drop the session
+/// from the in-memory set synchronously, so the next call is refused.
+async fn owner_revoke_device(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Some(r) = owner_gate(&state, &headers, peer.ip(), true) {
+        return r;
+    }
+    let now = format_epoch(state.clock.now_epoch());
+    let hash = state
+        .devices
+        .list_devices()
+        .ok()
+        .and_then(|l| l.into_iter().find(|d| d.id == id).map(|d| d.token_hash));
+    match state.devices.revoke_device(&id, &now) {
+        Ok(true) => {
+            if let (Some(h), Ok(mut map)) = (hash, state.active_devices.lock()) {
+                map.remove(&h);
+            }
+            hlog!(Info, "device_revoked", json!({ "device_id": id }));
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "revoked": id })),
+            )
+                .into_response()
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": { "code": "unknown_device", "rule": "No active device with this id.", "next": "List devices with: hboard devices list" } })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": { "code": "device_store", "rule": format!("Could not revoke the device: {e}") } })),
+        )
+            .into_response(),
+    }
 }
 
 /// The board page: needs-you first, then records. Server-rendered, escaped.

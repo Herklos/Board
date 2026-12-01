@@ -112,6 +112,13 @@ async fn start_two_projects() -> Daemon {
         app_dir: None,              // S1
         public_url: None,           // S4
         login_attempts: hboard::api::server::LoginLimiter::default(), // S4
+        devices: std::sync::Arc::new(
+            hboard_sqlite::devices::DevicesDb::in_memory().unwrap(), // test code
+        ), // S5
+        active_devices: std::sync::Arc::new(
+            std::sync::Mutex::new(std::collections::HashMap::new()),
+        ), // S5
+        device_idle_secs: 90 * 86_400, // S5
     };
     let app = router(Arc::new(state));
     tokio::spawn(async move {

@@ -98,6 +98,10 @@ fn make_home(tag: &str, listen: &str) -> (PathBuf, PathBuf) {
     }
     // Create the db (open() migrates and tightens the mode to 0600).
     let _store = SqliteStore::open(db_path.to_str().unwrap()).unwrap();
+    // S5: devices.db, mode 0600 (as the daemon creates it on first start).
+    let _devices =
+        hboard_sqlite::devices::DevicesDb::open(home.join(".hboard/devices.db").to_str().unwrap())
+            .unwrap();
     (home, project)
 }
 

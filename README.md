@@ -168,7 +168,23 @@ Each session follows the role's skill in `.hboard/skills/` (`plan`, `build`, `ve
 
 ### 5. Drive it from the browser
 
-Open `http://127.0.0.1:7878/login`. The login secret is in `~/.hboard/ui-secret`.
+Open `http://127.0.0.1:7878/login`. On the same machine, the login secret in
+`~/.hboard/ui-secret` works. To use the UI from another device (phone, tablet,
+another laptop over the tailnet), pair it first:
+
+```sh
+hboard pair                 # prints a link (and a QR code on a terminal); open it on the other device
+hboard pair --label phone --no-qr
+hboard devices list          # paired devices: id, label, created, last seen, revoked
+hboard devices revoke dev-1a2b3c4d   # refuse that device on its next request
+```
+
+A pairing code is valid for 5 minutes, works exactly once, and only its SHA-256
+hash is stored in `~/.hboard/devices.db` (mode 600). Logging in mints a device
+session too: the browser cookie then carries a device token, never the file
+secret. The file secret itself is accepted from loopback only; any other peer
+gets `pair_required`. A device session expires after `device_idle_days` in
+`~/.hboard/daemon.yaml` (default 90) without activity.
 
 File new items with the New item form, approve gates and spec changes, release or
 withdraw holds, and see what needs you.

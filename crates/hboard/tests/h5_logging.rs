@@ -69,6 +69,8 @@ fn logs_never_contain_secrets() {
         .build()
         .unwrap();
     let mut enrolled = String::new();
+    let mut pair_code = String::new();
+    let mut device_token = String::new();
     rt.block_on(async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -144,6 +146,31 @@ fn logs_never_contain_secrets() {
         assert_eq!(r.status(), 200);
         let body = r.text().await.unwrap();
         assert!(!body.contains(&enrolled), "list must not contain the token");
+        // S5: a pairing code and the device token it mints are credentials;
+        // neither the code, nor the token, nor the "?code=" query string may
+        // land in the log (the GET /pair page carries the code in the URL).
+        let v: serde_json::Value = client
+            .post(format!("{}/v1/owner/pair-codes", base))
+            .header("Cookie", format!("hboard_ui={}", CANARY_SECRET))
+            .json(&serde_json::json!({"label": "canary-phone"}))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["ok"], true);
+        pair_code = v["code"].as_str().unwrap().to_string();
+        let r = client
+            .get(format!("{}/pair?code={}", base, pair_code))
+            .send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let v: serde_json::Value = client
+            .post(format!("{}/pair", base))
+            .json(&serde_json::json!({"code": pair_code}))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["ok"], true);
+        device_token = v["token"].as_str().unwrap().to_string();
+        let r = client
+            .get(format!("{}/v1/owner/devices", base))
+            .header("Cookie", format!("hboard_ui={}", device_token))
+            .send().await.unwrap();
+        assert_eq!(r.status(), 200, "device token must work as cookie");
     });
 
     let log = std::fs::read_to_string(&log_path).unwrap();
@@ -170,6 +197,23 @@ fn logs_never_contain_secrets() {
     assert!(
         !log.contains(&enrolled),
         "log contains the enrolled token: {}",
+        log
+    );
+    // S5: the pair code, the device token and the query string never appear.
+    assert!(!pair_code.is_empty() && !device_token.is_empty());
+    assert!(
+        !log.contains(&pair_code),
+        "log contains the pair code: {}",
+        log
+    );
+    assert!(
+        !log.contains(&device_token),
+        "log contains the device token: {}",
+        log
+    );
+    assert!(
+        !log.contains("code="),
+        "log contains a query string: {}",
         log
     );
     // File mode is 0600.

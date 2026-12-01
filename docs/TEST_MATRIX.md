@@ -181,3 +181,22 @@
 | login_limiter_table_is_bounded_at_1024 | crates/hboard/tests/s4_peer.rs | pass |
 | daemon_refuses_wildcard_listen_before_binding | crates/hboard/tests/s4_peer.rs (spawned binary) | pass |
 | public_url_shape_is_validated | crates/hboard-core/tests/config_errors.rs | pass |
+| pair_code_valid_299s_refused_at_301 | crates/hboard/tests/s5_pair.rs (injected clock) | pass |
+| pair_get_page_never_consumes_the_code | crates/hboard/tests/s5_pair.rs | pass |
+| pair_concurrent_posts_exactly_one_winner | crates/hboard/tests/s5_pair.rs (20 concurrent) | pass |
+| pair_bad_codes_hit_the_limiter_429 | crates/hboard/tests/s5_pair.rs | pass |
+| pair_post_rejects_role_token_and_foreign_origin | crates/hboard/tests/s5_pair.rs | pass |
+| device_token_works_as_cookie_and_bearer_on_owner_routes | crates/hboard/tests/s5_pair.rs | pass |
+| revoked_device_refused_on_next_call_cookie_and_bearer | crates/hboard/tests/s5_pair.rs | pass |
+| idle_expired_device_refused | crates/hboard/tests/s5_pair.rs (injected clock) | pass |
+| login_mints_device_cookie_never_the_file_secret | crates/hboard/tests/s5_pair.rs | pass |
+| file_secret_from_tailnet_peer_gets_pair_required_not_a_session | crates/hboard/tests/s5_pair.rs (forged peer) | pass |
+| loopback_peer_any_127_address_can_log_in | crates/hboard/tests/s5_pair.rs (forged peer) | pass |
+| owner_list_devices_never_exposes_hash_or_token | crates/hboard/tests/s5_pair.rs | pass |
+| new_owner_routes_require_owner_credential_and_peer | crates/hboard/tests/s5_pair.rs | pass |
+| devices_db_file_holds_only_hashes_and_is_mode_600 | crates/hboard/tests/s5_pair.rs (file-backed store) | pass |
+| real_daemon_creates_devices_db_0600 | crates/hboard/tests/s5_pair.rs (spawned binary) | pass |
+| cli_pair_qr_sends_link_to_qrencode_stdin_not_argv_and_devices_roundtrip | crates/hboard/tests/s5_pair.rs (real daemon + fake qrencode) | pass |
+| device_idle_days_is_validated | crates/hboard-core/tests/config_errors.rs | pass |
+| devices_schema (fresh v1 + 0600, legacy upgrade, newer refused, pair-code atomicity) | crates/hboard-sqlite/tests/devices_schema.rs | pass |
+| logs_never_contain_secrets (S5 pair-code/device-token/query-string canaries) | crates/hboard/tests/h5_logging.rs | pass |

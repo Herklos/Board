@@ -517,5 +517,13 @@ pub fn validate_daemon(cfg: &super::daemon::DaemonConfig) -> Result<(), String> 
             return Err(bad("port is not a number"));
         }
     }
+    // S5: device_idle_days must be at least 1 (0 would expire every device
+    // session on its first check).
+    if cfg.device_idle_days < 1 {
+        return Err(format!(
+            "E-CFG-044 device_idle_days_invalid: device_idle_days is {} in daemon.yaml; want an integer >= 1 (default 90)",
+            cfg.device_idle_days
+        ));
+    }
     Ok(())
 }
