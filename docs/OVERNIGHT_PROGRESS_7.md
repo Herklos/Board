@@ -9,3 +9,4 @@
 |---|---|---|---|---|---|
 | 2026-12-01T19:00Z | setup | 9a09b41 | 0 | 652 | WORK_ORDER_7 saved verbatim; base 4bb5bd8; baseline VERIFY OK 652 (342+310), fmt/clippy clean |
 | 2026-12-01T19:20Z | E1 | 8e01ff2 | ~20 | 653 | scenario A+H end-to-end real process: file/claim/submit/verify/approve/hold/release/export/backup; per-phase event+needs-you+board counts; idempotent replay, summary_changed, already_decided |
+| 2026-12-01T19:30Z | E2 | fd6f7a0 | ~10 | 656 | 10 agents x 20 records concurrent claims: no double lease, monotonic seq (seeds 7,1,2,3,42,99,123,777,2026,31337,555); kill -9 + restart: approval survives, second decide is already_decided, exactly one decide event |

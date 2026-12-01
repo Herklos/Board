@@ -224,3 +224,5 @@
 | backup_file_created_before_migrating_non_empty_db (W4-2 semantics: source-version name, VACUUM INTO image, 0600, skip on rerun) | crates/hboard-sqlite/src/lib.rs unit | pass |
 | doctor_reports_pre_migration_backup_as_info | crates/hboard/tests/h7_doctor.rs | pass |
 | e1_solo_day_scenario_a_and_h_real_process | crates/hboard/tests/e2e_solo_day.rs (real daemon process, CLI setup, per-phase counts) | pass |
+| e2_concurrent_claims_no_double_lease_seeded | crates/hboard/tests/e2e_concurrency.rs (10 agents x 20 records, seeded shuffle, HBOARD_SEED) | pass |
+| e2_kill9_restart_nothing_decided_twice | crates/hboard/tests/e2e_concurrency.rs (real kill -9, restart, double decide) | pass |
