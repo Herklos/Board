@@ -365,23 +365,40 @@ async fn app_redirect_methods_fallback_404() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn embedded_placeholder_served_and_status_reports_app() {
-    let fx = fixture("emb", None).await; // app/dist is absent in a fresh clone
+    // Bundle-independent (work order 3 item 1): build.rs picks app/dist when
+    // it has an index.html, else app/placeholder, and stamps HB_APP_SOURCE.
+    // The expected source and hash are derived from the same env var and the
+    // embedded APP_FILES table, so this test passes with either bundle.
+    let expected_source = env!("HB_APP_SOURCE");
+    let fx = fixture("emb", None).await;
     let c = client();
     let r = c.get(format!("{}/app/", fx.base)).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 200);
-    assert!(r.text().await.unwrap().contains("HBoard"));
-    // The hashed placeholder script is immutable.
-    let r = c
-        .get(format!("{}/app/assets/placeholder-a1b2c3d4.js", fx.base))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status().as_u16(), 200);
-    assert_eq!(
-        r.headers().get("cache-control").unwrap().to_str().unwrap(),
-        "public, max-age=31536000, immutable"
+    let body = r.text().await.unwrap();
+    assert!(
+        body.contains("<!doctype html>"),
+        "index must be html: {body}"
     );
-    // /v1/status gains the app block; source is "placeholder" in this build.
+    // Every hashed asset in the embedded bundle is served immutable.
+    let hashed: Vec<&&str> = hboard::app::APP_FILES
+        .iter()
+        .map(|(p, _)| p)
+        .filter(|p| hboard::app::is_hashed_name(p))
+        .collect();
+    for p in &hashed {
+        let r = c
+            .get(format!("{}/app/{}", fx.base, p))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200, "{p}");
+        assert_eq!(
+            r.headers().get("cache-control").unwrap().to_str().unwrap(),
+            "public, max-age=31536000, immutable",
+            "{p}"
+        );
+    }
+    // /v1/status reports the app block of the bundle build.rs picked.
     let r = c
         .get(format!("{}/v1/status", fx.base))
         .header("cookie", format!("hboard_ui={}", fx.ui_secret))
@@ -390,7 +407,19 @@ async fn embedded_placeholder_served_and_status_reports_app() {
         .unwrap();
     assert_eq!(r.status().as_u16(), 200);
     let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v["app"]["source"], "placeholder", "{}", v["app"]);
+    assert_eq!(
+        v["app"]["source"].as_str().unwrap(),
+        expected_source,
+        "{}",
+        v["app"]
+    );
+    let expected_hash = hash_files(hboard::app::APP_FILES.iter().map(|&(p, b)| (p, b)));
+    assert_eq!(
+        v["app"]["hash"].as_str().unwrap(),
+        expected_hash,
+        "{}",
+        v["app"]
+    );
     let h = v["app"]["hash"].as_str().unwrap();
     assert_eq!(h.len(), 16, "{h}");
     assert!(h.chars().all(|c| c.is_ascii_hexdigit()), "{h}");
@@ -401,6 +430,55 @@ async fn embedded_placeholder_served_and_status_reports_app() {
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 401);
+}
+
+/// Work order 3 item 1, dist case: a temporary HBOARD_APP_DIR holding a
+/// "built" bundle (its own index.html and a hashed asset) is served instead
+/// of the embedded one, and /v1/status reports source "dir" with the hash of
+/// that folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_dir_dist_case_served_and_status_reports_dir_source() {
+    let dir = fixture_dir("dist");
+    std::fs::write(
+        dir.join("index.html"),
+        "<!doctype html><html><body><h1>Built app</h1></body></html>",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    std::fs::write(dir.join("assets/app-0123456789abcdef.js"), "console.log(1)").unwrap();
+    let fx = fixture("dist", Some(dir.clone())).await;
+    let c = client();
+    let r = c.get(format!("{}/app/", fx.base)).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert!(
+        r.text().await.unwrap().contains("Built app"),
+        "the HBOARD_APP_DIR bundle must be served, not the embedded one"
+    );
+    let r = c
+        .get(format!("{}/app/assets/app-0123456789abcdef.js", fx.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(
+        r.headers().get("cache-control").unwrap().to_str().unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    let r = c
+        .get(format!("{}/v1/status", fx.base))
+        .header("cookie", format!("hboard_ui={}", fx.ui_secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(v["app"]["source"], "dir", "{}", v["app"]);
+    // Recompute the folder hash the way startup_app does and compare.
+    let mut files: Vec<(String, Vec<u8>)> = vec![];
+    collect_dir(&dir, &dir, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let expected = hash_files(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
+    assert_eq!(v["app"]["hash"].as_str().unwrap(), expected, "{}", v["app"]);
 }
 
 #[test]

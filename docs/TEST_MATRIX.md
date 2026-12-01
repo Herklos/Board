@@ -200,3 +200,5 @@
 | device_idle_days_is_validated | crates/hboard-core/tests/config_errors.rs | pass |
 | devices_schema (fresh v1 + 0600, legacy upgrade, newer refused, pair-code atomicity) | crates/hboard-sqlite/tests/devices_schema.rs | pass |
 | logs_never_contain_secrets (S5 pair-code/device-token/query-string canaries) | crates/hboard/tests/h5_logging.rs | pass |
+| app_dir_dist_case_served_and_status_reports_dir_source | crates/hboard/tests/s1_app.rs (temp HBOARD_APP_DIR dist bundle) | pass |
+| embedded_placeholder_served_and_status_reports_app (bundle-independent via HB_APP_SOURCE) | crates/hboard/tests/s1_app.rs | pass |
