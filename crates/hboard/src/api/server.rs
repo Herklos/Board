@@ -306,19 +306,35 @@ fn host_port_of(s: &str) -> (String, u16) {
     }
 }
 
-/// H8+S4: every UI POST must come from the daemon's own address or from the
-/// `public_url` host — an Origin header matching one of them, or, when
-/// Origin is absent, a Host header matching one of them. Host AND port must
-/// match.
+/// W4-1: when the daemon listens on a wildcard host (0.0.0.0, ::, empty), the
+/// loopback names on the SAME port are also accepted, so a loopback browser or
+/// `hboard pair` on the host (which sends Host/Origin 127.0.0.1:<port>, never
+/// 0.0.0.0:<port>) works. No other host is added: DNS rebinding keeps the
+/// attacker's name in the Host header.
+fn wildcard_loopback_ok(own_host: &str, own_port: u16, host: &str, port: u16) -> bool {
+    matches!(own_host, "0.0.0.0" | "::" | "")
+        && port == own_port
+        && matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+/// H8+S4+W4-1: every UI POST must come from the daemon's own address, from
+/// the `public_url` host, or — on a wildcard listen — from a loopback name on
+/// the same port: an Origin header matching one of them, or, when Origin is
+/// absent, a Host header matching one of them. Host AND port must match.
 fn origin_ok(state: &ApiState, headers: &HeaderMap) -> bool {
+    let (own_host, own_port) = host_port_of(&state.own_addr);
     let candidates = |v: &str| {
-        let hp = host_port_of(v);
-        hp == host_port_of(&state.own_addr)
+        let (h, p) = host_port_of(v);
+        (h == own_host && p == own_port)
             || state
                 .public_url
                 .as_deref()
-                .map(|p| hp == host_port_of(p))
+                .map(|pu| {
+                    let (ph, pp) = host_port_of(pu);
+                    h == ph && p == pp
+                })
                 .unwrap_or(false)
+            || wildcard_loopback_ok(&own_host, own_port, &h, p)
     };
     match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         Some(o) => candidates(o),

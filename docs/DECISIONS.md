@@ -248,3 +248,9 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 - Question: G1/G3 nested the full Step and Record structs, so fields_json, links_json and hold_json traveled on every poll.
 - Choice: /v1/needs-you now nests only the documented fields — record {id, title, kind, workflow, status} (title extracted from fields_json, both omitted when unavailable) and step {id, name, role, flow_index, state}. G4 (/v1/records/{id}) keeps full Step structs, as its spec row documents.
 - Reason: the needs-you endpoint is polled; the record detail endpoint is fetched on demand and its spec documents the full shape.
+
+## DN-33 — W4-1: wildcard listen accepts loopback names on the same port
+
+- Question: with `listen: 0.0.0.0:7878`, `origin_ok` compared Origin/Host against `0.0.0.0:7878`, so every loopback POST was refused (hboard pair 403, loopback browser foreign_origin).
+- Choice: when the listen host is a wildcard (0.0.0.0, ::, empty), Origin/Host of `127.0.0.1`, `localhost` or `[::1]` on the SAME port are also accepted. No other host is added — DNS rebinding keeps the attacker's name in Host. Non-wildcard listens gain nothing.
+- Reason: the host itself must be able to pair and use the UI over loopback; the peer check (source_not_allowed) is unchanged and still refuses non-loopback, non-tailnet peers.

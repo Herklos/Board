@@ -101,6 +101,25 @@ With a wildcard `listen` (`0.0.0.0`/`::`, needs `listen_all_interfaces: true`), 
 never prints `http://0.0.0.0:...` — with no `public_url` it prints a next line asking you to
 set `public_url` to the address other devices use; `hboard doctor` warns about the same.
 
+### Pair a phone
+
+One daemon on the host, one phone on the same tailnet:
+
+```sh
+# ~/.hboard/daemon.yaml on the host:
+#   listen: 0.0.0.0:7878
+#   listen_all_interfaces: true
+#   public_url: http://<tailnet-address-of-the-host>:7878
+hboard up                # starts the daemon and prints the public_url address
+hboard pair --no-qr      # run on the host: prints the pairing link (QR on a terminal)
+```
+
+Open the printed link (or scan the QR) on the phone and confirm the pairing; the phone gets a
+device session and the web UI at the `public_url` address. On a wildcard listen, the daemon
+also accepts UI posts from `127.0.0.1`, `localhost` and `[::1]` on the same port, so the host
+itself can use the UI over loopback. Every non-loopback, non-tailnet peer gets
+`source_not_allowed` (403) on every route, and every cross-site POST gets `foreign_origin`.
+
 ### 3. Mint a token per role and generate each harness's settings
 
 ```sh

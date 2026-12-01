@@ -214,3 +214,7 @@
 | board_cursor_round_trips_for_hyphenated_project | crates/hboard/tests/w3_ui_fields.rs | pass |
 | g5_events_pagination_since_exclusive_and_cursors | crates/hboard/tests/w3_ui_fields.rs | pass |
 | v5_database_upgrades_to_approval_created_at | crates/hboard-sqlite/tests/migrations.rs | pass |
+| w4_1_wildcard_listen_accepts_loopback_names_on_same_port | crates/hboard/tests/w4_wildcard.rs (in-process) | pass |
+| w4_1_non_wildcard_listen_does_not_gain_loopback_alias | crates/hboard/tests/w4_wildcard.rs (control) | pass |
+| w4_1_real_wildcard_daemon_loopback_pair_login_and_refusals | crates/hboard/tests/w4_wildcard.rs (real process: pair CLI, login, evil Origin/Host) | pass |
+| w4_1_real_non_loopback_peer_gets_source_not_allowed | crates/hboard/tests/w4_wildcard.rs (real process, LAN source) | pass |
