@@ -14,6 +14,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// Fixture guard: removes the temp dir on drop, also on panic (W6-1 pattern).
+struct CleanDir(PathBuf);
+impl Drop for CleanDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn repo_root() -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
 }
@@ -62,6 +70,7 @@ impl Rng {
 }
 
 struct Fx {
+    _clean: Vec<CleanDir>,
     home: PathBuf,
     project: PathBuf,
     base: String,
@@ -140,6 +149,10 @@ impl Fx {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         Fx {
+            _clean: vec![
+                CleanDir(home.to_path_buf()),
+                CleanDir(project.to_path_buf()),
+            ],
             home: home.to_path_buf(),
             project: project.to_path_buf(),
             base: format!("http://{}", addr),
@@ -258,7 +271,7 @@ impl Fx {
         r.json().await.unwrap()
     }
 
-    async fn kill9(mut self) {
+    async fn kill9(&mut self) {
         let pid = self.child.id().unwrap();
         let _ = std::process::Command::new("kill")
             .args(["-9", &pid.to_string()])
@@ -279,7 +292,7 @@ async fn e2_concurrent_claims_no_double_lease_seeded() {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(7);
-        let fx = Fx::start("conc").await;
+        let mut fx = Fx::start("conc").await;
         let client = reqwest::Client::new();
         let n_records = 20;
         let n_sessions = 10;
@@ -369,7 +382,7 @@ async fn e2_concurrent_claims_no_double_lease_seeded() {
 #[tokio::test]
 async fn e2_kill9_restart_nothing_decided_twice() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
-        let fx = Fx::start("kill9").await;
+        let mut fx = Fx::start("kill9").await;
         let home = fx.home.clone();
         let project = fx.project.clone();
         let client = reqwest::Client::new();
@@ -389,7 +402,7 @@ async fn e2_kill9_restart_nothing_decided_twice() {
         // SIGKILL the daemon with the approval pending.
         fx.kill9().await;
         // Restart on the SAME home and database.
-        let fx = Fx::start_in(&home, &project).await;
+        let mut fx = Fx::start_in(&home, &project).await;
         let (ui, cookie) = fx.ui().await;
         let ny = fx.get(&ui, &cookie, "/v1/needs-you?project=default").await;
         let apprs = ny["approvals"].as_array().unwrap();

@@ -14,6 +14,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// Fixture guard: removes the temp dir on drop, also on panic (W6-1 pattern).
+struct CleanDir(PathBuf);
+impl Drop for CleanDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn repo_root() -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
 }
@@ -110,6 +118,8 @@ fn cli(home: &Path, project: &Path, args: &[&str]) -> std::process::Output {
 async fn e7_stale_lock_after_kill9_and_second_daemon_and_port_in_use() {
     tokio::time::timeout(std::time::Duration::from_secs(90), async {
         let (home, project) = make_home("faults", "127.0.0.1:0");
+        let _g_home = CleanDir(home.clone());
+        let _g_project = CleanDir(project.clone());
         // first daemon
         let (child, line) = spawn_daemon(&home, &project).await;
         assert!(line.starts_with("listening on "), "{line}");
@@ -134,6 +144,8 @@ async fn e7_stale_lock_after_kill9_and_second_daemon_and_port_in_use() {
         assert!(msg.contains("locked by pid"), "lock message: {msg}");
         // port in use: a daemon told to bind the SAME port must fail clearly
         let (home2, project2) = make_home("portbusy", &addr);
+        let _g_home2 = CleanDir(home2.clone());
+        let _g_project2 = CleanDir(project2.clone());
         let out = cli(&home2, &project2, &["daemon"]);
         assert!(!out.status.success(), "port-in-use daemon must fail");
         let msg = format!(
@@ -187,6 +199,8 @@ impl Drop for KillThese {
 async fn e7_ten_concurrent_up_exactly_one_daemon() {
     tokio::time::timeout(std::time::Duration::from_secs(90), async {
         let (home, project) = make_home("up10", "127.0.0.1:0");
+        let _g_home = CleanDir(home.clone());
+        let _g_project = CleanDir(project.clone());
         let mut handles = Vec::new();
         for _ in 0..10 {
             let home = home.clone();

@@ -16,6 +16,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// Fixture guard: removes the temp dir on drop, also on panic (W6-1 pattern).
+struct CleanDir(PathBuf);
+impl Drop for CleanDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn repo_root() -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
 }
@@ -81,7 +89,9 @@ struct Cred {
 async fn e5_auth_matrix_route_x_credential_x_peer_x_origin() {
     tokio::time::timeout(std::time::Duration::from_secs(180), async {
         let home = temp_dir("home");
+        let _g_home = CleanDir(home.clone());
         let project = temp_dir("proj");
+        let _g_project = CleanDir(project.clone());
         copy_dir(&repo_root().join("examples/hboard"), &project.join(".hboard"));
         let db_path = project.join("board.db");
         std::fs::create_dir_all(home.join(".hboard")).unwrap();

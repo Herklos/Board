@@ -11,6 +11,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// Fixture guard: removes the temp dir on drop, also on panic (W6-1 pattern).
+struct CleanDir(PathBuf);
+impl Drop for CleanDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn repo_root() -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
 }
@@ -120,6 +128,8 @@ fn cli(home: &Path, project: &Path, args: &[&str]) -> String {
 async fn e10_sigterm_under_load_then_restart_consistent() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
         let (home, project) = make_home("load");
+        let _g_home = CleanDir(home.clone());
+        let _g_project = CleanDir(project.clone());
         let (mut child, line) = spawn_daemon(&home, &project).await;
         assert!(line.starts_with("listening on "), "{line}");
         let base = format!("http://{}", line.trim().strip_prefix("listening on ").unwrap());
@@ -204,6 +214,8 @@ async fn e10_sigterm_during_start_and_20_start_stop_cycles() {
         // promptly (no hang), whatever the exit code.
         {
             let (home, project) = make_home("early");
+            let _g_home = CleanDir(home.clone());
+            let _g_project = CleanDir(project.clone());
             let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
                 .arg("daemon")
                 .env("HOME", &home)
@@ -221,6 +233,8 @@ async fn e10_sigterm_during_start_and_20_start_stop_cycles() {
         }
         // 20 start-stop cycles: each must print "listening on" and exit 0 on SIGTERM
         let (home, project) = make_home("cycles");
+        let _g_home = CleanDir(home.clone());
+        let _g_project = CleanDir(project.clone());
         for i in 0..20 {
             let (mut child, line) = spawn_daemon(&home, &project).await;
             assert!(line.starts_with("listening on "), "cycle {i}: {line}");

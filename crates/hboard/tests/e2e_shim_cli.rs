@@ -15,6 +15,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// Fixture guard: removes the temp dir on drop, also on panic (W6-1 pattern).
+struct CleanDir(PathBuf);
+impl Drop for CleanDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn repo_root() -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
 }
@@ -167,6 +175,8 @@ fn e8_shim_frames_and_grants_real_daemon() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let (base, home, project, mut child) = start_daemon("e8").await;
+        let _g_home = CleanDir(home.clone());
+        let _g_project = CleanDir(project.clone());
         let b_tok = token(&home, &project, "builder", "b1");
         let r_tok = token(&home, &project, "reviewer", "r1");
         // file one record so claim/read have something
@@ -265,7 +275,9 @@ fn e8_shim_frames_and_grants_real_daemon() {
 #[test]
 fn e8_cli_misuse_exit_codes_no_daemon() {
     let home = temp_dir("cli-home");
+    let _g_home = CleanDir(home.clone());
     let project = temp_dir("cli-proj");
+    let _g_project = CleanDir(project.clone());
     copy_dir(
         &repo_root().join("examples/hboard"),
         &project.join(".hboard"),

@@ -15,6 +15,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// Fixture guard: removes the temp dir on drop, also on panic (W6-1 pattern).
+struct CleanDir(PathBuf);
+impl Drop for CleanDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn repo_root() -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
 }
@@ -43,6 +51,7 @@ fn copy_dir(src: &Path, dst: &Path) {
 const EV_OK: &str = r#"{"check":"cargo test","exit_code":0}"#;
 
 struct Fx {
+    _clean: Vec<CleanDir>,
     home: PathBuf,
     project: PathBuf,
     base: String,
@@ -112,6 +121,10 @@ impl Fx {
         }
         assert!(!secret.is_empty(), "ui-secret not created");
         Fx {
+            _clean: vec![
+                CleanDir(home.to_path_buf()),
+                CleanDir(project.to_path_buf()),
+            ],
             home,
             project,
             base: format!("http://{}", addr),

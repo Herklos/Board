@@ -13,6 +13,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// Fixture guard: removes the temp dir on drop, also on panic (W6-1 pattern).
+struct CleanDir(PathBuf);
+impl Drop for CleanDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn repo_root() -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
 }
@@ -38,7 +46,7 @@ fn copy_dir(src: &Path, dst: &Path) {
     }
 }
 
-async fn start_daemon(tag: &str) -> (String, String, PathBuf, tokio::process::Child) {
+async fn start_daemon(tag: &str) -> (String, String, PathBuf, PathBuf, tokio::process::Child) {
     let home = temp_dir(&format!("{}-home", tag));
     let project = temp_dir(&format!("{}-proj", tag));
     copy_dir(
@@ -100,7 +108,7 @@ async fn start_daemon(tag: &str) -> (String, String, PathBuf, tokio::process::Ch
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    (base, secret, home, child)
+    (base, secret, home, project, child)
 }
 
 async fn mint_code(client: &reqwest::Client, base: &str, secret: &str, label: &str) -> String {
@@ -119,7 +127,9 @@ async fn mint_code(client: &reqwest::Client, base: &str, secret: &str, label: &s
 #[tokio::test]
 async fn e6_pairing_race_200_devices_revoke_race_hostile_label() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
-        let (base, secret, _home, mut child) = start_daemon("e6").await;
+        let (base, secret, home, project, mut child) = start_daemon("e6").await;
+        let _g_project = CleanDir(project.clone());
+        let _g_home = CleanDir(home.clone());
         let client = reqwest::Client::new();
         let cookie = format!("hboard_ui={}", secret);
 
