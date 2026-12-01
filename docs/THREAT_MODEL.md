@@ -1,0 +1,79 @@
+# HBoard threat model
+
+Scope: one owner, one daemon, several agent sessions (Claude Code / Codex CLI)
+on the owner's machines, all on a tailnet. The board coordinates work; it is
+not a sandbox. This document names what is defended, what is not, and which
+test proves each row.
+
+## Assets
+
+- **Approval authority** — the UI secret and its cookie. Whoever holds it can
+  approve spec changes and release holds.
+- **Role tokens** — bearer tokens in the project database (hashed at rest).
+  Whoever holds one can call board tools as that role.
+- **The repository** — the daemon drives git on `repo_path` (trunk branch,
+  worktrees, landings).
+- **The database** — records, runs, steps, verdicts, approvals, events, agent
+  token hashes, schedules.
+
+## Actors
+
+- A compromised or confused agent session (runs shell commands with the
+  owner's rights).
+- Malicious text written by an agent (item bodies, evidence, facts, notes)
+  that is later read by another agent or shown to the owner.
+- Another local user on the same machine.
+- A network attacker on the tailnet.
+- The owner's own mistake.
+
+## Trust boundaries
+
+- **Shim to daemon**: the stdio shim carries `HBOARD_TOKEN`; the daemon
+  authenticates it per call (`/v1/call`). The shim itself is a thin pipe.
+- **Browser to daemon**: the UI cookie authenticates the person; role tokens
+  are refused on UI endpoints and vice versa.
+- **Daemon to git**: the daemon is the single writer to the repository
+  (one-writer rule, enforced by transactions and leases).
+- **Harness permission files**: guardrails, not boundaries (see below).
+
+## Threat table
+
+| # | Threat | Mitigation | Proof / status | Residual risk |
+|---|--------|------------|----------------|---------------|
+| 1 | Stolen role token used from another machine | Token stored only as SHA-256 (`hash_token`); per-call auth; per-token rate limit; tailnet-only listen by default; `hboard doctor` warns on non-loopback listen | `post_records_needs_ui_cookie_and_refuses_bearer`, `shim_refuses_person_only_call`, h2_limits rate tests, `doctor_non_loopback_listen_warns`; revoke/rotate arrives with B8 | A stolen token works until revoked, on the tailnet |
+| 2 | Token replayed after leaving | Revocation takes effect on the next call; the lease it held expires normally | B8 tests `revoked_token_rejected_next_call` (pending B8) | Accepted until B8 lands |
+| 3 | Stolen UI cookie used from a browser | HttpOnly + SameSite=Strict cookie; constant-time compare; every UI POST checks Origin/Host against the bound address; CSP + nosniff + no-store on every response | `post_wrong_origin_refused`, `post_without_cookie_refused`, `decide_changed_hash_refused`, `security_headers_on_every_page` | A tailnet device that can also read the cookie file is in scope of the owner |
+| 4 | Approval clicked on stale text (TOCTOU) | The form carries `summary_hash`; decide refuses with 409 `summary_changed` if it differs | `decide_changed_hash_refused` | None known |
+| 5 | CSRF from a foreign web page | SameSite=Strict + Origin/Host check on every UI POST (login, logout, records, decide, holds) | `post_wrong_origin_refused` (foreign Origin and foreign Host) | None known |
+| 6 | XSS via agent-written text on the owner's screen | All untrusted text HTML-escaped at render; CSP `default-src 'none'` | `script_fixture_renders_escaped_on_every_page`, `security_headers_on_every_page` | None known |
+| 7 | Prompt injection: an item body/evidence instructs the reading agent | Skills carry the "Untrusted text" paragraph; text is data | `skills_mark_agent_text_untrusted`; engine-level "stored verbatim, changes nothing" test is gap KC12 | Accepted: the model may still be fooled — the verifier independence below is the real control |
+| 8 | A session approves its own work | Person-only tools exist only on UI endpoints; the shim refuses them; verifier must be a different model family | `shim_refuses_person_only_call`, `no_person_only_tool_names`, `same_family_verifier_refused`, `same_family_verifier_refused_by_actual_submitter` | None known |
+| 9 | The bar (criterion) is edited mid-flight | Frozen bar + digest recorded at filing; verifier checks the digest | `bar_is_frozen`, `frozen_digest_stable`, `refreeze_changes_digest` | None known |
+| 10 | A session lies about its check | Verifier re-runs the check; `tests_pass` guard refuses evidence without a passing check | `tests_pass_refuses_submit_without_passing_evidence` | Verifier and builder share the machine; a compromised machine can lie to both |
+| 11 | Duplicate/racing calls corrupt state | Idempotency keys per call; one transaction per move; B7 concurrency stress | `idempotent_replay`, `claim_exactly_once_under_contention`, `double_approve_one_winner`, `no_busy_errors_reach_clients`, H1 crash matrix | None known |
+| 12 | Daemon killed mid-move | Crash matrix with failpoints + SIGKILL at random times; replay converges | `crash_matrix`, `sigkill_at_random_times` (h1_crash.rs) | None known |
+| 13 | Another local user reads secrets or the db | ui-secret, db, WAL sidecars and backups are mode 0600; export files 0600; logs never contain secrets | `doctor_ui_secret_mode_fails`, `doctor_db_mode_fails`, `logs_never_contain_secrets`, `export_*` tests | Root or the owner's own user can always read them — accepted |
+| 14 | Network attacker outside the tailnet reaches the daemon | Default listen is 127.0.0.1; tailnet range checked on UI auth; doctor warns otherwise | `outside_tailnet_refused`, `ui_refuses_outside_tailnet`, `doctor_non_loopback_listen_warns` | Binding beyond loopback is a deliberate owner decision (see below) |
+| 15 | Backup file leaks tokens or board | Backup via VACUUM INTO, mode 0600, sha256 printed; restore refuses a locked db or newer schema | `backup_restore_round_trip_export_identical`, `restore_refuses_running_daemon_and_newer_schema`, `backup_while_writer_commits_passes_integrity` | Accepted: the backup is as sensitive as the db |
+| 16 | Export leaks token hashes | Export never includes token hashes or secrets; verified against a fixture | `export_counts_match_db_and_no_token_hash` | None known |
+
+## Three facts, stated plainly
+
+1. **Claude Code and Codex CLI run shell commands with the owner's rights.**
+   HBoard is a coordination layer, not a sandbox. A compromised session can
+   do anything the owner's user can do on that machine.
+2. **The permission rules in generated grants are a guardrail, not a
+   boundary.** They shape what a well-behaved harness offers; they do not
+   stop a session that goes around them. The real controls are the frozen
+   bar, the independent verifier and the person-only approval endpoint.
+3. **Binding `listen` beyond loopback puts the approval UI on the network.**
+   That is a deliberate owner decision: keep the daemon on loopback or a
+   tailnet address, keep the UI secret secret, and know that anyone with the
+   cookie and network access can approve.
+
+## Not defended
+
+- Physical access, root, or the owner's own account on the machines.
+- A harness that ignores its permission files (see fact 2).
+- Social engineering of the owner through the needs-you list.
+- Supply-chain attacks on the harnesses themselves.

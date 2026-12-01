@@ -33,3 +33,4 @@
 | KC9 | needs-you did not show holds/gate approvals/needs_check/waiting spec | closed | a0fcb7e |
 | KC10 | no real-process test; listen could not take port 0 | closed | this commit (C10) |
 | KC11 | no way to file an item outside tests (no API endpoint, no UI form, no CLI) | closed | this commit (C11) |
+| KC12 | no engine-level test that hostile item/evidence text is stored verbatim and changes nothing (H8 covers escaping + skills only) | open | owner may schedule with N-phase work |
