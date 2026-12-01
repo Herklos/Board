@@ -61,3 +61,4 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | B7 concurrency stress | done | tests/b7_concurrency.rs; fixed nested_transaction race in sqlite transact() and per-request decide keys (e586497) |
 | H1 crash safety | done | failpoints feature + 9 failpoints; tests/h1_crash.rs crash_matrix + sigkill_at_random_times; h1_nofailpoints.rs proves the default binary has no failpoint path; docs/CRASH_MATRIX.md |
 | H4 seeded invariant test I1-I9 | done | tests/invariants.rs; 200 seeds in 12.8s, 2000 seeds in 127s (run once), all held; found and fixed: request_approval kept a lease owner while awaiting_approval (I2) |
+| H10 NDJSON export | done | hboard export --project --out [--since]; crates/hboard/src/export.rs; tests/h10_export.rs (4 tests incl. real binary) |

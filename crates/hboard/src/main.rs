@@ -50,6 +50,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?
         }
         Commands::Status => cmd_status().await?,
+        Commands::Export {
+            project,
+            out,
+            since,
+        } => cmd_export(&project, &out, since)?,
+    }
+    Ok(())
+}
+
+/// H10: export one project's board as NDJSON. Works offline (opens the
+/// project database directly, no daemon needed).
+fn cmd_export(
+    project: &str,
+    out: &str,
+    since: Option<i64>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
+        .map_err(|e| format!("daemon.yaml: {}", e))?;
+    let p = daemon_projects(&cfg)
+        .into_iter()
+        .find(|p| p.name == project)
+        .ok_or_else(|| format!("no project '{}' in daemon.yaml", project))?;
+    let store = hboard_sqlite::SqliteStore::open(&p.db_path)?;
+    let schema = store.schema_version()?;
+    let clock = hboard_core::engine::clock::real_clock();
+    let m = hboard::export::export_with_clock(
+        &store,
+        project,
+        std::path::Path::new(out),
+        since,
+        clock.as_ref(),
+        schema,
+    )?;
+    println!("exported {} files to {}", m.files.len(), out);
+    for (name, n, _) in &m.files {
+        println!("  {} {} rows", name, n);
     }
     Ok(())
 }

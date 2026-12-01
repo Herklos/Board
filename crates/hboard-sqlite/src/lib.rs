@@ -329,6 +329,18 @@ impl SqliteStore {
             .query_row("PRAGMA integrity_check;", [], |r| r.get::<_, String>(0))
             .map_err(sql_err)
     }
+
+    /// H10: the current schema version (max applied migration), 0 if none.
+    pub fn schema_version(&self) -> Result<i64, StoreError> {
+        let guard = self.lock()?;
+        guard
+            .query_row(
+                "SELECT COALESCE(MAX(version),0) FROM schema_migrations",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(sql_err)
+    }
 }
 
 impl Store for SqliteStore {
@@ -450,6 +462,21 @@ impl Store for SqliteStore {
     fn list_pending_approvals(&self, _project: &str) -> Result<Vec<Approval>, StoreError> {
         let c = self.lock()?;
         list_pending_approvals(&c, _project)
+    }
+
+    fn list_all_approvals(&self) -> Result<Vec<Approval>, StoreError> {
+        let c = self.lock()?;
+        list_all_approvals(&c)
+    }
+
+    fn list_all_verdicts(&self) -> Result<Vec<Verdict>, StoreError> {
+        let c = self.lock()?;
+        list_all_verdicts(&c)
+    }
+
+    fn list_runs(&self) -> Result<Vec<Run>, StoreError> {
+        let c = self.lock()?;
+        list_runs(&c)
     }
 
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
@@ -1232,6 +1259,18 @@ impl Store for TxView<'_> {
         list_pending_approvals(self.0, _project)
     }
 
+    fn list_all_approvals(&self) -> Result<Vec<Approval>, StoreError> {
+        list_all_approvals(self.0)
+    }
+
+    fn list_all_verdicts(&self) -> Result<Vec<Verdict>, StoreError> {
+        list_all_verdicts(self.0)
+    }
+
+    fn list_runs(&self) -> Result<Vec<Run>, StoreError> {
+        list_runs(self.0)
+    }
+
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
         create_agent(self.0, a)
     }
@@ -1318,6 +1357,77 @@ impl Store for TxView<'_> {
     ) -> Result<serde_json::Value, StoreError> {
         Err(StoreError::Conflict("nested_transaction".into()))
     }
+}
+
+pub(crate) fn list_all_approvals(c: &Connection) -> Result<Vec<Approval>, StoreError> {
+    let mut stmt = c.prepare("SELECT id, step_id, summary, summary_hash, state, decided_by, decided_at, note FROM approvals ORDER BY id ASC").map_err(sql_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Approval {
+                id: r.get(0)?,
+                step_id: r.get(1)?,
+                summary: r.get(2)?,
+                summary_hash: r.get(3)?,
+                state: r.get(4)?,
+                decided_by: r.get(5)?,
+                decided_at: r.get(6)?,
+                note: r.get(7)?,
+            })
+        })
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn list_all_verdicts(c: &Connection) -> Result<Vec<Verdict>, StoreError> {
+    let mut stmt = c.prepare("SELECT id, step_id, record_id, decision, reason_code, failing_clause, note, commit_sha, digest, verifier_session, created_at FROM verdicts ORDER BY id ASC").map_err(sql_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Verdict {
+                id: r.get(0)?,
+                step_id: r.get(1)?,
+                record_id: r.get(2)?,
+                decision: r.get(3)?,
+                reason_code: r.get(4)?,
+                failing_clause: r.get(5)?,
+                note: r.get(6)?,
+                commit_sha: r.get(7)?,
+                digest: r.get(8)?,
+                verifier_session: r.get(9)?,
+                created_at: r.get(10)?,
+            })
+        })
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn list_runs(c: &Connection) -> Result<Vec<Run>, StoreError> {
+    let mut stmt = c.prepare("SELECT id, record_id, workflow, yaml_snapshot, yaml_hash, state, created_at FROM runs ORDER BY id ASC").map_err(sql_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Run {
+                id: r.get(0)?,
+                record_id: r.get(1)?,
+                workflow: r.get(2)?,
+                yaml_snapshot: r.get(3)?,
+                yaml_hash: r.get(4)?,
+                state: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
 }
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

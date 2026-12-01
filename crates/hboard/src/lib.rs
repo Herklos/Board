@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod cli;
+pub mod export;
 pub mod log;
 pub mod store;
 pub mod web;

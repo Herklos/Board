@@ -197,6 +197,18 @@ impl Store for FailingStore {
         self.inner.list_pending_approvals(project)
     }
 
+    fn list_all_approvals(&self) -> Result<Vec<Approval>, StoreError> {
+        self.inner.list_all_approvals()
+    }
+
+    fn list_all_verdicts(&self) -> Result<Vec<Verdict>, StoreError> {
+        self.inner.list_all_verdicts()
+    }
+
+    fn list_runs(&self) -> Result<Vec<Run>, StoreError> {
+        self.inner.list_runs()
+    }
+
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
         if self.bump() {
             return Err(StoreError::Backend("injected failure".into()));
@@ -442,6 +454,18 @@ impl Store for FailingView<'_> {
 
     fn list_pending_approvals(&self, project: &str) -> Result<Vec<Approval>, StoreError> {
         self.inner.list_pending_approvals(project)
+    }
+
+    fn list_all_approvals(&self) -> Result<Vec<Approval>, StoreError> {
+        self.inner.list_all_approvals()
+    }
+
+    fn list_all_verdicts(&self) -> Result<Vec<Verdict>, StoreError> {
+        self.inner.list_all_verdicts()
+    }
+
+    fn list_runs(&self) -> Result<Vec<Run>, StoreError> {
+        self.inner.list_runs()
     }
 
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {

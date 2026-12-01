@@ -81,3 +81,7 @@
 | validator_errors_name_file_and_path | crates/hboard-core/tests/b2_validator.rs | pass |
 | config_error_catalogue | crates/hboard-core/tests/config_errors.rs (32 bad configs, one per code) | pass |
 | every_error_code_is_documented | crates/hboard-core/tests/config_errors.rs | pass |
+| export_counts_match_db_and_no_token_hash | crates/hboard/tests/h10_export.rs | pass |
+| export_two_runs_identical_except_exported_at | crates/hboard/tests/h10_export.rs | pass |
+| export_since_filters_events_only | crates/hboard/tests/h10_export.rs | pass |
+| export_cli_real_binary | crates/hboard/tests/h10_export.rs | pass |

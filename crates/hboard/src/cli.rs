@@ -69,6 +69,17 @@ pub enum Commands {
     },
     /// Print the needs-you list and queue depths.
     Status,
+    /// Export one project's board as NDJSON files plus manifest.json.
+    Export {
+        #[arg(long)]
+        project: String,
+        /// Output directory (created if missing).
+        #[arg(long)]
+        out: String,
+        /// Export only events with seq greater than this.
+        #[arg(long)]
+        since: Option<i64>,
+    },
 }
 
 #[derive(Subcommand)]

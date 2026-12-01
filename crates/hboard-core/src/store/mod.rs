@@ -254,6 +254,12 @@ pub trait Store: Send + Sync {
     fn get_approval(&self, id: &str) -> Result<Approval, StoreError>;
     fn update_approval(&self, a: &Approval) -> Result<(), StoreError>;
     fn list_pending_approvals(&self, project: &str) -> Result<Vec<Approval>, StoreError>;
+    /// H10 export: all approvals, any state, ordered by id.
+    fn list_all_approvals(&self) -> Result<Vec<Approval>, StoreError>;
+    /// H10 export: all verdicts, ordered by id.
+    fn list_all_verdicts(&self) -> Result<Vec<Verdict>, StoreError>;
+    /// H10 export: all runs, ordered by id.
+    fn list_runs(&self) -> Result<Vec<Run>, StoreError>;
 
     // Agents (role tokens)
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError>;
