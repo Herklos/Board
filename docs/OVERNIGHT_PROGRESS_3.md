@@ -6,4 +6,5 @@
 
 | UTC | ID | Commit | Minutes | Tests | Note |
 |---|---|---|---|---|---|
-| 2026-12-01 | W3-4a (follow-up a) | pending | - | 628 | G2: approvals.created_at via migration 6, event scan removed; DN-31 |
+| 2026-12-01 | W3-4a (follow-up a) | 37fff83 | - | 628 | G2: approvals.created_at via migration 6, event scan removed; DN-31 |
+| 2026-12-01 | W3-4b (follow-up b) | 4de3bd5 | - | 630 | G1/G3 nested step/record slimmed to documented keys; DN-32 |

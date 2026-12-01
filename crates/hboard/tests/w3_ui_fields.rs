@@ -265,21 +265,88 @@ async fn g1_approval_expands_step_and_record_missing_association_absent() {
     assert_eq!(a12["state"], "pending");
     assert!(a12["summary_hash"].is_string());
     // G1: nested step matches step_id; record is the step's record.
+    // W3-4 follow-up b: only the documented fields travel on the poll.
     assert_eq!(a12["step"]["id"], "s-gate");
+    assert_eq!(a12["step"]["name"], "builder.implement");
+    assert_eq!(a12["step"]["role"], "builder");
     assert_eq!(a12["step"]["flow_index"], 3);
     assert_eq!(a12["step"]["state"], "awaiting_approval");
-    assert_eq!(a12["record"]["id"], "default#1");
-    assert_eq!(a12["record"]["status"], "on_hold");
-    assert_eq!(a12["record"]["kind"], "task");
-    assert!(a12["record"]["fields_json"]
-        .as_str()
+    let step_keys: Vec<&str> = a12["step"]
+        .as_object()
         .unwrap()
-        .contains("Publish the release notes"));
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    assert_eq!(
+        step_keys,
+        ["flow_index", "id", "name", "role", "state"],
+        "slim step keys: {step_keys:?}"
+    );
+    assert_eq!(a12["record"]["id"], "default#1");
+    assert_eq!(a12["record"]["title"], "Publish the release notes");
+    assert_eq!(a12["record"]["kind"], "task");
+    assert_eq!(a12["record"]["workflow"], "coding-task");
+    assert_eq!(a12["record"]["status"], "on_hold");
+    let rec_keys: Vec<&str> = a12["record"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    assert_eq!(
+        rec_keys,
+        ["id", "kind", "status", "title", "workflow"],
+        "slim record keys: {rec_keys:?}"
+    );
+    // fields_json / links_json / hold_json never travel on the poll.
+    for k in [
+        "fields_json",
+        "links_json",
+        "hold_json",
+        "project",
+        "version",
+    ] {
+        assert!(a12["record"].get(k).is_none(), "record.{k} present: {a12}");
+    }
+    for k in [
+        "payload_json",
+        "lease_owner",
+        "record_id",
+        "run_id",
+        "attempt",
+    ] {
+        assert!(a12["step"].get(k).is_none(), "step.{k} present: {a12}");
+    }
     // The orphan approval keeps its fields but has no step/record keys.
     let a13 = approvals.iter().find(|a| a["id"] == "a13").unwrap();
     assert_eq!(a13["step_id"], "s-missing");
     assert!(a13.get("step").is_none(), "{a13}");
     assert!(a13.get("record").is_none(), "{a13}");
+}
+
+// ---------- follow-up b: absent-when-unavailable on the slim projections ----------
+
+#[test]
+fn slim_projections_omit_fields_when_unavailable() {
+    use hboard::api::server::{slim_record, slim_step};
+    let mut r = record("default#9", "task", "open", "T");
+    r.workflow = None;
+    r.fields_json = "{}".into();
+    let v = slim_record(&r);
+    assert_eq!(v["id"], "default#9");
+    assert_eq!(v["kind"], "task");
+    assert_eq!(v["status"], "open");
+    assert!(v.get("workflow").is_none(), "{v}");
+    assert!(v.get("title").is_none(), "{v}");
+    // Unparseable fields_json: no title, no panic.
+    r.fields_json = "not json".into();
+    let v = slim_record(&r);
+    assert!(v.get("title").is_none(), "{v}");
+    // The step projection always has exactly the five documented keys.
+    let sv = slim_step(&step("s-x", "default#9", 0, "open"));
+    assert_eq!(sv.as_object().unwrap().len(), 5, "{sv}");
+    assert_eq!(sv["id"], "s-x");
+    assert_eq!(sv["flow_index"], 0);
 }
 
 // ---------- G2: approval creation time ----------
@@ -321,12 +388,23 @@ async fn g3_record_hold_expands_record_team_and_ghost_holds_do_not() {
     let h1 = holds.iter().find(|h| h["target"] == "default#1").unwrap();
     assert_eq!(h1["reason"], "Waiting for release notes");
     assert_eq!(h1["record"]["id"], "default#1");
-    // The title lives in fields_json (the Record shape is unchanged).
-    assert!(h1["record"]["fields_json"]
-        .as_str()
-        .unwrap()
-        .contains("Publish the release notes"));
+    // Slim projection (follow-up b): title is extracted from fields_json, and
+    // the full record fields stay off the polled payload.
+    assert_eq!(h1["record"]["title"], "Publish the release notes");
     assert_eq!(h1["record"]["status"], "on_hold");
+    let rec_keys: Vec<&str> = h1["record"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    assert_eq!(
+        rec_keys,
+        ["id", "kind", "status", "title", "workflow"],
+        "slim record keys: {rec_keys:?}"
+    );
+    assert!(h1["record"].get("fields_json").is_none(), "{h1}");
+    assert!(h1["record"].get("hold_json").is_none(), "{h1}");
     // Team hold: no record key.
     let ht = holds.iter().find(|h| h["target"] == "team:core").unwrap();
     assert_eq!(ht["reason"], "Review staffing");

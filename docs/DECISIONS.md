@@ -242,3 +242,9 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 - Question: how does GET /v1/needs-you get an approval's created_at without scanning every event on each poll?
 - Choice: migration 6 adds `approvals.created_at TEXT` (nullable, so pre-migration rows keep the key absent); the engine stamps it at creation; the handler reads it from the row.
 - Reason: a bounded column read is O(1) per approval regardless of event count; a filtered event query still grows with the log. Chosen over an indexed event query for that reason.
+
+## DN-32 — W3-4 follow-up b: slim nested projections on /v1/needs-you
+
+- Question: G1/G3 nested the full Step and Record structs, so fields_json, links_json and hold_json traveled on every poll.
+- Choice: /v1/needs-you now nests only the documented fields — record {id, title, kind, workflow, status} (title extracted from fields_json, both omitted when unavailable) and step {id, name, role, flow_index, state}. G4 (/v1/records/{id}) keeps full Step structs, as its spec row documents.
+- Reason: the needs-you endpoint is polled; the record detail endpoint is fetched on demand and its spec documents the full shape.

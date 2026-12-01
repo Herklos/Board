@@ -949,6 +949,36 @@ fn dispatch(
     }
 }
 
+/// W3-4 follow-up b: slim record projection for the polled /v1/needs-you
+/// payload — only the fields documented in app/docs/UI_API_REQUESTS.md
+/// (G1, G3), so fields_json, links_json, hold_json and the other full-struct
+/// fields never travel on each poll. `workflow` and `title` (which lives
+/// inside fields_json) are absent when unavailable.
+pub fn slim_record(rec: &hboard_core::store::Record) -> Value {
+    let mut v = json!({ "id": rec.id, "kind": rec.kind, "status": rec.status });
+    if let Some(w) = &rec.workflow {
+        v["workflow"] = json!(w);
+    }
+    if let Ok(fields) = serde_json::from_str::<Value>(&rec.fields_json) {
+        if let Some(t) = fields.get("title").and_then(Value::as_str) {
+            v["title"] = json!(t);
+        }
+    }
+    v
+}
+
+/// Slim step projection for /v1/needs-you (G1): id, name, role, flow_index,
+/// state only — lease and payload fields stay off the polled payload.
+pub fn slim_step(step: &hboard_core::store::Step) -> Value {
+    json!({
+        "id": step.id,
+        "name": step.name,
+        "role": step.role,
+        "flow_index": step.flow_index,
+        "state": step.state,
+    })
+}
+
 async fn needs_you(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
@@ -984,7 +1014,7 @@ async fn needs_you(
             // Record ids carry the project prefix, so the target IS the id.
             if h.target.starts_with(&prefix) {
                 if let Ok(rec) = engine.store.get_record(&h.target) {
-                    v["record"] = serde_json::to_value(&rec).unwrap_or_else(|_| json!({}));
+                    v["record"] = slim_record(&rec);
                 }
             }
             v
@@ -1015,9 +1045,9 @@ async fn needs_you(
         .map(|a| {
             let mut v = serde_json::to_value(a).unwrap_or_else(|_| json!({}));
             if let Ok(step) = engine.store.get_step(&a.step_id) {
-                v["step"] = serde_json::to_value(&step).unwrap_or_else(|_| json!({}));
+                v["step"] = slim_step(&step);
                 if let Ok(rec) = engine.store.get_record(&step.record_id) {
-                    v["record"] = serde_json::to_value(&rec).unwrap_or_else(|_| json!({}));
+                    v["record"] = slim_record(&rec);
                 }
             }
             v
