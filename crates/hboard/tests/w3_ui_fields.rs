@@ -267,3 +267,29 @@ async fn g1_approval_expands_step_and_record_missing_association_absent() {
     assert!(a13.get("step").is_none(), "{a13}");
     assert!(a13.get("record").is_none(), "{a13}");
 }
+
+// ---------- G2: approval creation time ----------
+
+#[tokio::test]
+async fn g2_approval_created_at_from_event_absent_for_older_rows() {
+    let d = start().await;
+    let client = reqwest::Client::new();
+    let (status, v) = get_json(&client, &d, "/v1/needs-you?project=default").await;
+    assert_eq!(status, 200);
+    let approvals = v["approvals"].as_array().unwrap();
+    let a12 = approvals.iter().find(|a| a["id"] == "a12").unwrap();
+    // The fixture's request_approval event for a12 is at 2026-12-01T08:18:00Z.
+    assert_eq!(a12["created_at"], "2026-12-01T08:18:00Z", "{a12}");
+    // a13 has no request_approval event: the field is omitted entirely.
+    let a13 = approvals.iter().find(|a| a["id"] == "a13").unwrap();
+    assert!(a13.get("created_at").is_none(), "{a13}");
+    // A second read returns the same value (stable).
+    let (_, v2) = get_json(&client, &d, "/v1/needs-you?project=default").await;
+    let a12b = v2["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "a12")
+        .unwrap();
+    assert_eq!(a12b["created_at"], "2026-12-01T08:18:00Z");
+}

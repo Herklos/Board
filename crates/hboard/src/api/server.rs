@@ -993,10 +993,28 @@ async fn needs_you(
     // G1: expand each approval with its step and the record linked to that
     // step. A missing association leaves that expansion absent and keeps the
     // approval, its order and its decision hash unchanged.
+    // G2: created_at is the `at` of the approval's request_approval event
+    // (the event's result_json carries the approval id). Older rows without
+    // such an event omit the field.
+    let approval_created: HashMap<String, String> = engine
+        .store
+        .list_events_since(&project, 0)
+        .unwrap_or_default()
+        .iter()
+        .filter(|e| e.kind == "request_approval")
+        .filter_map(|e| {
+            let r: Value = serde_json::from_str(e.result_json.as_deref().unwrap_or("")).ok()?;
+            let id = r["approval_id"].as_str()?.to_string();
+            Some((id, e.at.clone()))
+        })
+        .collect();
     let approvals_json: Vec<Value> = approvals
         .iter()
         .map(|a| {
             let mut v = serde_json::to_value(a).unwrap_or_else(|_| json!({}));
+            if let Some(at) = approval_created.get(&a.id) {
+                v["created_at"] = json!(at);
+            }
             if let Ok(step) = engine.store.get_step(&a.step_id) {
                 v["step"] = serde_json::to_value(&step).unwrap_or_else(|_| json!({}));
                 if let Ok(rec) = engine.store.get_record(&step.record_id) {
