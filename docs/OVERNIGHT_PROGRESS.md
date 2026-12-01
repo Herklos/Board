@@ -20,6 +20,9 @@
 | 2026-12-01T01:15Z | H4 | e8e4c39 | 40 | 185+174fp | seeded invariants I1-I9; 200 seeds 12.8s, 2000 seeds once 127s; fixed I2 lease-owner bug in request_approval |
 | 2026-12-01T01:40Z | B2 | 28bc8fb | 30 | 187+174fp | validator mutations, 500/run, seeds 42/7/1234; fixed empty-roles + duplicate-step rules |
 | 2026-12-01T01:50Z | B3 | 042e027 | 15 | 189+174fp | E-CFG codes 001-038, 32-case catalogue, doc-set equality test |
+| 2026-12-01T01:58Z | H10 | df45bab | 8 | 197+182fp | NDJSON export + manifest, 0600; Store list_all_* methods |
+| 2026-12-01T02:02Z | H6 | 27e21f5 | 12 | 380 | VACUUM INTO backup, restore with lock/schema/integrity checks; sha2+hex reused from lockfile (DEPENDENCIES.md noted) |
+| 2026-12-01T01:11Z | H7 | 744e62a | 25 | 414 (215+199fp) | doctor 17 checks exit 0/1/2; SqliteStore::open chmods db+wal+shm 0600; orphan-seed test impossible (FK on), check kept as defense-in-depth |
 
 ## Decisions (DN-n)
 
@@ -29,6 +32,9 @@
 - DN-4: WAL was already enabled at SqliteStore::open; busy_timeout 5000 kept.
 - DN-5: B7 — UI decide idempotency key is per-request (ui-decide:<id>:<seq>); engine-level decide_approval keeps a caller-supplied key for shim/CLI replay. Two concurrent decides on one approval: one winner, one 409 already_decided.
 - DN-6: B7 — sqlite transact() serializes on the connection mutex before checking in_tx; the flag now only trips on same-thread reentrancy.
+- DN-7: cron schedules are UTC only (no time zone support); documented and pinned by B6 tests.
+- DN-8: lease boundary pinned: lease_expires_at == now IS expired.
+- DN-9: SqliteStore::open tightens the db file and -wal/-shm to 0600 on open (tokens live in the db since C8); hboard doctor reads the on-disk mode before opening.
 
 ## Blocked
 
