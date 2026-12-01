@@ -7,7 +7,8 @@
 | U0 | 8 in the UI gate | Go. Pinned Exact, built the static app and verified the strict-CSP mount. |
 | U1 | 32 in the UI gate | Typed transport, route shell, login, project selection and fixtures. |
 | U2 | 36 in the UI gate | Needs you list, filters, route selection and polling. |
-| U3–U8 | — | Pending. |
+| U3 | 39 in the UI gate | Approval and hold actions, conflict handling and status focus. |
+| U4–U8 | — | Pending. |
 
 ## Evidence
 
@@ -20,6 +21,9 @@ matched byte for byte. `UI VERIFY OK 8 tests`. The current bundle is
 for outputs and per-file sizes.
 
 ## Test matrix
+
+U3 added one decision request test and two browser scenarios for approval
+conflicts and confirmed hold withdrawal.
 
 U2 added one inbox projection test and three Chrome scenarios covering
 phone-width and wide layouts, selection, retry, empty state and Live.
@@ -36,8 +40,7 @@ cookie and timeout behavior through Exact's TypeScript seam.
 ## Unverified
 
 The signed-in screen implementations, phone layouts, zoom, screen readers,
-second-device pairing and tailnet behavior need verification. The Rust
-gate and U8 repetitions were outside this checkpoint.
+second-device pairing and tailnet behavior need verification. U8 repetitions were outside this checkpoint.
 
 ## Decisions
 
@@ -50,6 +53,11 @@ gate and U8 repetitions were outside this checkpoint.
 
 ## Deviations
 
+The Rust gate initially failed the S1 embedded-placeholder assertion
+because the checkout contained a built UI bundle. The unmodified gate
+passed after parking that ignored output and restoring it afterward.
+The rebased U2 tree reported `VERIFY OK 516 tests (default 267 + failpoint 249)`.
+
 The initial bootstrap stopped under the original registry restriction.
 Amendment 1 authorized the frozen dependency install. The full Exact
 setup command attempted a Rustup self-update with a scoped tool directory
@@ -58,8 +66,8 @@ locked crates without that self-update or a browser download.
 
 ## Next steps
 
-1. Implement approval and hold decisions.
-2. Implement the remaining signed-in routes.
+1. Build the read-only Board and record detail.
+2. Implement New item and Devices.
 3. Exercise the decision flow against a seeded daemon at U8.
 
 ## Blocked and skipped

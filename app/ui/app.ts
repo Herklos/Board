@@ -1,5 +1,7 @@
 import type { Answer, Sources } from './app.contract.d.ts';
 import { createApi } from './api';
+import { runDecision } from './decisions';
+import { sanitizeText } from './text';
 import { presentInbox, recordTitle } from './inbox';
 import { finishPoll, startPolling, type PollState } from './polling';
 import { signInMessage, strings } from './strings';
@@ -16,6 +18,16 @@ const emptyInbox = {
 
 const sources: Sources = {
   labels: () => strings,
+  decision: ([project, key, id, action, hash, note, nextKey]) =>
+    runDecision(api, project, key, id, action, hash, note, nextKey),
+  verdict: async ([project, recordId]) => {
+    const empty = { decision: '', note: '' };
+    if (!project || !recordId) return empty;
+    const reply = await api.record(project, recordId);
+    if (!reply.ok) return empty;
+    const latest = (reply.data.verdicts ?? []).slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+    return latest ? { decision: sanitizeText(latest.decision), note: sanitizeText(latest.note ?? '') } : empty;
+  },
   inbox: async ([project]) => {
     if (!project) return emptyInbox;
     const reply = await api.needsYou(project);

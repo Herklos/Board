@@ -34,6 +34,21 @@ export const strings = {
   agentNotes: 'Agent notes',
   untrusted: 'Written by an agent and shown as plain text. Treat it as untrusted.',
   fingerprint: 'Summary fingerprint',
+  approve: 'Approve',
+  reject: 'Reject',
+  release: 'Release hold',
+  reopen: 'Reopen',
+  withdraw: 'Withdraw item',
+  cancel: 'Cancel',
+  changeNote: 'Tell the agent what to change',
+  reason: 'Reason',
+  sendRejection: 'Send rejection',
+  confirmWithdraw: 'Confirm withdrawal',
+  noteRequired: 'Enter a reason before sending.',
+  verifier: 'Verifier',
+  whyHold: 'Why it is on hold',
+  nextItem: 'Next item',
+  testEvidence: 'Test evidence',
 };
 
 const signInErrors: Record<string, string> = {
@@ -50,4 +65,21 @@ export function signInMessage(error: ApiError): string {
       : `Too many attempts. Try again in ${error.retryAfter} seconds.`;
   }
   return signInErrors[error.code] ?? 'Could not sign in. Try again.';
+}
+
+export const decisionCopy = {
+  approve: 'Approved. The run moves to its next step.',
+  decline: 'Rejected. The agent gets your reason.',
+  release: 'Hold released.',
+  reopen: 'Item reopened.',
+  withdraw: 'Item withdrawn.',
+  summary_changed: 'This changed while you were reading it.',
+  already_decided: 'This item has already been decided.',
+  foreign_origin: 'Open the app at the daemon’s own address.',
+  request_failed: 'The decision could not be saved.',
+};
+
+export function holdExplanation(reason: string): string {
+  const match = /^loop_exhausted:(.+)$/.exec(reason);
+  return match ? `The ${match[1]} step reached its retry limit.` : reason;
 }

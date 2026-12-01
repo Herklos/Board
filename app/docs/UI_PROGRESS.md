@@ -78,3 +78,21 @@
 | UTC | ID | Tests | Result |
 | --- | --- | --- | --- |
 | 2026-12-01T09:25:54Z | U2 | 36 | Inbox layout, keyboard selection, deep links, retry and live indicator verified in Chrome. |
+
+## U3
+
+- Add approval and hold action state, conflict messages, focus targets,
+  and verdict display when the daemon exposes a record ID.
+- Exercise decision payloads and simulate the two conflicts through the
+  browser fixture.
+- The main risk is a repeated write or an action against a replaced
+  summary. Bind decisions to the displayed hash and disable the controls
+  during the request.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:32:01Z | U3 | 39 | Approval conflicts, keyboard cancellation, status focus and second-tap hold withdrawal checked in Chrome. |
+
+- DN-U10. Run the existing Rust gate with the ignored UI bundle
+  temporarily set aside. The S1 placeholder test asserts the placeholder
+  file and source. Restore the bundle after the gate.

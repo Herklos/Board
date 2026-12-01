@@ -22,3 +22,20 @@ test('preserves daemon order and picks G1–G3 fallbacks without manufacturing f
   expect(presented.approvalCount).toBe(2);
   expect(presented.holdCount).toBe(1);
 });
+
+test('decision commands use the displayed approval hash and preserve hold target encoding', async () => {
+  const { createApi } = await import('../ui/api');
+  const { runDecision } = await import('../ui/decisions');
+  const sent: { url: string; body: unknown }[] = [];
+  const api = createApi(async (url, init) => {
+    sent.push({ url, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    return Response.json({ ok: true });
+  });
+  const result = await runDecision(api, 'default', 'approval:a0', 'a0', 'approve', 'shown', '', '');
+  expect(result.ok).toBe(true);
+  await runDecision(api, 'default', 'hold:default#r12', 'default#r12', 'withdraw', '', 'reason', '');
+  expect(sent).toEqual([
+    { url: '/v1/approvals/a0/decide?project=default', body: { decision: 'approve', summary_hash: 'shown' } },
+    { url: '/v1/holds/default%23r12/withdraw?project=default', body: { reason: 'reason' } },
+  ]);
+});

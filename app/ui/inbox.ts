@@ -1,5 +1,6 @@
 import type { BoardRecord, Inbox } from './api';
 import { parseObject, sanitizeText } from './text';
+import { holdExplanation } from './strings';
 import { relativeAge } from './time';
 
 export function recordTitle(record: BoardRecord): string {
@@ -22,16 +23,17 @@ export function presentInbox(
       flow: sanitizeText(approval.step?.name || approval.step_id),
       age: approval.created_at ? relativeAge(approval.created_at, now) : '',
       summary, hash: approval.summary_hash, recordId: approval.record?.id ?? '',
+      evidence: /^test evidence:\s*(.+)$/im.exec(summary)?.[1]?.trim() ?? '',
     };
   });
   const holds = (inbox.holds ?? []).map(hold => {
     const id = hold.target.startsWith(project + '#') ? hold.target.slice(project.length + 1) : '';
-    const reason = sanitizeText(hold.reason);
+    const reason = holdExplanation(sanitizeText(hold.reason));
     return {
       key: 'hold:' + hold.target, id: hold.target, kind: 'hold',
       title: sanitizeText(hold.record?.title || records.get(id) || hold.target),
       why: first(reason), flow: '', age: relativeAge(hold.since, now), summary: reason,
-      hash: '', recordId: hold.record?.id ?? id,
+      hash: '', evidence: '', recordId: hold.record?.id ?? id,
     };
   });
   return {

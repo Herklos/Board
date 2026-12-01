@@ -157,6 +157,82 @@ try {
     await signedIn.close();
     console.log('Inbox error, retry, empty and Live checks passed.');
   }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    let writes = 0;
+    let changed = false;
+    await page.route(/\/v1\/approvals\/a0\/decide/, async route => {
+      writes++;
+      const body = route.request().postDataJSON();
+      assert.deepEqual(body, { decision: 'approve', summary_hash: writes === 1 ? 'fixture-hash-0' : 'updated-hash' });
+      await Bun.sleep(100);
+      if (writes === 1) {
+        changed = true;
+        await route.fulfill({ status: 409, json: { ok: false, error: {
+          code: 'summary_changed', rule: 'Fixture summary changed.', next: 'Review the new summary.',
+        } } });
+      } else {
+        await route.fulfill({ json: { ok: true } });
+      }
+    });
+    await page.route(/\/v1\/needs-you/, async route => {
+      if (!changed) return route.continue();
+      const response = await route.fetch();
+      const inbox = await response.json();
+      inbox.approvals[0].summary += '\nUpdated evidence.';
+      inbox.approvals[0].summary_hash = 'updated-hash';
+      await route.fulfill({ response, json: inbox });
+    });
+    await page.goto(new URL('/app/needs/approval%3Aa0?project=default', root).href);
+    await page.getByRole('button', { name: 'Reject', exact: true }).click();
+    const note = page.getByLabel('Tell the agent what to change');
+    await note.fill('   ');
+    await page.getByRole('button', { name: 'Send rejection' }).click();
+    await page.getByText('Enter a reason before sending.').waitFor();
+    assert.equal(writes, 0);
+    await note.press('Escape');
+    await note.waitFor({ state: 'hidden' });
+    const approve = page.getByRole('button', { name: 'Approve', exact: true });
+    await approve.evaluate((element: HTMLButtonElement) => {
+      element.click();
+      element.click();
+    });
+    await page.getByText('This changed while you were reading it.').waitFor();
+    await page.getByTestId('inbox-detail').getByText(/Updated evidence/).waitFor();
+    assert.equal(writes, 1);
+    await approve.click();
+    await page.getByText('Approved. The run moves to its next step.').waitFor();
+    assert.equal(writes, 2);
+    assert.equal(await page.locator('#decision-status').evaluate(el => el === document.activeElement), true);
+    await page.getByRole('link', { name: 'Next item' }).click();
+    await page.getByRole('heading', { name: 'Check the timeout fallback' }).waitFor();
+    await signedIn.close();
+    console.log('Approval validation, cancellation, conflict and next-item checks passed.');
+  }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    let writes = 0;
+    await page.route(/\/v1\/holds\//, async route => {
+      writes++;
+      assert.equal(new URL(route.request().url()).pathname, '/v1/holds/default%23r1/withdraw');
+      assert.deepEqual(route.request().postDataJSON(), { reason: 'Release window changed' });
+      await route.fulfill({ json: { ok: true } });
+    });
+    await page.goto(new URL('/app/needs/hold%3Adefault%23r1?project=default', root).href);
+    await page.getByRole('button', { name: 'Withdraw item' }).click();
+    await page.getByLabel('Reason', { exact: true }).fill(' Release window changed ');
+    await page.getByRole('button', { name: 'Withdraw item' }).click();
+    assert.equal(writes, 0);
+    await page.getByRole('button', { name: 'Confirm withdrawal' }).click();
+    await page.getByText('Item withdrawn.').waitFor();
+    assert.equal(writes, 1);
+    await signedIn.close();
+    console.log('Hold withdrawal confirmation and request checks passed.');
+  }
   const secret = process.argv[4] ? (await Bun.file(process.argv[4]).text()).trim() : 'fake-ui-secret';
   for (const json of [true, false]) {
     const signedIn = await browser.newContext();

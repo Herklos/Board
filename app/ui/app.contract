@@ -32,6 +32,21 @@ shape Labels
   agentNotes: string
   untrusted: string
   fingerprint: string
+  approve: string
+  reject: string
+  release: string
+  reopen: string
+  withdraw: string
+  cancel: string
+  changeNote: string
+  reason: string
+  sendRejection: string
+  confirmWithdraw: string
+  noteRequired: string
+  verifier: string
+  whyHold: string
+  nextItem: string
+  testEvidence: string
 
 shape Session
   state: string
@@ -59,6 +74,7 @@ shape InboxItem
   summary: string
   hash: string
   recordId: string
+  evidence: string
 
 shape Waiting
   id: string
@@ -74,6 +90,25 @@ shape Inbox
   allCount: number
   approvalCount: number
   holdCount: number
+
+shape Decision
+  project: string
+  key: string
+  id: string
+  intent: string
+  hash: string
+  note: string
+  nextKey: string
+  ok: bool
+  message: string
+  next: string
+  retry: bool
+  unauthorized: bool
+  refresh: bool
+
+shape Verdict
+  decision: string
+  note: string
 
 shape Clock
   epochAtZero: number
@@ -121,6 +156,11 @@ component Ui
   derive inboxRoute = current.name == "home" or current.name == "needsItem"
   derive selected = (current.name == "needsItem" ? current.params.id : "")
   resource inbox = inbox((session.signedIn and inboxRoute ? session.project : "")) as shape Inbox
+  derive selectedRow = first(inbox.items.filter(item => item.key == selected))
+  derive recordId = match selectedRow { case some(item) => item.recordId, case none => "" }
+  mutation decision as shape Decision then afterDecision
+  resource verdict = verdict((session.signedIn ? session.project : ""), recordId) as shape Verdict
+  derive decisionView = match decision { case some(result) => (result.key == selected and result.project == session.project ? some(result) : none), case none => none }
   resource time = exactTime() as shape Clock
   resource page = exactPage() as shape BrowserPage
   mutation pollResult as shape Poll then onPoll
@@ -162,6 +202,30 @@ component Ui
             refresh inbox
       case none
         lastSuccess = -1
+  action decide(key: string, id: string, intent: string, hash: string, note: string)
+    if not pending(decision)
+      let index = inbox.items.map(item => item.key).indexOf(key)
+      let nextKey = match inbox.items.at(index + 1) { case some(item) => item.key, case none => "" }
+      send decision = decision(session.project, key, id, intent, hash, note, nextKey)
+  action retryDecision
+    match decisionView
+      case some(result)
+        if result.retry and not pending(decision)
+          send decision = decision(result.project, result.key, result.id, result.intent, result.hash, result.note, result.nextKey)
+      case none
+        slow = false
+  action afterDecision
+    match decision
+      case some(result)
+        if result.project == session.project
+          if result.unauthorized
+            refresh session
+          else if result.refresh
+            refresh inbox
+          if result.ok
+            focus("decision-status")
+      case none
+        slow = false
   action retryInbox
     slow = false
     refresh inbox
@@ -249,7 +313,7 @@ component Ui
                   button class=Primary press=retryInbox align-self="start"
                     text labels.retry
               else
-                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, projectQuery=projectQuery)
+                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision)
             else if current.name == "record"
               text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle
             else
@@ -296,9 +360,15 @@ component InboxView
     selected: string
     wide: bool
     projectQuery: string
+    verdict: Verdict
+    result: option<Decision>
+    busy: bool
+    decide: action
+    retryDecision: action
   state filter = "all"
   derive shown = data.items.filter(item => filter == "all" or item.kind == filter)
   derive selection = first(data.items.filter(item => item.key == selected))
+  derive done = match result { case some(result) => result.ok, case none => false }
   action choose(value: string)
     filter = value
   view
@@ -333,16 +403,114 @@ component InboxView
           if not wide
             link class=NavLink href=(path("home") + projectQuery)
               text labels.backToInbox
-          match selection
-            case some(item)
-              text (item.kind == "approval" ? labels.approval : labels.hold) color="accent-ink" font-size=12 font-weight=600
-              text item.title role="heading" aria-level=2 font-size=26 font-weight=600 overflow-wrap="anywhere"
-              if item.flow != ""
-                text item.flow font-family="ui-monospace" font-size=12 color="muted"
-              text labels.agentNotes font-weight=600
-              text labels.untrusted color="muted" font-size=13
-              text item.summary white-space="pre-wrap" overflow-wrap="anywhere"
-              if item.hash != ""
-                text `${labels.fingerprint} ${item.hash.slice(0, 12)}` color="muted" font-family="ui-monospace" font-size=12
+          match result
+            case some(result)
+              column gap=8 background-color=(result.ok ? "accent-wash" : "amber-wash") padding=12 border-radius=10
+                text result.message id="decision-status" tabindex=-1 role="status" aria-live="polite" color="ink"
+                if result.next != ""
+                  text result.next color="ink-3"
+                if result.retry
+                  button class=Secondary press=retryDecision disabled=busy align-self="start"
+                    text labels.retry
+                if result.ok
+                  link class=NavLink id="next-item" href=((result.nextKey == "" ? path("home") : path("needsItem", result.nextKey)) + projectQuery)
+                    text (result.nextKey == "" ? labels.backToInbox : labels.nextItem)
             case none
-              text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
+              box
+          if not done
+            match selection
+              case some(item)
+                row align-items="center" justify-content="space-between" gap=8
+                  text (item.kind == "approval" ? labels.approval : labels.hold) color=(item.kind == "approval" ? "accent-ink" : "amber-ink") font-size=12 font-weight=600
+                  if item.age != ""
+                    text item.age color="muted" font-size=12
+                text item.title role="heading" aria-level=2 font-size=26 font-weight=600 overflow-wrap="anywhere"
+                if item.flow != ""
+                  text item.flow font-family="ui-monospace" font-size=12 color="muted"
+                if verdict.decision != ""
+                  column background-color="ground" padding=12 border-radius=12 gap=6
+                    text labels.verifier font-weight=600
+                    text verdict.decision overflow-wrap="anywhere"
+                    if verdict.note != ""
+                      text verdict.note overflow-wrap="anywhere" white-space="pre-wrap"
+                if item.evidence != ""
+                  column background-color="ground" padding=12 border-radius=12 gap=6
+                    text labels.testEvidence font-weight=600
+                    text item.evidence overflow-wrap="anywhere"
+                text (item.kind == "approval" ? labels.agentNotes : labels.whyHold) font-weight=600
+                if item.kind == "approval"
+                  text labels.untrusted color="muted" font-size=13
+                text item.summary white-space="pre-wrap" overflow-wrap="anywhere"
+                if item.hash != ""
+                  text `${labels.fingerprint} ${item.hash.slice(0, 12)}` color="muted" font-family="ui-monospace" font-size=12
+                DecisionControls(item=item, labels=labels, busy=busy, decide=decide)
+              case none
+                text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
+
+style Secondary
+  background-color="surface" color="ink" border-width=1 border-style="solid" border-color="control-edge" border-radius=10 min-height=44 padding-left=12 padding-right=12
+
+component DecisionControls
+  props
+    item: InboxItem
+    labels: Labels
+    busy: bool
+    decide: action
+  state intent = ""
+  state note = ""
+  state active = ""
+  state confirm = false
+  state missing = false
+  derive editing = active == item.key and intent != ""
+  action begin(value: string)
+    active = item.key
+    intent = value
+    note = ""
+    confirm = false
+    missing = false
+  action write(value: string)
+    note = value
+    missing = false
+  action cancel
+    intent = ""
+    note = ""
+    confirm = false
+    missing = false
+  action keydown(key: string)
+    if key == "Escape"
+      cancel()
+  action sendNote
+    if not busy
+      if note.trim() == ""
+        missing = true
+      else if intent == "withdraw" and not confirm
+        confirm = true
+      else
+        decide(item.key, item.id, intent, item.hash, note.trim())
+        cancel()
+  view
+    column gap=10
+      if editing
+        text (intent == "decline" ? labels.changeNote : labels.reason) font-weight=600
+        textarea class=Field aria-label=(intent == "decline" ? labels.changeNote : labels.reason) value=note input=write key=keydown disabled=busy rows=4
+        if missing
+          text labels.noteRequired role="status" color="danger"
+        row gap=8 flex-wrap="wrap"
+          button class=Secondary press=cancel key=keydown disabled=busy
+            text labels.cancel
+          button class=Primary press=sendNote key=keydown disabled=busy
+            text (intent == "decline" ? labels.sendRejection : intent == "withdraw" ? (confirm ? labels.confirmWithdraw : labels.withdraw) : labels.reopen)
+      else
+        row gap=8 flex-wrap="wrap"
+          if item.kind == "approval"
+            button class=Secondary press=begin("decline") disabled=busy
+              text labels.reject
+            button class=Primary press=decide(item.key, item.id, "approve", item.hash, "") disabled=busy
+              text labels.approve
+          else
+            button class=Primary press=decide(item.key, item.id, "release", "", "") disabled=busy
+              text labels.release
+            button class=Secondary press=begin("reopen") disabled=busy
+              text labels.reopen
+            button class=Secondary press=begin("withdraw") disabled=busy
+              text labels.withdraw
