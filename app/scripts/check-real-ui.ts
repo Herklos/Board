@@ -68,7 +68,12 @@ try {
   const { approvals } = await get(needsYou);
   const expanded = approvals.find(row => row.id === dated.approval);
   assert(expanded?.created_at && Number.isFinite(Date.parse(expanded.created_at)));
+  const recordKeys = ['id', 'kind', 'status', 'title', 'workflow'];
+  const stepKeys = ['flow_index', 'id', 'name', 'role', 'state'];
+  assert.deepEqual(Object.keys(expanded.record).sort(), recordKeys);
+  assert.deepEqual(Object.keys(expanded.step).sort(), stepKeys);
   assert.equal(expanded.record.id, dated.record);
+  assert.equal(expanded.record.title, dated.title);
   assert.equal(expanded.step.id, expanded.step_id);
   const age = /^(Just now|\d+ min ago)$/;
   const datedRow = page.getByTestId('inbox-approval:' + dated.approval);
@@ -77,9 +82,13 @@ try {
   const detail = page.getByTestId('inbox-detail');
   await detail.getByText(expanded.step.name, { exact: true }).waitFor();
   await datedRow.getByText(age).waitFor();
-  const undatedRow = page.getByTestId('inbox-approval:' + approve.approval);
-  assert.equal(approvals.find(row => row.id === approve.approval).created_at, undefined);
-  assert.equal(await undatedRow.getByText(age).count(), 0);
+  const gate = approvals.find(row => row.id === approve.approval);
+  assert(gate?.created_at && Number.isFinite(Date.parse(gate.created_at)));
+  await page.getByTestId('inbox-approval:' + approve.approval).getByText(age).waitFor();
+  const reread = await get(needsYou);
+  for (const approval of approvals) {
+    assert.equal(reread.approvals.find(row => row.id === approval.id).created_at, approval.created_at);
+  }
 
   const inboxRoute = /\/v1\/needs-you(?:\?|$)/;
   await page.route(inboxRoute, async route => {
@@ -98,13 +107,15 @@ try {
   await page.unrouteAll({ behavior: 'wait' });
   await page.reload();
   await datedRow.getByText(dated.title, { exact: true }).waitFor();
-  console.log('Real approval titles, step names, ages and legacy fallbacks passed.');
+  console.log('Real slim approval projections, stored ages and absent-field fallbacks passed.');
 
   phase = 'hold context and record steps';
   const holdRow = page.getByTestId('inbox-hold:' + release.record);
   const payload = await get(needsYou);
   const expandedHold = payload.holds.find(hold => hold.target === release.record);
+  assert.deepEqual(Object.keys(expandedHold.record).sort(), recordKeys);
   assert.equal(expandedHold.record.id, release.record);
+  assert.equal(expandedHold.record.title, release.title);
   await holdRow.getByText(release.title, { exact: true }).waitFor();
   await page.route(inboxRoute, async route => {
     const response = await route.fetch();

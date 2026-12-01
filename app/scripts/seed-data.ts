@@ -97,4 +97,4 @@ const final = await owner('/v1/needs-you') as { approvals: Approval[]; holds: Ho
 assert.equal(final.approvals.length, 3);
 assert.equal(final.holds.length, 2);
 await Bun.write(join(demo, 'fixture.json'), JSON.stringify(items));
-console.log('Seeded three pending approvals (one dated) and two holds through the CLI and MCP shim.');
+console.log('Seeded three pending approvals and two holds through the CLI and MCP shim.');

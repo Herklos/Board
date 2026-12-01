@@ -1,8 +1,8 @@
 # HBoard UI API requests
 
 G1–G5 are on main. The examples describe the requested fields using fixtures for the `default` project.
-The daemon currently sends full record and step structs for G1 and full records for G3.
-The UI uses titles from `title` or the full record’s `fields_json` and keeps the fallbacks below.
+Since W3-4b, the daemon sends the documented nested projections for G1 and G3.
+Since W3-4a, G2 reads `created_at` from the approval row. The UI keeps the fallbacks below.
 The additions preserve existing fields, project selection and authorization.
 Each example isolates the named change so it can be tested independently.
 

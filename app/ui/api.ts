@@ -16,11 +16,10 @@ export interface Status {
 }
 export interface RecordContext {
   id: string;
-  title?: string;
-  fields_json?: string;
   kind: string;
-  workflow: string | null;
   status: string;
+  title?: string;
+  workflow?: string;
 }
 export interface StepContext { id: string; name: string; role: string; flow_index: number; state: string }
 export interface Approval {

@@ -183,3 +183,7 @@ V4 rebased onto main at 2723f9d, which includes G3–G5. Both real-daemon modes 
 V5 documents the phone check with fish commands. The CLI uses the loopback daemon to mint and revoke, while the phone uses the tailnet bind. Fish syntax and the CLI flags were checked locally.
 
 V6 ran the claims check with app/dist built. The UI gate passed 51 tests, both real-daemon Chrome checks passed, and the Rust gate passed 623 tests. The final evidence and commit timestamps are in [UI_REPORT_2.md](UI_REPORT_2.md).
+
+## UI order 3
+
+V7-1 used main at 3db0967. The old real-daemon assertion failed because new workflow gates now carry created_at. Both seed modes and the 51-test UI gate passed with slim projections and approval-row timestamps. The UI now takes nested titles only from title.

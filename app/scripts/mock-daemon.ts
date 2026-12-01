@@ -22,11 +22,16 @@ const steps = records.map((record, index) => ({
   attempt: 1, max_attempts: 1, lease_owner: null, lease_expires_at: null,
   last_activity_at: epoch, next_run_at: null, commit_sha: null, payload_json: '{}',
 }));
+const recordContext = records.map(({ id, kind, status, workflow }, index) => ({
+  id, kind, status, workflow, title: titles[index],
+}));
+const stepContext = steps.map(({ id, name, role, flow_index, state }) => ({ id, name, role, flow_index, state }));
+
 const approvals = titles.map((title, index) => ({
   id: 'a' + index, step_id: steps[index].id, summary: title + '\nReview the criteria before deciding.',
   summary_hash: 'fixture-hash-' + index, state: 'pending', decided_by: null, decided_at: null, note: null,
-  ...(index !== 3 && { record: records[index], step: steps[index] }),
-  ...(index === 0 && { created_at: epoch }),
+  ...(index !== 3 && { record: recordContext[index], step: stepContext[index] }),
+  ...(index !== 3 && { created_at: epoch }),
 }));
 
 const events = [41, 42].map(seq => ({
@@ -76,7 +81,7 @@ export async function mockDaemon(request: Request): Promise<Response> {
   if (method === 'GET' && pathname === '/v1/needs-you') {
     return Response.json({
       approvals, needs_check: [], waiting_spec_rows: [],
-      holds: [{ target: 'default#r1', reason: 'Verifier evidence pending', who: 'owner', since: epoch, record: records[1] }],
+      holds: [{ target: 'default#r1', reason: 'Verifier evidence pending', who: 'owner', since: epoch, record: recordContext[1] }],
     });
   }
   const since = Number(url.searchParams.get('since') ?? 0);

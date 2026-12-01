@@ -9,7 +9,7 @@ export function recordTitle(record: BoardRecord): string {
 }
 
 function contextTitle(record: RecordContext | undefined): string | undefined {
-  const title = record?.title ?? parseObject(record?.fields_json).title;
+  const title = record?.title;
   return typeof title === 'string' && title.trim() ? sanitizeText(title) : undefined;
 }
 
