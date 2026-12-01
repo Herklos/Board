@@ -19,6 +19,19 @@ const emptyInbox = {
 
 const sources: Sources = {
   labels: () => strings,
+  formKey: ([instance]) => ({ key: instance > 0 ? crypto.randomUUID() : '' }),
+  fileRecord: async ([project, key, title, criterion, kind, workflow, cited, source]) => {
+    const reply = await api.createRecord(project, {
+      title: title.trim(), criterion: criterion.trim(),
+      ...(kind.trim() && { kind: kind.trim() }),
+      ...(workflow.trim() && { workflow: workflow.trim() }),
+      ...(cited.trim() && { cited: cited.split(',').map(id => id.trim()).filter(Boolean).join(',') }),
+      ...(source.trim() && { source: source.trim() }),
+    }, key);
+    return reply.ok
+      ? { ok: true, rule: '', next: '', unauthorized: false }
+      : { ok: false, rule: reply.error.rule, next: reply.error.next, unauthorized: reply.error.status === 401 };
+  },
   board: async ([project]) => {
     if (!project) return { ok: true, unauthorized: false, rule: '', next: '', total: 0, groups: [] };
     const reply = await api.board(project);

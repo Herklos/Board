@@ -104,3 +104,13 @@ test('the mock covers each daemon route and documented error class', async () =>
     } });
   }
 });
+
+test('New item sends only documented fields and the current form key', async () => {
+  const api = createApi(async (path, init) => {
+    expect(path).toBe('/v1/records?project=default');
+    expect(new Headers(init.headers).get('Idempotency-Key')).toBe('form-key');
+    expect(JSON.parse(String(init.body))).toEqual({ title: 'Title', criterion: 'Criterion', cited: 'r1,r2' });
+    return Response.json({ ok: true });
+  });
+  expect((await api.createRecord('default', { title: 'Title', criterion: 'Criterion', cited: 'r1,r2' }, 'form-key')).ok).toBe(true);
+});

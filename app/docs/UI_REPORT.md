@@ -9,7 +9,8 @@
 | U2 | 36 in the UI gate | Needs you list, filters, route selection and polling. |
 | U3 | 39 in the UI gate | Approval and hold actions, conflict handling and status focus. |
 | U4 | 42 in the UI gate | Read-only Board, record detail, mobile filter and paging. |
-| U5–U8 | — | Pending. |
+| U5 | 44 in the UI gate | New item form, validation and form-scoped idempotency. |
+| U6–U8 | — | Pending. |
 
 ## Evidence
 
@@ -22,6 +23,8 @@ matched byte for byte. `UI VERIFY OK 8 tests`. The current bundle is
 for outputs and per-file sizes.
 
 ## Test matrix
+
+U5 added a request-body test and a browser form scenario.
 
 U4 added two data projection tests and a browser Board scenario.
 

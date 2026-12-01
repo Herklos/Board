@@ -107,3 +107,13 @@
 | UTC | ID | Tests | Result |
 | --- | --- | --- | --- |
 | 2026-12-01T09:34:22Z | U4 | 42 | Lifecycle ordering, record deep links and the first 200 of 500 records checked. |
+
+## U5
+
+- Add the New item form and a request key scoped to each form instance.
+- Verify required fields, duplicate activation, and text retained after
+  a 409. The main risk is losing input between a failed request and retry.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:36:17Z | U5 | 44 | New item retains values after conflict and uses a fresh key after reopening. |

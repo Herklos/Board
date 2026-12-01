@@ -26,6 +26,18 @@ shape Labels
   verdicts: string
   onHold: string
   showMore: string
+  title: string
+  criterion: string
+  criterionHelp: string
+  moreOptions: string
+  kind: string
+  workflow: string
+  cited: string
+  source: string
+  saveItem: string
+  formRequired: string
+  itemCreated: string
+  createFailed: string
   all: string
   approvals: string
   holds: string
@@ -117,6 +129,15 @@ shape RecordDetails
   links: FieldRow[]
   steps: RecordLine[]
   verdicts: RecordLine[]
+
+shape FormKey
+  key: string
+
+shape Filed
+  ok: bool
+  rule: string
+  next: string
+  unauthorized: bool
 
 shape InboxItem
   key: string
@@ -381,8 +402,11 @@ component Ui
             else if current.name == "board"
               text labels.board role="heading" aria-level=1 testId="page-title" class=PageTitle
               BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard)
+            else if current.name == "newItem"
+              text labels.newItem role="heading" aria-level=1 testId="page-title" class=PageTitle
+              NewItem(project=session.project, labels=labels, projectQuery=projectQuery, epochAtZero=time.epochAtZero, lostSession=retry)
             else
-              text (current.name == "newItem" ? labels.newItem : labels.devices) role="heading" aria-level=1 testId="page-title" class=PageTitle
+              text labels.devices role="heading" aria-level=1 testId="page-title" class=PageTitle
           if not wide
             Navigation(labels=labels, projectQuery=projectQuery, devices=session.devices, wide=wide)
       else
@@ -682,3 +706,96 @@ component FieldsSection
       for field in rows key=field.id
         text field.name font-weight=600 overflow-wrap="anywhere"
         text field.value white-space="pre-wrap" overflow-wrap="anywhere"
+
+component NewItem
+  props
+    project: string
+    labels: Labels
+    projectQuery: string
+    epochAtZero: number
+    lostSession: action
+  state instance = 0
+  state title = ""
+  state criterion = ""
+  state kind = "task"
+  state workflow = ""
+  state cited = ""
+  state source = ""
+  state more = false
+  state incomplete = false
+  resource token = formKey(instance) as shape FormKey
+  mutation filed as shape Filed then onFiled
+  derive created = match filed { case some(result) => result.ok, case none => false }
+
+  task start mount
+    after(1, initialize)
+  action initialize
+    instance = epochAtZero + performanceNow()
+  action writeTitle(value: string)
+    title = value
+    incomplete = false
+  action writeCriterion(value: string)
+    criterion = value
+    incomplete = false
+  action writeKind(value: string)
+    kind = value
+  action writeWorkflow(value: string)
+    workflow = value
+  action writeCited(value: string)
+    cited = value
+  action writeSource(value: string)
+    source = value
+  action toggleMore
+    more = not more
+  action submit
+    if not pending(filed) and token.key != ""
+      if title.trim() == "" or criterion.trim() == ""
+        incomplete = true
+      else
+        incomplete = false
+        send filed = fileRecord(project, token.key, title, criterion, kind, workflow, cited, source)
+  action onFiled
+    match filed
+      case some(result)
+        if result.unauthorized
+          lostSession()
+      case none
+        incomplete = false
+  view
+    column class=Card padding=20 max-width="40rem" gap=14
+      if created
+        text labels.itemCreated role="status" aria-live="polite" font-weight=600
+        link class=NavLink href=(path("board") + projectQuery) align-self="start"
+          text labels.backToBoard
+      else
+        column gap=6
+          text labels.title font-weight=600
+          input class=Field aria-label=labels.title value=title input=writeTitle submit=submit disabled=pending(filed)
+        column gap=6
+          text labels.criterion font-weight=600
+          text labels.criterionHelp id="criterion-help" font-size=14 color="muted"
+          textarea class=Field aria-label=labels.criterion aria-describedby="criterion-help" value=criterion input=writeCriterion rows=4 disabled=pending(filed)
+        button class=Secondary press=toggleMore aria-expanded=more disabled=pending(filed) align-self="start"
+          text labels.moreOptions
+        if more
+          column gap=6
+            text labels.kind font-weight=600
+            input class=Field aria-label=labels.kind value=kind input=writeKind disabled=pending(filed)
+            text labels.workflow font-weight=600
+            input class=Field aria-label=labels.workflow value=workflow input=writeWorkflow disabled=pending(filed)
+            text labels.cited font-weight=600
+            input class=Field aria-label=labels.cited value=cited input=writeCited disabled=pending(filed)
+            text labels.source font-weight=600
+            input class=Field aria-label=labels.source value=source input=writeSource disabled=pending(filed)
+        if incomplete
+          text labels.formRequired role="status" color="danger"
+        match filed
+          case some(result)
+            if not result.ok
+              text (result.rule == "" ? labels.createFailed : result.rule) role="status" color="danger"
+              if result.next != ""
+                text result.next color="muted"
+          case none
+            box
+        button class=Primary press=submit disabled=(pending(filed) or token.key == "") align-self="start"
+          text labels.saveItem

@@ -261,6 +261,59 @@ try {
     await signedIn.close();
     console.log('Board status order, mobile filter, missing record and paging checks passed.');
   }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    const keys: string[] = [];
+    await page.route(/\/v1\/records\?/, async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      keys.push(route.request().headers()['idempotency-key']);
+      if (keys.length <= 2) {
+        assert.deepEqual(route.request().postDataJSON(), {
+          title: 'Release notes', criterion: 'Publish an approved draft', kind: 'task', cited: 'r1,r2',
+        });
+      }
+      await Bun.sleep(100);
+      if (keys.length === 1) {
+        await route.fulfill({ status: 409, json: { ok: false, error: {
+          code: 'engine_error', rule: 'Fixture creation conflict.', next: 'Try the same form again.',
+        } } });
+      } else {
+        await route.fulfill({ json: { ok: true, result: { id: 'r19' } } });
+      }
+    });
+    await page.goto(new URL('/app/new?project=default', root).href);
+    const title = page.getByLabel('Title', { exact: true });
+    const criterion = page.getByLabel('Criterion', { exact: true });
+    const create = page.getByRole('button', { name: 'Create item' });
+    await create.click();
+    await page.getByText('Enter a title and criterion.').waitFor();
+    assert.equal(keys.length, 0);
+    await title.fill('Release notes');
+    await criterion.fill('Publish an approved draft');
+    await page.getByRole('button', { name: 'More options' }).click();
+    await page.getByLabel('Cited items').fill('r1, r2');
+    await create.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await page.getByText('Fixture creation conflict.').waitFor();
+    assert.equal(keys.length, 1);
+    assert.equal(await title.inputValue(), 'Release notes');
+    assert.equal(await criterion.inputValue(), 'Publish an approved draft');
+    await create.click();
+    await page.getByText('Item created.').waitFor();
+    await page.getByRole('link', { name: 'Back to Board' }).click();
+    await page.getByRole('link', { name: 'New item' }).click();
+    await title.fill('Second item');
+    await criterion.fill('A new criterion');
+    await create.click();
+    await page.getByText('Item created.').waitFor();
+    assert(keys[0] && keys[0] === keys[1] && keys[1] !== keys[2]);
+    await signedIn.close();
+    console.log('New item validation, conflict, duplicate submit and form key checks passed.');
+  }
   const secret = process.argv[4] ? (await Bun.file(process.argv[4]).text()).trim() : 'fake-ui-secret';
   for (const json of [true, false]) {
     const signedIn = await browser.newContext();
