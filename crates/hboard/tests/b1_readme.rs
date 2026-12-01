@@ -17,12 +17,13 @@ fn doc_files() -> Vec<PathBuf> {
     for e in std::fs::read_dir(repo_root().join("docs")).unwrap() {
         let p = e.unwrap().path();
         if p.extension().map(|x| x == "md").unwrap_or(false) {
-            // WORK_ORDER_2.md is the owner's work order saved verbatim (Q1);
-            // it cannot be edited to satisfy path checks, and it names files
-            // that later items create (app/README.md, docs/OVERNIGHT_REPORT_2.md)
-            // plus shorthand names (verify.sh, daemon.yaml). Skip it here.
+            // Verbatim order documents (*_ORDER*.md) are saved as received and
+            // cannot be edited to satisfy path checks; they name files that
+            // later items create (app/docs/UI.md, docs/OVERNIGHT_REPORT_2.md)
+            // plus shorthand names (verify.sh). Skip them here (DN-11/DN-16).
             if p.file_name()
-                .map(|n| n == "WORK_ORDER_2.md")
+                .and_then(|n| n.to_str())
+                .map(|n| n.contains("_ORDER"))
                 .unwrap_or(false)
             {
                 continue;

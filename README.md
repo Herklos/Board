@@ -75,9 +75,25 @@ hboard validate    # prints OK, or every file:line problem
 ### 2. Start the daemon
 
 ```sh
+hboard up           # start the daemon (or attach to the one that runs) and print its URL
+hboard up --json    # print {"url","pid","started","version"} only
+hboard up --foreground   # run the daemon in this process (service managers, terminal logs)
 hboard daemon      # serves http://127.0.0.1:7878 ; run it from the repo root
 hboard daemon --check   # validate the config and build the engine, then exit
 ```
+
+`hboard up` creates anything missing (the `.hboard/` tree from the embedded examples, and
+`~/.hboard/daemon.yaml`) without overwriting, probes the resolved URL, then either attaches
+(`started: false`) or spawns
+`hboard daemon` in its own process group with logs appended to `~/.hboard/daemon.log` (mode
+600). Exit codes: `0` started or attached, `1` the daemon died at start (a log tail is
+printed), `3` the resolved address answers but is not this daemon (nothing is started), `2`
+commands that need a running daemon found none (`hboard enroll`). After binding, the daemon
+writes its real address to `~/.hboard/daemon.addr` (mode 600, removed on graceful exit).
+
+URL resolution everywhere (`up`, `enroll`, `status`, `file`, `token`): `--url`, then
+`HBOARD_URL`, then `daemon.addr` if the address answers, then `listen` from
+`~/.hboard/daemon.yaml`, then `http://127.0.0.1:7878`.
 
 It binds to `127.0.0.1` by default. To reach it from another machine, put it on a tailnet
 and set `listen` in `~/.hboard/daemon.yaml` yourself; do not expose it to the internet.

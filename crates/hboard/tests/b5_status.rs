@@ -319,6 +319,7 @@ fn status_unreachable_exit_2() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("hboard daemon"), "{stderr}");
+    // S2: the hint now names `hboard up` (changed message, not assertion shape).
+    assert!(stderr.contains("hboard up"), "{stderr}");
     assert!(stderr.contains("unreachable"), "{stderr}");
 }

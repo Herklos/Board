@@ -147,3 +147,12 @@
 | embedded_placeholder_served_and_status_reports_app | crates/hboard/tests/s1_app.rs | pass |
 | app_dir_missing_index_refuses_start_before_binding | crates/hboard/tests/s1_app.rs (spawned binary) | pass |
 | app_dir_valid_starts_daemon | crates/hboard/tests/s1_app.rs (spawned binary) | pass |
+| no_cargo_manifest_dir_in_hboard_src | crates/hboard/tests/s2_up.rs | pass |
+| resolve_url_order_priority | crates/hboard/tests/s2_up.rs | pass |
+| url_answers_checks_tcp | crates/hboard/tests/s2_up.rs | pass |
+| up_on_empty_home_starts_daemon_and_status_answers | crates/hboard/tests/s2_up.rs (spawned binary) | pass |
+| second_up_attaches_and_after_kill9_starts_new | crates/hboard/tests/s2_up.rs (spawned binary) | pass |
+| up_exit_3_on_foreign_listener | crates/hboard/tests/s2_up.rs (spawned binary) | pass |
+| up_exit_1_on_corrupt_daemon_yaml | crates/hboard/tests/s2_up.rs (spawned binary) | pass |
+| up_foreground_prints_url_and_exits_zero_on_sigterm | crates/hboard/tests/s2_up.rs (spawned binary) | pass |
+| init_from_installed_binary_in_empty_dir | crates/hboard/tests/s2_up.rs (copied binary) | pass |

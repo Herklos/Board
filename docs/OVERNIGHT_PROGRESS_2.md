@@ -12,6 +12,8 @@
 |---|---|---|---|---|---|
 | 2026-12-01T08:20Z | Q1 | 8c9cc64 | 5 | 478 (248+230fp) | baseline VERIFY OK on 10-core box; WORK_ORDER_2.md saved verbatim (cmp-checked); b1_readme skips it |
 | 2026-12-01T08:55Z | F3 | 2f5bf61 | 35 | 480 (249+231fp) | signal handlers registered before "listening on"; drain test event-driven; +sigterm_right_after_listening_line_exits_zero; h3 30/30; verify 3x VERIFY OK; DN-12 |
+| 2026-12-01T09:35Z | S1 | 7b014b6 | 45 | 498 (258+240fp) | wip/S1 ff-merged; embedded /app/ bundle, path safety, HBOARD_APP_DIR, E-CFG-041; 9 tests 3x green |
+| 2026-12-01T09:50Z | S2 | (below) | 55 | 516 (267+249fp) | wip/S2 ff-merged; up/init-from-binary/daemon.addr; 9 real-process tests 3x; DN-14..16; b1 exclusion widened to *_ORDER*.md (UI agent's docs/UI_AGENT_ORDER.md turned the gate red; its files untouched, see DN-16) |
 
 ## Decisions (DN-n, continuing from night 1; first new is DN-11)
 

@@ -202,3 +202,10 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 - DN-13: the bundle is embedded at build time by crates/hboard/build.rs (std-only) from app/dist when it has an index.html, else the committed app/placeholder; HB_APP_SOURCE records which. HBOARD_APP_DIR switches serving to a folder read per request; the folder path itself is captured once at start-up into ApiState.app_dir (so tests never race on the process env), and a missing index.html there is E-CFG-041, refused before binding. /app/ is public (no login) by design because the app must load before sign-in; the bundle carries no data and no secret (stated in app/README.md).
 - Cache rules: file names with an 8+ hex-char run before the extension are immutable; index.html and the SPA fallback are no-cache with an ETag (bundle hash + path) and answer 304; everything else no-cache. The legacy no-store middleware skips /app by explicit path-prefix check, never globally.
 - b1_readme's doc set skips docs/WORK_ORDER_2.md only (DN-11, Q1); every_error_code_is_documented now also scans crates/hboard/src/app.rs so daemon-side codes (E-CFG-041) are covered.
+
+## S2 hboard up, init from the binary (work order 2, 2026-12-01)
+
+- DN-14: token commands resolve the URL from S3 (they become HTTP clients there); in S2 only up/status/file use resolve_url, since token still writes the db directly.
+- DN-15: up tests pre-write daemon.yaml with listen 127.0.0.1:0 (the default fixed 7878 would collide between parallel tests); init never overwrites it, which the test also asserts.
+- DN-16: b1_readme's doc set now excludes every verbatim order document (name contains `_ORDER`): WORK_ORDER_2.md (DN-11) and the UI agent's docs/UI_AGENT_ORDER.md, which references app/docs/UI.md files that the UI agent creates later. The UI agent's own files were not touched; this only widens the existing exemption to the same class of file. README.md and all other docs/*.md remain scanned in full.
+- The status exit-2 hint changed from "start it with: hboard daemon" to "hboard up" (message change; b5_status assertion updated, listed in Deviations).

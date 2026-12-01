@@ -7,6 +7,7 @@ pub mod doctor;
 pub mod export;
 pub mod log;
 pub mod store;
+pub mod up;
 pub mod web;
 
 /// H11: full version string, `<semver> (<git sha>[-dirty], schema <n>)`.

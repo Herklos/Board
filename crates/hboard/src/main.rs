@@ -32,7 +32,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(2);
     };
     match command {
-        Commands::Daemon { check } => run_daemon(check).await?,
+        Commands::Daemon { check } => run_daemon(check, None).await?,
+        Commands::Up { foreground, json } => {
+            let code = cmd_up(foreground, json).await?;
+            std::process::exit(code);
+        }
         Commands::Mcp => hboard_mcp::run_shim().await?,
         Commands::Init => cmd_init()?,
         Commands::Validate => cmd_validate()?,
@@ -146,48 +150,200 @@ fn cmd_export(
 }
 
 fn hboard_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(".hboard")
+    hboard::up::hboard_dir()
 }
 
 fn home_dir() -> std::path::PathBuf {
-    std::env::var("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+    hboard::up::home_dir()
+}
+
+/// S2: `hboard up [--foreground] [--json]`. Returns the exit code.
+async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error::Error>> {
+    let version = env!("CARGO_PKG_VERSION");
+    if foreground {
+        // Run the daemon in this process, exactly like `hboard daemon`, and
+        // print the same "is running at" line after "listening on".
+        hboard::up::init_missing()?;
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        let task =
+            tokio::spawn(
+                async move { run_daemon(false, Some(tx)).await.map_err(|e| e.to_string()) },
+            );
+        let addr = rx
+            .await
+            .map_err(|_| "daemon exited before listening".to_string())?;
+        println!("HBoard {} is running at http://{}/", version, addr);
+        task.await.map_err(|e| e.to_string())??;
+        return Ok(0);
+    }
+    // 1. Init anything missing; never overwrite.
+    hboard::up::init_missing()?;
+    // 2. Probe the resolved URL with the file secret.
+    let url = hboard::up::resolve_url(None);
+    let home = home_dir();
+    let secret = std::fs::read_to_string(home.join(".hboard/ui-secret")).unwrap_or_default();
+    let secret = secret.trim().to_string();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()?;
+    let probe = client
+        .get(format!("{}/v1/status", url))
+        .header(reqwest::header::COOKIE, format!("hboard_ui={}", secret))
+        .send()
+        .await;
+    match probe {
+        Ok(resp) => {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            let is_hboard = status == 200
+                && serde_json::from_str::<serde_json::Value>(&body)
+                    .map(|v| v["ok"] == true)
+                    .unwrap_or(false);
+            if is_hboard {
+                // Attach: print with started: false.
+                print_up_lines(&url, lock_pid(&home), false, version, json, &home);
+                return Ok(0);
+            }
+            eprintln!(
+                "{url} answers (HTTP {status}) but is not this HBoard daemon, or refuses our secret; starting nothing"
+            );
+            return Ok(3);
+        }
+        Err(e) if e.is_connect() => {} // connection refused: start below
+        Err(e) => {
+            eprintln!("could not probe {url}: {e}; starting nothing");
+            return Ok(3);
+        }
+    }
+    // 3. Start: the current executable, `daemon`, in its own process group,
+    //    stdout+stderr appended to ~/.hboard/daemon.log (mode 600).
+    let log_path = home.join(".hboard/daemon.log");
+    #[cfg(unix)]
+    let log_file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&log_path)?
+    };
+    #[cfg(not(unix))]
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)?;
+    let log_len = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+    let log_err = log_file.try_clone()?;
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.arg("daemon")
+        .env("HOME", &home)
+        .current_dir(std::env::current_dir()?)
+        .stdout(std::process::Stdio::from(log_file))
+        .stderr(std::process::Stdio::from(log_err));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0); // Ctrl-C in the terminal must not stop the daemon
+    }
+    let mut child = cmd.spawn()?;
+    // 4. Poll the log every 50 ms, up to 10 s, for a new "listening on" line.
+    let start = std::time::Instant::now();
+    let addr = loop {
+        if let Some(st) = child.try_wait()? {
+            eprintln!(
+                "daemon exited with {:?} before listening; last log lines:\n{}",
+                st.code(),
+                tail_file(&log_path, 20)
+            );
+            return Ok(1);
+        }
+        if let Some(a) = scan_new_listening(&log_path, log_len) {
+            break a;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(10) {
+            let _ = child.kill();
+            let _ = child.wait();
+            eprintln!(
+                "daemon did not print 'listening on' within 10 s; last log lines:\n{}",
+                tail_file(&log_path, 20)
+            );
+            return Ok(1);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    let url = format!("http://{}", addr);
+    print_up_lines(&url, Some(child.id()), true, version, json, &home);
+    Ok(0)
+}
+
+fn print_up_lines(
+    url: &str,
+    pid: Option<u32>,
+    started: bool,
+    version: &str,
+    json: bool,
+    home: &std::path::Path,
+) {
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"url": url, "pid": pid, "started": started, "version": version})
+        );
+        return;
+    }
+    println!("HBoard {} is running at {}/", version, url);
+    println!("log: {}", home.join(".hboard/daemon.log").display());
+    // S5 rewords this last line to `Pair a device: hboard pair`.
+    println!(
+        "sign in: open the address; on this machine the secret in {} works. To pair another device later: hboard pair",
+        home.join(".hboard/ui-secret").display()
+    );
+}
+
+/// The pid of the daemon holding the first project's database lock, if any.
+fn lock_pid(home: &std::path::Path) -> Option<u32> {
+    let cfg = config::DaemonConfig::load(&home.join(".hboard/daemon.yaml")).ok()?;
+    let projects = daemon_projects(&cfg);
+    let p = projects.first()?;
+    let lock = format!("{}.lock", p.db_path);
+    std::fs::read_to_string(lock)
+        .ok()?
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The "listening on <addr>" line beyond byte offset `from`, if present.
+fn scan_new_listening(log: &std::path::Path, from: u64) -> Option<String> {
+    let bytes = std::fs::read(log).ok()?;
+    let tail = &bytes[from.min(bytes.len() as u64) as usize..];
+    let text = String::from_utf8_lossy(tail);
+    for line in text.lines() {
+        if let Some(a) = line.strip_prefix("listening on ") {
+            return Some(a.trim().to_string());
+        }
+    }
+    None
+}
+
+fn tail_file(path: &std::path::Path, n: usize) -> String {
+    let bytes = std::fs::read(path).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines.len().saturating_sub(n);
+    lines[from..].join("\n")
 }
 
 fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = hboard_dir();
-    if !dir.exists() {
-        let examples = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-            .join("examples/hboard");
-        copy_dir(&examples, &dir)?;
-        println!("Created .hboard/ from examples");
-    }
-    let daemon_yaml = home_dir().join(".hboard/daemon.yaml");
-    if !daemon_yaml.exists() {
-        std::fs::create_dir_all(daemon_yaml.parent().ok_or("no parent dir")?)?;
-        std::fs::write(
-            &daemon_yaml,
-            serde_yaml::to_string(&config::DaemonConfig::default())?,
-        )?;
-        println!("Created {}", daemon_yaml.display());
-    }
-    Ok(())
-}
-
-fn copy_dir(
-    src: &std::path::Path,
-    dst: &std::path::Path,
-) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let to = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir(&entry.path(), &to)?;
+    // S2: the example tree is embedded in the binary (build.rs), so an
+    // installed hboard works with no source tree. Never overwrites.
+    for created in hboard::up::init_missing()? {
+        if created == ".hboard/" {
+            println!("Created .hboard/ from examples");
         } else {
-            std::fs::copy(entry.path(), &to)?;
+            println!("Created {}", created);
         }
     }
     Ok(())
@@ -495,11 +651,9 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let secret = std::fs::read_to_string(&secret_path)?.trim().to_string();
-    let base = url
-        .map(|s| s.to_string())
-        .or_else(|| std::env::var("HBOARD_URL").ok())
-        .unwrap_or_else(|| "http://127.0.0.1:7878".into());
-    let mut link = format!("{}/v1/records", base.trim_end_matches('/'));
+    // S2: shared resolution order (--url, HBOARD_URL, daemon.addr, listen, default).
+    let base = hboard::up::resolve_url(url);
+    let mut link = format!("{}/v1/records", base);
     if let Some(p) = project {
         link.push_str(&format!("?project={}", p));
     }
@@ -542,10 +696,8 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
 /// healthy, 2 when the daemon is unreachable (with one line saying how to
 /// start it).
 async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
-    let url = url
-        .map(|s| s.to_string())
-        .or_else(|| std::env::var("HBOARD_URL").ok())
-        .unwrap_or_else(|| "http://127.0.0.1:7878".into());
+    // S2: shared resolution order (--url, HBOARD_URL, daemon.addr, listen, default).
+    let url = hboard::up::resolve_url(url);
     let secret_path = home_dir().join(".hboard/ui-secret");
     let secret = std::fs::read_to_string(&secret_path).map_err(|e| {
         format!(
@@ -565,7 +717,7 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
     {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("daemon unreachable at {url} ({e}); start it with: hboard daemon");
+            eprintln!("daemon unreachable at {url} ({e}); start it with: hboard up");
             std::process::exit(2);
         }
     };
@@ -652,7 +804,10 @@ fn daemon_projects(cfg: &config::DaemonConfig) -> Vec<config::daemon::ProjectCon
     }
 }
 
-async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_daemon(
+    check: bool,
+    announce: Option<tokio::sync::oneshot::Sender<String>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
     let projects = daemon_projects(&cfg);
     let lease = LeaseConfig {
@@ -827,6 +982,19 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
     println!("listening on {}", addr);
     use std::io::Write as _;
     std::io::stdout().flush()?;
+    // S2: discovery file with the real address (mode 600, one line); removed
+    // on graceful exit. A stale file is only trusted after it answers.
+    let home = home_dir();
+    if let Err(e) = hboard::up::write_daemon_addr(&home, &addr.to_string()) {
+        hlog!(
+            Warn,
+            "daemon_addr_unwritable",
+            serde_json::json!({ "err": e.to_string() })
+        );
+    }
+    if let Some(tx) = announce {
+        let _ = tx.send(addr.to_string());
+    }
     hlog!(
         Info,
         "listening",
@@ -871,6 +1039,8 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
         let _ = s.checkpoint_truncate();
     }
     drop(locks);
+    // S2: graceful exit removes the discovery file.
+    hboard::up::remove_daemon_addr(&home);
     hlog!(
         Info,
         "shutdown",

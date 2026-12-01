@@ -25,6 +25,18 @@ pub enum Commands {
         #[arg(long)]
         check: bool,
     },
+    /// S2: start the daemon, or attach to the one that runs, and print where
+    /// it is. Exit 0 started/attached, 1 daemon died at start, 3 the resolved
+    /// address answers but is not this daemon, 2 no daemon for commands that
+    /// need one.
+    Up {
+        /// Run the daemon in this process (for service managers).
+        #[arg(long)]
+        foreground: bool,
+        /// Print {"url","pid","started","version"} and nothing else.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run the stdio MCP shim (started by a harness).
     Mcp,
     /// Create .hboard/ in the current repo with examples.
