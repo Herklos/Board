@@ -226,3 +226,4 @@
 | e1_solo_day_scenario_a_and_h_real_process | crates/hboard/tests/e2e_solo_day.rs (real daemon process, CLI setup, per-phase counts) | pass |
 | e2_concurrent_claims_no_double_lease_seeded | crates/hboard/tests/e2e_concurrency.rs (10 agents x 20 records, seeded shuffle, HBOARD_SEED) | pass |
 | e2_kill9_restart_nothing_decided_twice | crates/hboard/tests/e2e_concurrency.rs (real kill -9, restart, double decide) | pass |
+| e3_volume_read_routes_p95_under_200ms | crates/hboard/tests/e2e_volume.rs (#[ignore], via scripts/e2e.sh; 10k records / 100k events / 5k approvals / 300 holds, real daemon) | pass |
