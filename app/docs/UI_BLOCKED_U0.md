@@ -15,5 +15,5 @@ The pinned Bun binary reproduced the failure. The separate local Exact
 checkout lacked the package too. The source and lockfile identify
 `bun install --frozen-lockfile` as the missing bootstrap step. The owner
 can supply provisioned offline tooling or authorize those build-time
-downloads. See `UI_SPIKE.md` for the candidate commit and compatibility
+downloads. See [UI_SPIKE.md](UI_SPIKE.md) for the candidate commit and compatibility
 questions to test when setup runs.

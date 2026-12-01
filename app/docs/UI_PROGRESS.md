@@ -20,5 +20,14 @@
 
 | UTC | ID | Branch | Tests | Result |
 | --- | --- | --- | --- | --- |
-| 2026-12-01T08:55Z | U0 | wip/ui-U0 | 0 | Setup stops at the Rolldown import. See UI_BLOCKED_U0.md. |
+| 2026-12-01T08:55Z | U0 | wip/ui-U0 | 0 | Setup stops at the Rolldown import. See [UI_BLOCKED_U0.md](UI_BLOCKED_U0.md). |
 | 2026-12-01T08:55Z | U1–U8 | — | 0 | Skipped under T1. |
+
+## Amendment 1
+
+- Restarted U0 at 2026-12-01T09:02:51Z. Its fresh 100-minute box ends at 10:42:51Z.
+- The original run reached the work order's registry restriction. Amendment 1 permits the pinned Exact package and Rust tooling downloads.
+- Commit e34da9b adds [G1–G5](UI_API_REQUESTS.md) before resuming the spike.
+- Move the UI documents under app/docs and verify the frozen dependency install.
+- Prioritize Q2. Check both the app root and a deep link under the existing CSP.
+- Run the remaining U0 checks after the mount probe. The main risk is that stock generated assets resolve through an HTML base element.

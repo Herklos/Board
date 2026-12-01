@@ -12,7 +12,7 @@
 Exact checkout candidate `ee29a95e6de578726b076038159089f1957ff538`,
 tested on 2026-12-01 with Bun 1.4.2. Setup, setup check, web-only setup and
 the scaffold help all failed at the missing Rolldown import. See
-`UI_SPIKE.md` for commands and excerpts. Bundle sizes, headers, five
+[UI_SPIKE.md](UI_SPIKE.md) for commands and excerpts. Bundle sizes, headers, five
 daemon runs and verification gate totals are unavailable.
 
 ## Test matrix
@@ -47,7 +47,7 @@ toolchain query from the Exact checkout auto-installed stable 1.99.1.
 
 ## Blocked and skipped
 
-U0 is parked on `wip/ui-U0`. See `UI_BLOCKED_U0.md`. U1–U8 depend on
+U0 is parked on `wip/ui-U0`. See [UI_BLOCKED_U0.md](UI_BLOCKED_U0.md). U1–U8 depend on
 U0 and were skipped.
 
 ## API requests
