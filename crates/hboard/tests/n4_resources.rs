@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! N4: resources with capacity, queue and lease. A step entry may list
 //! `uses: [name, ...]`; the names must exist in .hboard/resources.yaml.
 //! Claiming acquires every listed resource all-or-nothing; a full resource

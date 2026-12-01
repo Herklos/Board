@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! S4: the real peer address on every owner/UI route, `public_url`, the
 //! listen rule, and the failed-login limiter. The route-table tests run the
 //! real router twice: once on a loopback listener (into_make_service_with_

@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! Work order 3 item 4: the additive UI fields G1-G5 of
 //! app/docs/UI_API_REQUESTS.md (ui/U8).
 

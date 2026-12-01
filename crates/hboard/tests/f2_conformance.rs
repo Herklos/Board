@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! F2.1: every section-19 test name from the original prompt, exact names.
 
 use hboard_core::config::validator;

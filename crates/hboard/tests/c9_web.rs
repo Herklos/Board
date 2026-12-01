@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C9: the web UI shows the new states. Needs-you lists holds (loop_exhausted:*,
 //! approval_rejected:*, guard_failed:*, clause rejected twice), gate approvals,
 //! needs_check steps and spec rows waiting for approval; hold rows carry

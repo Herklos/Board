@@ -1,0 +1,5 @@
+# Pin the parser edition and the style edition explicitly. `cargo fmt`
+# infers both from Cargo.toml, but `rustfmt` invoked directly (and some
+# editor format-on-save setups) default the style edition to 2015.
+edition = "2021"
+style_edition = "2021"

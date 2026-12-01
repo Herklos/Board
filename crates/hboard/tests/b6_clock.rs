@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! B6: clock robustness with the injected FakeClock. Pins the boundary
 //! decision (expires_at == now is EXPIRED), a backward jump, the sweeper run
 //! twice at the same instant, missed cron slots collapsing to one fire, and

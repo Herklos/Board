@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! W4-1: on a wildcard listen (0.0.0.0/::) the Origin/Host check also accepts
 //! the loopback names on the same port (127.0.0.1, localhost, [::1]), so a
 //! loopback browser or `hboard pair` on the daemon host works even though the

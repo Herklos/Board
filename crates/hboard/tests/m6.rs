@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! M6 acceptance tests (section 19): remote workers / tailnet source check.
 
 use hboard::api::server::is_loopback_or_tailnet;

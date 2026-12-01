@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! B1: README truth. Every fenced command line starting with `hboard ` in
 //! README.md and docs/*.md must parse with the real clap definition
 //! (placeholders <...> replaced by x, comments stripped, quotes honoured).

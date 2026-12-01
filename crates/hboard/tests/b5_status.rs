@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! B5: hboard status. A real daemon process on port 0 serves the owner-only
 //! GET /v1/status (UI cookie; a role token is refused with 403). The CLI
 //! prints one screen, --json prints the raw object, and an unreachable

@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C5: guards are evaluated from the table (D9), the verification stage is not
 //! a second step row (D4), independence uses the actual submitter (D5), loops
 //! are counted from verdicts (D6), on_exhausted human/fail (D7).

@@ -15,6 +15,37 @@ rand = "0.8"
 hex = "0.4"
 reqwest = { version = "0.12", features = ["json"] }
 
+[workspace.lints.rust]
+# Edition 2021 does not warn on this. Each unsafe operation inside an
+# unsafe function needs its own unsafe block.
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+trivial_numeric_casts = "deny"
+unused_lifetimes = "deny"
+redundant_lifetimes = "deny"
+ambiguous_negative_literals = "deny"
+
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+# Leftovers agents leave in a "finished" change.
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+get_unwrap = "deny"
+# A std or parking_lot guard held across .await deadlocks.
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+large_futures = "deny"
+# Every unsafe item needs a // SAFETY: comment. An outer #[allow] is
+# rejected; the replacement is #[expect(..., reason = "...")], which
+# warns once the exception no longer applies. Crate-level #![allow] in
+# integration tests stays legal, but only with a reason.
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+empty_drop = "deny"
+rc_mutex = "deny"
+debug_assert_with_mut_call = "deny"
+unchecked_time_subtraction = "deny"

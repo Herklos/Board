@@ -1640,9 +1640,12 @@ pub(crate) fn set_landing_lease(c: &Connection, l: &LandingLease) -> Result<(), 
 /// free functions on the transaction's connection.
 struct TxView<'a>(&'a Connection);
 
-// Sound: a TxView is only constructed inside `transact`, which holds the
-// connection's mutex for the whole closure, so no other thread can reach it.
+// SAFETY: a TxView is only constructed inside `transact`, which holds the
+// connection's mutex for the whole closure, so no other thread can reach
+// this connection. Send follows from that exclusive access.
 unsafe impl Send for TxView<'_> {}
+// SAFETY: same exclusive access as the Send impl. The mutex still
+// serializes every use of the connection, so sharing the view is sound.
 unsafe impl Sync for TxView<'_> {}
 
 impl Store for TxView<'_> {
@@ -1966,7 +1969,7 @@ pub(crate) fn list_runs(c: &Connection) -> Result<Vec<Run>, StoreError> {
     Ok(out)
 }
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[expect(clippy::unwrap_used, reason = "unit tests use panics as assertions")]
 mod migration_tests {
     use super::*;
 

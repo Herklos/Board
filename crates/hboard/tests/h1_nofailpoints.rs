@@ -1,5 +1,9 @@
 #![cfg(not(feature = "failpoints"))]
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H1 proof that a default build contains no failpoint code path: the string
 //! HBOARD_FAILPOINT appears only inside the cfg(feature = "failpoints")
 //! branch of the macro, so the compiled binary must not contain it.

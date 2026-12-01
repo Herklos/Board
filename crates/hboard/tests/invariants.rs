@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H4: a seeded invariant test. An in-tree xorshift generator (no rand crate)
 //! drives random sequences of operations over three builders, two reviewers
 //! of different families and two projects. After EVERY operation the

@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! S5: the devices database — fresh schema, legacy fixture upgrade, refusal of
 //! a newer file, mode 0600, and "only hashes are stored" (the file's bytes
 //! contain neither a code nor a token).

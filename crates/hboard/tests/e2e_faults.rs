@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! Work order 7, E7 (process part): stale lock after SIGKILL, port in use,
 //! a second daemon on the same database, 10 concurrent `hboard up`.
 //! The schema-upgrade sweep lives in hboard-sqlite/tests/migrations.rs
@@ -163,6 +167,22 @@ async fn e7_stale_lock_after_kill9_and_second_daemon_and_port_in_use() {
     .unwrap();
 }
 
+/// Kills only the daemon pids this test observed. `cargo test --workspace`
+/// runs other binaries at the same time, and those also spawn
+/// `hboard daemon`. A global `pkill -f hboard daemon` stops them too, so
+/// their first-stdout read comes back empty.
+struct KillThese(Vec<u32>);
+
+impl Drop for KillThese {
+    fn drop(&mut self) {
+        for pid in self.0.drain(..) {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .status();
+        }
+    }
+}
+
 #[tokio::test]
 async fn e7_ten_concurrent_up_exactly_one_daemon() {
     tokio::time::timeout(std::time::Duration::from_secs(90), async {
@@ -186,32 +206,53 @@ async fn e7_ten_concurrent_up_exactly_one_daemon() {
                 )
             }));
         }
+        // Drop kills these pids even when an assertion below fails.
+        let mut kill = KillThese(Vec::new());
         let mut started = 0;
+        let mut pids = std::collections::BTreeSet::new();
         for h in handles {
             let (code, stdout, stderr) = h.await.unwrap();
             assert!(
                 code == 0 || code == 3,
                 "up exit code {code}: {stdout} {stderr}"
             );
-            // --json stdout must be valid JSON
+            // Exit 3 prints the refusal on stderr and no JSON object.
+            if code != 0 {
+                continue;
+            }
             let v: serde_json::Value = serde_json::from_str(stdout.trim())
                 .unwrap_or_else(|_| panic!("up --json not JSON: {stdout}"));
             if v["started"] == true {
                 started += 1;
             }
+            if let Some(pid) = v["pid"].as_u64().and_then(|n| u32::try_from(n).ok()) {
+                pids.insert(pid);
+                if !kill.0.contains(&pid) {
+                    kill.0.push(pid);
+                }
+            }
         }
         assert!(started >= 1, "at least one up started the daemon");
-        // exactly one daemon process is listening
-        let out = std::process::Command::new("pgrep")
-            .args(["-f", "target/debug/hboard daemon"])
-            .output()
-            .unwrap();
-        let n = String::from_utf8_lossy(&out.stdout).lines().count();
-        assert_eq!(n, 1, "exactly one daemon process, got {n}");
-        // clean up: kill it
-        let _ = std::process::Command::new("pkill")
-            .args(["-f", "target/debug/hboard daemon"])
-            .status();
+        // Every successful up names the same pid: one daemon for this home,
+        // not every `hboard daemon` on the machine.
+        assert_eq!(
+            pids.len(),
+            1,
+            "exactly one daemon pid across the 10 ups, got {pids:?}"
+        );
+        let pid = *pids.iter().next().unwrap();
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(alive, "daemon {pid} is not running");
+        let lock = std::fs::read_to_string(project.join("board.db.lock")).unwrap_or_default();
+        assert_eq!(
+            lock.trim(),
+            pid.to_string(),
+            "lock file names a different pid: {lock:?}"
+        );
     })
     .await
     .unwrap();

@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C6: validator rules for what the engine now relies on. One test per rule,
 //! each asserting the message and that the problem names file and line.
 

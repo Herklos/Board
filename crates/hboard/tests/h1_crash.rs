@@ -1,5 +1,9 @@
 #![cfg(feature = "failpoints")]
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H1 crash safety, proven by killing the real daemon process.
 //!
 //! crash_matrix: for every failpoint, spawn the real binary with

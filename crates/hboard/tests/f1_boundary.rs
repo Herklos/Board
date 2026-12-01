@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! F1.1: person-only approval boundary tests at HTTP and shim level.
 
 use hboard::api::server::{router, summary_hash, ApiState};
@@ -19,7 +23,7 @@ struct Daemon {
     base: String,
     engine: Arc<Engine>,
     store: Arc<SqliteStore>,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the harness keeps the fake clock with the daemon")]
     clock: Arc<FakeClock>,
     ui_secret: String,
 }

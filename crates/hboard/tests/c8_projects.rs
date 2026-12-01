@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C8: one daemon, several projects. Project resolution via X-HBoard-Project
 //! (HBOARD_PROJECT in the shim), project_required with no header and several
 //! projects, wrong_project for a token of another project, per-project

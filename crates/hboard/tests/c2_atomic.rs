@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C2: every mutating Engine method is atomic. A FailingStore fails the Nth
 //! write; after the error the store must equal its snapshot from before the
 //! call, and a retry with the same idempotency key must succeed exactly once.

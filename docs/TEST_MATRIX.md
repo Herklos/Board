@@ -236,3 +236,4 @@
 | e7_ten_concurrent_up_exactly_one_daemon | crates/hboard/tests/e2e_faults.rs (10 concurrent up, pgrep count) | pass |
 | e8_shim_frames_and_grants_real_daemon | crates/hboard/tests/e2e_shim_cli.rs (real shim process: all tools x 2 roles, malformed/oversized/concurrent frames) | pass |
 | e8_cli_misuse_exit_codes_no_daemon | crates/hboard/tests/e2e_shim_cli.rs (dead URL: status/file/pair/devices; doctor offline) | pass |
+| e9_config_fuzz_seeded_validate_and_doctor_agree | crates/hboard/tests/e2e_config_fuzz.rs (30 seeded mutations via real binary, HBOARD_SEED) | pass |

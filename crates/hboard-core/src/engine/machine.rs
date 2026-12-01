@@ -270,7 +270,6 @@ impl Engine {
 }
 
 /// The engine.
-#[allow(clippy::too_many_arguments)]
 pub struct Engine {
     pub store: Arc<dyn Store>,
     pub clock: SharedClock,
@@ -335,7 +334,10 @@ impl Engine {
     }
 
     /// Append an event row.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
     fn log_event(
         &self,
         store: &dyn Store,
@@ -424,7 +426,10 @@ impl Engine {
     }
 
     /// join: create a session.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
     pub fn join(
         &self,
         token: &str,
@@ -440,7 +445,10 @@ impl Engine {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
     fn join_inner(
         &self,
         store: &dyn Store,
@@ -1586,7 +1594,10 @@ impl Engine {
     }
 
     /// verify: verifier decision on a verifying (or needs_check) step.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
     pub fn verify(
         &self,
         session_id: &str,
@@ -1611,7 +1622,10 @@ impl Engine {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
     fn verify_inner(
         &self,
         store: &dyn Store,
@@ -2439,7 +2453,10 @@ impl Engine {
     // ---- M4: file handoff and landing ----
 
     /// file: create a record of `kind` governed by workflow `into`, enqueue its first step.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
     pub fn file_record(
         &self,
         kind: &str,
@@ -2456,7 +2473,10 @@ impl Engine {
     /// N2: like [`file_record`], but the record's fields carry
     /// `after: [<record id>, ...]` — the record's steps are not offered until
     /// every predecessor's run is done.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
     pub fn file_record_with_after(
         &self,
         kind: &str,
@@ -2702,7 +2722,10 @@ impl Engine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
     fn file_record_inner(
         &self,
         store: &dyn Store,
@@ -3137,7 +3160,10 @@ impl Engine {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
     fn add_fact_inner(
         &self,
         store: &dyn Store,

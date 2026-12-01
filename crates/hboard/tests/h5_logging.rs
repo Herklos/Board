@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H5 (order numbering; prompt 3 "Logging that cannot leak"): the in-tree
 //! JSON-lines logger never records tokens, the UI secret, or request bodies.
 //! One info line per tool call. Log file is created with mode 0600.

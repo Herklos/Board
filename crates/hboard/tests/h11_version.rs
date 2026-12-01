@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H11: hboard --version prints `<name> <semver> (<short git sha>[-dirty],
 //! schema <n>)` and the schema number equals the highest migration.
 

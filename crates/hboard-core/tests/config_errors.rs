@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! B3: the config error catalogue. Every validator error carries a stable
 //! E-CFG-nnn code at the front of its message; docs/CONFIG_ERRORS.md lists
 //! cause and fix per code. This file holds at least one bad config per code,

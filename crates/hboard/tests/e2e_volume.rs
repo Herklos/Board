@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! Work order 7, E3: volume and speed (reality scenario E). Seeds one project
 //! with 10 000 records, 100 000 events, 5 000 approvals and 300 holds in one
 //! transaction, starts the REAL daemon on that database file, and measures

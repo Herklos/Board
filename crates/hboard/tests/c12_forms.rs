@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C12: browser forms work. Every UI POST accepts a urlencoded form body (the
 //! shared UiBody extractor), not only JSON — the 415 bug is fixed — and a form
 //! post gets a 303 redirect back to the board. Six named tests.

@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! B8: token lifecycle. `hboard token list` never prints a secret; a revoked
 //! or rotated-out token is refused on its next call with a typed error; a
 //! lease held by a revoked token is not freed at once (it expires normally).

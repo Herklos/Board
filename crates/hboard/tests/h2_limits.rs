@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H2 (order numbering; prompt 3 "Limits and rate control"): [limits] config,
 //! byte/char caps enforced by the engine, the HTTP 413/429 mapping, the
 //! per-token rate limiter on the daemon clock, text sanitizing, and the shim

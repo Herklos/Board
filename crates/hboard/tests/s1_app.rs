@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! S1: the embedded app bundle under /app/ — content types, path safety
 //! (raw and double-encoded), the HBOARD_APP_DIR override, the /app/ header
 //! set vs the legacy pages, cache rules, /v1/status "app" field, and a

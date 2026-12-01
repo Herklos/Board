@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C3: the daemon loads .hboard/ — build_engine_config derives families,
 //! role tools and independent roles from the YAML; daemon --check gates start.
 

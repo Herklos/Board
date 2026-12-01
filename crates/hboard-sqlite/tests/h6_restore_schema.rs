@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H6 (adapter-side): restore refuses a backup whose schema is newer than
 //! the binary. Uses rusqlite directly, which only hboard-sqlite may do.
 

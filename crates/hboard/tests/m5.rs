@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! M5 acceptance tests (section 19): typed thread, rules, sentinels.
 
 use hboard_core::engine::clock::FakeClock;

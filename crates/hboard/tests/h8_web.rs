@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H8: untrusted text and the web surface. In-process daemon on port 0 with
 //! own_addr set: full security header set on every response, <script>
 //! fixtures render escaped on every page, POSTs without cookie / with a

@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! Work order 7, E5: authentication matrix generated from OWNER_ROUTES:
 //! every route x every credential x every peer x Origin variants, against a
 //! REAL daemon process. Asserts the exact status and error code per cell from

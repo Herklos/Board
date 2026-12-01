@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H10: NDJSON export. A scenario is exported; counts match the database, no
 //! token hash appears in any output, two exports of an unchanged database
 //! are identical except exported_at, and --since filters events only. Plus

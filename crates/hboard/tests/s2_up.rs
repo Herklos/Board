@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! S2: `hboard up`, init from the embedded examples (no source tree), the
 //! daemon.addr discovery file, and the URL resolution order. All process
 //! tests use a temporary HOME, a temporary project cwd and port 0.

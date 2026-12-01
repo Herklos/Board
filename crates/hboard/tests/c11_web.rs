@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C11: filing items. POST /v1/records is UI-cookie-only (a role token is
 //! refused, a missing cookie is refused, a foreign Origin is refused), accepts
 //! JSON (the `hboard file` CLI) and urlencoded forms (the New item form, which

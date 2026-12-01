@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! W9: the shim's tools/list and the generated grants share one source
 //! (hboard_mcp::tools::TOOLS). This test fails if a board_tools_for tool is
 //! missing from tools/list, or a tools/list tool is missing from the table.

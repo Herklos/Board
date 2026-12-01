@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! Work order 7, E2: concurrency and crash. Real daemon process, real HTTP
 //! concurrency, real kill -9 + restart on the same database. Seeded with an
 //! in-file xorshift (no new crate); HBOARD_SEED overrides the seed, the seed is

@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H6: backup and restore. VACUUM INTO gives a consistent copy that is safe
 //! while a writer thread is committing; restore refuses a running daemon's
 //! lock and a newer schema, integrity-checks the backup, and a round trip

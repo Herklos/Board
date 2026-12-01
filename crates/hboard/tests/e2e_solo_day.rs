@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! Work order 7, E1: reality scenarios A (solo day) and H (owner's thumbs)
 //! end to end through REAL processes: the actual hboard binary as daemon on a
 //! temp HOME and port 0, real SQLite file, real HTTP over TCP, the binary's

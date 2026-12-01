@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! Work order 7, E4: hostile input (reality scenario D) plus protocol abuse,
 //! against a REAL daemon process. Raw TCP for the malformed/low-level cases.
 //! Invariants: no panic, no 500, no hang, no secret echoed, nothing executes.

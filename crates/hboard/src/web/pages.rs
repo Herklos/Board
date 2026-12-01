@@ -32,7 +32,6 @@ pub fn render_login() -> String {
 /// The board page: needs-you (approvals, holds, needs_check, waiting spec
 /// rows) first, then records. `project` is the selected project; `projects`
 /// feeds the switcher (C8).
-#[allow(clippy::too_many_arguments)]
 pub fn render_index(
     approvals: &[Approval],
     needs_check: &[Step],

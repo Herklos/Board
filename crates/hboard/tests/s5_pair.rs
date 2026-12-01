@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! S5: device sessions and pairing. `hboard pair` mints a 128-bit code on
 //! the daemon (owner credential); the other device opens /pair?code=... (a
 //! confirmation page that never consumes the code) and POSTs /pair, which

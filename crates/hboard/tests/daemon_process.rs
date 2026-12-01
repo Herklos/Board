@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C10/C11: one real-process test. The actual `hboard` binary is spawned with
 //! a temp HOME, a temp project whose .hboard/ is copied from the repo's, and
 //! listen port 0. The test reads the "listening on <addr>" first stdout line,

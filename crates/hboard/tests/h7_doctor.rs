@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H7: hboard doctor. One test per check, each seeding exactly that fault
 //! in a throwaway HOME; plus real-binary exit-code tests.
 

@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! Work order 7, E8: the real MCP stdio shim against a real daemon (malformed,
 //! partial, oversized and concurrent frames; every tool x role grant) plus
 //! CLI subcommand misuse (no daemon, dead URL, HBOARD_URL), exit codes.

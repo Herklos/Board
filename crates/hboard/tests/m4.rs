@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! M4 acceptance tests (section 19): teams, handoffs, landing.
 
 use hboard_core::config::workflows::BoardConfig;

@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! S3: owner token routes, `hboard token` as a client of a running daemon,
 //! `hboard enroll`, and HBOARD_AUTOSTART in the shim. In-process route tests
 //! use an in-memory store on a real listener; process tests spawn the real
@@ -970,7 +974,6 @@ async fn without_autostart_variable_the_failure_is_todays() {
 }
 
 // Keep the Agent import used even if a refactor drops a literal here.
-#[allow(dead_code)]
 fn _agent_type_check(a: Agent) -> Agent {
     a
 }

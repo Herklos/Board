@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! H3 (order numbering; prompt 3 "Graceful shutdown and a single daemon per
 //! database"): SIGTERM/SIGINT drains and exits 0 after checkpointing every
 //! database; a <db>.lock file makes a second daemon on the same database exit

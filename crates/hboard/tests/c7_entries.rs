@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C7: gate (D10), file and land flow entries run end to end.
 
 use hboard_core::config::workflows::BoardConfig;

@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! Work order 7, E6: pairing and devices against a real daemon — 50
 //! concurrent POSTs of one code (exactly one wins), 200 devices listed,
 //! revoke racing later calls, hostile labels.

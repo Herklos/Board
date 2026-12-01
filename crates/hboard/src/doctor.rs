@@ -62,7 +62,6 @@ impl Check {
             remedy: remedy.into(),
         }
     }
-    #[allow(dead_code)]
     fn info(subject: impl Into<String>) -> Self {
         Check {
             level: Level::Info,

@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! B7: concurrency stress through the real HTTP call path. Eight workers
 //! (two role tokens, i.e. two "shims" with the same token) against 200 records:
 //! every record is claimed exactly once; two simultaneous approvals of the

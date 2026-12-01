@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C1: schema migrations — fresh, legacy upgrade, newer-than-binary refusal.
 
 use hboard_core::store::Store;

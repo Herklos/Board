@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! B4: full UI journey through a real daemon process and a browser-like
 //! client (cookie jar, urlencoded forms, 303 redirects followed). Wrong
 //! password shows an error and is never a 415/500; login; empty board; New

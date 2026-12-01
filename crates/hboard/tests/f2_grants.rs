@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! F2.7: grants fully derived from roles.yaml, with golden files.
 
 use hboard_core::config::workflows::BoardConfig;

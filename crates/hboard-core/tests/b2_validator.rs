@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! B2: validator mutation tests. An in-tree xorshift generator (no crate)
 //! mutates each shipped workflow and daemon file — drop a key line, duplicate
 //! a line, change a value's type, point next at a missing step, duplicate a

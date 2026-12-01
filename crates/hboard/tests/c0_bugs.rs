@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! C0: regression tests for bugs B1 and B2 (reproduced on ece3691).
 
 use hboard_core::engine::clock::FakeClock;
@@ -17,7 +21,10 @@ fn hash_token(token: &str) -> String {
 struct Fixture {
     engine: Engine,
     store: Arc<SqliteStore>,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "the fixture keeps the fake clock beside the engine"
+    )]
     clock: Arc<FakeClock>,
 }
 

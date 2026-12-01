@@ -1,4 +1,8 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
 //! The hboard-core store conformance suite, run against the SQLite adapter.
 
 use hboard_sqlite::SqliteStore;
