@@ -969,13 +969,26 @@ async fn needs_you(
         .list_steps_by_state(&project, "needs_check")
         .unwrap_or_default();
     // C9: holds of this project (record ids carry the project prefix).
+    // G3: a record hold expands with the record identified by the project and
+    // ID in target; team holds and unresolved targets omit "record" and keep
+    // the original target for hold actions.
     let prefix = format!("{}#", project);
-    let holds = engine
+    let holds: Vec<Value> = engine
         .store
         .list_holds()
         .unwrap_or_default()
         .into_iter()
         .filter(|h| h.target.starts_with(&prefix) || h.target.starts_with("team:"))
+        .map(|h| {
+            let mut v = serde_json::to_value(&h).unwrap_or_else(|_| json!({}));
+            // Record ids carry the project prefix, so the target IS the id.
+            if h.target.starts_with(&prefix) {
+                if let Ok(rec) = engine.store.get_record(&h.target) {
+                    v["record"] = serde_json::to_value(&rec).unwrap_or_else(|_| json!({}));
+                }
+            }
+            v
+        })
         .collect::<Vec<_>>();
     // Spec rows waiting for approval (not yet approved).
     let waiting_spec = engine

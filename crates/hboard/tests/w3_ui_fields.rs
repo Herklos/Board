@@ -129,6 +129,15 @@ async fn start() -> D {
             since: "2026-12-01T08:35:00Z".into(),
         })
         .unwrap();
+    // An unresolved record hold (G3: no record expansion, target preserved).
+    store
+        .set_hold(&Hold {
+            target: "default#ghost".into(),
+            reason: "Missing record".into(),
+            who: "owner".into(),
+            since: "2026-12-01T08:40:00Z".into(),
+        })
+        .unwrap();
     // Steps on default#1 (flow order 3 then 1 to prove ordering) and an
     // approval on the gate step.
     store
@@ -292,4 +301,35 @@ async fn g2_approval_created_at_from_event_absent_for_older_rows() {
         .find(|a| a["id"] == "a12")
         .unwrap();
     assert_eq!(a12b["created_at"], "2026-12-01T08:18:00Z");
+}
+
+// ---------- G3: record hold context ----------
+
+#[tokio::test]
+async fn g3_record_hold_expands_record_team_and_ghost_holds_do_not() {
+    let d = start().await;
+    let client = reqwest::Client::new();
+    let (status, v) = get_json(&client, &d, "/v1/needs-you?project=default").await;
+    assert_eq!(status, 200);
+    let holds = v["holds"].as_array().unwrap();
+    // Record hold: original target preserved, record expanded.
+    let h1 = holds.iter().find(|h| h["target"] == "default#1").unwrap();
+    assert_eq!(h1["reason"], "Waiting for release notes");
+    assert_eq!(h1["record"]["id"], "default#1");
+    // The title lives in fields_json (the Record shape is unchanged).
+    assert!(h1["record"]["fields_json"]
+        .as_str()
+        .unwrap()
+        .contains("Publish the release notes"));
+    assert_eq!(h1["record"]["status"], "on_hold");
+    // Team hold: no record key.
+    let ht = holds.iter().find(|h| h["target"] == "team:core").unwrap();
+    assert_eq!(ht["reason"], "Review staffing");
+    assert!(ht.get("record").is_none(), "{ht}");
+    // Unresolved record hold: target preserved, no record key.
+    let hg = holds
+        .iter()
+        .find(|h| h["target"] == "default#ghost")
+        .unwrap();
+    assert!(hg.get("record").is_none(), "{hg}");
 }

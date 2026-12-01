@@ -210,3 +210,4 @@
 | doctor_wildcard_listen_without_public_url_warns | crates/hboard/tests/h7_doctor.rs | pass |
 | g1_approval_expands_step_and_record_missing_association_absent | crates/hboard/tests/w3_ui_fields.rs | pass |
 | g2_approval_created_at_from_event_absent_for_older_rows | crates/hboard/tests/w3_ui_fields.rs | pass |
+| g3_record_hold_expands_record_team_and_ghost_holds_do_not | crates/hboard/tests/w3_ui_fields.rs | pass |
