@@ -187,3 +187,7 @@ V6 ran the claims check with app/dist built. The UI gate passed 51 tests, both r
 ## UI order 3
 
 V7-1 used main at 3db0967. The old real-daemon assertion failed because new workflow gates now carry created_at. Both seed modes and the 51-test UI gate passed with slim projections and approval-row timestamps. The UI now takes nested titles only from title.
+
+V7-2 makes the non-loopback peer and fish checks optional when their prerequisites are missing. The normal runner passed with both available. An isolated replay with fish removed from PATH and no tailnet interface supplied to the probe finished successfully and reported all three skips.
+
+V7-3 readiness checked at 2026-12-01T15:25:07Z after rebasing onto 9b793cc. W4-1 was absent from main, so V7-3 is waiting. The rebased V7-1 and V7-2 tree passed the claims check with 52 UI tests and 624 Rust tests. See [UI_REPORT_3.md](UI_REPORT_3.md).
