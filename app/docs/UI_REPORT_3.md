@@ -30,4 +30,4 @@ Physical phone pairing, QR scanning, two-device tailnet connectivity, mobile-bro
 
 ## Waiting for W5-5
 
-The phone checklist entries for the bare address redirecting from `/` to `/app/` and for the server-rendered fallback at `/legacy` are waiting for W5-5 on main. The single-daemon guide keeps its current wording.
+The phone checklist entry for the bare address redirecting from `/` to `/app/` is waiting for W5-5 on main.

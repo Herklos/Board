@@ -192,4 +192,4 @@ V7-2 makes the non-loopback peer and fish checks optional when their prerequisit
 
 V7-3 readiness checked at 2026-12-01T15:25:07Z after rebasing onto 9b793cc. W4-1 was absent from main, so V7-3 is waiting. The rebased V7-1 and V7-2 tree passed the claims check with 52 UI tests and 624 Rust tests. See [UI_REPORT_3.md](UI_REPORT_3.md).
 
-V7-3 resumed on 250a007 after W4-1 and W4-2 landed. The single-daemon guide covers loopback pairing, schema 7 and the pre-migration backup check. Both real-daemon modes passed mandatory wildcard pairing with and without a tailnet address supplied to the optional probe. The bare-address and legacy checklist addendum is waiting for W5-5.
+V7-3 resumed on 250a007 after W4-1 and W4-2 landed. The single-daemon guide covers loopback pairing, schema 7 and the pre-migration backup check. Both real-daemon modes passed mandatory wildcard pairing with and without a tailnet address supplied to the optional probe. The bare-address checklist addendum is waiting for W5-5.
