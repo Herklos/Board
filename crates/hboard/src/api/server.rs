@@ -1193,11 +1193,78 @@ async fn board(
         return r;
     }
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let project = engine.config.project.clone();
     let records = engine
         .store
         .list_records(&hboard_core::store::RecordFilter::default())
         .unwrap_or_default();
-    Json(json!({ "records": records })).into_response()
+    // G5: optional limit/after pagination. Without both parameters the
+    // response shape is exactly the current one (no next_after key).
+    let limit_q = q.get("limit").map(|s| s.trim().parse::<i64>());
+    let after_q = q.get("after").map(|s| s.as_str());
+    if limit_q.is_none() && after_q.is_none() {
+        return Json(json!({ "records": records })).into_response();
+    }
+    let limit = match limit_q {
+        None => None,
+        Some(Ok(l)) if l >= 1 => Some(l),
+        Some(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": { "code": "bad_limit", "rule": "limit must be a positive integer.", "next": "Omit limit or send limit >= 1." } })),
+            )
+                .into_response()
+        }
+    };
+    // Stable order with a unique tie breaker: created_at, then id.
+    let mut sorted = records;
+    sorted.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut start = 0usize;
+    if let Some(after) = after_q {
+        // Board cursor: "board-<project>-<record id>".
+        let bad = || {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": { "code": "bad_cursor", "rule": format!("after must be a cursor this endpoint issued, e.g. board-{project}-<record id>; got '{after}'"), "next": "Re-read /v1/board without after, or use the next_after value of the previous page." } })),
+            )
+                .into_response()
+        };
+        let rest = match after.strip_prefix("board-") {
+            Some(r) => r,
+            None => return bad(),
+        };
+        let (cur_proj, cur_id) = match rest.split_once('-') {
+            Some(p) => p,
+            None => return bad(),
+        };
+        if cur_proj != project {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": { "code": "wrong_project_cursor", "rule": format!("cursor belongs to project '{cur_proj}', not '{project}'"), "next": "Use a cursor issued for this project." } })),
+            )
+                .into_response();
+        }
+        match sorted.iter().position(|r| r.id == cur_id) {
+            Some(i) => start = i + 1,
+            None => return bad(),
+        }
+    }
+    let take = limit.unwrap_or(i64::MAX) as usize;
+    let page: Vec<&hboard_core::store::Record> = sorted.iter().skip(start).take(take + 1).collect();
+    let has_more = page.len() > take;
+    let page: Vec<&hboard_core::store::Record> = page.into_iter().take(take).collect();
+    let next_after = if has_more {
+        page.last()
+            .map(|r| json!(format!("board-{}-{}", project, r.id)))
+    } else {
+        None
+    };
+    Json(json!({ "records": page, "next_after": next_after.unwrap_or(Value::Null) }))
+        .into_response()
 }
 
 /// C12: shared body extractor for the UI endpoints. Accepts JSON (the CLI and
@@ -1514,11 +1581,64 @@ async fn events(
     }
     let since: i64 = q.get("since").and_then(|s| s.parse().ok()).unwrap_or(0);
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
+    let project = engine.config.project.clone();
+    // G5: optional limit/after pagination. Without both parameters the
+    // response shape is exactly the current one (no next_after key, since
+    // stays an exclusive filter).
+    let limit_q = q.get("limit").map(|s| s.trim().parse::<i64>());
+    let after_q = q.get("after").map(|s| s.as_str());
+    if limit_q.is_none() && after_q.is_none() {
+        let evs = engine
+            .store
+            .list_events_since(&project, since)
+            .unwrap_or_default();
+        return Json(json!({ "events": evs })).into_response();
+    }
+    let limit = match limit_q {
+        None => None,
+        Some(Ok(l)) if l >= 1 => Some(l),
+        Some(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": { "code": "bad_limit", "rule": "limit must be a positive integer.", "next": "Omit limit or send limit >= 1." } })),
+            )
+                .into_response()
+        }
+    };
+    // Event cursor: "events-<seq>"; both since and after are exclusive.
+    let mut lower = since;
+    if let Some(after) = after_q {
+        let bad = || {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": { "code": "bad_cursor", "rule": format!("after must be a cursor this endpoint issued, e.g. events-41; got '{after}'"), "next": "Re-read /v1/events without after, or use the next_after value of the previous page." } })),
+            )
+                .into_response()
+        };
+        let seq = match after.strip_prefix("events-") {
+            Some(r) => r,
+            None => return bad(),
+        };
+        match seq.parse::<i64>() {
+            Ok(n) if n >= 0 => lower = lower.max(n),
+            _ => return bad(),
+        }
+    }
     let evs = engine
         .store
-        .list_events_since(&engine.config.project, since)
+        .list_events_since(&project, lower)
         .unwrap_or_default();
-    Json(json!({ "events": evs })).into_response()
+    let take = limit.unwrap_or(i64::MAX) as usize;
+    let page: Vec<&hboard_core::store::Event> = evs.iter().take(take + 1).collect();
+    let has_more = page.len() > take;
+    let page: Vec<&hboard_core::store::Event> = page.into_iter().take(take).collect();
+    // Ascending seq order; next_after points at the last returned event.
+    let next_after = if has_more {
+        page.last().map(|e| json!(format!("events-{}", e.seq)))
+    } else {
+        None
+    };
+    Json(json!({ "events": page, "next_after": next_after.unwrap_or(Value::Null) })).into_response()
 }
 
 /// S3+S4: shared gate for the /v1/owner/* routes — the S4 gate (peer,

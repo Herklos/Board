@@ -212,3 +212,5 @@
 | g2_approval_created_at_from_event_absent_for_older_rows | crates/hboard/tests/w3_ui_fields.rs | pass |
 | g3_record_hold_expands_record_team_and_ghost_holds_do_not | crates/hboard/tests/w3_ui_fields.rs | pass |
 | g4_record_detail_includes_steps_in_run_flow_order | crates/hboard/tests/w3_ui_fields.rs (+ Store::list_steps_for_record) | pass |
+| g5_board_pagination_stable_order_cursors_and_rejections | crates/hboard/tests/w3_ui_fields.rs | pass |
+| g5_events_pagination_since_exclusive_and_cursors | crates/hboard/tests/w3_ui_fields.rs | pass |

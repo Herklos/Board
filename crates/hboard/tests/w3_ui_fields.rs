@@ -364,3 +364,170 @@ async fn g4_record_detail_includes_steps_in_run_flow_order() {
     assert_eq!(status, 404);
     assert!(v.get("steps").is_none());
 }
+
+// ---------- G5: board and event pagination ----------
+
+#[tokio::test]
+async fn g5_board_pagination_stable_order_cursors_and_rejections() {
+    let d = start().await;
+    let client = reqwest::Client::new();
+    // No pagination params: exact current shape (no next_after key).
+    let (status, v) = get_json(&client, &d, "/v1/board?project=default").await;
+    assert_eq!(status, 200);
+    assert_eq!(v["records"].as_array().unwrap().len(), 4);
+    assert!(v.get("next_after").is_none(), "{v}");
+    // limit=2: first page in (created_at, id) order + a cursor.
+    let r = client
+        .get(format!("{}/v1/board", d.base))
+        .query(&[("project", "default"), ("limit", "2")])
+        .header("Cookie", cookie(&d))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: serde_json::Value = r.json().await.unwrap();
+    let ids: Vec<&str> = v["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["default#1", "default#2"], "{ids:?}");
+    let cursor = v["next_after"].as_str().unwrap().to_string();
+    assert!(cursor.starts_with("board-default-"), "{cursor}");
+    // after=cursor&limit=2: the rest, each record once overall, next_after null.
+    let r = client
+        .get(format!("{}/v1/board", d.base))
+        .query(&[
+            ("project", "default"),
+            ("limit", "2"),
+            ("after", cursor.as_str()),
+        ])
+        .header("Cookie", cookie(&d))
+        .send()
+        .await
+        .unwrap();
+    let v2: serde_json::Value = r.json().await.unwrap();
+    let ids2: Vec<&str> = v2["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids2, vec!["default#3", "default#4"], "{ids2:?}");
+    assert_eq!(v2["next_after"], serde_json::Value::Null);
+    let mut all = ids.clone();
+    all.extend(ids2);
+    all.sort_unstable();
+    assert_eq!(
+        all,
+        vec!["default#1", "default#2", "default#3", "default#4"]
+    );
+    // after without limit: everything after the cursor, next_after null.
+    let r = client
+        .get(format!("{}/v1/board", d.base))
+        .query(&[("project", "default"), ("after", cursor.as_str())])
+        .header("Cookie", cookie(&d))
+        .send()
+        .await
+        .unwrap();
+    let v3: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(v3["records"].as_array().unwrap().len(), 2);
+    assert_eq!(v3["next_after"], serde_json::Value::Null);
+    // Rejections: 400 for malformed cursor, wrong-project cursor, bad limit.
+    for (q, code) in [
+        (vec![("after", "garbage".to_string())], "bad_cursor"),
+        (
+            vec![("after", "board-other-default#1".to_string())],
+            "wrong_project_cursor",
+        ),
+        (vec![("after", "events-1".to_string())], "bad_cursor"),
+        (vec![("limit", "0".to_string())], "bad_limit"),
+        (vec![("limit", "x".to_string())], "bad_limit"),
+    ] {
+        let mut query: Vec<(&str, &str)> = vec![("project", "default")];
+        query.extend(q.iter().map(|(k, v)| (*k, v.as_str())));
+        let r = client
+            .get(format!("{}/v1/board", d.base))
+            .query(&query)
+            .header("Cookie", cookie(&d))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 400, "{q:?}");
+        let v: serde_json::Value = r.json().await.unwrap();
+        assert_eq!(v["error"]["code"], code, "{q:?}: {v}");
+    }
+}
+
+#[tokio::test]
+async fn g5_events_pagination_since_exclusive_and_cursors() {
+    let d = start().await;
+    let client = reqwest::Client::new();
+    // No pagination params: current shape, since still exclusive.
+    let (status, v) = get_json(&client, &d, "/v1/events?project=default").await;
+    assert_eq!(status, 200);
+    assert_eq!(v["events"].as_array().unwrap().len(), 3);
+    assert!(v.get("next_after").is_none(), "{v}");
+    let (_, v) = get_json(&client, &d, "/v1/events?project=default&since=1").await;
+    let seqs: Vec<i64> = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["seq"].as_i64().unwrap())
+        .collect();
+    assert_eq!(seqs, vec![2, 3], "since is exclusive: {seqs:?}");
+    assert!(
+        v.get("next_after").is_none(),
+        "no params -> no next_after: {v}"
+    );
+    // since=0&limit=2: first two events ascending + next_after events-2.
+    let r = client
+        .get(format!("{}/v1/events", d.base))
+        .query(&[("project", "default"), ("since", "0"), ("limit", "2")])
+        .header("Cookie", cookie(&d))
+        .send()
+        .await
+        .unwrap();
+    let v: serde_json::Value = r.json().await.unwrap();
+    let seqs: Vec<i64> = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["seq"].as_i64().unwrap())
+        .collect();
+    assert_eq!(seqs, vec![1, 2], "{seqs:?}");
+    assert_eq!(v["next_after"], "events-2", "{v}");
+    // after=events-2 (same project, since=0): event 3, next_after null.
+    let r = client
+        .get(format!("{}/v1/events", d.base))
+        .query(&[
+            ("project", "default"),
+            ("since", "0"),
+            ("after", "events-2"),
+        ])
+        .header("Cookie", cookie(&d))
+        .send()
+        .await
+        .unwrap();
+    let v: serde_json::Value = r.json().await.unwrap();
+    let seqs: Vec<i64> = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["seq"].as_i64().unwrap())
+        .collect();
+    assert_eq!(seqs, vec![3], "{seqs:?}");
+    assert_eq!(v["next_after"], serde_json::Value::Null);
+    // Malformed cursor -> 400.
+    let r = client
+        .get(format!("{}/v1/events", d.base))
+        .query(&[("project", "default"), ("after", "board-default-default#1")])
+        .header("Cookie", cookie(&d))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "bad_cursor", "{v}");
+}
