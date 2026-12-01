@@ -1529,6 +1529,14 @@ async fn run_daemon(
             }
         }
         let store = Arc::new(SqliteStore::open(&project_cfg.db_path)?);
+        // W4-2: one log line when this start wrote a pre-migration backup copy.
+        if let Some(bak) = store.pre_migration_backup() {
+            hlog!(
+                Info,
+                "pre_migration_backup",
+                serde_json::json!({ "path": bak.display().to_string() })
+            );
+        }
         stores.push(store.clone());
         let engine = match hboard::build_engine(project_cfg, store, clock.clone(), lease.clone()) {
             Ok(mut e) => {

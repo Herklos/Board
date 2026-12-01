@@ -345,6 +345,20 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
                         e.to_string(),
                     )),
                 }
+                // W4-2: pre-migration backup copies next to the db are info rows.
+                if let (Some(parent), Some(fname)) = (db.parent(), db.file_name()) {
+                    let prefix = format!("{}.pre-v", fname.to_string_lossy());
+                    if let Ok(rd) = std::fs::read_dir(parent) {
+                        for e in rd.flatten() {
+                            let en = e.file_name().to_string_lossy().into_owned();
+                            if en.starts_with(&prefix) && en.ends_with(".bak") {
+                                out.push(Check::info(format!(
+                                    "project {name}: pre-migration backup {en} (consistent copy made before the upgrade; delete it when you are satisfied)"
+                                )));
+                            }
+                        }
+                    }
+                }
                 match store.schema_version() {
                     Ok(v) if v <= SCHEMA_VERSION => out.push(Check::ok(format!(
                         "project {name}: schema version {v} <= binary {SCHEMA_VERSION}"

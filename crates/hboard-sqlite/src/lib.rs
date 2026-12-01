@@ -127,6 +127,10 @@ const LEGACY_TABLES: &[&str] = &[
 pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
     in_tx: std::sync::atomic::AtomicBool,
+    /// W4-2: the pre-migration backup written when this open() migrated an
+    /// existing database (None for fresh/in-memory databases or when the copy
+    /// already existed and was skipped).
+    pre_migration_backup: Option<std::path::PathBuf>,
 }
 
 fn table_exists(conn: &Connection, name: &str) -> Result<bool, StoreError> {
@@ -159,10 +163,39 @@ fn database_is_empty(conn: &Connection) -> Result<bool, StoreError> {
     Ok(true)
 }
 
+/// W4-2: before any migration is applied to an existing, non-empty database,
+/// write a CONSISTENT copy next to it with VACUUM INTO, named
+/// `<db>.pre-v<source_version>.bak` (mode 0600). Skipped when the file already
+/// exists, so at most one copy exists per source version. Returns the backup
+/// path when one was written.
+fn backup_database(
+    conn: &Connection,
+    path: &std::path::Path,
+    source_version: i64,
+) -> Result<Option<std::path::PathBuf>, StoreError> {
+    let bak = std::path::PathBuf::from(format!("{}.pre-v{}.bak", path.display(), source_version));
+    if bak.exists() {
+        return Ok(None);
+    }
+    let bak_sql = bak.to_string_lossy().replace('\'', "''");
+    conn.execute_batch(&format!("VACUUM INTO '{}';", bak_sql))
+        .map_err(sql_err)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(Some(bak))
+}
+
 /// Apply migrations. A database with the v1 tables but no schema_migrations is
 /// legacy: verify the expected tables, record version 1, continue. A database
-/// newer than the binary is refused.
-fn migrate(conn: &Connection, path: Option<&std::path::Path>) -> Result<(), StoreError> {
+/// newer than the binary is refused. Returns the W4-2 pre-migration backup
+/// path when one was written.
+fn migrate(
+    conn: &Connection,
+    path: Option<&std::path::Path>,
+) -> Result<Option<std::path::PathBuf>, StoreError> {
     run_migrations(conn, path, MIGRATIONS, SCHEMA_VERSION)
 }
 
@@ -171,7 +204,7 @@ fn run_migrations(
     path: Option<&std::path::Path>,
     migrations: &[(i64, &str, &str)],
     max_known: i64,
-) -> Result<(), StoreError> {
+) -> Result<Option<std::path::PathBuf>, StoreError> {
     let has_migrations = table_exists(conn, "schema_migrations")?;
     let has_records = table_exists(conn, "records")?;
     if !has_migrations && has_records {
@@ -209,19 +242,20 @@ fn run_migrations(
             max_applied, max_known
         )));
     }
+    // W4-2: one consistent copy before the first migration runs, named after
+    // the SOURCE version; skipped when it already exists.
+    let backup = if let Some(p) = path {
+        if max_applied < max_known && !database_is_empty(conn)? {
+            backup_database(conn, p, max_applied)?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     for (version, name, sql) in migrations {
         if *version <= max_applied {
             continue;
-        }
-        // Before applying a migration to a non-empty database, back the file up.
-        if let Some(p) = path {
-            if !database_is_empty(conn)? {
-                let bak = p.with_extension(format!("pre-v{}.bak", version));
-                std::fs::copy(p, &bak).map_err(|e| StoreError::Backend(e.to_string()))?;
-                if let Ok(md) = std::fs::metadata(p) {
-                    let _ = std::fs::set_permissions(&bak, md.permissions());
-                }
-            }
         }
         conn.execute_batch("BEGIN IMMEDIATE;").map_err(sql_err)?;
         let r = conn.execute_batch(sql).map_err(sql_err).and_then(|_| {
@@ -241,7 +275,7 @@ fn run_migrations(
             }
         }
     }
-    Ok(())
+    Ok(backup)
 }
 
 impl SqliteStore {
@@ -252,7 +286,7 @@ impl SqliteStore {
             "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;",
         )
         .map_err(sql_err)?;
-        migrate(&conn, Some(std::path::Path::new(path)))?;
+        let pre_migration_backup = migrate(&conn, Some(std::path::Path::new(path)))?;
         // H7: the db file holds the role tokens (C8), so it must not be
         // group/world-readable; tighten it (and the WAL sidecars) to 0600.
         #[cfg(unix)]
@@ -271,7 +305,13 @@ impl SqliteStore {
         Ok(SqliteStore {
             conn: Arc::new(Mutex::new(conn)),
             in_tx: std::sync::atomic::AtomicBool::new(false),
+            pre_migration_backup,
         })
+    }
+
+    /// W4-2: the pre-migration backup written by this open(), if any.
+    pub fn pre_migration_backup(&self) -> Option<&std::path::Path> {
+        self.pre_migration_backup.as_deref()
     }
 
     /// H3: checkpoint the WAL and truncate it (used on graceful shutdown).
@@ -305,6 +345,7 @@ impl SqliteStore {
         Ok(SqliteStore {
             conn: Arc::new(Mutex::new(conn)),
             in_tx: std::sync::atomic::AtomicBool::new(false),
+            pre_migration_backup: None,
         })
     }
 }
@@ -1896,6 +1937,8 @@ mod migration_tests {
         ];
         let r = run_migrations(&conn, Some(&path), bad, 2);
         assert!(r.is_err());
+        // W4-2: the consistent copy exists even though the migration failed.
+        assert!(std::path::PathBuf::from(format!("{}.pre-v1.bak", path.display())).exists());
         let v: i64 = conn
             .query_row(
                 "SELECT COALESCE(MAX(version),0) FROM schema_migrations",
@@ -1925,17 +1968,51 @@ mod migration_tests {
                 "ALTER TABLE records ADD COLUMN extra TEXT;",
             ),
         ];
-        run_migrations(&conn, Some(&path), migs, 2).unwrap();
-        assert!(
-            path.with_extension("pre-v2.bak").exists(),
-            "expected .pre-v2.bak"
-        );
+        let bak = run_migrations(&conn, Some(&path), migs, 2).unwrap();
+        // W4-2: the copy is named after the SOURCE version and is a consistent
+        // VACUUM INTO image of the pre-migration database, mode 0600.
+        let expected = std::path::PathBuf::from(format!("{}.pre-v1.bak", path.display()));
+        assert_eq!(bak.as_deref(), Some(expected.as_path()));
+        assert!(expected.exists(), "expected {}", expected.display());
+        {
+            let b = Connection::open(&expected).unwrap();
+            let v: i64 = b
+                .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(v, 1, "backup is the pre-migration image");
+            let n: i64 = b
+                .query_row("SELECT count(*) FROM records", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 1, "backup carries the data");
+            // The backup predates migration 2: no extra column.
+            assert!(
+                b.query_row(
+                    "SELECT count(*) FROM pragma_table_info('records') WHERE name='extra'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap()
+                    == 0
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&expected).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "backup mode is {:o}", mode & 0o777);
+        }
         let v: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
                 r.get(0)
             })
             .unwrap();
         assert_eq!(v, 2);
+        // A second run with the copy present skips it (at most one per source
+        // version) and returns None.
+        let again = run_migrations(&conn, Some(&path), migs, 2).unwrap();
+        assert!(again.is_none(), "existing copy is skipped");
     }
 }
 

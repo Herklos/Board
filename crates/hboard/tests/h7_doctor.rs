@@ -537,3 +537,18 @@ fn doctor_binary_json_and_bad_yaml_exit_2() {
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("fail daemon.yaml parses"));
 }
+
+#[test]
+fn doctor_reports_pre_migration_backup_as_info() {
+    // W4-2: a pre-v<N>.bak next to the project database is an info row.
+    let (home, project) = make_home("bakinfo", "127.0.0.1:0");
+    let db = project.join("board.db");
+    let bak = std::path::PathBuf::from(format!("{}.pre-v5.bak", db.display()));
+    std::fs::write(&bak, "x").unwrap();
+    let checks = run_doctor(&home, None);
+    assert!(
+        has(&checks, Level::Info, "pre-v5.bak"),
+        "info row missing: {:?}",
+        lines(&checks)
+    );
+}

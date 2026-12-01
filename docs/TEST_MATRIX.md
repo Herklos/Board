@@ -218,3 +218,8 @@
 | w4_1_non_wildcard_listen_does_not_gain_loopback_alias | crates/hboard/tests/w4_wildcard.rs (control) | pass |
 | w4_1_real_wildcard_daemon_loopback_pair_login_and_refusals | crates/hboard/tests/w4_wildcard.rs (real process: pair CLI, login, evil Origin/Host) | pass |
 | w4_1_real_non_loopback_peer_gets_source_not_allowed | crates/hboard/tests/w4_wildcard.rs (real process, LAN source) | pass |
+| w4_2_v5_database_gets_consistent_pre_v5_backup_and_migrates | crates/hboard-sqlite/tests/migrations.rs | pass |
+| w4_2_existing_backup_is_skipped_not_overwritten | crates/hboard-sqlite/tests/migrations.rs | pass |
+| w4_2_fresh_database_makes_no_backup | crates/hboard-sqlite/tests/migrations.rs | pass |
+| backup_file_created_before_migrating_non_empty_db (W4-2 semantics: source-version name, VACUUM INTO image, 0600, skip on rerun) | crates/hboard-sqlite/src/lib.rs unit | pass |
+| doctor_reports_pre_migration_backup_as_info | crates/hboard/tests/h7_doctor.rs | pass |

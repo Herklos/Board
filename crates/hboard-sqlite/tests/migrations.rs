@@ -144,3 +144,102 @@ fn v5_database_upgrades_to_approval_created_at() {
     let back = store.get_approval("appr-new").unwrap();
     assert_eq!(back.created_at.as_deref(), Some("2026-12-01T08:18:00Z"));
 }
+
+// ---------- W4-2: pre-migration backup copies ----------
+
+fn bak_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy();
+            n.starts_with("board.db.pre-v") && n.ends_with(".bak")
+        })
+        .collect()
+}
+
+#[test]
+fn w4_2_v5_database_gets_consistent_pre_v5_backup_and_migrates() {
+    let (path, conn) = database_at("w42v5", 5);
+    conn.execute(
+        "INSERT INTO approvals (id, step_id, summary, summary_hash, state, decided_by, decided_at, note) VALUES ('appr-old', 'default#1:0', 'old spec', 'hash', 'pending', NULL, NULL, NULL)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let dir = path.parent().unwrap().to_path_buf();
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    // The migrated database is at the binary's version.
+    assert_eq!(schema_version(&store), SCHEMA_VERSION);
+    // The copy exists, is named after the SOURCE version, opens at schema 5
+    // and carries the pre-migration row.
+    let bak = std::path::PathBuf::from(format!("{}.pre-v5.bak", path.display()));
+    assert_eq!(store.pre_migration_backup(), Some(bak.as_path()));
+    assert!(bak.exists(), "{}", bak.display());
+    {
+        let b = rusqlite::Connection::open(&bak).unwrap();
+        let v: i64 = b
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(v, 5, "backup is the pre-migration image");
+        let n: i64 = b
+            .query_row(
+                "SELECT count(*) FROM approvals WHERE id='appr-old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "backup carries the data");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&bak).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "backup mode is {:o}", mode & 0o777);
+    }
+    // A second start does not create another copy.
+    drop(store);
+    let store2 = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    assert!(store2.pre_migration_backup().is_none());
+    let baks = bak_files(&dir);
+    assert_eq!(
+        baks.len(),
+        1,
+        "exactly one copy per source version: {baks:?}"
+    );
+}
+
+#[test]
+fn w4_2_existing_backup_is_skipped_not_overwritten() {
+    let (path, conn) = database_at("w42skip", 5);
+    conn.execute(
+        "INSERT INTO approvals (id, step_id, summary, summary_hash, state, decided_by, decided_at, note) VALUES ('appr-old', 'default#1:0', 'old spec', 'hash', 'pending', NULL, NULL, NULL)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let bak = std::path::PathBuf::from(format!("{}.pre-v5.bak", path.display()));
+    std::fs::write(&bak, "sentinel").unwrap();
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    // The migration still runs; the existing copy is left untouched.
+    assert_eq!(schema_version(&store), SCHEMA_VERSION);
+    assert_eq!(
+        std::fs::read_to_string(&bak).unwrap(),
+        "sentinel",
+        "existing copy must be skipped"
+    );
+    assert!(store.pre_migration_backup().is_none());
+}
+
+#[test]
+fn w4_2_fresh_database_makes_no_backup() {
+    let path = temp_db("w42fresh");
+    let dir = path.parent().unwrap().to_path_buf();
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(schema_version(&store), SCHEMA_VERSION);
+    assert!(store.pre_migration_backup().is_none());
+    assert!(bak_files(&dir).is_empty(), "no backup for a fresh database");
+}

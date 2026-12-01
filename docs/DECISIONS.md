@@ -254,3 +254,9 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 - Question: with `listen: 0.0.0.0:7878`, `origin_ok` compared Origin/Host against `0.0.0.0:7878`, so every loopback POST was refused (hboard pair 403, loopback browser foreign_origin).
 - Choice: when the listen host is a wildcard (0.0.0.0, ::, empty), Origin/Host of `127.0.0.1`, `localhost` or `[::1]` on the SAME port are also accepted. No other host is added — DNS rebinding keeps the attacker's name in Host. Non-wildcard listens gain nothing.
 - Reason: the host itself must be able to pair and use the UI over loopback; the peer check (source_not_allowed) is unchanged and still refuses non-loopback, non-tailnet peers.
+
+## DN-34 — W4-2: pre-migration backup is a VACUUM INTO copy named after the source version
+
+- Question: how does the daemon make migration 6 (and any future one) undoable in practice?
+- Choice: before the first migration runs on an existing, non-empty database, write `VACUUM INTO '<db>.pre-v<source_version>.bak'` (consistent image, mode 0600), skip when the file already exists (at most one copy per source version), and log one line with the path at daemon start (SqliteStore::pre_migration_backup). doctor lists the copies as info rows. A fresh or already-current database gets no copy. This replaces the 9b793cc per-migration fs::copy named pre-v<target>.bak.
+- Reason: VACUUM INTO is consistent under WAL and cannot be interrupted into a torn file the way fs::copy can; naming after the source version keeps exactly one copy per upgrade step.
