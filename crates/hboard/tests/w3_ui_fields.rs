@@ -333,3 +333,34 @@ async fn g3_record_hold_expands_record_team_and_ghost_holds_do_not() {
         .unwrap();
     assert!(hg.get("record").is_none(), "{hg}");
 }
+
+// ---------- G4: record steps ----------
+
+#[tokio::test]
+async fn g4_record_detail_includes_steps_in_run_flow_order() {
+    let d = start().await;
+    let client = reqwest::Client::new();
+    // default#1 has s-build (flow 1) and s-gate (flow 3): flow order, not
+    // creation order.
+    let (status, v) = get_json(&client, &d, "/v1/records/default%231?project=default").await;
+    assert_eq!(status, 200);
+    assert_eq!(v["record"]["id"], "default#1");
+    assert!(v.get("verdicts").is_some(), "verdicts preserved");
+    let steps = v["steps"].as_array().unwrap();
+    let ids: Vec<&str> = steps.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["s-build", "s-gate"], "flow order: {ids:?}");
+    let gate = &steps[1];
+    assert_eq!(gate["flow_index"], 3);
+    assert_eq!(gate["name"], "builder.implement");
+    assert_eq!(gate["state"], "awaiting_approval");
+    assert_eq!(gate["record_id"], "default#1");
+    assert_eq!(gate["run_id"], "run-default#1");
+    // A record with no steps gets steps: [].
+    let (status, v) = get_json(&client, &d, "/v1/records/default%234?project=default").await;
+    assert_eq!(status, 200);
+    assert_eq!(v["steps"].as_array().unwrap().len(), 0);
+    // Missing record: unchanged 404 shape (no steps key).
+    let (status, v) = get_json(&client, &d, "/v1/records/default%23nope?project=default").await;
+    assert_eq!(status, 404);
+    assert!(v.get("steps").is_none());
+}

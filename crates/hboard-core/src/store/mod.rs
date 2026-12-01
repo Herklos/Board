@@ -236,6 +236,13 @@ pub trait Store: Send + Sync {
     fn get_step(&self, id: &str) -> Result<Step, StoreError>;
     fn update_step(&self, step: &Step) -> Result<(), StoreError>;
     fn list_steps_by_state(&self, project: &str, state: &str) -> Result<Vec<Step>, StoreError>;
+    /// G4: the steps of one record in deterministic run and flow order.
+    /// Adapters that cannot list by record yet return an empty list (the API
+    /// then answers `steps: []`).
+    fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
+        let _ = record_id;
+        Ok(vec![])
+    }
     fn list_queued_steps(
         &self,
         project: &str,

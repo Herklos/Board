@@ -541,6 +541,11 @@ impl Store for SqliteStore {
         list_steps_by_state(&c, _project, state)
     }
 
+    fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
+        let c = self.lock()?;
+        list_steps_for_record(&c, record_id)
+    }
+
     fn list_queued_steps(
         &self,
         _project: &str,
@@ -912,6 +917,26 @@ pub(crate) fn list_steps_by_state(
         .map_err(sql_err)?;
     let rows = stmt
         .query_map(params![state], row_to_step)
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+/// G4: steps of one record in run, flow, id order (stable, unique tie break).
+pub(crate) fn list_steps_for_record(
+    c: &Connection,
+    record_id: &str,
+) -> Result<Vec<Step>, StoreError> {
+    let mut stmt = c
+        .prepare(
+            "SELECT * FROM steps WHERE record_id=?1 ORDER BY run_id ASC, flow_index ASC, id ASC",
+        )
+        .map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![record_id], row_to_step)
         .map_err(sql_err)?;
     let mut out = vec![];
     for r in rows {
@@ -1502,6 +1527,10 @@ impl Store for TxView<'_> {
 
     fn list_steps_by_state(&self, _project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
         list_steps_by_state(self.0, _project, state)
+    }
+
+    fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
+        list_steps_for_record(self.0, record_id)
     }
 
     fn list_queued_steps(

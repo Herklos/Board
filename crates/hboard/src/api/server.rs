@@ -1420,7 +1420,10 @@ async fn record_detail(
                 .store
                 .list_verdicts_for_record(&id)
                 .unwrap_or_default();
-            Json(json!({ "record": rec, "verdicts": verdicts })).into_response()
+            // G4: the record's steps in run/flow order; [] when none exist.
+            // The record, verdicts and missing-record responses are unchanged.
+            let steps = engine.store.list_steps_for_record(&id).unwrap_or_default();
+            Json(json!({ "record": rec, "verdicts": verdicts, "steps": steps })).into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, Json(json!({"error":"not found"}))).into_response(),
     }
