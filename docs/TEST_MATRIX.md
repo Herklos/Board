@@ -237,3 +237,5 @@
 | e8_shim_frames_and_grants_real_daemon | crates/hboard/tests/e2e_shim_cli.rs (real shim process: all tools x 2 roles, malformed/oversized/concurrent frames) | pass |
 | e8_cli_misuse_exit_codes_no_daemon | crates/hboard/tests/e2e_shim_cli.rs (dead URL: status/file/pair/devices; doctor offline) | pass |
 | e9_config_fuzz_seeded_validate_and_doctor_agree | crates/hboard/tests/e2e_config_fuzz.rs (30 seeded mutations via real binary, HBOARD_SEED) | pass |
+| e10_sigterm_under_load_then_restart_consistent | crates/hboard/tests/e2e_time_shutdown.rs (SIGTERM mid-load, exit 0, restart consistent) | pass |
+| e10_sigterm_during_start_and_20_start_stop_cycles | crates/hboard/tests/e2e_time_shutdown.rs (SIGTERM at start; 20 cycles all exit 0) | pass |
