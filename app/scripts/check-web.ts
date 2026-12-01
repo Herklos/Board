@@ -1,0 +1,408 @@
+import assert from 'node:assert/strict';
+import { chromium } from '../.exact/node_modules/playwright-core/index.mjs';
+import { appHeaders, serveApp } from './app-static';
+import { mockDaemon } from './mock-daemon';
+import { checkAccessibility } from './check-accessibility';
+
+const directory = process.argv[2];
+const chrome = process.env.CHROME;
+assert(directory && chrome, 'Pass a bundle directory and set CHROME to the installed browser');
+const remote = process.argv[3];
+const server = remote ? undefined : Bun.serve({
+  hostname: '127.0.0.1',
+  port: 0,
+  async fetch(request) {
+    const staticResponse = await serveApp(request, directory);
+    if (staticResponse) return staticResponse;
+    return mockDaemon(request);
+  },
+});
+
+let browser;
+try {
+  browser = await chromium.launch({ executablePath: chrome, headless: true });
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    const violations: string[] = [];
+    Object.assign(window, { hboardViolations: violations });
+    document.addEventListener('securitypolicyviolation', event => {
+      violations.push(event.violatedDirective + ' ' + event.blockedURI);
+    });
+  });
+  const root = remote ?? server!.url;
+  const paths = ['/app/', '/app/board/r12'];
+  const failures: string[] = [];
+  for (const path of paths) {
+    const page = await context.newPage();
+    const broken: string[] = [];
+    page.on('pageerror', error => broken.push(error.message));
+    page.on('requestfailed', request => broken.push('Request failed ' + new URL(request.url()).pathname));
+    page.on('response', response => {
+      if (response.status() >= 400 && new URL(response.url()).pathname !== '/v1/status') {
+        broken.push(response.status() + ' ' + new URL(response.url()).pathname);
+      }
+    });
+    try {
+      const response = await page.goto(new URL(path, root).href);
+      assert(response?.ok(), 'The app route did not return 200');
+      for (const [name, value] of Object.entries(appHeaders)) {
+        assert.equal(response.headers()[name.toLowerCase()], value, name);
+      }
+      if (path === '/app/') {
+        for (const [name, value] of Object.entries(appHeaders)) console.log(name + ': ' + value);
+      }
+      await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor({ timeout: 5000 });
+      await page.getByLabel('UI secret').waitFor({ timeout: 5000 });
+    } catch (error) {
+      broken.push(String(error));
+    }
+    const violations = await page.evaluate(() => (window as Window & { hboardViolations: string[] }).hboardViolations);
+    broken.push(...violations.map(item => 'CSP ' + item));
+    console.log(JSON.stringify({ chrome: browser.version(), path, text: await page.locator('body').innerText(), broken }));
+    failures.push(...broken.map(reason => path + ' ' + reason));
+    await page.close();
+  }
+  assert.deepEqual(failures, []);
+  if (!remote) {
+    const page = await context.newPage();
+    await page.goto(new URL('/app/board/r12', root).href);
+    await page.waitForURL(url => url.pathname === '/app/signin' && url.searchParams.get('next') === '/board/r12');
+    const field = page.getByLabel('UI secret');
+    const submit = page.getByRole('button', { name: 'Sign in' });
+    const cases = [
+      ['fake-wrong', 'That UI secret did not match.'],
+      ['fake-pair_required', 'This device needs to be paired. Run hboard pair on the daemon host and open its link here.'],
+      ['fake-source_not_allowed', 'HBoard cannot accept connections from this network. Connect from the daemon host or over your tailnet.'],
+      ['fake-device_expired', 'Your device session has ended. Pair this device again from the daemon host.'],
+      ['fake-foreign_origin', 'HBoard rejected the address this request came from. Open HBoard at the daemon’s address and try again.'],
+      ['fake-rate_limited', 'Too many attempts. Try again in 12 seconds.'],
+      ['fake-offline', 'Could not reach HBoard. Check the connection and try again.'],
+    ];
+    await page.route('**/login', async route => {
+      if ((route.request().postDataJSON() as { secret?: string }).secret === 'fake-offline') {
+        await route.abort('failed');
+      } else {
+        await route.continue();
+      }
+    });
+    for (const [input, message] of cases) {
+      await field.fill(input);
+      await submit.click();
+      await page.getByText(message, { exact: true }).waitFor({ timeout: 5000 });
+      assert.equal(await field.inputValue(), '');
+    }
+    await field.fill('fake-ui-secret');
+    await submit.click();
+    try {
+      await page.getByRole('heading', { name: 'Record r12', exact: true }).waitFor({ timeout: 5000 });
+    } catch (error) {
+      console.error(new URL(page.url()).pathname + new URL(page.url()).search, await page.locator('body').innerText());
+      throw error;
+    }
+    assert.equal(new URL(page.url()).pathname, '/app/board/r12');
+    await page.close();
+    console.log('Eight sign-in form scenarios passed.');
+  }
+  if (!remote) {
+    for (const width of [1280, 390]) {
+      const signedIn = await browser.newContext({ viewport: { width, height: 900 } });
+      await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+      const page = await signedIn.newPage();
+      await page.goto(new URL('/app/?project=default', root).href);
+      const list = page.getByTestId('inbox-list');
+      await list.waitFor();
+      assert.equal(await list.getByRole('link').count(), 5);
+      await page.getByRole('button', { name: 'Holds 1' }).click();
+      assert.equal(await list.getByRole('link').count(), 1);
+      await page.getByRole('button', { name: 'Approvals 4' }).click();
+      assert.equal(await list.getByRole('link').count(), 4);
+      const first = list.getByRole('link').first();
+      await first.focus();
+      await first.press('Enter');
+      await page.getByRole('heading', { name: 'Publish the release notes' }).waitFor();
+      const detail = page.getByTestId('inbox-detail');
+      const detailBox = await detail.boundingBox();
+      assert(detailBox);
+      if (width > 1024) {
+        const listBox = await list.boundingBox();
+        assert(listBox && listBox.x < detailBox.x && Math.abs(listBox.y - detailBox.y) < 2);
+      } else {
+        assert.equal(await list.count(), 0);
+        await page.getByRole('link', { name: 'Back to Needs you' }).waitFor();
+      }
+      await page.reload();
+      await page.getByRole('heading', { name: 'Publish the release notes' }).waitFor();
+      await signedIn.close();
+      console.log(`Inbox checks passed at ${width}px.`);
+    }
+  }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    let fail = true;
+    await page.route(/\/v1\/needs-you/, async route => {
+      if (fail) {
+        await route.fulfill({ status: 500, json: { ok: false, error: {
+          code: 'server_error', rule: 'Fixture rule.', next: 'Fixture next.',
+        } } });
+      } else {
+        await route.fulfill({ json: { approvals: [], holds: [], needs_check: [], waiting_spec_rows: [] } });
+      }
+    });
+    await page.goto(new URL('/app/', root).href);
+    await page.getByText('Fixture rule.', { exact: true }).waitFor();
+    await page.getByText('Fixture next.', { exact: true }).waitFor();
+    fail = false;
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await page.getByText('Nothing needs you right now.', { exact: true }).waitFor();
+    await page.getByText('Live', { exact: true }).waitFor();
+    await signedIn.close();
+    console.log('Inbox error, retry, empty and Live checks passed.');
+  }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    let writes = 0;
+    let changed = false;
+    await page.route(/\/v1\/approvals\/a0\/decide/, async route => {
+      writes++;
+      const body = route.request().postDataJSON();
+      assert.deepEqual(body, { decision: 'approve', summary_hash: writes === 1 ? 'fixture-hash-0' : 'updated-hash' });
+      await Bun.sleep(100);
+      if (writes === 1) {
+        changed = true;
+        await route.fulfill({ status: 409, json: { ok: false, error: {
+          code: 'summary_changed', rule: 'Fixture summary changed.', next: 'Review the new summary.',
+        } } });
+      } else {
+        await route.fulfill({ json: { ok: true } });
+      }
+    });
+    await page.route(/\/v1\/needs-you/, async route => {
+      if (!changed) return route.continue();
+      const response = await route.fetch();
+      const inbox = await response.json();
+      inbox.approvals[0].summary += '\nUpdated evidence.\n<script>alert(1)</script>\n# Heading\n[x](http://example.com)\u202e';
+      inbox.approvals[0].summary_hash = 'updated-hash';
+      await route.fulfill({ response, json: inbox });
+    });
+    await page.goto(new URL('/app/needs/approval%3Aa0?project=default', root).href);
+    await page.getByRole('button', { name: 'Reject', exact: true }).click();
+    const note = page.getByLabel('Tell the agent what to change');
+    await note.fill('   ');
+    await page.getByRole('button', { name: 'Send rejection' }).click();
+    await page.getByText('Enter a reason before sending.').waitFor();
+    assert.equal(writes, 0);
+    await note.press('Escape');
+    await note.waitFor({ state: 'hidden' });
+    const approve = page.getByRole('button', { name: 'Approve', exact: true });
+    await approve.evaluate((element: HTMLButtonElement) => {
+      element.click();
+      element.click();
+    });
+    await page.getByText('This changed while you were reading it.').waitFor();
+    const detail = page.getByTestId('inbox-detail');
+    await detail.getByText(/Updated evidence/).waitFor();
+    const rendered = await detail.innerText();
+    assert(rendered.includes('<script>alert(1)</script>') && rendered.includes('[x](http://example.com)'));
+    assert(!rendered.includes('\u202e'));
+    assert.equal(await detail.locator('script, a[href*="example.com"]').count(), 0);
+    assert.equal(writes, 1);
+    await approve.click();
+    await page.getByText('Approved. The run moves to its next step.').waitFor();
+    assert.equal(writes, 2);
+    assert.equal(await page.locator('#decision-status').evaluate(el => el === document.activeElement), true);
+    await page.getByRole('link', { name: 'Next item' }).click();
+    await page.getByRole('heading', { name: 'Check the timeout fallback' }).waitFor();
+    await signedIn.close();
+    console.log('Approval validation, cancellation, conflict and next-item checks passed.');
+  }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    let writes = 0;
+    await page.route(/\/v1\/holds\//, async route => {
+      writes++;
+      assert.equal(new URL(route.request().url()).pathname, '/v1/holds/default%23r1/withdraw');
+      assert.deepEqual(route.request().postDataJSON(), { reason: 'Release window changed' });
+      await route.fulfill({ json: { ok: true } });
+    });
+    await page.goto(new URL('/app/needs/hold%3Adefault%23r1?project=default', root).href);
+    await page.getByRole('button', { name: 'Withdraw item' }).click();
+    await page.getByLabel('Reason', { exact: true }).fill(' Release window changed ');
+    await page.getByRole('button', { name: 'Withdraw item' }).click();
+    assert.equal(writes, 0);
+    await page.getByRole('button', { name: 'Confirm withdrawal' }).click();
+    await page.getByText('Item withdrawn.').waitFor();
+    assert.equal(writes, 1);
+    await signedIn.close();
+    console.log('Hold withdrawal confirmation and request checks passed.');
+  }
+  if (!remote) {
+    const signedIn = await browser.newContext({ viewport: { width: 390, height: 900 } });
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    await page.goto(new URL('/app/board?project=default', root).href);
+    const groups = page.getByTestId('board-groups');
+    await groups.waitFor();
+    assert.deepEqual(await groups.getByRole('heading', { level: 2 }).allTextContents(),
+      ['Open 1', 'In progress 1', 'Done 1', 'fixture unknown 1']);
+    await page.getByLabel('Status', { exact: true }).selectOption('in_progress');
+    assert.equal(await groups.getByRole('link').count(), 1);
+    await groups.getByRole('link').click();
+    await page.getByRole('heading', { name: 'Check the timeout fallback' }).waitFor();
+    await page.goto(new URL('/app/board/does-not-exist', root).href);
+    await page.getByText('This item was not found.').waitFor();
+    const pagingRoute = /\/v1\/board\?/;
+    let afterRequests = 0;
+    await page.route(pagingRoute, async route => {
+      const url = new URL(route.request().url());
+      assert.equal(url.searchParams.get('limit'), '200');
+      const after = url.searchParams.get('after');
+      if (after) afterRequests += 1;
+      url.searchParams.delete('after');
+      const response = await route.fetch({ url: url.href });
+      const fixture = (await response.json()).records[0];
+      const offset = after ? 200 : 0;
+      const records = Array.from({ length: 200 }, (_, index) => ({ ...fixture, id: 'bulk-' + (offset + index) }));
+      await route.fulfill({ json: { records, next_after: after ? null : 'fixture-200' } });
+    });
+    await page.goto(new URL('/app/board?project=default', root).href);
+    await groups.waitFor();
+    assert.equal(await groups.getByRole('link').count(), 200);
+    await page.getByRole('button', { name: 'Show more' }).click();
+    await groups.getByTestId('board-record-bulk-399').waitFor();
+    assert.equal(await groups.getByRole('link').count(), 400);
+    assert.equal(afterRequests, 1);
+    assert.equal(await page.getByRole('button', { name: 'Show more' }).count(), 0);
+
+    await page.unroute(pagingRoute);
+    await page.route(pagingRoute, async route => {
+      const response = await route.fetch();
+      const fixture = (await response.json()).records[0];
+      await route.fulfill({ json: { records: Array.from({ length: 500 }, (_, index) => ({ ...fixture, id: 'bulk-' + index })) } });
+    });
+    await page.reload();
+    await groups.waitFor();
+    assert.equal(await groups.getByRole('link').count(), 200);
+    await page.getByRole('button', { name: 'Show more' }).click();
+    await groups.getByTestId('board-record-bulk-399').waitFor();
+    assert.equal(await groups.getByRole('link').count(), 400);
+    await signedIn.close();
+    console.log('Board status order, mobile filter, missing record and paging checks passed.');
+  }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    const keys: string[] = [];
+    await page.route(/\/v1\/records\?/, async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      keys.push(route.request().headers()['idempotency-key']);
+      if (keys.length <= 2) {
+        assert.deepEqual(route.request().postDataJSON(), {
+          title: 'Release notes', criterion: 'Publish an approved draft', kind: 'task', cited: 'r1,r2',
+        });
+      }
+      await Bun.sleep(100);
+      if (keys.length === 1) {
+        await route.fulfill({ status: 409, json: { ok: false, error: {
+          code: 'engine_error', rule: 'Fixture creation conflict.', next: 'Try the same form again.',
+        } } });
+      } else {
+        await route.fulfill({ json: { ok: true, result: { id: 'r19' } } });
+      }
+    });
+    await page.goto(new URL('/app/new?project=default', root).href);
+    const title = page.getByLabel('Title', { exact: true });
+    const criterion = page.getByLabel('Criterion', { exact: true });
+    const create = page.getByRole('button', { name: 'Create item' });
+    await create.click();
+    await page.getByText('Enter a title and criterion.').waitFor();
+    assert.equal(keys.length, 0);
+    await title.fill('Release notes');
+    await criterion.fill('Publish an approved draft');
+    await page.getByRole('button', { name: 'More options' }).click();
+    await page.getByLabel('Cited items').fill('r1, r2');
+    await create.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await page.getByText('Fixture creation conflict.').waitFor();
+    assert.equal(keys.length, 1);
+    assert.equal(await title.inputValue(), 'Release notes');
+    assert.equal(await criterion.inputValue(), 'Publish an approved draft');
+    await create.click();
+    await page.getByText('Item created.').waitFor();
+    await page.getByRole('link', { name: 'Back to Board' }).click();
+    await page.getByRole('link', { name: 'New item' }).click();
+    await title.fill('Second item');
+    await criterion.fill('A new criterion');
+    await create.click();
+    await page.getByText('Item created.').waitFor();
+    assert(keys[0] && keys[0] === keys[1] && keys[1] !== keys[2]);
+    await signedIn.close();
+    console.log('New item validation, conflict, duplicate submit and form key checks passed.');
+  }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    let revocations = 0;
+    await page.route(/\/v1\/owner\/devices/, async route => {
+      if (route.request().method() === 'POST') {
+        assert(new URL(route.request().url()).pathname.endsWith('/d1/revoke'));
+        revocations++;
+        return route.fulfill({ json: { ok: true } });
+      }
+      const response = await route.fetch();
+      const data = await response.json();
+      if (revocations) data.result[0].revoked = '2026-12-01T08:18:00Z';
+      return route.fulfill({ json: data });
+    });
+    await page.goto(new URL('/app/devices', root).href);
+    await page.getByText('Fixture device').waitFor();
+    await page.getByRole('button', { name: 'Revoke', exact: true }).click();
+    assert.equal(revocations, 0);
+    await page.getByRole('button', { name: 'Confirm revoke' }).click();
+    await page.getByText('Revoked', { exact: true }).waitFor();
+    assert.equal(revocations, 1);
+    await page.getByRole('button', { name: 'Pair another device' }).click();
+    await page.getByText('/pair?code=fake-pair-code', { exact: true }).waitFor();
+    await page.getByText(/Expires in [1-9]\d+ s/).waitFor();
+    assert(!page.url().includes('fake-pair-code'));
+    await page.getByRole('link', { name: 'Board', exact: true }).click();
+    await page.getByRole('link', { name: 'Devices', exact: true }).click();
+    await page.getByRole('button', { name: 'Pair another device' }).waitFor();
+    assert.equal(await page.getByText('/pair?code=fake-pair-code', { exact: true }).count(), 0);
+    await page.unroute(/\/v1\/owner\/devices/);
+    await page.route(/\/v1\/owner\/devices/, route => route.fulfill({ status: 404, json: { error: 'not found' } }));
+    await page.reload();
+    await page.getByText('Device management is unavailable.').waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Devices', exact: true }).count(), 0);
+    await signedIn.close();
+    console.log('Device feature detection, revoke confirmation and ephemeral pairing checks passed.');
+  }
+  if (!remote) await checkAccessibility(browser, root);
+  const secret = process.argv[4] ? (await Bun.file(process.argv[4]).text()).trim() : 'fake-ui-secret';
+  for (const json of [true, false]) {
+    const signedIn = await browser.newContext();
+    const login = await signedIn.request.post(new URL('/login', root).href, {
+      headers: { Origin: new URL(root).origin },
+      ...(json ? { data: { secret } } : { form: { secret } }),
+    });
+    assert.equal(login.status(), 200, json ? 'JSON login' : 'Form login');
+    const page = await signedIn.newPage();
+    await page.goto(new URL('/app/board/r12', root).href);
+    const session = page.getByRole('heading', { name: 'Record r12', exact: true });
+    await session.waitFor({ timeout: 5000 });
+    console.log(JSON.stringify({ encoding: json ? 'JSON' : 'form', text: await page.locator('body').innerText() }));
+    await signedIn.close();
+  }
+} finally {
+  await browser?.close();
+  await server?.stop(true);
+}

@@ -1,0 +1,173 @@
+import type { Answer, Sources } from './app.contract.d.ts';
+import { collectPages, createApi, requiresSignIn, type ApiError, type BoardEvent, type BoardRecord } from './api';
+import { presentBoard, presentRecord } from './board';
+import { presentPairing } from './devices';
+import { runDecision } from './decisions';
+import { sanitizeText } from './text';
+import { presentInbox, recordTitle } from './inbox';
+import { finishPoll, startPolling, type PollState } from './polling';
+import { relativeAge } from './time';
+import { ownerErrorCopy, signInMessage, strings } from './strings';
+
+export const grants = 'net.fetch self';
+
+const api = createApi((path, options) => fetch(path, options));
+
+const errorCopy = (error: ApiError) => ownerErrorCopy(error) ?? { rule: error.rule, next: error.next };
+const errorMessage = (error: ApiError) => {
+  const { rule, next } = errorCopy(error);
+  return [rule, next].filter(Boolean).join(' ');
+};
+const polls = new Map<string, PollState>();
+const emptyInbox = {
+  ok: true, unauthorized: false, rule: '', next: '', items: [], waiting: [],
+  allCount: 0, approvalCount: 0, holdCount: 0,
+};
+
+const sources: Sources = {
+  labels: () => strings,
+  deviceRows: async () => {
+    const reply = await api.devices();
+    if (!reply.ok) return {
+      ok: false, unavailable: reply.error.status === 404, unauthorized: requiresSignIn(reply.error), rows: [],
+    };
+    return {
+      ok: true, unavailable: false, unauthorized: false,
+      rows: (reply.data.result ?? []).map(device => ({
+        id: device.id, label: sanitizeText(device.label || device.id),
+        created: relativeAge(device.created), lastSeen: device.last_seen ? relativeAge(device.last_seen) : '',
+        revoked: Boolean(device.revoked),
+      })),
+    };
+  },
+  revokeDevice: async ([id]) => {
+    const reply = await api.revoke(id);
+    return reply.ok
+      ? { ok: true, unavailable: false, unauthorized: false, rule: '' }
+      : { ok: false, unavailable: reply.error.status === 404, unauthorized: requiresSignIn(reply.error), rule: errorMessage(reply.error) };
+  },
+  pairDevice: async () => {
+    const reply = await api.pairCode();
+    if (!reply.ok) return {
+      ok: false, unavailable: reply.error.status === 404, unauthorized: requiresSignIn(reply.error),
+      rule: errorMessage(reply.error), link: '', expiresAt: 0,
+    };
+    return { ok: true, unavailable: false, unauthorized: false, rule: '', ...presentPairing(reply.data, Date.now()) };
+  },
+  formKey: ([instance]) => ({ key: instance > 0 ? crypto.randomUUID() : '' }),
+  fileRecord: async ([project, key, title, criterion, kind, workflow, cited, source]) => {
+    const reply = await api.createRecord(project, {
+      title: title.trim(), criterion: criterion.trim(),
+      ...(kind.trim() && { kind: kind.trim() }),
+      ...(workflow.trim() && { workflow: workflow.trim() }),
+      ...(cited.trim() && { cited: cited.split(',').map(id => id.trim()).filter(Boolean).join(',') }),
+      ...(source.trim() && { source: source.trim() }),
+    }, key);
+    return reply.ok
+      ? { ok: true, rule: '', next: '', unauthorized: false }
+      : { ok: false, ...errorCopy(reply.error), unauthorized: requiresSignIn(reply.error) };
+  },
+  board: async ([project, limit]) => {
+    const empty = { hasMore: false, groups: [] };
+    if (!project) return { ok: true, unauthorized: false, rule: '', next: '', ...empty };
+    const result = await collectPages<BoardRecord>(async page => {
+      const reply = await api.board(project, page);
+      return reply.ok
+        ? { ok: true, data: { rows: reply.data.records ?? [], next_after: reply.data.next_after } }
+        : reply;
+    }, limit);
+    if (!result.ok) return {
+      ok: false, unauthorized: requiresSignIn(result.error), ...errorCopy(result.error), ...empty,
+    };
+    return {
+      ok: true, unauthorized: false, rule: '', next: '',
+      hasMore: result.data.hasMore, groups: presentBoard(result.data.rows),
+    };
+  },
+  record: async ([project, id]) => {
+    const empty = { id, title: '', status: '', fields: [], links: [], steps: [], verdicts: [], held: false };
+    if (!project || !id) return { ok: true, missing: false, unauthorized: false, ...empty };
+    const reply = await api.record(project, id);
+    if (!reply.ok) return {
+      ok: false, missing: reply.error.status === 404, unauthorized: requiresSignIn(reply.error), ...empty,
+    };
+    return {
+      ok: true, missing: false, unauthorized: false,
+      ...presentRecord(reply.data.record, reply.data.verdicts ?? [], reply.data.steps),
+    };
+  },
+  decision: ([project, key, id, action, hash, note, nextKey]) =>
+    runDecision(api, project, key, id, action, hash, note, nextKey),
+  verdict: async ([project, recordId]) => {
+    const empty = { decision: '', note: '' };
+    if (!project || !recordId) return empty;
+    const reply = await api.record(project, recordId);
+    if (!reply.ok) return empty;
+    const latest = (reply.data.verdicts ?? []).slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+    return latest ? { decision: sanitizeText(latest.decision), note: sanitizeText(latest.note ?? '') } : empty;
+  },
+  inbox: async ([project]) => {
+    if (!project) return emptyInbox;
+    const reply = await api.needsYou(project);
+    if (!reply.ok) return {
+      ...emptyInbox, ok: false, unauthorized: requiresSignIn(reply.error), ...errorCopy(reply.error),
+    };
+    const titles = new Map<string, string>();
+    if (reply.data.holds?.some(hold => !hold.record && hold.target.startsWith(project + '#'))) {
+      const board = await api.board(project);
+      if (board.ok) for (const row of board.data.records ?? []) titles.set(row.id, recordTitle(row));
+    }
+    return { ...emptyInbox, ...presentInbox(reply.data, project, titles) };
+  },
+  poll: async ([project, now, force]) => {
+    const current = polls.get(project) ?? startPolling(now);
+    if (!force && now < current.nextPoll) {
+      return { project, refreshInbox: false, unauthorized: false, lastSuccess: current.lastSuccess ?? -1 };
+    }
+    const reply = await collectPages<BoardEvent>(async page => {
+      const response = await api.events(project, current.cursor, page);
+      return response.ok
+        ? { ok: true, data: { rows: response.data.events ?? [], next_after: response.data.next_after } }
+        : response;
+    });
+    const cursor = reply.ok ? reply.data.rows.reduce((high, event) => Math.max(high, event.seq), current.cursor) : null;
+    const state = finishPoll(current, now, cursor);
+    polls.set(project, state);
+    return {
+      project, refreshInbox: force || state.revision > current.revision,
+      unauthorized: !reply.ok && requiresSignIn(reply.error), lastSuccess: state.lastSuccess ?? -1,
+    };
+  },
+  session: async ([requested]) => {
+    const reply = await api.status();
+    if (!reply.ok) {
+      return {
+        state: requiresSignIn(reply.error) ? 'signed_out' : 'error',
+        signedIn: false, project: '', projects: [], devices: false,
+        message: ownerErrorCopy(reply.error) ? errorMessage(reply.error) : '',
+      };
+    }
+    const projects = (Array.isArray(reply.data.projects) ? reply.data.projects : [])
+      .map(project => project.name).filter(name => typeof name === 'string');
+    const deviceList = await api.devices();
+    return {
+      state: 'signed_in',
+      signedIn: true,
+      project: projects.includes(requested) ? requested : (projects[0] ?? ''),
+      projects,
+      devices: deviceList.ok,
+      message: '',
+    };
+  },
+  login: async ([secret]) => {
+    const reply = await api.login(secret);
+    return { ok: reply.ok, message: reply.ok ? '' : signInMessage(reply.error), isLogout: false };
+  },
+  logout: async () => {
+    const reply = await api.logout();
+    return { ok: reply.ok, message: reply.ok ? '' : errorMessage(reply.error), isLogout: true };
+  },
+};
+
+export const answer: Answer = (source, args, store, files, native) =>
+  sources[source](args, store, files, native);

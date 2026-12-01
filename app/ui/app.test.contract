@@ -1,0 +1,2 @@
+test "opens the HBoard shell"
+  expect tree has "root"

@@ -1,0 +1,9 @@
+{
+  "name": "ui",
+  "private": true,
+  "scripts": {
+    "build": "bash ../scripts/build.sh",
+    "start": "bun ../scripts/dev-proxy.ts"
+  },
+  "dependencies": {}
+}

@@ -1,0 +1,20 @@
+forma brand
+
+theme
+  ground = #F5F6F4  scheme=fixed
+  surface = #FFFFFF  scheme=fixed
+  border = #DDE1DD  scheme=fixed
+  control-edge = #7E8984  scheme=fixed
+  ink = #15191C  scheme=fixed
+  ink-2 = #2B3238  scheme=fixed
+  ink-3 = #4A535D  scheme=fixed
+  muted = #5B6470  scheme=fixed
+  accent = #0B6B63  scheme=fixed
+  accent-ink = #084C47  scheme=fixed
+  accent-wash = #E3F1EF  scheme=fixed
+  amber = #8A4B08  scheme=fixed
+  amber-ink = #5A3305  scheme=fixed
+  amber-wash = #FBF0DC  scheme=fixed
+  danger = #A32117  scheme=fixed
+  red-ink = #7A1810  scheme=fixed
+  red-wash = #FCE8E6  scheme=fixed

@@ -1,0 +1,185 @@
+# UI progress
+
+- Started 2026-12-01T08:53:04Z
+- Target end 2026-12-01T18:53:04Z
+- Baseline 3919e9563ae5be8e0f16d493f1bb2091c30b89c9
+- DN-U1. Use a separate Board checkout so the Rust agent can continue working on main.
+
+## U0
+
+- Probe the pinned Exact checkout before choosing the app structure.
+- Touch the scaffold, app scripts, pin, and spike notes if the build path is viable.
+- Check static output, deep paths, CSP, and same-origin requests.
+- Verify setup and build repeatability and run the initial UI gate.
+- The main risk is the web runtime requiring a CSP capability the daemon disallows.
+
+- DN-U2. Keep the candidate SHA in the spike report until a hello build
+  earns a pin.
+- DN-U3. Use the already-installed Bun 1.4.2 binary for the selected
+  checkout's probes.
+
+| UTC | ID | Branch | Tests | Result |
+| --- | --- | --- | --- | --- |
+| 2026-12-01T08:55Z | U0 | wip/ui-U0 | 0 | Setup stops at the Rolldown import. See [UI_BLOCKED_U0.md](UI_BLOCKED_U0.md). |
+| 2026-12-01T08:55Z | U1–U8 | — | 0 | Skipped under T1. |
+
+## Amendment 1
+
+- Restarted U0 at 2026-12-01T09:02:51Z. Its fresh 100-minute box ends at 10:42:51Z.
+- The original run reached the work order's registry restriction. Amendment 1 permits the pinned Exact package and Rust tooling downloads.
+- Commit e34da9b adds [G1–G5](UI_API_REQUESTS.md) before resuming the spike.
+- Move the UI documents under app/docs and verify the frozen dependency install.
+- Prioritize Q2. Check both the app root and a deep link under the existing CSP.
+- Run the remaining U0 checks after the mount probe. The main risk is that stock generated assets resolve through an HTML base element.
+
+- DN-U4. Keep Exact's compiled /app/ mount and package root-relative
+  shell assets without a base element or optional inline scheme script.
+- DN-U5. Provision the pinned packages and Rust toolchains for the
+  JavaScript web build. Reuse the installed Chrome.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:14:34Z | U0 | 8 | Go. Both CSP paths passed, including a real-daemon session. |
+
+## U1
+
+- Add the typed API module, defensive text and time formatting, and the
+  session shell to app/ui.
+- Extend the fixture daemon and verify every documented route and the
+  sign-in outcomes.
+- The main risk is browser-specific API behavior entering reusable code.
+  Keep request transport injectable and call it through Exact's data seam.
+- DN-U6. Use system sans and mono stacks while the product fonts remain
+  a U7 decision.
+- DN-U7. Keep workflow urgency in the inbox itself. Give Needs you the
+  strongest hierarchy, use ink and white for the shell, teal for active
+  status and amber for holds. Keep dense data and fingerprints secondary.
+- DN-U8. Place route destinations in a left rail on wide screens and a
+  bottom bar on narrow screens. Needs you will put list and detail on one
+  line at wide widths and give each its own screen at narrow widths.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:22:11Z | U1 | 32 | Contract shell, API fixtures and six sign-in form scenarios passed. |
+
+## U2
+
+- Add inbox projection, route-driven selection and responsive list/detail
+  composition. Keep daemon order and G1–G3 fallbacks.
+- Connect the poll clock to Exact's visibility signal and refresh the
+  list when the cursor advances.
+- Check browser tab counts, keyboard selection and deep links at narrow
+  and wide widths.
+- The main risk is an earlier project's response applying after a
+  switch. Scope poll results and inbox reads to the active project.
+- DN-U9. Give the inbox most of the signed-in screen. The quiet navigation
+  rail and smaller detail metadata leave the pending item titles dominant.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:25:54Z | U2 | 36 | Inbox layout, keyboard selection, deep links, retry and live indicator verified in Chrome. |
+
+## U3
+
+- Add approval and hold action state, conflict messages, focus targets,
+  and verdict display when the daemon exposes a record ID.
+- Exercise decision payloads and simulate the two conflicts through the
+  browser fixture.
+- The main risk is a repeated write or an action against a replaced
+  summary. Bind decisions to the displayed hash and disable the controls
+  during the request.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:32:01Z | U3 | 39 | Approval conflicts, keyboard cancellation, status focus and second-tap hold withdrawal checked in Chrome. |
+
+- DN-U10. Run the existing Rust gate with the ignored UI bundle
+  temporarily set aside. The S1 placeholder test asserts the placeholder
+  file and source. Restore the bundle after the gate.
+
+## U4
+
+- Add Board grouping, bounded rendering, record fields and step/verdict
+  detail. The main risk is treating malformed legacy JSON as display data.
+- Verify lifecycle order, unknown status, the 200-row cap and missing
+  records through projection and browser tests.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:34:22Z | U4 | 42 | Lifecycle ordering, record deep links and the first 200 of 500 records checked. |
+
+## U5
+
+- Add the New item form and a request key scoped to each form instance.
+- Verify required fields, duplicate activation, and text retained after
+  a 409. The main risk is losing input between a failed request and retry.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:36:17Z | U5 | 44 | New item retains values after conflict and uses a fresh key after reopening. |
+
+## U6
+
+- Feature-detect the Devices destination and build the list, revoke and
+  short-lived pairing UI. The main risk is keeping a pairing code after
+  leaving its screen.
+- Exercise unsupported devices, explicit confirmation, expiry fallback
+  and clearing the code on navigation against the mock.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:38:51Z | U6 | 46 | Device visibility, revoke confirmation and ephemeral pairing checked against mock. |
+
+## U7
+
+- Check keyboard order and narrow widths across all five screens. Fix
+  any horizontal overflow and put a cap on each bundle measurement.
+- Keep the system font decision small. Test files from the vendor
+  repository where their licensing and size are clear.
+- The main risk is a visual regression from hidden focus or from text
+  wrapping in unusually narrow viewports.
+
+- DN-U11. Use IBM Plex Latin1 regular and semibold from IBM's repository.
+  Exact's Contract compiler rejects WOFF2 sources at the pin, so the web
+  app loads them through a local stylesheet and keeps system monospace.
+- DN-U12. Set the initial release budgets to twice the measured 638,779
+  raw bytes and 190,634 gzip bytes. Keep the font license in the bundle.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:43:41Z | U7 | 47 | Tab order, 320px layout and locally hosted fonts verified in Chrome. |
+
+## U8
+
+- Seed and exercise a real daemon through the existing CLI and MCP shim.
+- Compare direct daemon and proxy headers, and assert state changes
+  through owner reads after browser actions.
+- Run the release and Rust gates and document the final contract.
+- The main risk is a test exercising the mock behavior by accident.
+  Use an OS-assigned daemon port and assert the seeded database state.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:50:16Z | U8 | 49 | Five real Chrome runs passed, including three direct-daemon and two proxy runs. |
+
+- DN-U13. Seed an isolated review workflow through the CLI and MCP shim.
+  Specify the normal coding workflow in the New item scenario because
+  the fixture adds a second workflow that applies to tasks.
+
+## UI order 2
+
+- Start UTC 2026-12-01T14:01:00Z
+- Base 7986124
+- V1 adds real pairing, revocation and non-loopback login checks. The main risk is matching S5 device session and response shapes.
+
+V1 passed the UI gate and both real-daemon checks, including Chrome pairing and revocation and the wildcard-daemon tailnet check. The real inbox required a compatibility read for record titles carried in `fields_json`.
+
+V2 covers five owner errors in Chrome, including the numeric Retry-After header, and uses the same copy on decisions and session checks.
+
+V3 seeded both an MCP approval with a creation event and legacy workflow gates without one. Chrome checked expanded record titles, step names and ages, then removed the fields from an actual response and checked the fallbacks. UI gate passed 51 tests.
+
+V4 rebased onto main at 2723f9d, which includes G3–G5. Both real-daemon modes checked the hold and step expansions, absent-field behavior and cursor reads. The UI gate checked Show more against paged and legacy Board replies.
+
+V5 documents the phone check with fish commands. The CLI uses the loopback daemon to mint and revoke, while the phone uses the tailnet bind. Fish syntax and the CLI flags were checked locally.
+
+V6 ran the claims check with app/dist built. The UI gate passed 51 tests, both real-daemon Chrome checks passed, and the Rust gate passed 623 tests. The final evidence and commit timestamps are in [UI_REPORT_2.md](UI_REPORT_2.md).

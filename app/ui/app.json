@@ -1,0 +1,28 @@
+{
+  "$schema": ".exact/checkout/scripts/app.schema.json",
+  "name": "HBoard",
+  "short_name": "HBoard",
+  "id": "com.hboard.ui",
+  "app": {
+    "id": "com.hboard.ui",
+    "name": "HBoard"
+  },
+  "host": {
+    "web": {
+      "base": "/app/",
+      "head": [
+        {
+          "link": {
+            "rel": "stylesheet",
+            "href": "./assets/hboard-fonts.css"
+          }
+        }
+      ]
+    }
+  },
+  "deploy": {
+    "store": {
+      "web": "0"
+    }
+  }
+}

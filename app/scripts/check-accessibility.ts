@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import type { Browser, Page } from '../.exact/node_modules/playwright-core';
+
+async function nextStop(page: Page): Promise<string> {
+  await page.keyboard.press('Tab');
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLAnchorElement) return new URL(active.href).pathname;
+    return active?.getAttribute('aria-label') || active?.textContent?.trim() || '';
+  });
+}
+
+async function expectStops(page: Page, expected: string[]) {
+  const observed = [];
+  for (const _ of expected) observed.push(await nextStop(page));
+  assert.deepEqual(observed, expected, new URL(page.url()).pathname);
+}
+
+export async function checkAccessibility(browser: Browser, origin: string | URL) {
+  const signedOut = await browser.newContext({ viewport: { width: 320, height: 900 }, reducedMotion: 'reduce' });
+  const signIn = await signedOut.newPage();
+  await signIn.goto(new URL('/app/signin', origin).href);
+  await signIn.getByLabel('UI secret').waitFor();
+  await expectStops(signIn, ['UI secret']);
+  await signIn.getByLabel('UI secret').fill('fake-for-tab-test');
+  await expectStops(signIn, ['Sign in']);
+  assert(await signIn.evaluate(() => document.documentElement.scrollWidth <= 320));
+  const loaded = await signIn.evaluate(async () => {
+    const fonts = await document.fonts.load('600 15px "IBM Plex Sans"');
+    return fonts.length > 0 && fonts.every(font => font.status === 'loaded');
+  });
+  assert(loaded, 'Packaged IBM Plex did not load');
+  await signedOut.close();
+
+  const signedIn = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  await signedIn.request.post(new URL('/login', origin).href, { data: { secret: 'fake-ui-secret' } });
+  const nav = ['Project', '/app/', '/app/board', '/app/new', '/app/devices', 'Sign out'];
+  const inboxControls = [
+    'All 5', 'Approvals 4', 'Holds 1',
+    '/app/needs/approval%3Aa0', '/app/needs/approval%3Aa1', '/app/needs/approval%3Aa2',
+    '/app/needs/approval%3Aa3', '/app/needs/hold%3Adefault%23r1',
+  ];
+  const screens = [
+    ['/app/', inboxControls, 'All 5'],
+    ['/app/needs/approval%3Aa0', [...inboxControls, 'Reject', 'Approve'], 'Approve'],
+    ['/app/board', ['/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'Open 1'],
+    ['/app/board/r1', ['/app/board'], 'Back to Board'],
+    ['/app/new', ['Title', 'Criterion', 'More options', 'Create item'], 'Create item'],
+    ['/app/devices', ['Revoke', 'Pair another device'], 'Fixture device'],
+  ] as const;
+  for (const [path, controls, ready] of screens) {
+    const page = await signedIn.newPage();
+    await page.goto(new URL(path, origin).href);
+    await page.getByText(ready, { exact: true }).waitFor();
+    if (path === '/app/new') {
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('button'))
+        .some(button => button.textContent?.trim() === 'Create item' && !button.disabled));
+    }
+    await expectStops(page, [...nav, ...controls]);
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.waitForFunction(() => {
+      const nav = document.querySelector('[role="navigation"]');
+      return nav && getComputedStyle(nav).flexDirection === 'row';
+    });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= 320), path + ' overflows at 320px');
+    await page.close();
+  }
+  await signedIn.close();
+  console.log('Keyboard order and 320px checks passed for sign-in and signed-in routes.');
+}

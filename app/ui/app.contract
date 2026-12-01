@@ -1,0 +1,974 @@
+shape Labels
+  brand: string
+  signIn: string
+  signOut: string
+  secret: string
+  secretHelp: string
+  project: string
+  needsYou: string
+  board: string
+  newItem: string
+  devices: string
+  loading: string
+  retry: string
+  unknownSession: string
+  record: string
+  allStatuses: string
+  statusFilter: string
+  boardEmpty: string
+  boardFailed: string
+  recordFailed: string
+  recordMissing: string
+  backToBoard: string
+  fields: string
+  links: string
+  steps: string
+  verdicts: string
+  onHold: string
+  showMore: string
+  title: string
+  criterion: string
+  criterionHelp: string
+  moreOptions: string
+  kind: string
+  workflow: string
+  cited: string
+  source: string
+  saveItem: string
+  formRequired: string
+  itemCreated: string
+  createFailed: string
+  devicesUnavailable: string
+  devicesFailed: string
+  noDevices: string
+  revoke: string
+  confirmRevoke: string
+  revoked: string
+  active: string
+  createdAt: string
+  lastSeen: string
+  never: string
+  pair: string
+  pairFallback: string
+  pairLink: string
+  pairExpired: string
+  copy: string
+  copyFallback: string
+  pairFailed: string
+  revokeFailed: string
+  expiresIn: string
+  all: string
+  approvals: string
+  holds: string
+  approval: string
+  hold: string
+  waiting: string
+  loadingInbox: string
+  slowInbox: string
+  emptyInbox: string
+  inboxFailed: string
+  selectItem: string
+  itemGone: string
+  backToInbox: string
+  live: string
+  reconnecting: string
+  stale: string
+  agentNotes: string
+  untrusted: string
+  fingerprint: string
+  approve: string
+  reject: string
+  release: string
+  reopen: string
+  withdraw: string
+  cancel: string
+  changeNote: string
+  reason: string
+  sendRejection: string
+  confirmWithdraw: string
+  noteRequired: string
+  verifier: string
+  whyHold: string
+  nextItem: string
+  testEvidence: string
+
+shape Session
+  state: string
+  message: string
+  signedIn: bool
+  project: string
+  projects: string[]
+  devices: bool
+
+shape Auth
+  ok: bool
+  message: string
+  isLogout: bool
+
+shape Viewport
+  width: number
+
+shape BoardRow
+  id: string
+  title: string
+  workflow: string
+
+shape BoardGroup
+  status: string
+  label: string
+  offset: number
+  rows: BoardRow[]
+
+shape Board
+  ok: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  hasMore: bool
+  groups: BoardGroup[]
+
+shape FieldRow
+  id: string
+  name: string
+  value: string
+
+shape RecordLine
+  id: string
+  title: string
+  state: string
+
+shape RecordDetails
+  ok: bool
+  missing: bool
+  unauthorized: bool
+  id: string
+  title: string
+  status: string
+  held: bool
+  fields: FieldRow[]
+  links: FieldRow[]
+  steps: RecordLine[]
+  verdicts: RecordLine[]
+
+shape Device
+  id: string
+  label: string
+  created: string
+  lastSeen: string
+  revoked: bool
+
+shape Devices
+  ok: bool
+  unavailable: bool
+  unauthorized: bool
+  rows: Device[]
+
+shape Revoked
+  ok: bool
+  unavailable: bool
+  unauthorized: bool
+  rule: string
+
+shape Pairing
+  ok: bool
+  unavailable: bool
+  unauthorized: bool
+  rule: string
+  link: string
+  expiresAt: number
+
+shape FormKey
+  key: string
+
+shape Filed
+  ok: bool
+  rule: string
+  next: string
+  unauthorized: bool
+
+shape InboxItem
+  key: string
+  id: string
+  kind: string
+  title: string
+  why: string
+  flow: string
+  age: string
+  summary: string
+  hash: string
+  recordId: string
+  evidence: string
+
+shape Waiting
+  id: string
+  title: string
+
+shape Inbox
+  ok: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  items: InboxItem[]
+  waiting: Waiting[]
+  allCount: number
+  approvalCount: number
+  holdCount: number
+
+shape Decision
+  project: string
+  key: string
+  id: string
+  intent: string
+  hash: string
+  note: string
+  nextKey: string
+  ok: bool
+  message: string
+  next: string
+  retry: bool
+  unauthorized: bool
+  refresh: bool
+
+shape Verdict
+  decision: string
+  note: string
+
+shape Clock
+  epochAtZero: number
+
+shape BrowserPage
+  visibilityState: string
+
+shape Poll
+  project: string
+  refreshInbox: bool
+  unauthorized: bool
+  lastSuccess: number
+
+routes nav
+  tab home "/"
+    needsItem "/needs/:id"
+    board "/board"
+    record "/board/:id"
+    newItem "/new"
+    devices "/devices"
+    signin "/signin"
+  notfound
+
+style Primary
+  background-color="ink" color="surface" border-radius=10 min-height=44 padding-left=16 padding-right=16 font-weight=600
+style NavLink
+  color="ink-2" min-height=44 display="flex" align-items="center" padding-left=12 padding-right=12 border-radius=10 font-size=14
+style Field
+  background-color="surface" color="ink" border-width=1 border-style="solid" border-color="control-edge" border-radius=10 min-height=44 width="100%" box-sizing="border-box" padding-left=12 padding-right=12
+style PageTitle
+  font-size=32 font-weight=600 letter-spacing=-0.7 color="ink"
+style Card
+  background-color="surface" border-width=1 border-style="solid" border-color="border" border-radius=16
+
+component Ui
+  derive current = top(nav)
+  derive requestedProject = searchParam(current, "project")
+  derive projectQuery = (session.project == "" ? "" : `?project=${encodeURIComponent(session.project)}`)
+  derive pathOnly = match current.url.split("?").at(0) { case some(value) => value, case none => "/" }
+  derive returnPath = searchParam(current, "next")
+  resource labels = labels() as shape Labels
+  resource session = session(requestedProject) as shape Session
+  resource viewport = exactViewport() as shape Viewport
+  derive wide = viewport.width >= 1024
+  derive inboxRoute = current.name == "home" or current.name == "needsItem"
+  state boardLimit = 200
+  resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit) as shape Board
+  resource recordData = record((session.signedIn and current.name == "record" ? session.project : ""), current.params.id) as shape RecordDetails
+  derive selected = (current.name == "needsItem" ? current.params.id : "")
+  resource inbox = inbox((session.signedIn and inboxRoute ? session.project : "")) as shape Inbox
+  derive selectedRow = first(inbox.items.filter(item => item.key == selected))
+  derive recordId = match selectedRow { case some(item) => item.recordId, case none => "" }
+  mutation decision as shape Decision then afterDecision
+  resource verdict = verdict((session.signedIn ? session.project : ""), recordId) as shape Verdict
+  derive decisionView = match decision { case some(result) => (result.key == selected and result.project == session.project ? some(result) : none), case none => none }
+  resource time = exactTime() as shape Clock
+  resource page = exactPage() as shape BrowserPage
+  mutation pollResult as shape Poll then onPoll
+  state clock = 0
+  state enteredAt = 0
+  state lastSuccess = -1
+  state slow = false
+  derive showLive = lastSuccess >= 0 and clock - lastSuccess < 15000
+  derive showStale = (lastSuccess >= 0 ? clock - lastSuccess : clock - enteredAt) >= 30000
+  task pollWhenVisible when session.signedIn and inboxRoute and page.visibilityState == "visible" key=session.project
+    after(1, resumePolling)
+  task pollTick when session.signedIn and inboxRoute and page.visibilityState == "visible" key=session.project
+    every(1000, tickPoll)
+  task slowRead when pending(inbox)
+    after(3000, flagSlow)
+  task lostSession when inbox.unauthorized or boardData.unauthorized or recordData.unauthorized
+    after(1, retry)
+  action flagSlow
+    if pending(inbox)
+      slow = true
+  action resumePolling
+    enteredAt = time.epochAtZero + performanceNow()
+    lastSuccess = -1
+    if not pending(pollResult)
+      send pollResult = poll(session.project, time.epochAtZero + performanceNow(), true)
+  action tickPoll
+    clock = time.epochAtZero + performanceNow()
+    if not pending(pollResult)
+      send pollResult = poll(session.project, time.epochAtZero + performanceNow(), false)
+  action onPoll
+    match pollResult
+      case some(result)
+        if result.project == session.project and session.signedIn
+          lastSuccess = result.lastSuccess
+          if result.unauthorized
+            refresh session
+          else if result.refreshInbox
+            slow = false
+            refresh inbox
+      case none
+        lastSuccess = -1
+  action decide(key: string, id: string, intent: string, hash: string, note: string)
+    if not pending(decision)
+      let index = inbox.items.map(item => item.key).indexOf(key)
+      let nextKey = match inbox.items.at(index + 1) { case some(item) => item.key, case none => "" }
+      send decision = decision(session.project, key, id, intent, hash, note, nextKey)
+  action retryDecision
+    match decisionView
+      case some(result)
+        if result.retry and not pending(decision)
+          send decision = decision(result.project, result.key, result.id, result.intent, result.hash, result.note, result.nextKey)
+      case none
+        slow = false
+  action afterDecision
+    match decision
+      case some(result)
+        if result.project == session.project
+          if result.unauthorized
+            refresh session
+          else if result.refresh
+            refresh inbox
+          if result.ok
+            focus("decision-status")
+      case none
+        slow = false
+  action showMoreBoard
+    if not pending(boardData)
+      boardLimit = boardLimit + 200
+  action retryBoard
+    refresh boardData
+  action retryRecord
+    refresh recordData
+  action retryInbox
+    slow = false
+    refresh inbox
+  state secretDraft = ""
+  mutation auth as shape Auth refreshes session then afterAuth
+
+  task requireSession when session.state == "signed_out" and current.name != "signin" key=current.url
+    after(1, toSignIn)
+  action toSignIn
+    if session.state == "signed_out" and current.name != "signin"
+      nav = replace(nav, path("signin") + `?next=${encodeURIComponent(current.url)}`)
+  task signedInRoute when session.signedIn and current.name == "signin" key=current.url
+    after(1, returnToApp)
+  action returnToApp
+    if session.signedIn and current.name == "signin"
+      let safe = returnPath == "/" or returnPath.startsWith("/?") or returnPath.startsWith("/needs/") or returnPath.startsWith("/board") or returnPath.startsWith("/new") or returnPath.startsWith("/devices")
+      nav = replace(nav, (safe ? returnPath : "/"))
+  action afterAuth
+    match auth
+      case some(result)
+        if result.ok and result.isLogout
+          nav = replace(nav, "/signin")
+      case none
+        secretDraft = ""
+  action writeSecret(value: string)
+    secretDraft = value
+  action signIn
+    if not pending(auth) and secretDraft != ""
+      send auth = login(secretDraft)
+      secretDraft = ""
+  action signOut
+    if not pending(auth)
+      send auth = logout()
+  action selectProject(project: string)
+    nav = replace(nav, pathOnly + `?project=${encodeURIComponent(project)}`)
+  action retry
+    refresh session
+
+  view
+    main testId="root" background-color="ground" color="ink" font-size=15 min-height="100dvh"
+      if session.state == "signed_out" or current.name == "signin"
+        column min-height="100dvh" align-items="center" justify-content="center" padding=20
+          column class=Card width="100%" max-width="27.5rem" box-sizing="border-box" padding=24 gap=16
+            text labels.brand color="accent-ink" font-weight=600
+            text labels.signIn role="heading" aria-level=1 testId="page-title" class=PageTitle
+            if session.message != ""
+              text session.message role="status" color="danger" testId="session-message"
+            text labels.secretHelp color="ink-3" line-height=1.5
+            text labels.secret font-size=14 font-weight=600
+            input class=Field type="password" value=secretDraft input=writeSecret submit=signIn autocomplete="off" aria-label=labels.secret testId="ui-secret"
+            match auth
+              case some(result)
+                if not result.ok
+                  text result.message role="status" aria-live="polite" color="danger" testId="login-message"
+              case none
+                box
+            button class=Primary press=signIn disabled=(pending(auth) or secretDraft == "") testId="sign-in"
+              text labels.signIn
+      else if session.signedIn
+        row min-height="100dvh" flex-direction=(wide ? "row" : "column")
+          column background-color="surface" min-width=(wide ? 232 : 0) padding=16 gap=16
+            text labels.brand color="accent-ink" font-weight=600
+            select class=Field value=session.project change=selectProject aria-label=labels.project testId="project"
+              for name in session.projects key=name
+                option name value=name
+            if wide
+              Navigation(labels=labels, projectQuery=projectQuery, devices=session.devices, wide=wide)
+            button press=signOut min-height=44 align-self="start"
+              text labels.signOut
+          column flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
+            if inboxRoute
+              row align-items="center" justify-content="space-between" gap=12
+                text labels.needsYou class=PageTitle role="heading" aria-level=1 testId="page-title"
+                text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") background-color=(showLive ? "accent-wash" : "amber-wash") padding=8 border-radius=14 font-size=13 role="status" testId="live-status"
+              if showStale
+                text labels.stale background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 role="status"
+              if pending(inbox) and inbox.items.length == 0
+                column class=Card padding=16 gap=12
+                  box height=12 width="75%" background-color="border" border-radius=10
+                  box height=12 width="55%" background-color="border" border-radius=10
+                  text (slow ? labels.slowInbox : labels.loadingInbox) role="status"
+              else if not inbox.ok
+                column class=Card padding=16 gap=8
+                  text (inbox.rule == "" ? labels.inboxFailed : inbox.rule) role="status" color="danger"
+                  if inbox.next != ""
+                    text inbox.next
+                  button class=Primary press=retryInbox align-self="start"
+                    text labels.retry
+              else
+                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision)
+            else if current.name == "record"
+              text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle
+              RecordView(data=recordData, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
+            else if current.name == "board"
+              text labels.board role="heading" aria-level=1 testId="page-title" class=PageTitle
+              BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard, limit=boardLimit, more=showMoreBoard)
+            else if current.name == "newItem"
+              text labels.newItem role="heading" aria-level=1 testId="page-title" class=PageTitle
+              NewItem(project=session.project, labels=labels, projectQuery=projectQuery, epochAtZero=time.epochAtZero, lostSession=retry)
+            else
+              text labels.devices role="heading" aria-level=1 testId="page-title" class=PageTitle
+              if session.devices
+                DevicesView(labels=labels, epochAtZero=time.epochAtZero, refreshSession=retry)
+              else
+                text labels.devicesUnavailable role="status" color="muted"
+          if not wide
+            Navigation(labels=labels, projectQuery=projectQuery, devices=session.devices, wide=wide)
+      else
+        column padding=24 gap=12
+          text labels.brand class=PageTitle role="heading" aria-level=1
+          if session.state == "error"
+            text (session.message == "" ? labels.unknownSession : session.message) role="status"
+            button class=Primary press=retry align-self="start"
+              text labels.retry
+          else
+            text labels.loading role="status"
+
+component Navigation
+  props
+    labels: Labels
+    projectQuery: string
+    devices: bool
+    wide: bool
+  view
+    column role="navigation" background-color="surface" flex-direction=(wide ? "column" : "row") flex-wrap="wrap" gap=4 padding=4 position=(wide ? "static" : "sticky") bottom=0 z-index=1
+      link class=NavLink href=(path("home") + projectQuery)
+        text labels.needsYou
+      link class=NavLink href=(path("board") + projectQuery)
+        text labels.board
+      link class=NavLink href=(path("newItem") + projectQuery)
+        text labels.newItem
+      if devices
+        link class=NavLink href=(path("devices") + projectQuery)
+          text labels.devices
+
+style InboxCard
+  color="ink" background-color="surface" border-color="border" border-width=1 border-style="solid" border-radius=12 display="flex" flex-direction="column" min-height=68 padding=14 gap=6
+style Filter
+  min-height=44 border-radius=10 padding-left=10 padding-right=10 font-size=14
+
+component InboxView
+  props
+    data: Inbox
+    labels: Labels
+    selected: string
+    wide: bool
+    projectQuery: string
+    verdict: Verdict
+    result: option<Decision>
+    busy: bool
+    decide: action
+    retryDecision: action
+  state filter = "all"
+  derive shown = data.items.filter(item => filter == "all" or item.kind == filter)
+  derive selection = first(data.items.filter(item => item.key == selected))
+  derive done = match result { case some(result) => result.ok, case none => false }
+  action choose(value: string)
+    filter = value
+  view
+    row display="flex" flex-direction=(wide ? "row" : "column") align-items="start" gap=16
+      if wide or selected == ""
+        column flex=1 min-width=0 width="100%" gap=12 testId="inbox-list"
+          row gap=4 flex-wrap="wrap"
+            button class=Filter aria-pressed=(filter == "all") press=choose("all") testId="filter-all"
+              text `${labels.all} ${data.allCount}`
+            button class=Filter aria-pressed=(filter == "approval") press=choose("approval") testId="filter-approvals"
+              text `${labels.approvals} ${data.approvalCount}`
+            button class=Filter aria-pressed=(filter == "hold") press=choose("hold") testId="filter-holds"
+              text `${labels.holds} ${data.holdCount}`
+          if shown.length == 0
+            text labels.emptyInbox color="muted" padding=12 role="status"
+          for item in shown key=item.key
+            link class=InboxCard href=(path("needsItem", item.key) + projectQuery) aria-current=(item.key == selected ? "page" : "false") testId=`inbox-${item.key}`
+              row justify-content="space-between" align-items="center" gap=8
+                text (item.kind == "approval" ? labels.approval : labels.hold) color=(item.kind == "approval" ? "accent-ink" : "amber-ink") background-color=(item.kind == "approval" ? "accent-wash" : "amber-wash") border-radius=10 padding=4 font-size=12 font-weight=600 text-transform="uppercase"
+                if item.age != ""
+                  text item.age color="muted" font-size=12
+              text item.title font-size=16 font-weight=600 overflow-wrap="anywhere"
+              if item.why != ""
+                text item.why color="ink-3" font-size=14 overflow-wrap="anywhere"
+          if data.waiting.length > 0
+            column gap=8 padding=12
+              text labels.waiting role="heading" aria-level=2 font-weight=600
+              for item in data.waiting key=item.id
+                text item.title color="ink-3" overflow-wrap="anywhere"
+      if wide or selected != ""
+        column class=Card flex=1 width="100%" min-width=0 box-sizing="border-box" padding=20 gap=12 testId="inbox-detail"
+          if not wide
+            link class=NavLink href=(path("home") + projectQuery)
+              text labels.backToInbox
+          match result
+            case some(result)
+              column gap=8 background-color=(result.ok ? "accent-wash" : "amber-wash") padding=12 border-radius=10
+                text result.message id="decision-status" tabindex=-1 role="status" aria-live="polite" color="ink"
+                if result.next != ""
+                  text result.next color="ink-3"
+                if result.retry
+                  button class=Secondary press=retryDecision disabled=busy align-self="start"
+                    text labels.retry
+                if result.ok
+                  link class=NavLink id="next-item" href=((result.nextKey == "" ? path("home") : path("needsItem", result.nextKey)) + projectQuery)
+                    text (result.nextKey == "" ? labels.backToInbox : labels.nextItem)
+            case none
+              box
+          if not done
+            match selection
+              case some(item)
+                row align-items="center" justify-content="space-between" gap=8
+                  text (item.kind == "approval" ? labels.approval : labels.hold) color=(item.kind == "approval" ? "accent-ink" : "amber-ink") font-size=12 font-weight=600
+                  if item.age != ""
+                    text item.age color="muted" font-size=12
+                text item.title role="heading" aria-level=2 font-size=26 font-weight=600 overflow-wrap="anywhere"
+                if item.flow != ""
+                  text item.flow font-family="ui-monospace" font-size=12 color="muted"
+                if verdict.decision != ""
+                  column background-color="ground" padding=12 border-radius=12 gap=6
+                    text labels.verifier font-weight=600
+                    text verdict.decision overflow-wrap="anywhere"
+                    if verdict.note != ""
+                      text verdict.note overflow-wrap="anywhere" white-space="pre-wrap"
+                if item.evidence != ""
+                  column background-color="ground" padding=12 border-radius=12 gap=6
+                    text labels.testEvidence font-weight=600
+                    text item.evidence overflow-wrap="anywhere"
+                text (item.kind == "approval" ? labels.agentNotes : labels.whyHold) font-weight=600
+                if item.kind == "approval"
+                  text labels.untrusted color="muted" font-size=13
+                text item.summary white-space="pre-wrap" overflow-wrap="anywhere"
+                if item.hash != ""
+                  text `${labels.fingerprint} ${item.hash.slice(0, 12)}` color="muted" font-family="ui-monospace" font-size=12
+                DecisionControls(item=item, labels=labels, busy=busy, decide=decide)
+              case none
+                text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
+
+style Secondary
+  background-color="surface" color="ink" border-width=1 border-style="solid" border-color="control-edge" border-radius=10 min-height=44 padding-left=12 padding-right=12
+
+component DecisionControls
+  props
+    item: InboxItem
+    labels: Labels
+    busy: bool
+    decide: action
+  state intent = ""
+  state note = ""
+  state active = ""
+  state confirm = false
+  state missing = false
+  derive editing = active == item.key and intent != ""
+  action begin(value: string)
+    active = item.key
+    intent = value
+    note = ""
+    confirm = false
+    missing = false
+  action write(value: string)
+    note = value
+    missing = false
+  action cancel
+    intent = ""
+    note = ""
+    confirm = false
+    missing = false
+  action keydown(key: string)
+    if key == "Escape"
+      cancel()
+  action sendNote
+    if not busy
+      if note.trim() == ""
+        missing = true
+      else if intent == "withdraw" and not confirm
+        confirm = true
+      else
+        decide(item.key, item.id, intent, item.hash, note.trim())
+        cancel()
+  view
+    column gap=10
+      if editing
+        text (intent == "decline" ? labels.changeNote : labels.reason) font-weight=600
+        textarea class=Field aria-label=(intent == "decline" ? labels.changeNote : labels.reason) value=note input=write key=keydown disabled=busy rows=4
+        if missing
+          text labels.noteRequired role="status" color="danger"
+        row gap=8 flex-wrap="wrap"
+          button class=Secondary press=cancel key=keydown disabled=busy
+            text labels.cancel
+          button class=Primary press=sendNote key=keydown disabled=busy
+            text (intent == "decline" ? labels.sendRejection : intent == "withdraw" ? (confirm ? labels.confirmWithdraw : labels.withdraw) : labels.reopen)
+      else
+        row gap=8 flex-wrap="wrap"
+          if item.kind == "approval"
+            button class=Secondary press=begin("decline") disabled=busy
+              text labels.reject
+            button class=Primary press=decide(item.key, item.id, "approve", item.hash, "") disabled=busy
+              text labels.approve
+          else
+            button class=Primary press=decide(item.key, item.id, "release", "", "") disabled=busy
+              text labels.release
+            button class=Secondary press=begin("reopen") disabled=busy
+              text labels.reopen
+            button class=Secondary press=begin("withdraw") disabled=busy
+              text labels.withdraw
+
+component BoardView
+  props
+    data: Board
+    labels: Labels
+    wide: bool
+    loading: bool
+    projectQuery: string
+    retry: action
+    limit: number
+    more: action
+  state status = ""
+  derive shownGroups = data.groups.filter(group => status == "" or group.status == status)
+  derive total = sum(shownGroups.map(group => group.rows.length))
+  action selectStatus(value: string)
+    status = value
+  view
+    column gap=16
+      if not wide
+        select class=Field aria-label=labels.statusFilter value=status change=selectStatus
+          option labels.allStatuses value=""
+          for group in data.groups key=group.status
+            option group.label value=group.status
+      if loading and data.groups.length == 0
+        column class=Card padding=16 gap=12
+          box height=12 width="75%" background-color="border" border-radius=10
+          box height=12 width="55%" background-color="border" border-radius=10
+      else if not data.ok
+        column class=Card padding=16 gap=8
+          text (data.rule == "" ? labels.boardFailed : data.rule) role="status" color="danger"
+          if data.next != ""
+            text data.next
+          button class=Primary press=retry align-self="start"
+            text labels.retry
+      else if total == 0
+        text labels.boardEmpty color="muted" role="status"
+      else
+        column flex-direction=(wide ? "row" : "column") align-items="stretch" gap=12 overflow-x=(wide ? "auto" : "visible") testId="board-groups"
+          for group in shownGroups key=group.status
+            column class=Card flex=1 min-width=(wide ? 200 : 0) padding=12 gap=8
+              text `${group.label} ${group.rows.length}` role="heading" aria-level=2 font-weight=600
+              for record in group.rows.slice(0, max(0, limit - (status == "" ? group.offset : 0))) key=record.id
+                link class=InboxCard href=(path("record", record.id) + projectQuery) testId=`board-record-${record.id}`
+                  text record.title font-weight=600 overflow-wrap="anywhere"
+                  if record.workflow != ""
+                    text record.workflow font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
+      if data.ok and (data.hasMore or limit < total)
+        button class=Secondary press=more disabled=loading align-self="start"
+          text labels.showMore
+
+component RecordView
+  props
+    data: RecordDetails
+    labels: Labels
+    loading: bool
+    projectQuery: string
+    retry: action
+  view
+    column gap=12
+      link class=NavLink href=(path("board") + projectQuery) align-self="start"
+        text labels.backToBoard
+      if loading
+        column class=Card padding=16 gap=12
+          box height=12 width="75%" background-color="border" border-radius=10
+          box height=12 width="55%" background-color="border" border-radius=10
+      else if data.missing
+        text labels.recordMissing color="muted" role="status"
+      else if not data.ok
+        text labels.recordFailed role="status" color="danger"
+        button class=Primary press=retry align-self="start"
+          text labels.retry
+      else
+        column class=Card padding=16 gap=10
+          text data.title role="heading" aria-level=2 font-size=26 font-weight=600 overflow-wrap="anywhere"
+          row gap=8
+            text data.status color="muted"
+            if data.held
+              text labels.onHold color="amber-ink" background-color="amber-wash" border-radius=10 padding=4
+          FieldsSection(title=labels.fields, rows=data.fields)
+          FieldsSection(title=labels.links, rows=data.links)
+          if data.verdicts.length > 0
+            text labels.verdicts font-weight=600 role="heading" aria-level=3
+            for line in data.verdicts key=line.id
+              text line.title font-weight=600 overflow-wrap="anywhere"
+              text line.state white-space="pre-wrap" overflow-wrap="anywhere"
+          if data.steps.length > 0
+            text labels.steps font-weight=600 role="heading" aria-level=3
+            for line in data.steps key=line.id
+              text line.title font-weight=600 overflow-wrap="anywhere"
+              text line.state overflow-wrap="anywhere"
+
+component FieldsSection
+  props
+    title: string
+    rows: FieldRow[]
+  view
+    column gap=6
+      text title role="heading" aria-level=3 font-weight=600
+      for field in rows key=field.id
+        text field.name font-weight=600 overflow-wrap="anywhere"
+        text field.value white-space="pre-wrap" overflow-wrap="anywhere"
+
+component NewItem
+  props
+    project: string
+    labels: Labels
+    projectQuery: string
+    epochAtZero: number
+    lostSession: action
+  state instance = 0
+  state title = ""
+  state criterion = ""
+  state kind = "task"
+  state workflow = ""
+  state cited = ""
+  state source = ""
+  state more = false
+  state incomplete = false
+  resource token = formKey(instance) as shape FormKey
+  mutation filed as shape Filed then onFiled
+  derive created = match filed { case some(result) => result.ok, case none => false }
+
+  task start mount
+    after(1, initialize)
+  action initialize
+    instance = epochAtZero + performanceNow()
+  action writeTitle(value: string)
+    title = value
+    incomplete = false
+  action writeCriterion(value: string)
+    criterion = value
+    incomplete = false
+  action writeKind(value: string)
+    kind = value
+  action writeWorkflow(value: string)
+    workflow = value
+  action writeCited(value: string)
+    cited = value
+  action writeSource(value: string)
+    source = value
+  action toggleMore
+    more = not more
+  action submit
+    if not pending(filed) and token.key != ""
+      if title.trim() == "" or criterion.trim() == ""
+        incomplete = true
+      else
+        incomplete = false
+        send filed = fileRecord(project, token.key, title, criterion, kind, workflow, cited, source)
+  action onFiled
+    match filed
+      case some(result)
+        if result.unauthorized
+          lostSession()
+      case none
+        incomplete = false
+  view
+    column class=Card padding=20 max-width="40rem" gap=14
+      if created
+        text labels.itemCreated role="status" aria-live="polite" font-weight=600
+        link class=NavLink href=(path("board") + projectQuery) align-self="start"
+          text labels.backToBoard
+      else
+        column gap=6
+          text labels.title font-weight=600
+          input class=Field aria-label=labels.title value=title input=writeTitle submit=submit disabled=pending(filed)
+        column gap=6
+          text labels.criterion font-weight=600
+          text labels.criterionHelp id="criterion-help" font-size=14 color="muted"
+          textarea class=Field aria-label=labels.criterion aria-describedby="criterion-help" value=criterion input=writeCriterion rows=4 disabled=pending(filed)
+        button class=Secondary press=toggleMore aria-expanded=more disabled=pending(filed) align-self="start"
+          text labels.moreOptions
+        if more
+          column gap=6
+            text labels.kind font-weight=600
+            input class=Field aria-label=labels.kind value=kind input=writeKind disabled=pending(filed)
+            text labels.workflow font-weight=600
+            input class=Field aria-label=labels.workflow value=workflow input=writeWorkflow disabled=pending(filed)
+            text labels.cited font-weight=600
+            input class=Field aria-label=labels.cited value=cited input=writeCited disabled=pending(filed)
+            text labels.source font-weight=600
+            input class=Field aria-label=labels.source value=source input=writeSource disabled=pending(filed)
+        if incomplete
+          text labels.formRequired role="status" color="danger"
+        match filed
+          case some(result)
+            if not result.ok
+              text (result.rule == "" ? labels.createFailed : result.rule) role="status" color="danger"
+              if result.next != ""
+                text result.next color="muted"
+          case none
+            box
+        button class=Primary press=submit disabled=(pending(filed) or token.key == "") align-self="start"
+          text labels.saveItem
+
+component DevicesView
+  props
+    labels: Labels
+    epochAtZero: number
+    refreshSession: action
+  resource devices = deviceRows() as shape Devices
+  mutation revoked as shape Revoked refreshes devices then onRevoke
+  mutation paired as shape Pairing then onPair
+  state confirmedId = ""
+  state pairingOpen = false
+  state clock = 0
+  derive pairUnavailable = match paired { case some(result) => result.unavailable, case none => false }
+  derive revokeUnavailable = match revoked { case some(result) => result.unavailable, case none => false }
+
+  task countdown when pairingOpen
+    every(1000, tick)
+  task sessionLost when devices.unauthorized or devices.unavailable
+    after(1, retrySession)
+  action retrySession
+    refreshSession()
+  action tick
+    clock = epochAtZero + performanceNow()
+  action retryDevices
+    refresh devices
+  action selectRevoke(id: string)
+    confirmedId = id
+  action cancelRevoke
+    confirmedId = ""
+  action revoke(id: string)
+    if confirmedId == id and not pending(revoked)
+      send revoked = revokeDevice(id)
+      confirmedId = ""
+  action onRevoke
+    match revoked
+      case some(result)
+        if result.unauthorized
+          refreshSession()
+      case none
+        confirmedId = ""
+  action pair
+    if not pending(paired)
+      pairingOpen = true
+      tick()
+      send paired = pairDevice()
+  action onPair
+    match paired
+      case some(result)
+        if result.unauthorized
+          refreshSession()
+        tick()
+      case none
+        pairingOpen = false
+  action stopPair
+    pairingOpen = false
+  action copyLink(link: string)
+    copyText(link)
+    focus("pairing-link")
+  view
+    column gap=16 max-width="44rem"
+      if pending(devices) and devices.rows.length == 0
+        column class=Card padding=16 gap=12
+          box height=12 width="75%" background-color="border" border-radius=10
+          box height=12 width="55%" background-color="border" border-radius=10
+      else if not devices.ok
+        text (devices.unavailable ? labels.devicesUnavailable : labels.devicesFailed) role="status" color="muted"
+        if not devices.unavailable
+          button class=Secondary press=retryDevices align-self="start"
+            text labels.retry
+      else
+        if devices.rows.length == 0
+          text labels.noDevices color="muted" role="status"
+        for row in devices.rows key=row.id
+          column class=Card padding=16 gap=8
+            row gap=12 flex-wrap="wrap" align-items="center" justify-content="space-between"
+              text row.label font-weight=600 overflow-wrap="anywhere"
+              text (row.revoked ? labels.revoked : labels.active) color=(row.revoked ? "muted" : "accent-ink")
+            text `${labels.createdAt} ${row.created}` color="muted"
+            text `${labels.lastSeen} ${row.lastSeen == "" ? labels.never : row.lastSeen}` color="muted"
+            if not row.revoked and not revokeUnavailable
+              row gap=8 flex-wrap="wrap"
+                if confirmedId == row.id
+                  button class=Secondary press=cancelRevoke disabled=pending(revoked)
+                    text labels.cancel
+                  button class=Primary press=revoke(row.id) disabled=pending(revoked)
+                    text labels.confirmRevoke
+                else
+                  button class=Secondary press=selectRevoke(row.id) disabled=pending(revoked)
+                    text labels.revoke
+        match revoked
+          case some(result)
+            if not result.ok and not result.unavailable
+              text (result.rule == "" ? labels.revokeFailed : result.rule) role="status" color="danger"
+          case none
+            box
+        column class=Card padding=16 gap=10
+          if not pairUnavailable
+            button class=Primary press=pair disabled=pending(paired) align-self="start"
+              text labels.pair
+          text labels.pairFallback color="muted"
+          if pairingOpen
+            match paired
+              case some(result)
+                if result.ok and result.link != "" and result.expiresAt > clock
+                  text result.link id="pairing-link" aria-label=labels.pairLink tabindex=0 user-select="all" overflow-wrap="anywhere" background-color="ground" padding=10 border-radius=10
+                  text `${labels.expiresIn} ${ceil((result.expiresAt - clock) / 1000)} s` color="muted"
+                  row gap=8 flex-wrap="wrap"
+                    button class=Secondary press=copyLink(result.link)
+                      text labels.copy
+                    button class=Secondary press=stopPair
+                      text labels.cancel
+                  text labels.copyFallback color="muted" font-size=13
+                else if result.ok
+                  text labels.pairExpired role="status" color="muted"
+                else if not result.unavailable
+                  text (result.rule == "" ? labels.pairFailed : result.rule) role="status" color="danger"
+              case none
+                box

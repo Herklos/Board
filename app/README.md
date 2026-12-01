@@ -14,3 +14,10 @@ refuses to start with `E-CFG-041`.
 The bundle is served **without a login**, because the app has to load before it
 can ask for one. It therefore contains no data and no secret, ever. Owner data
 stays behind the cookie-protected `/` pages and `/v1/*` routes.
+
+## Building the UI
+
+Run `bash app/scripts/setup.sh` and `bash app/scripts/build.sh` from the
+repository root to build the pinned Exact bundle. Run
+`bash app/scripts/ui-verify.sh` to verify it. See the [UI guide](docs/UI.md)
+for the demo server, direct daemon setup and browser integration tests.

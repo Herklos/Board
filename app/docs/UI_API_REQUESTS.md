@@ -1,0 +1,121 @@
+# HBoard UI API requests
+
+G1–G5 are on main. The examples describe the requested fields using fixtures for the `default` project.
+The daemon currently sends full record and step structs for G1 and full records for G3.
+The UI uses titles from `title` or the full record’s `fields_json` and keeps the fallbacks below.
+The additions preserve existing fields, project selection and authorization.
+Each example isolates the named change so it can be tested independently.
+
+## G1 · Approval record and step
+
+`GET /v1/needs-you?project=default`
+
+Before
+
+```json
+{"approvals":[{"id":"a12","step_id":"s42","summary":"Confirm the release checklist","summary_hash":"fixture-hash","state":"pending","decided_by":null,"decided_at":null,"note":null}],"needs_check":[],"holds":[],"waiting_spec_rows":[]}
+```
+
+After
+
+```json
+{"approvals":[{"id":"a12","step_id":"s42","summary":"Confirm the release checklist","summary_hash":"fixture-hash","state":"pending","decided_by":null,"decided_at":null,"note":null,"record":{"id":"r12","title":"Publish the release notes","kind":"task","workflow":"coding-task","status":"in_progress"},"step":{"id":"s42","name":"Human approval","role":"gate","flow_index":3,"state":"awaiting_approval"}}],"needs_check":[],"holds":[],"waiting_spec_rows":[]}
+```
+
+- The nested step matches `step_id`, and the record is the one linked to that step in the selected project.
+- A missing association leaves its expansion absent and preserves the approval, its order and its decision hash.
+- UI fallback uses the first line of `summary` and the original `step_id`.
+
+## G2 · Approval creation time
+
+`GET /v1/needs-you?project=default`
+
+Before
+
+```json
+{"approvals":[{"id":"a12","step_id":"s42","summary":"Confirm the release checklist","summary_hash":"fixture-hash","state":"pending","decided_by":null,"decided_at":null,"note":null}],"needs_check":[],"holds":[],"waiting_spec_rows":[]}
+```
+
+After
+
+```json
+{"approvals":[{"id":"a12","step_id":"s42","summary":"Confirm the release checklist","summary_hash":"fixture-hash","state":"pending","decided_by":null,"decided_at":null,"note":null,"created_at":"2026-12-01T08:18:00Z"}],"needs_check":[],"holds":[],"waiting_spec_rows":[]}
+```
+
+- `created_at` is the recorded approval creation time in RFC 3339 UTC. It stays the same on subsequent reads.
+- If the creation time is unavailable for an older row, omit the field. The UI omits the age.
+
+## G3 · Record hold context
+
+`GET /v1/needs-you?project=default`
+
+Before
+
+```json
+{"approvals":[],"needs_check":[],"holds":[{"target":"default#r12","reason":"Waiting for release notes","who":"owner","since":"2026-12-01T08:30:00Z"},{"target":"team:core","reason":"Review staffing","who":"owner","since":"2026-12-01T08:35:00Z"}],"waiting_spec_rows":[]}
+```
+
+After
+
+```json
+{"approvals":[],"needs_check":[],"holds":[{"target":"default#r12","reason":"Waiting for release notes","who":"owner","since":"2026-12-01T08:30:00Z","record":{"id":"r12","title":"Publish the release notes","kind":"task","workflow":"coding-task","status":"on_hold"}},{"target":"team:core","reason":"Review staffing","who":"owner","since":"2026-12-01T08:35:00Z"}],"waiting_spec_rows":[]}
+```
+
+- A record hold expands only the record identified by the project and ID in `target`. Preserve the original target for hold actions.
+- Team holds and unresolved targets omit `record`.
+- UI fallback joins the target to a record from `GET /v1/board` in the same project.
+
+## G4 · Record steps
+
+`GET /v1/records/r12?project=default`
+
+Before
+
+```json
+{"record":{"id":"r12","project":"default","kind":"task","status":"in_progress","fields_json":"{\"title\":\"Publish the release notes\"}","links_json":"{}","team":"core","workflow":"coding-task","run_id":"run12","frozen_digest":null,"hold_json":null,"version":1,"created_at":"2026-12-01T08:00:00Z","updated_at":"2026-12-01T08:18:00Z"},"verdicts":[]}
+```
+
+After
+
+```json
+{"record":{"id":"r12","project":"default","kind":"task","status":"in_progress","fields_json":"{\"title\":\"Publish the release notes\"}","links_json":"{}","team":"core","workflow":"coding-task","run_id":"run12","frozen_digest":null,"hold_json":null,"version":1,"created_at":"2026-12-01T08:00:00Z","updated_at":"2026-12-01T08:18:00Z"},"verdicts":[],"steps":[{"id":"s42","run_id":"run12","record_id":"r12","flow_index":3,"name":"Human approval","role":"gate","team":"core","state":"awaiting_approval","attempt":1,"max_attempts":1,"lease_owner":null,"lease_expires_at":null,"last_activity_at":"2026-12-01T08:18:00Z","next_run_at":null,"commit_sha":null,"payload_json":"{}"}]}
+```
+
+- Return the record's steps in the selected project in deterministic run and flow order. Return `steps: []` when none exist.
+- Preserve the existing `record`, `verdicts` and missing-record response. The UI shows verdicts when `steps` is absent.
+
+## G5 · Board and event pagination
+
+`GET /v1/board?project=default` and `GET /v1/events?project=default&since=40`.
+The pagination parameters are `limit` and `after`. The examples below show
+the proposed `next_after` response field. Cursor strings are fixtures.
+
+Before, board fixture with one record
+
+```json
+{"records":[{"id":"r12","project":"default","kind":"task","status":"in_progress","fields_json":"{\"title\":\"Publish the release notes\"}","links_json":"{}","team":"core","workflow":"coding-task","run_id":"run12","frozen_digest":null,"hold_json":null,"version":1,"created_at":"2026-12-01T08:00:00Z","updated_at":"2026-12-01T08:18:00Z"}]}
+```
+
+After, same fixture at `GET /v1/board?project=default&limit=1`
+
+```json
+{"records":[{"id":"r12","project":"default","kind":"task","status":"in_progress","fields_json":"{\"title\":\"Publish the release notes\"}","links_json":"{}","team":"core","workflow":"coding-task","run_id":"run12","frozen_digest":null,"hold_json":null,"version":1,"created_at":"2026-12-01T08:00:00Z","updated_at":"2026-12-01T08:18:00Z"}],"next_after":null}
+```
+
+Before, two events
+
+```json
+{"events":[{"seq":41,"at":"2026-12-01T08:18:00Z","project":"default","record_id":"r12","step_id":"s42","session_id":null,"kind":"approval.requested","idempotency_key":null,"result_json":"{}"},{"seq":42,"at":"2026-12-01T08:20:00Z","project":"default","record_id":"r12","step_id":"s42","session_id":null,"kind":"approval.decided","idempotency_key":null,"result_json":"{}"}]}
+```
+
+After, `GET /v1/events?project=default&since=40&limit=1`
+
+```json
+{"events":[{"seq":41,"at":"2026-12-01T08:18:00Z","project":"default","record_id":"r12","step_id":"s42","session_id":null,"kind":"approval.requested","idempotency_key":null,"result_json":"{}"}],"next_after":"events-41"}
+```
+
+- Omitting both pagination parameters preserves the current response shape and behavior, including the exclusive `since` filter.
+- A paged response contains at most `limit` entries. It returns an opaque `next_after` when another page exists and `null` at the end.
+- Passing `after=events-41` with the same project and `since=40` returns event 42 as the next entry. Event pages stay in ascending `seq` order.
+- Board cursors use a stable order with a unique tie breaker. Paging an unchanged project returns each record once. Reject malformed or wrong-project cursors with 400.
+- UI fallback shows 200 board records initially, reveals more on request and polls events with `since` only.
