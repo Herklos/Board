@@ -2,14 +2,14 @@
 //! H4: a seeded invariant test. An in-tree xorshift generator (no rand crate)
 //! drives random sequences of operations over three builders, two reviewers
 //! of different families and two projects. After EVERY operation the
-//! invariants I1-I9 are checked on both stores; the first failure prints the
+//! invariants I1-I10 are checked on both stores; the first failure prints the
 //! seed and the operation trace.
 //!
 //! Defaults: 200 seeds (HBOARD_SEEDS=n overrides, HBOARD_SEED=k reruns one
 //! seed). On failure the seed is printed; the test panics.
 
-use hboard_core::config::workflows::BoardConfig;
-use hboard_core::engine::clock::FakeClock;
+use hboard_core::config::workflows::{BoardConfig, FlowEntry, ResourceDef};
+use hboard_core::engine::clock::{format_epoch, Clock, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
 use hboard_core::store::{Agent, RecordFilter, Store};
 use hboard_sqlite::SqliteStore;
@@ -77,7 +77,22 @@ fn mk_project(name: &str, clock: Arc<FakeClock>, tokens: &[(&str, &str, &str, &s
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let store = Arc::new(SqliteStore::open(dir.join("board.db").to_str().unwrap()).unwrap());
-    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    // N4: give the invariant world one resource used by the coding-task
+    // builder step, so the random ops below acquire and release leases and
+    // I10 is actually exercised.
+    board.resources.resources.insert(
+        "test-db".to_string(),
+        ResourceDef {
+            capacity: 2,
+            lease_minutes: 30,
+        },
+    );
+    if let Some(wf) = board.workflows.iter_mut().find(|w| w.name == "coding-task") {
+        if let Some(FlowEntry::Step(se)) = wf.flow.first_mut() {
+            se.uses = Some(serde_json::json!(["test-db"]));
+        }
+    }
     let engine = Engine::new(
         store.clone(),
         clock.clone(),
@@ -390,8 +405,8 @@ fn all_events(store: &SqliteStore, project: &str) -> Vec<hboard_core::store::Eve
     out
 }
 
-/// Check I1-I9 on one project store. Returns violations.
-fn check(store: &SqliteStore, engine: &Engine, project: &str) -> Vec<String> {
+/// Check I1-I10 on one project store. Returns violations.
+fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<String> {
     let mut v = Vec::new();
     let steps = all_steps(store, project);
     let events = all_events(store, project);
@@ -592,7 +607,21 @@ fn check(store: &SqliteStore, engine: &Engine, project: &str) -> Vec<String> {
             v.push(format!("I9: canary {c} leaked into a text column"));
         }
     }
-    let _ = engine;
+
+    // I10 (N4): active resource leases per resource never exceed capacity.
+    for (name, def) in &engine.config.board.resources.resources {
+        let leases = store.list_resource_leases(name).unwrap();
+        let active = leases
+            .iter()
+            .filter(|l| l.expires_at.as_str() > now)
+            .count() as i64;
+        if active > def.capacity {
+            v.push(format!(
+                "I10: resource {name} has {active} active leases > capacity {}",
+                def.capacity
+            ));
+        }
+    }
     v
 }
 
@@ -612,8 +641,9 @@ fn seeded_invariants() {
         let mut w = new_world(*seed);
         for op in 0..100 {
             w.do_op(*seed, op);
+            let now = format_epoch(w.clock.now_epoch());
             for p in &w.projs {
-                let v = check(&p.store, &p.engine, &p.name);
+                let v = check(&p.store, &p.engine, &p.name, &now);
                 if !v.is_empty() {
                     eprintln!("SEED {seed} FAILED at op {op}");
                     eprintln!("trace: {:?}", &w.trace[..w.trace.len().min(20)]);

@@ -98,6 +98,9 @@ fn default_max_loops() -> i64 {
 pub struct GateEntry {
     pub gate: String,
     pub then: Option<GateThen>,
+    /// N4: refused on gate entries (validator).
+    #[serde(default)]
+    pub uses: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +117,9 @@ pub struct FileEntry {
 pub struct FileSpec {
     pub kind: String,
     pub into: String,
+    /// N4: refused on file entries (validator).
+    #[serde(default)]
+    pub uses: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +130,30 @@ pub struct LandEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LandSpec {
     pub by: String,
+    /// N4: refused on land entries (validator).
+    #[serde(default)]
+    pub uses: Option<serde_json::Value>,
+}
+
+/// One resource in .hboard/resources.yaml (N4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceDef {
+    /// How many steps may hold it at once (>= 1).
+    pub capacity: i64,
+    /// Lease length in minutes.
+    #[serde(default = "default_lease_minutes")]
+    pub lease_minutes: i64,
+}
+
+fn default_lease_minutes() -> i64 {
+    30
+}
+
+/// .hboard/resources.yaml (N4, optional).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResourcesFile {
+    #[serde(default)]
+    pub resources: std::collections::BTreeMap<String, ResourceDef>,
 }
 
 /// The whole .hboard/ configuration.
@@ -132,6 +162,8 @@ pub struct BoardConfig {
     pub roles: RolesFile,
     pub teams: TeamsFile,
     pub workflows: Vec<WorkflowFile>,
+    /// N4: optional resources.yaml.
+    pub resources: ResourcesFile,
 }
 
 impl BoardConfig {
@@ -151,6 +183,13 @@ impl BoardConfig {
                 .map_err(|e| format!("E-CFG-001: {}: {}", teams_path.display(), e))?;
             cfg.teams = serde_yaml::from_str(&text)
                 .map_err(|e| format!("E-CFG-002: {}: {}", teams_path.display(), e))?;
+        }
+        let res_path = dir.join("resources.yaml");
+        if res_path.exists() {
+            let text = std::fs::read_to_string(&res_path)
+                .map_err(|e| format!("E-CFG-001: {}: {}", res_path.display(), e))?;
+            cfg.resources = serde_yaml::from_str(&text)
+                .map_err(|e| format!("E-CFG-002: {}: {}", res_path.display(), e))?;
         }
         let wf_dir = dir.join("workflows");
         if wf_dir.exists() {

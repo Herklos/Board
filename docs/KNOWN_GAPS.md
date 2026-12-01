@@ -34,3 +34,4 @@
 | KC10 | no real-process test; listen could not take port 0 | closed | this commit (C10) |
 | KC11 | no way to file an item outside tests (no API endpoint, no UI form, no CLI) | closed | this commit (C11) |
 | KC12 | no engine-level test that hostile item/evidence text is stored verbatim and changes nothing (H8 covers escaping + skills only) | open | owner may schedule with N-phase work |
+| N4-starvation | with a capacity-1 resource and oldest-first queuing there is no fairness guarantee: a long-running holder can keep re-claiming while later records wait indefinitely (no wait queue, no preemption; only lease expiry bounds the wait) | open, accepted for N4 | N4 commit; see docs/DECISIONS.md N4 entry |

@@ -4,6 +4,7 @@
 //! prints one screen, --json prints the raw object, and an unreachable
 //! daemon exits 2 with a line saying how to start it.
 
+use hboard_sqlite::SCHEMA_VERSION;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -165,7 +166,7 @@ async fn status_json_shape() {
         assert_eq!(p["holds"].as_array().unwrap().len(), 0);
         assert_eq!(p["leases"].as_array().unwrap().len(), 0);
         assert!(p["db_bytes"].as_i64().unwrap() > 0, "db file exists: {}", p);
-        assert_eq!(p["schema_version"], 3);
+        assert_eq!(p["schema_version"], SCHEMA_VERSION);
         // Sweeper runs every 1s in this fixture: the timestamp is a string.
         tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
         let (_, v2) = get_status(&client, &base, &secret).await;
@@ -280,7 +281,10 @@ async fn status_counts_match_board() {
         assert!(screen.contains("open=1"), "{screen}");
         assert!(screen.contains("lease:"), "{screen}");
         assert!(screen.contains(&step_id), "{screen}");
-        assert!(screen.contains("schema 3"), "{screen}");
+        assert!(
+            screen.contains(&format!("schema {}", SCHEMA_VERSION)),
+            "{screen}"
+        );
         // --json prints the raw object.
         let out = run_cli(&home, &project, &["status", "--json", "--url", &base]);
         assert!(out.status.success());

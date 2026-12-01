@@ -67,6 +67,7 @@ fn cfg_with(workflows: Vec<WorkflowFile>, teams: TeamsFile) -> BoardConfig {
         roles: base_roles(),
         teams,
         workflows,
+        resources: Default::default(),
     }
 }
 
@@ -173,11 +174,13 @@ fn file_entry_must_follow_a_step_entry() {
             FlowEntry::Gate(GateEntry {
                 gate: "human.approve".into(),
                 then: None,
+                uses: None,
             }),
             FlowEntry::File(FileEntry {
                 file: FileSpec {
                     kind: "task".into(),
                     into: "w".into(),
+                    uses: None,
                 },
             }),
         ])],
@@ -204,6 +207,7 @@ fn file_into_must_name_a_workflow_of_the_same_kind_in_a_team() {
                 file: FileSpec {
                     kind: "task".into(),
                     into: "ghost-wf".into(),
+                    uses: None,
                 },
             }),
         ])],
@@ -220,6 +224,7 @@ fn file_into_must_name_a_workflow_of_the_same_kind_in_a_team() {
                     file: FileSpec {
                         kind: "task".into(),
                         into: "other".into(),
+                        uses: None,
                     },
                 }),
             ]),
@@ -243,6 +248,7 @@ fn file_into_must_name_a_workflow_of_the_same_kind_in_a_team() {
                     file: FileSpec {
                         kind: "task".into(),
                         into: "other".into(),
+                        uses: None,
                     },
                 }),
             ]),
@@ -265,7 +271,10 @@ fn land_by_must_name_an_existing_role() {
         vec![wf(vec![
             step_e("builder.a", vec![], None, 3, None),
             FlowEntry::Land(LandEntry {
-                land: LandSpec { by: "ghost".into() },
+                land: LandSpec {
+                    by: "ghost".into(),
+                    uses: None,
+                },
             }),
         ])],
         TeamsFile::default(),
@@ -283,6 +292,7 @@ fn gate_then_status_must_not_be_empty() {
                 then: Some(GateThen {
                     status: String::new(),
                 }),
+                uses: None,
             }),
         ])],
         TeamsFile::default(),

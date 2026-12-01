@@ -132,3 +132,9 @@
 | after_cycle_refused | crates/hboard/tests/n2_after.rs | pass |
 | file_items_after_by_index | crates/hboard/tests/n2_after.rs | pass |
 | failed_predecessor_holds_successor | crates/hboard/tests/n2_after.rs | pass |
+| third_step_waits_until_a_resource_is_free | crates/hboard/tests/n4_resources.rs | pass |
+| resource_released_on_submit | crates/hboard/tests/n4_resources.rs | pass |
+| resource_released_on_expiry | crates/hboard/tests/n4_resources.rs | pass |
+| all_or_nothing_acquisition | crates/hboard/tests/n4_resources.rs | pass |
+| unknown_resource_refused_by_validator | crates/hboard/tests/n4_resources.rs | pass |
+| v3_database_upgrades_to_resource_leases | crates/hboard-sqlite/tests/migrations.rs | pass |

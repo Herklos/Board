@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use super::clock::SharedClock;
 use super::lease::LeaseConfig;
-use crate::store::{Record, RecordFilter, Session, Step, Store, StoreError, Verdict};
+use crate::store::{
+    Record, RecordFilter, ResourceLease, Session, Step, Store, StoreError, Verdict,
+};
 
 /// A structured refusal: code, rule, next.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -557,6 +559,110 @@ impl Engine {
                 st.lease_expires_at = Some(self.clock.plus_seconds(secs));
                 st.last_activity_at = Some(self.now());
                 store.update_step(&st)?;
+                // N4: renew the resource leases of this step as well.
+                for name in self.uses_of_step(store, &st) {
+                    if let Some(def) = self.config.board.resources.resources.get(&name) {
+                        let exp = self.clock.plus_seconds(def.lease_minutes * 60);
+                        store.set_resource_lease_expiry(&st.id, &exp)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// N4: the resources a step's pinned flow entry declares via `uses`.
+    fn uses_of_step(&self, store: &dyn Store, step: &Step) -> Vec<String> {
+        let Some(flow) = self.flow_of_run(store, &step.run_id) else {
+            return vec![];
+        };
+        match flow.flow.get(step.flow_index as usize) {
+            Some(crate::config::workflows::FlowEntry::Step(se)) => se
+                .uses
+                .as_ref()
+                .and_then(|u| u.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => vec![],
+        }
+    }
+
+    /// N4: acquire every resource the step uses, all-or-nothing (the caller
+    /// runs inside one transaction). Ok(false) means at least one resource is
+    /// at capacity and nothing was acquired.
+    fn acquire_resources(
+        &self,
+        store: &dyn Store,
+        step: &Step,
+        now: &str,
+    ) -> Result<bool, EngineError> {
+        let uses = self.uses_of_step(store, step);
+        if uses.is_empty() {
+            return Ok(true);
+        }
+        // Count first so a busy resource leaves no partial acquisition.
+        for name in &uses {
+            let Some(def) = self.config.board.resources.resources.get(name) else {
+                return Err(err(
+                    "unknown_resource",
+                    &format!(
+                        "Step uses resource '{}' which is not in resources.yaml.",
+                        name
+                    ),
+                    "Add it to .hboard/resources.yaml or remove the uses entry.",
+                ));
+            };
+            let active = store
+                .list_resource_leases(name)?
+                .iter()
+                .filter(|l| l.expires_at.as_str() > now)
+                .count() as i64;
+            if active >= def.capacity {
+                return Ok(false);
+            }
+        }
+        for name in &uses {
+            let def = self
+                .config
+                .board
+                .resources
+                .resources
+                .get(name)
+                .ok_or_else(|| {
+                    err(
+                        "unknown_resource",
+                        &format!(
+                            "Step uses resource '{}' which is not in resources.yaml.",
+                            name
+                        ),
+                        "Add it to .hboard/resources.yaml or remove the uses entry.",
+                    )
+                })?;
+            store.create_resource_lease(&ResourceLease {
+                resource: name.clone(),
+                step_id: step.id.clone(),
+                acquired_at: now.to_string(),
+                expires_at: self.clock.plus_seconds(def.lease_minutes * 60),
+            })?;
+        }
+        Ok(true)
+    }
+
+    /// N4: release every resource lease held by steps of one record.
+    fn release_resources_of_record(
+        &self,
+        store: &dyn Store,
+        record_id: &str,
+    ) -> Result<(), EngineError> {
+        for state in ["leased", "verifying", "queued", "needs_check"] {
+            for st in store.list_steps_by_state(&self.config.project, state)? {
+                if st.record_id == record_id {
+                    store.delete_resource_leases_for_step(&st.id)?;
+                }
             }
         }
         Ok(())
@@ -655,6 +761,19 @@ impl Engine {
                 }
                 continue;
             }
+            // N4: resources are acquired all-or-nothing; a full resource
+            // leaves the step queued for a later claim.
+            let now_str = self.now();
+            if !self.acquire_resources(store, &step, &now_str)? {
+                if blocked_err.is_none() {
+                    blocked_err = Some(err(
+                        "resource_busy",
+                        "A resource this step uses is at capacity.",
+                        "Wait for a lease to be released or expire.",
+                    ));
+                }
+                continue;
+            }
             // Independence: verifier must not be same family as the actual
             // submitter (D5; checked at claim for reviewer steps).
             if self.config.independent_roles.contains(&sess.role) {
@@ -743,6 +862,18 @@ impl Engine {
             };
             let vrole = ventry.step.split('.').next().unwrap_or("");
             if vrole != sess.role {
+                continue;
+            }
+            // N4: same all-or-nothing acquisition for verification steps.
+            let now_str = self.now();
+            if !self.acquire_resources(store, &step, &now_str)? {
+                if blocked_err.is_none() {
+                    blocked_err = Some(err(
+                        "resource_busy",
+                        "A resource this step uses is at capacity.",
+                        "Wait for a lease to be released or expire.",
+                    ));
+                }
                 continue;
             }
             step.lease_owner = Some(session_id.to_string());
@@ -1386,6 +1517,8 @@ impl Engine {
                             since: self.now(),
                         };
                         store.set_hold(&h)?;
+                        // N4: a held record releases its resource leases.
+                        store.delete_resource_leases_for_step(&step.id)?;
                         if let Ok(run) = store.get_run(&step.run_id) {
                             store.update_run_state(&run.id, "held")?;
                         }
@@ -1428,6 +1561,8 @@ impl Engine {
         }
         step.payload_json = Some(payload.to_string());
         store.update_step(&step)?;
+        // N4: submitting releases the step's resource leases.
+        store.delete_resource_leases_for_step(&step.id)?;
         crate::failpoint!("submit_mid");
         let result =
             serde_json::json!({ "step_id": step.id, "state": new_state, "commit": commit });
@@ -1702,6 +1837,8 @@ impl Engine {
             _ => unreachable!("decision validated above"),
         };
         store.update_step(&step)?;
+        // N4: a verdict ends the verification hold on resources.
+        store.delete_resource_leases_for_step(&step.id)?;
         let result = serde_json::json!({
             "step_id": step.id, "state": new_state, "verdict_id": verdict.id, "decision": decision,
         });
@@ -2079,6 +2216,10 @@ impl Engine {
             since: self.now(),
         };
         store.set_hold(&h)?;
+        // N4: holding a record releases the resource leases of its steps.
+        if store.get_record(target).is_ok() {
+            self.release_resources_of_record(store, target)?;
+        }
         let result = serde_json::json!({ "target": target, "held": true });
         self.log_event(
             store,
@@ -2250,6 +2391,8 @@ impl Engine {
         rec.version += 1;
         rec.updated_at = self.now();
         store.update_record(&rec)?;
+        // N4: withdrawing releases the record's resource leases.
+        self.release_resources_of_record(store, record_id)?;
         // N2: successors of a withdrawn record get a hold.
         Self::hold_successors_of_failed(store, &self.config.project, record_id, &rec.updated_at)?;
         let result = serde_json::json!({ "record_id": record_id, "status": "withdrawn" });
@@ -3179,6 +3322,8 @@ impl Engine {
         let store: &dyn Store = &*self.store;
         let now = self.now();
         let now_ep = self.clock.now_epoch();
+        // N4: expired resource leases free their capacity.
+        store.delete_expired_resource_leases(&now)?;
         let mut moved = 0i64;
         let leased = store.list_steps_by_state(&self.config.project, "leased")?;
         for step in leased {
@@ -3210,6 +3355,8 @@ impl Engine {
                         st.lease_owner = None;
                         st.lease_expires_at = None;
                         tx.update_step(&st)?;
+                        // N4: sweeping a step releases its resource leases.
+                        tx.delete_resource_leases_for_step(&step_id)?;
                         crate::failpoint!("tick_mid");
                         self.log_event(
                             tx,

@@ -318,6 +318,38 @@ impl Store for FailingStore {
         }
         self.inner.set_landing_lease(l)
     }
+
+    fn list_resource_leases(&self, resource: &str) -> Result<Vec<ResourceLease>, StoreError> {
+        self.inner.list_resource_leases(resource)
+    }
+
+    fn create_resource_lease(&self, l: &ResourceLease) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_resource_lease(l)
+    }
+
+    fn set_resource_lease_expiry(&self, step_id: &str, expires_at: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.set_resource_lease_expiry(step_id, expires_at)
+    }
+
+    fn delete_resource_leases_for_step(&self, step_id: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.delete_resource_leases_for_step(step_id)
+    }
+
+    fn delete_expired_resource_leases(&self, now: &str) -> Result<u64, StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.delete_expired_resource_leases(now)
+    }
 }
 
 impl Store for FailingView<'_> {
@@ -576,6 +608,38 @@ impl Store for FailingView<'_> {
             return Err(StoreError::Backend("injected failure".into()));
         }
         self.inner.set_landing_lease(l)
+    }
+
+    fn list_resource_leases(&self, resource: &str) -> Result<Vec<ResourceLease>, StoreError> {
+        self.inner.list_resource_leases(resource)
+    }
+
+    fn create_resource_lease(&self, l: &ResourceLease) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_resource_lease(l)
+    }
+
+    fn set_resource_lease_expiry(&self, step_id: &str, expires_at: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.set_resource_lease_expiry(step_id, expires_at)
+    }
+
+    fn delete_resource_leases_for_step(&self, step_id: &str) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.delete_resource_leases_for_step(step_id)
+    }
+
+    fn delete_expired_resource_leases(&self, now: &str) -> Result<u64, StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.delete_expired_resource_leases(now)
     }
 }
 

@@ -9,7 +9,7 @@ use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::{Clock, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
 use hboard_core::store::{Agent, Store};
-use hboard_sqlite::SqliteStore;
+use hboard_sqlite::{SqliteStore, SCHEMA_VERSION};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -208,8 +208,25 @@ fn export_two_runs_identical_except_exported_at() {
     let f = scenario();
     let out1 = temp_dir("out1");
     let out2 = temp_dir("out2");
-    export_project(&*f.store, "default", &out1, None, "2026-01-01T00:00:00Z", 3).unwrap();
-    export_project(&*f.store, "default", &out2, None, "2026-01-02T00:00:00Z", 3).unwrap();
+    let sv = f.store.schema_version().unwrap();
+    export_project(
+        &*f.store,
+        "default",
+        &out1,
+        None,
+        "2026-01-01T00:00:00Z",
+        sv,
+    )
+    .unwrap();
+    export_project(
+        &*f.store,
+        "default",
+        &out2,
+        None,
+        "2026-01-02T00:00:00Z",
+        sv,
+    )
+    .unwrap();
     for name in [
         "events.ndjson",
         "records.ndjson",
@@ -235,7 +252,7 @@ fn export_two_runs_identical_except_exported_at() {
     assert_ne!(m1["exported_at"], m2["exported_at"]);
     assert_eq!(m1["files"], m2["files"], "file hashes identical");
     assert_eq!(m1["row_counts"], m2["row_counts"]);
-    assert_eq!(m1["schema_version"], 3);
+    assert_eq!(m1["schema_version"], SCHEMA_VERSION);
 }
 
 #[test]

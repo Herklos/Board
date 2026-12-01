@@ -75,10 +75,15 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "agents.project",
         "ALTER TABLE agents ADD COLUMN project TEXT NOT NULL DEFAULT '';",
     ),
+    (
+        4,
+        "resource_leases",
+        "CREATE TABLE resource_leases (resource TEXT NOT NULL, step_id TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (resource, step_id));",
+    ),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The v1 schema SQL, exposed for migration tests.
 pub fn debug_v1_schema() -> &'static str {
@@ -631,6 +636,31 @@ impl Store for SqliteStore {
         list_agents(&c)
     }
 
+    fn list_resource_leases(&self, resource: &str) -> Result<Vec<ResourceLease>, StoreError> {
+        let c = self.lock()?;
+        list_resource_leases(&c, resource)
+    }
+
+    fn create_resource_lease(&self, l: &ResourceLease) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        create_resource_lease(&c, l)
+    }
+
+    fn set_resource_lease_expiry(&self, step_id: &str, expires_at: &str) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        set_resource_lease_expiry(&c, step_id, expires_at)
+    }
+
+    fn delete_resource_leases_for_step(&self, step_id: &str) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        delete_resource_leases_for_step(&c, step_id)
+    }
+
+    fn delete_expired_resource_leases(&self, now: &str) -> Result<u64, StoreError> {
+        let c = self.lock()?;
+        delete_expired_resource_leases(&c, now)
+    }
+
     fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError> {
         let c = self.lock()?;
         update_agent_seen(&c, id, at)
@@ -1101,6 +1131,76 @@ pub(crate) fn list_agents(c: &Connection) -> Result<Vec<Agent>, StoreError> {
     Ok(out)
 }
 
+fn row_to_resource_lease(r: &rusqlite::Row) -> rusqlite::Result<ResourceLease> {
+    Ok(ResourceLease {
+        resource: r.get(0)?,
+        step_id: r.get(1)?,
+        acquired_at: r.get(2)?,
+        expires_at: r.get(3)?,
+    })
+}
+
+pub(crate) fn list_resource_leases(
+    c: &Connection,
+    resource: &str,
+) -> Result<Vec<ResourceLease>, StoreError> {
+    let mut stmt = c
+        .prepare("SELECT resource, step_id, acquired_at, expires_at FROM resource_leases WHERE resource=?1 ORDER BY acquired_at ASC")
+        .map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![resource], row_to_resource_lease)
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn create_resource_lease(c: &Connection, l: &ResourceLease) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT OR REPLACE INTO resource_leases (resource, step_id, acquired_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
+        params![l.resource, l.step_id, l.acquired_at, l.expires_at],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn set_resource_lease_expiry(
+    c: &Connection,
+    step_id: &str,
+    expires_at: &str,
+) -> Result<(), StoreError> {
+    c.execute(
+        "UPDATE resource_leases SET expires_at=?2 WHERE step_id=?1",
+        params![step_id, expires_at],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn delete_resource_leases_for_step(
+    c: &Connection,
+    step_id: &str,
+) -> Result<(), StoreError> {
+    c.execute(
+        "DELETE FROM resource_leases WHERE step_id=?1",
+        params![step_id],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn delete_expired_resource_leases(c: &Connection, now: &str) -> Result<u64, StoreError> {
+    let n = c
+        .execute(
+            "DELETE FROM resource_leases WHERE expires_at <= ?1",
+            params![now],
+        )
+        .map_err(sql_err)?;
+    Ok(n as u64)
+}
+
 pub(crate) fn delete_agent(c: &Connection, role: &str, machine: &str) -> Result<(), StoreError> {
     c.execute(
         "DELETE FROM agents WHERE role=?1 AND machine=?2",
@@ -1445,6 +1545,26 @@ impl Store for TxView<'_> {
 
     fn list_agents(&self) -> Result<Vec<Agent>, StoreError> {
         list_agents(self.0)
+    }
+
+    fn list_resource_leases(&self, resource: &str) -> Result<Vec<ResourceLease>, StoreError> {
+        list_resource_leases(self.0, resource)
+    }
+
+    fn create_resource_lease(&self, l: &ResourceLease) -> Result<(), StoreError> {
+        create_resource_lease(self.0, l)
+    }
+
+    fn set_resource_lease_expiry(&self, step_id: &str, expires_at: &str) -> Result<(), StoreError> {
+        set_resource_lease_expiry(self.0, step_id, expires_at)
+    }
+
+    fn delete_resource_leases_for_step(&self, step_id: &str) -> Result<(), StoreError> {
+        delete_resource_leases_for_step(self.0, step_id)
+    }
+
+    fn delete_expired_resource_leases(&self, now: &str) -> Result<u64, StoreError> {
+        delete_expired_resource_leases(self.0, now)
     }
 
     fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError> {

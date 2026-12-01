@@ -232,16 +232,57 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             }),
                         }
                     }
-                    // uses is rejected in v0.
-                    if s.uses.is_some() {
-                        problems.push(Problem {
-                            file: file.clone(),
-                            line,
-                            message: "E-CFG-026: 'uses' resources are not supported in v0".into(),
-                        });
+                    // N4: uses is allowed on step entries; each name must exist
+                    // in resources.yaml, no duplicates.
+                    if let Some(u) = &s.uses {
+                        let names: Option<Vec<&str>> = u
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_str()).collect());
+                        match names {
+                            Some(names) if !names.is_empty() => {
+                                let mut seen = std::collections::HashSet::new();
+                                for n in &names {
+                                    if !seen.insert(*n) {
+                                        problems.push(Problem {
+                                            file: file.clone(),
+                                            line,
+                                            message: format!(
+                                                "E-CFG-026: duplicate resource '{}' in uses",
+                                                n
+                                            ),
+                                        });
+                                    }
+                                    if !cfg.resources.resources.contains_key(*n) {
+                                        problems.push(Problem {
+                                            file: file.clone(),
+                                            line,
+                                            message: format!(
+                                                "E-CFG-026: uses names unknown resource '{}' (not in resources.yaml)",
+                                                n
+                                            ),
+                                        });
+                                    }
+                                }
+                            }
+                            _ => problems.push(Problem {
+                                file: file.clone(),
+                                line,
+                                message:
+                                    "E-CFG-026: 'uses' must be a non-empty list of resource names"
+                                        .into(),
+                            }),
+                        }
                     }
                 }
                 FlowEntry::Gate(g) => {
+                    if g.uses.is_some() {
+                        problems.push(Problem {
+                            file: file.clone(),
+                            line,
+                            message: "E-CFG-026: 'uses' is only allowed on step entries, not gate"
+                                .into(),
+                        });
+                    }
                     if g.gate != "human.approve" {
                         problems.push(Problem {
                             file: file.clone(),
@@ -261,6 +302,14 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                     has_terminal = true;
                 }
                 FlowEntry::File(f) => {
+                    if f.file.uses.is_some() {
+                        problems.push(Problem {
+                            file: file.clone(),
+                            line,
+                            message: "E-CFG-026: 'uses' is only allowed on step entries, not file"
+                                .into(),
+                        });
+                    }
                     // A file entry follows a step entry.
                     match wf.flow.get(i.wrapping_sub(1)) {
                         Some(FlowEntry::Step(_)) => {}
@@ -316,7 +365,35 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             message: format!("E-CFG-033: land by unknown role '{}'", l.land.by),
                         });
                     }
+                    if l.land.uses.is_some() {
+                        problems.push(Problem {
+                            file: file.clone(),
+                            line,
+                            message: "E-CFG-026: 'uses' is only allowed on step entries, not land"
+                                .into(),
+                        });
+                    }
                 }
+            }
+        }
+        // N4: resource definitions are sane.
+        for (name, r) in &cfg.resources.resources {
+            if r.capacity < 1 {
+                problems.push(Problem {
+                    file: "resources.yaml".into(),
+                    line: 0,
+                    message: format!("E-CFG-039: resource '{}' capacity must be at least 1", name),
+                });
+            }
+            if r.lease_minutes < 1 {
+                problems.push(Problem {
+                    file: "resources.yaml".into(),
+                    line: 0,
+                    message: format!(
+                        "E-CFG-040: resource '{}' lease_minutes must be at least 1",
+                        name
+                    ),
+                });
             }
         }
         if !has_terminal

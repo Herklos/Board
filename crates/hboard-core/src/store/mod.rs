@@ -316,6 +316,48 @@ pub trait Store: Send + Sync {
     fn schema_version(&self) -> Result<i64, StoreError> {
         Ok(0)
     }
+
+    // N4: resource leases. Adapters without resources return the unsupported
+    // error; the SQLite adapter implements all of them.
+    fn list_resource_leases(&self, resource: &str) -> Result<Vec<ResourceLease>, StoreError> {
+        let _ = resource;
+        Err(StoreError::Backend(
+            "resource leases not supported by this adapter".into(),
+        ))
+    }
+    fn create_resource_lease(&self, l: &ResourceLease) -> Result<(), StoreError> {
+        let _ = l;
+        Err(StoreError::Backend(
+            "resource leases not supported by this adapter".into(),
+        ))
+    }
+    fn set_resource_lease_expiry(&self, step_id: &str, expires_at: &str) -> Result<(), StoreError> {
+        let _ = (step_id, expires_at);
+        Err(StoreError::Backend(
+            "resource leases not supported by this adapter".into(),
+        ))
+    }
+    fn delete_resource_leases_for_step(&self, step_id: &str) -> Result<(), StoreError> {
+        let _ = step_id;
+        Err(StoreError::Backend(
+            "resource leases not supported by this adapter".into(),
+        ))
+    }
+    fn delete_expired_resource_leases(&self, now: &str) -> Result<u64, StoreError> {
+        let _ = now;
+        Err(StoreError::Backend(
+            "resource leases not supported by this adapter".into(),
+        ))
+    }
+}
+
+/// An N4 resource lease held by a step.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceLease {
+    pub resource: String,
+    pub step_id: String,
+    pub acquired_at: String,
+    pub expires_at: String,
 }
 
 /// Helper: turn a JSON value into a pretty string for storage.

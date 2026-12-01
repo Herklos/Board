@@ -5,7 +5,7 @@
 use hboard_sqlite::SCHEMA_VERSION;
 
 fn parse(out: &str) -> (String, String, String, i64) {
-    // "hboard 0.1.0 (abc1234[-dirty], schema 3)"
+    // "hboard 0.1.0 (abc1234[-dirty], schema N)"
     let out = out.trim();
     let (name, rest) = out.split_once(' ').unwrap();
     let (semver, tail) = rest.split_once(' ').unwrap();

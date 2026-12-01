@@ -25,7 +25,7 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-023 | `on_reject` does not name the entry immediately before | Make the loop target the previous step |
 | E-CFG-024 | `on_reject` without `on_exhausted` (unbounded loop) | Add `on_exhausted: human` (or `fail`) and `max_loops` |
 | E-CFG-025 | A step whose role has `independent_of` does not follow a step entry | Reorder the flow so it follows another step |
-| E-CFG-026 | A step uses `uses:` (resources) | Not supported in v0; remove it |
+| E-CFG-026 | `uses` is malformed: not a non-empty list of resource names, a duplicate name, a name missing from resources.yaml, or `uses` on a gate/file/land entry | Make it a list of declared resource names on a step entry only |
 | E-CFG-027 | A gate other than `human.approve` | Use `gate: human.approve` |
 | E-CFG-028 | Gate `then.status` is empty | Set a status, e.g. `approved` |
 | E-CFG-029 | A `file:` entry does not follow a step entry | Move it after a step |
@@ -38,3 +38,5 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-036 | A team references an unknown workflow | Fix the team's `workflows:` list |
 | E-CFG-037 | A role's `independent_of` names an unknown role | Fix the reference |
 | E-CFG-038 | A role's `independent_of` names itself | Point at a different role |
+| E-CFG-039 | A resource in resources.yaml has `capacity` below 1 | Set `capacity: 1` or more |
+| E-CFG-040 | A resource in resources.yaml has `lease_minutes` below 1 | Set `lease_minutes: 1` or more |
