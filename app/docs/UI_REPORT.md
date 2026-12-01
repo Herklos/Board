@@ -8,7 +8,8 @@
 | U1 | 32 in the UI gate | Typed transport, route shell, login, project selection and fixtures. |
 | U2 | 36 in the UI gate | Needs you list, filters, route selection and polling. |
 | U3 | 39 in the UI gate | Approval and hold actions, conflict handling and status focus. |
-| U4–U8 | — | Pending. |
+| U4 | 42 in the UI gate | Read-only Board, record detail, mobile filter and paging. |
+| U5–U8 | — | Pending. |
 
 ## Evidence
 
@@ -21,6 +22,8 @@ matched byte for byte. `UI VERIFY OK 8 tests`. The current bundle is
 for outputs and per-file sizes.
 
 ## Test matrix
+
+U4 added two data projection tests and a browser Board scenario.
 
 U3 added one decision request test and two browser scenarios for approval
 conflicts and confirmed hold withdrawal.

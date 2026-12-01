@@ -15,6 +15,19 @@ export const strings = {
   retry: 'Retry',
   unknownSession: 'Could not check your session.',
   record: 'Record',
+  allStatuses: 'All statuses',
+  statusFilter: 'Status',
+  boardEmpty: 'No records yet.',
+  boardFailed: 'Could not load the Board.',
+  recordFailed: 'Could not load this item.',
+  recordMissing: 'This item was not found.',
+  backToBoard: 'Back to Board',
+  fields: 'Fields',
+  links: 'Links',
+  steps: 'Steps',
+  verdicts: 'Verdicts',
+  onHold: 'On hold',
+  showMore: 'Show more',
   all: 'All',
   approvals: 'Approvals',
   holds: 'Holds',
@@ -83,3 +96,13 @@ export function holdExplanation(reason: string): string {
   const match = /^loop_exhausted:(.+)$/.exec(reason);
   return match ? `The ${match[1]} step reached its retry limit.` : reason;
 }
+
+export const statusLabels: Record<string, string> = {
+  open: 'Open',
+  in_progress: 'In progress',
+  approved: 'Approved',
+  landed: 'Landed',
+  done: 'Done',
+  failed: 'Failed',
+  withdrawn: 'Withdrawn',
+};

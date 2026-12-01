@@ -13,6 +13,19 @@ shape Labels
   retry: string
   unknownSession: string
   record: string
+  allStatuses: string
+  statusFilter: string
+  boardEmpty: string
+  boardFailed: string
+  recordFailed: string
+  recordMissing: string
+  backToBoard: string
+  fields: string
+  links: string
+  steps: string
+  verdicts: string
+  onHold: string
+  showMore: string
   all: string
   approvals: string
   holds: string
@@ -62,6 +75,48 @@ shape Auth
 
 shape Viewport
   width: number
+
+shape BoardRow
+  id: string
+  title: string
+  workflow: string
+
+shape BoardGroup
+  status: string
+  label: string
+  offset: number
+  rows: BoardRow[]
+
+shape Board
+  ok: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  total: number
+  groups: BoardGroup[]
+
+shape FieldRow
+  id: string
+  name: string
+  value: string
+
+shape RecordLine
+  id: string
+  title: string
+  state: string
+
+shape RecordDetails
+  ok: bool
+  missing: bool
+  unauthorized: bool
+  id: string
+  title: string
+  status: string
+  held: bool
+  fields: FieldRow[]
+  links: FieldRow[]
+  steps: RecordLine[]
+  verdicts: RecordLine[]
 
 shape InboxItem
   key: string
@@ -154,6 +209,8 @@ component Ui
   resource viewport = exactViewport() as shape Viewport
   derive wide = viewport.width >= 1024
   derive inboxRoute = current.name == "home" or current.name == "needsItem"
+  resource boardData = board((session.signedIn and current.name == "board" ? session.project : "")) as shape Board
+  resource recordData = record((session.signedIn and current.name == "record" ? session.project : ""), current.params.id) as shape RecordDetails
   derive selected = (current.name == "needsItem" ? current.params.id : "")
   resource inbox = inbox((session.signedIn and inboxRoute ? session.project : "")) as shape Inbox
   derive selectedRow = first(inbox.items.filter(item => item.key == selected))
@@ -176,7 +233,7 @@ component Ui
     every(1000, tickPoll)
   task slowRead when pending(inbox)
     after(3000, flagSlow)
-  task lostSession when inbox.unauthorized
+  task lostSession when inbox.unauthorized or boardData.unauthorized or recordData.unauthorized
     after(1, retry)
   action flagSlow
     if pending(inbox)
@@ -226,6 +283,10 @@ component Ui
             focus("decision-status")
       case none
         slow = false
+  action retryBoard
+    refresh boardData
+  action retryRecord
+    refresh recordData
   action retryInbox
     slow = false
     refresh inbox
@@ -316,8 +377,12 @@ component Ui
                 InboxView(data=inbox, labels=labels, selected=selected, wide=wide, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision)
             else if current.name == "record"
               text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle
+              RecordView(data=recordData, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
+            else if current.name == "board"
+              text labels.board role="heading" aria-level=1 testId="page-title" class=PageTitle
+              BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard)
             else
-              text (current.name == "board" ? labels.board : current.name == "newItem" ? labels.newItem : labels.devices) role="heading" aria-level=1 testId="page-title" class=PageTitle
+              text (current.name == "newItem" ? labels.newItem : labels.devices) role="heading" aria-level=1 testId="page-title" class=PageTitle
           if not wide
             Navigation(labels=labels, projectQuery=projectQuery, devices=session.devices, wide=wide)
       else
@@ -514,3 +579,106 @@ component DecisionControls
               text labels.reopen
             button class=Secondary press=begin("withdraw") disabled=busy
               text labels.withdraw
+
+component BoardView
+  props
+    data: Board
+    labels: Labels
+    wide: bool
+    loading: bool
+    projectQuery: string
+    retry: action
+  state status = ""
+  state limit = 200
+  derive shownGroups = data.groups.filter(group => status == "" or group.status == status)
+  derive total = sum(shownGroups.map(group => group.rows.length))
+  action selectStatus(value: string)
+    status = value
+    limit = 200
+  action more
+    limit = limit + 200
+  view
+    column gap=16
+      if not wide
+        select class=Field aria-label=labels.statusFilter value=status change=selectStatus
+          option labels.allStatuses value=""
+          for group in data.groups key=group.status
+            option group.label value=group.status
+      if loading and data.groups.length == 0
+        column class=Card padding=16 gap=12
+          box height=12 width="75%" background-color="border" border-radius=10
+          box height=12 width="55%" background-color="border" border-radius=10
+      else if not data.ok
+        column class=Card padding=16 gap=8
+          text (data.rule == "" ? labels.boardFailed : data.rule) role="status" color="danger"
+          if data.next != ""
+            text data.next
+          button class=Primary press=retry align-self="start"
+            text labels.retry
+      else if total == 0
+        text labels.boardEmpty color="muted" role="status"
+      else
+        column flex-direction=(wide ? "row" : "column") align-items="stretch" gap=12 overflow-x=(wide ? "auto" : "visible") testId="board-groups"
+          for group in shownGroups key=group.status
+            column class=Card flex=1 min-width=(wide ? 200 : 0) padding=12 gap=8
+              text `${group.label} ${group.rows.length}` role="heading" aria-level=2 font-weight=600
+              for record in group.rows.slice(0, max(0, limit - (status == "" ? group.offset : 0))) key=record.id
+                link class=InboxCard href=(path("record", record.id) + projectQuery) testId=`board-record-${record.id}`
+                  text record.title font-weight=600 overflow-wrap="anywhere"
+                  if record.workflow != ""
+                    text record.workflow font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
+        if limit < total
+          button class=Secondary press=more align-self="start"
+            text labels.showMore
+
+component RecordView
+  props
+    data: RecordDetails
+    labels: Labels
+    loading: bool
+    projectQuery: string
+    retry: action
+  view
+    column gap=12
+      link class=NavLink href=(path("board") + projectQuery) align-self="start"
+        text labels.backToBoard
+      if loading
+        column class=Card padding=16 gap=12
+          box height=12 width="75%" background-color="border" border-radius=10
+          box height=12 width="55%" background-color="border" border-radius=10
+      else if data.missing
+        text labels.recordMissing color="muted" role="status"
+      else if not data.ok
+        text labels.recordFailed role="status" color="danger"
+        button class=Primary press=retry align-self="start"
+          text labels.retry
+      else
+        column class=Card padding=16 gap=10
+          text data.title role="heading" aria-level=2 font-size=26 font-weight=600 overflow-wrap="anywhere"
+          row gap=8
+            text data.status color="muted"
+            if data.held
+              text labels.onHold color="amber-ink" background-color="amber-wash" border-radius=10 padding=4
+          FieldsSection(title=labels.fields, rows=data.fields)
+          FieldsSection(title=labels.links, rows=data.links)
+          if data.verdicts.length > 0
+            text labels.verdicts font-weight=600 role="heading" aria-level=3
+            for line in data.verdicts key=line.id
+              text line.title font-weight=600 overflow-wrap="anywhere"
+              text line.state white-space="pre-wrap" overflow-wrap="anywhere"
+          if data.steps.length > 0
+            text labels.steps font-weight=600 role="heading" aria-level=3
+            for line in data.steps key=line.id
+              text line.title font-weight=600 overflow-wrap="anywhere"
+              text line.state overflow-wrap="anywhere"
+
+component FieldsSection
+  props
+    title: string
+    rows: FieldRow[]
+  view
+    column gap=6
+      text title role="heading" aria-level=3 font-weight=600
+      for field in rows key=field.id
+        text field.name font-weight=600 overflow-wrap="anywhere"
+        text field.value white-space="pre-wrap" overflow-wrap="anywhere"

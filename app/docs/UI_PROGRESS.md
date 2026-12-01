@@ -96,3 +96,14 @@
 - DN-U10. Run the existing Rust gate with the ignored UI bundle
   temporarily set aside. The S1 placeholder test asserts the placeholder
   file and source. Restore the bundle after the gate.
+
+## U4
+
+- Add Board grouping, bounded rendering, record fields and step/verdict
+  detail. The main risk is treating malformed legacy JSON as display data.
+- Verify lifecycle order, unknown status, the 200-row cap and missing
+  records through projection and browser tests.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:34:22Z | U4 | 42 | Lifecycle ordering, record deep links and the first 200 of 500 records checked. |

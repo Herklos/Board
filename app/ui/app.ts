@@ -1,5 +1,6 @@
 import type { Answer, Sources } from './app.contract.d.ts';
 import { createApi } from './api';
+import { presentBoard, presentRecord } from './board';
 import { runDecision } from './decisions';
 import { sanitizeText } from './text';
 import { presentInbox, recordTitle } from './inbox';
@@ -18,6 +19,27 @@ const emptyInbox = {
 
 const sources: Sources = {
   labels: () => strings,
+  board: async ([project]) => {
+    if (!project) return { ok: true, unauthorized: false, rule: '', next: '', total: 0, groups: [] };
+    const reply = await api.board(project);
+    if (!reply.ok) return {
+      ok: false, unauthorized: reply.error.status === 401, rule: reply.error.rule, next: reply.error.next, total: 0, groups: [],
+    };
+    const records = reply.data.records ?? [];
+    return { ok: true, unauthorized: false, rule: '', next: '', total: records.length, groups: presentBoard(records) };
+  },
+  record: async ([project, id]) => {
+    const empty = { id, title: '', status: '', fields: [], links: [], steps: [], verdicts: [], held: false };
+    if (!project || !id) return { ok: true, missing: false, unauthorized: false, ...empty };
+    const reply = await api.record(project, id);
+    if (!reply.ok) return {
+      ok: false, missing: reply.error.status === 404, unauthorized: reply.error.status === 401, ...empty,
+    };
+    return {
+      ok: true, missing: false, unauthorized: false,
+      ...presentRecord(reply.data.record, reply.data.verdicts ?? [], reply.data.steps),
+    };
+  },
   decision: ([project, key, id, action, hash, note, nextKey]) =>
     runDecision(api, project, key, id, action, hash, note, nextKey),
   verdict: async ([project, recordId]) => {

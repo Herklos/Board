@@ -233,6 +233,34 @@ try {
     await signedIn.close();
     console.log('Hold withdrawal confirmation and request checks passed.');
   }
+  if (!remote) {
+    const signedIn = await browser.newContext({ viewport: { width: 390, height: 900 } });
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    await page.goto(new URL('/app/board?project=default', root).href);
+    const groups = page.getByTestId('board-groups');
+    await groups.waitFor();
+    assert.deepEqual(await groups.getByRole('heading', { level: 2 }).allTextContents(),
+      ['Open 1', 'In progress 1', 'Done 1', 'fixture unknown 1']);
+    await page.getByLabel('Status', { exact: true }).selectOption('in_progress');
+    assert.equal(await groups.getByRole('link').count(), 1);
+    await groups.getByRole('link').click();
+    await page.getByRole('heading', { name: 'Check the timeout fallback' }).waitFor();
+    await page.goto(new URL('/app/board/does-not-exist', root).href);
+    await page.getByText('This item was not found.').waitFor();
+    await page.route(/\/v1\/board\?/, async route => {
+      const response = await route.fetch();
+      const fixture = (await response.json()).records[0];
+      await route.fulfill({ json: { records: Array.from({ length: 500 }, (_, index) => ({ ...fixture, id: 'bulk-' + index })) } });
+    });
+    await page.goto(new URL('/app/board?project=default', root).href);
+    await groups.waitFor();
+    assert.equal(await groups.getByRole('link').count(), 200);
+    await page.getByRole('button', { name: 'Show more' }).click();
+    assert.equal(await groups.getByRole('link').count(), 400);
+    await signedIn.close();
+    console.log('Board status order, mobile filter, missing record and paging checks passed.');
+  }
   const secret = process.argv[4] ? (await Bun.file(process.argv[4]).text()).trim() : 'fake-ui-secret';
   for (const json of [true, false]) {
     const signedIn = await browser.newContext();
