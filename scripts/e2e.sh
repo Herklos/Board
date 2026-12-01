@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 tmp_root="${TMPDIR:-/tmp}"
 before=$(ls -1 "$tmp_root" | wc -l | tr -d ' ')
 
-for t in e2e_solo_day e2e_concurrency e2e_volume e2e_abuse; do
+for t in e2e_solo_day e2e_concurrency e2e_volume e2e_abuse e2e_auth_matrix; do
     echo "== cargo test -p hboard --test $t (including ignored)"
     timeout 1800 cargo test -p hboard --test "$t" -- --include-ignored
 done

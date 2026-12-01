@@ -228,3 +228,4 @@
 | e2_kill9_restart_nothing_decided_twice | crates/hboard/tests/e2e_concurrency.rs (real kill -9, restart, double decide) | pass |
 | e3_volume_read_routes_p95_under_200ms | crates/hboard/tests/e2e_volume.rs (#[ignore], via scripts/e2e.sh; 10k records / 100k events / 5k approvals / 300 holds, real daemon) | pass |
 | e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret | crates/hboard/tests/e2e_abuse.rs (real daemon, raw TCP probes + hostile content) | pass |
+| e5_auth_matrix_route_x_credential_x_peer_x_origin | crates/hboard/tests/e2e_auth_matrix.rs (24 routes x 11 creds x 5 origins x 3 peers, real daemon) | pass |
