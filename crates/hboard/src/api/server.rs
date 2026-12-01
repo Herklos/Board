@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use hboard_core::engine::clock::SharedClock;
+use hboard_core::engine::clock::{format_epoch, parse_epoch, SharedClock};
 use hboard_core::engine::machine::{Engine, EngineError};
 
 /// Shared API state. `engine` is the default (first) project; `engines` holds
@@ -28,6 +28,12 @@ pub struct ApiState {
     /// the same approval are distinct operations: one wins, one gets a typed
     /// already_decided conflict instead of an idempotent replay.
     pub decide_seq: std::sync::atomic::AtomicU64,
+    /// B5: daemon start epoch (uptime on /v1/status).
+    pub started_at: i64,
+    /// B5: epoch of the last completed sweeper pass (0 = never).
+    pub last_sweep: Arc<std::sync::atomic::AtomicI64>,
+    /// B5: project -> database file path, for the size on /v1/status.
+    pub db_paths: HashMap<String, String>,
 }
 
 impl ApiState {
@@ -39,6 +45,9 @@ impl ApiState {
             ui_secret,
             rate: std::sync::Mutex::new(HashMap::new()),
             decide_seq: std::sync::atomic::AtomicU64::new(0),
+            started_at: hboard_core::engine::clock::real_clock().now_epoch(),
+            last_sweep: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            db_paths: HashMap::new(),
         }
     }
 
@@ -108,6 +117,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v1/holds/{target}/reopen", post(hold_reopen))
         .route("/v1/holds/{target}/withdraw", post(hold_withdraw))
         .route("/v1/events", get(events))
+        .route("/v1/status", get(status))
         .route("/login", get(login_form).post(login_submit))
         .route("/logout", post(logout))
         .route("/", get(index))
@@ -880,6 +890,105 @@ async fn events(
         .list_events_since(&engine.config.project, since)
         .unwrap_or_default();
     Json(json!({ "events": evs })).into_response()
+}
+
+/// B5: GET /v1/status — owner-only. A role token (Authorization header) is
+/// refused; the UI cookie is required. One summary object for the whole
+/// daemon: version, uptime, last sweeper run, and per project the record
+/// counts, open approvals, holds with reasons, active leases, db size and
+/// schema version.
+async fn status(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Response {
+    if headers.get(header::AUTHORIZATION).is_some() {
+        return wrong_credential();
+    }
+    if !ui_authed(&state, &headers, None) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } })),
+        )
+            .into_response();
+    }
+    let now = state.clock.now_epoch();
+    let last_sweep = state.last_sweep.load(std::sync::atomic::Ordering::SeqCst);
+    let projects: Vec<Value> = state
+        .engines
+        .iter()
+        .map(|e| {
+            let p = e.config.project.clone();
+            let recs = e
+                .store
+                .list_records(&hboard_core::store::RecordFilter {
+                    kind: None,
+                    status: None,
+                    team: None,
+                    limit: None,
+                })
+                .unwrap_or_default();
+            let mut by_status: std::collections::BTreeMap<String, i64> =
+                std::collections::BTreeMap::new();
+            for r in &recs {
+                *by_status.entry(r.status.clone()).or_insert(0) += 1;
+            }
+            let approvals = e
+                .store
+                .list_pending_approvals(&p)
+                .unwrap_or_default()
+                .len() as i64;
+            // Same project filter as needs_you (C9): record ids carry the
+            // project prefix, team holds start with "team:".
+            let prefix = format!("{}#", p);
+            let holds: Vec<Value> = e
+                .store
+                .list_holds()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|h| h.target.starts_with(&prefix) || h.target.starts_with("team:"))
+                .map(|h| {
+                    json!({ "target": h.target, "reason": h.reason, "who": h.who, "since": h.since })
+                })
+                .collect();
+            let leases: Vec<Value> = e
+                .store
+                .list_steps_by_state(&p, "leased")
+                .unwrap_or_default()
+                .iter()
+                .map(|s| {
+                    let started = s.last_activity_at.as_deref().map(parse_epoch).unwrap_or(0);
+                    json!({
+                        "step_id": s.id,
+                        "holder": s.lease_owner,
+                        "expires_at": s.lease_expires_at,
+                        "age_secs": if started > 0 { now - started } else { 0 },
+                    })
+                })
+                .collect();
+            let db_bytes = state
+                .db_paths
+                .get(&p)
+                .and_then(|d| std::fs::metadata(d).ok().map(|m| m.len()))
+                .unwrap_or(0);
+            let schema = e.store.schema_version().unwrap_or(0);
+            json!({
+                "name": p,
+                "records": by_status,
+                "open_approvals": approvals,
+                "holds": holds,
+                "leases": leases,
+                "db_bytes": db_bytes,
+                "schema_version": schema,
+            })
+        })
+        .collect();
+    Json(json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "started_at": format_epoch(state.started_at),
+        "uptime_secs": now - state.started_at,
+        "last_sweep_at": if last_sweep > 0 { Value::String(format_epoch(last_sweep)) } else { Value::Null },
+        "now": format_epoch(now),
+        "projects": projects,
+    }))
+    .into_response()
 }
 
 /// GET /login: the login form.

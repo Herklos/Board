@@ -67,8 +67,16 @@ pub enum Commands {
         #[arg(long)]
         url: Option<String>,
     },
-    /// Print the needs-you list and queue depths.
-    Status,
+    /// B5: one status screen from the running daemon's owner-only
+    /// /v1/status (UI secret as cookie). Exit 0 healthy, 2 unreachable.
+    Status {
+        /// Print the raw JSON instead of the screen.
+        #[arg(long)]
+        json: bool,
+        /// Daemon base URL; defaults to HBOARD_URL or http://127.0.0.1:7878.
+        #[arg(long)]
+        url: Option<String>,
+    },
     /// H6: consistent backup of a project database (VACUUM INTO).
     Backup {
         #[arg(long)]

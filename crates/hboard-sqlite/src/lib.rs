@@ -472,6 +472,10 @@ pub fn restore(
 }
 
 impl Store for SqliteStore {
+    fn schema_version(&self) -> Result<i64, StoreError> {
+        SqliteStore::schema_version(self)
+    }
+
     fn create_record(&self, rec: &Record) -> Result<(), StoreError> {
         let c = self.lock()?;
         create_record(&c, rec)
@@ -1477,6 +1481,16 @@ impl Store for TxView<'_> {
 
     fn set_landing_lease(&self, l: &LandingLease) -> Result<(), StoreError> {
         set_landing_lease(self.0, l)
+    }
+
+    fn schema_version(&self) -> Result<i64, StoreError> {
+        let c = self.0;
+        c.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)
     }
 
     fn transact(

@@ -64,3 +64,4 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | H10 NDJSON export | done | hboard export --project --out [--since]; crates/hboard/src/export.rs; tests/h10_export.rs (4 tests incl. real binary) |
 | H6 backup/restore (VACUUM INTO) | done | hboard backup/restore --project; hboard-sqlite backup()/restore(); tests/h6_backup.rs + hboard-sqlite/tests/h6_restore_schema.rs |
 | H7 hboard doctor | done | hboard doctor [--project] [--json]; exit 0/1/2; crates/hboard/src/doctor.rs; tests/h7_doctor.rs (15 tests incl. 2 real-binary); SqliteStore::open now tightens db + WAL sidecars to 0600 (tokens live in the db since C8) |
+| B5 hboard status + /v1/status | done | owner-only GET /v1/status (UI cookie, role token 403); CLI screen + --json, exit 0/2; Store::schema_version trait method; parse_epoch in core clock; tests/b5_status.rs (3 real-process tests) |

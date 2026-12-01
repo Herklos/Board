@@ -49,7 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .await?
         }
-        Commands::Status => cmd_status().await?,
+        Commands::Status { json, url } => cmd_status(json, url.as_deref()).await?,
         Commands::Doctor { project, json } => {
             let checks = hboard::doctor::run_doctor(&home_dir(), project.as_deref());
             if json {
@@ -444,16 +444,100 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-async fn cmd_status() -> Result<(), Box<dyn std::error::Error>> {
-    let url = std::env::var("HBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:7878".into());
+/// B5: hboard status [--json] [--url URL]. Reads the owner-only /v1/status
+/// with the UI secret from ~/.hboard/ui-secret as the cookie. Exit 0 when
+/// healthy, 2 when the daemon is unreachable (with one line saying how to
+/// start it).
+async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let url = url
+        .map(|s| s.to_string())
+        .or_else(|| std::env::var("HBOARD_URL").ok())
+        .unwrap_or_else(|| "http://127.0.0.1:7878".into());
+    let secret_path = home_dir().join(".hboard/ui-secret");
+    let secret = std::fs::read_to_string(&secret_path).map_err(|e| {
+        format!(
+            "read {}: {e} (start the daemon once to create it)",
+            secret_path.display()
+        )
+    })?;
     let client = reqwest::Client::new();
-    let v: serde_json::Value = client
-        .get(format!("{}/v1/needs-you", url))
+    let resp = match client
+        .get(format!("{}/v1/status", url))
+        .header(
+            reqwest::header::COOKIE,
+            format!("hboard_ui={}", secret.trim()),
+        )
         .send()
-        .await?
-        .json()
-        .await?;
-    println!("{}", serde_json::to_string_pretty(&v)?);
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("daemon unreachable at {url} ({e}); start it with: hboard daemon");
+            std::process::exit(2);
+        }
+    };
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        eprintln!("unauthorized: the UI secret in ~/.hboard/ui-secret does not match this daemon");
+        std::process::exit(1);
+    }
+    let v: serde_json::Value = resp.json().await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(());
+    }
+    let up = v["uptime_secs"].as_i64().unwrap_or(0);
+    println!(
+        "hboard {} — up {} ({}s), started {}, last sweeper {}",
+        v["version"].as_str().unwrap_or("?"),
+        if up >= 60 {
+            format!("{}m{}s", up / 60, up % 60)
+        } else {
+            format!("{}s", up)
+        },
+        up,
+        v["started_at"].as_str().unwrap_or("?"),
+        v["last_sweep_at"].as_str().unwrap_or("never"),
+    );
+    for p in v["projects"].as_array().cloned().unwrap_or_default() {
+        println!("project {}", p["name"].as_str().unwrap_or("?"));
+        let recs = p["records"].as_object().cloned().unwrap_or_default();
+        if recs.is_empty() {
+            println!("  records: none");
+        } else {
+            let parts: Vec<String> = recs
+                .iter()
+                .map(|(k, n)| format!("{}={}", k, n.as_i64().unwrap_or(0)))
+                .collect();
+            println!("  records: {}", parts.join(" "));
+        }
+        println!(
+            "  open approvals: {}",
+            p["open_approvals"].as_i64().unwrap_or(0)
+        );
+        for h in p["holds"].as_array().cloned().unwrap_or_default() {
+            println!(
+                "  hold: {} — {} (by {}, since {})",
+                h["target"].as_str().unwrap_or("?"),
+                h["reason"].as_str().unwrap_or("?"),
+                h["who"].as_str().unwrap_or("?"),
+                h["since"].as_str().unwrap_or("?"),
+            );
+        }
+        for l in p["leases"].as_array().cloned().unwrap_or_default() {
+            println!(
+                "  lease: {} holder {} expires {} (age {}s)",
+                l["step_id"].as_str().unwrap_or("?"),
+                l["holder"].as_str().unwrap_or("?"),
+                l["expires_at"].as_str().unwrap_or("?"),
+                l["age_secs"].as_i64().unwrap_or(0),
+            );
+        }
+        println!(
+            "  db: {} bytes, schema {}",
+            p["db_bytes"].as_i64().unwrap_or(0),
+            p["schema_version"].as_i64().unwrap_or(0),
+        );
+    }
     Ok(())
 }
 
@@ -558,10 +642,13 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Sweeper task: tick every engine every minute. H3: the shutdown path
-    // waits until no sweep is in progress.
+    // waits until no sweep is in progress. B5: last_sweep feeds /v1/status.
     let sweeping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let last_sweep = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let sweeper_engines = engines.clone();
     let sweeper_flag = sweeping.clone();
+    let sweeper_last = last_sweep.clone();
+    let sweeper_clock = clock.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(
             cfg.sweep_interval_secs.max(1),
@@ -578,6 +665,10 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             }
+            sweeper_last.store(
+                sweeper_clock.now_epoch(),
+                std::sync::atomic::Ordering::SeqCst,
+            );
             sweeper_flag.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     });
@@ -591,6 +682,12 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
         ui_secret,
         rate: std::sync::Mutex::new(std::collections::HashMap::new()),
         decide_seq: std::sync::atomic::AtomicU64::new(0),
+        started_at: hboard_core::engine::clock::real_clock().now_epoch(),
+        last_sweep,
+        db_paths: projects
+            .iter()
+            .map(|p| (p.name.clone(), p.db_path.clone()))
+            .collect(),
     });
     let app = api::server::router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;

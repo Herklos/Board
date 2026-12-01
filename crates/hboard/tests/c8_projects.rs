@@ -100,6 +100,9 @@ async fn start_two_projects() -> Daemon {
         ui_secret: ui_secret.clone(),
         rate: std::sync::Mutex::new(std::collections::HashMap::new()),
         decide_seq: std::sync::atomic::AtomicU64::new(0),
+        started_at: 1_700_000_000,
+        last_sweep: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
+        db_paths: std::collections::HashMap::new(),
     });
     let app = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

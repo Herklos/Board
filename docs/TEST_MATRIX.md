@@ -105,3 +105,7 @@
 | doctor_binary_clean_exit_0 | crates/hboard/tests/h7_doctor.rs (spawned binary) | pass |
 | doctor_binary_json_and_bad_yaml_exit_2 | crates/hboard/tests/h7_doctor.rs (spawned binary) | pass |
 | epoch_of_known_values / exit_code_rules | crates/hboard/src/doctor.rs unit tests | pass |
+| status_json_shape | crates/hboard/tests/b5_status.rs (real daemon, port 0) | pass |
+| status_counts_match_board | crates/hboard/tests/b5_status.rs (real daemon + CLI token/file) | pass |
+| status_unreachable_exit_2 | crates/hboard/tests/b5_status.rs (spawned binary) | pass |
+| parse_epoch_known_values | crates/hboard/src/doctor.rs unit test (round trip via format_epoch) | pass |

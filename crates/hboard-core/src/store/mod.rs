@@ -306,6 +306,12 @@ pub trait Store: Send + Sync {
         &self,
         f: &mut dyn FnMut(&dyn Store) -> Result<Value, Value>,
     ) -> Result<Value, StoreError>;
+
+    /// Schema version of the underlying database (B5 /v1/status, H7).
+    /// Adapters without a schema return 0.
+    fn schema_version(&self) -> Result<i64, StoreError> {
+        Ok(0)
+    }
 }
 
 /// Helper: turn a JSON value into a pretty string for storage.

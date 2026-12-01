@@ -32,6 +32,29 @@ pub fn format_epoch(epoch: i64) -> String {
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", yr, mo, d, h, m, s)
 }
 
+/// Parse a timestamp produced by [`format_epoch`] back to epoch seconds.
+/// Returns 0 when unparseable.
+pub fn parse_epoch(s: &str) -> i64 {
+    let s = s.strip_suffix('Z').unwrap_or(s);
+    let parts: Vec<&str> = s.split(['-', 'T', ':']).collect();
+    if parts.len() < 6 {
+        return 0;
+    }
+    let n = |i: usize| parts[i].parse::<i64>().unwrap_or(0);
+    let (y, mo, d, h, mi, sec) = (n(0), n(1), n(2), n(3), n(4), n(5));
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return 0;
+    }
+    let y_adj = if mo <= 2 { y - 1 } else { y };
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj - era * 400;
+    let mp = if mo > 2 { mo - 3 } else { mo + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719_468;
+    days * 86_400 + h * 3600 + mi * 60 + sec
+}
+
 /// Real system clock.
 pub struct RealClock;
 

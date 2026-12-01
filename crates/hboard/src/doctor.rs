@@ -4,7 +4,7 @@
 
 use hboard_core::config::daemon::DaemonConfig;
 use hboard_core::config::validator::validate_dir;
-use hboard_core::engine::clock::format_epoch;
+use hboard_core::engine::clock::{format_epoch, parse_epoch};
 use hboard_core::store::Store;
 use hboard_sqlite::{SqliteStore, SCHEMA_VERSION};
 use serde_json::{json, Value};
@@ -385,7 +385,10 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
                             .get_step(&a.step_id)
                             .ok()
                             .and_then(|s| s.last_activity_at)
-                            .map(|t| epoch_of(&t) > 0 && epoch_of(&t) + reminder_secs < now)
+                            .map(|t| {
+                                let e = parse_epoch(&t);
+                                e > 0 && e + reminder_secs < now
+                            })
                             .unwrap_or(false)
                     })
                     .count();
@@ -457,39 +460,18 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
     out
 }
 
-/// Parse an ISO-8601-ish UTC timestamp ("YYYY-MM-DDTHH:MM:SSZ") to epoch.
-/// Returns 0 when unparseable.
-fn epoch_of(s: &str) -> i64 {
-    let s = s.strip_suffix('Z').unwrap_or(s);
-    let parts: Vec<&str> = s.split(['-', 'T', ':']).collect();
-    if parts.len() < 6 {
-        return 0;
-    }
-    let n = |i: usize| parts[i].parse::<i64>().unwrap_or(0);
-    let (y, mo, d, h, mi, sec) = (n(0), n(1), n(2), n(3), n(4), n(5));
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
-        return 0;
-    }
-    let y_adj = if mo <= 2 { y - 1 } else { y };
-    let era = y_adj.div_euclid(400);
-    let yoe = y_adj - era * 400;
-    let mp = if mo > 2 { mo - 3 } else { mo + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719_468;
-    days * 86_400 + h * 3600 + mi * 60 + sec
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn epoch_of_known_values() {
-        assert_eq!(epoch_of("1970-01-01T00:00:00Z"), 0);
-        assert_eq!(epoch_of("2026-11-30T00:00:00Z"), 1_795_996_800);
-        assert_eq!(epoch_of("garbage"), 0);
-        assert_eq!(epoch_of("2026-13-01T00:00:00Z"), 0);
+    fn parse_epoch_known_values() {
+        assert_eq!(parse_epoch("1970-01-01T00:00:00Z"), 0);
+        assert_eq!(parse_epoch("2026-11-30T00:00:00Z"), 1_795_996_800);
+        assert_eq!(parse_epoch("garbage"), 0);
+        assert_eq!(parse_epoch("2026-13-01T00:00:00Z"), 0);
+        // round trip through format_epoch
+        assert_eq!(parse_epoch(&format_epoch(1_700_000_000)), 1_700_000_000);
     }
 
     #[test]
