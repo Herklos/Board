@@ -2,62 +2,71 @@
 
 ## Done
 
-| ID | Branch | Tests added | Result |
-| --- | --- | --- | --- |
-| U0 | `wip/ui-U0` | 0 | No-go. Parked with the spike and blocker. |
-| U1–U8 | — | 0 | Skipped after U0. |
+| ID | Tests | Result |
+| --- | ---: | --- |
+| U0 | 8 in the UI gate | Go. Pinned Exact, built the static app and verified the strict-CSP mount. |
+| U1 | — | G1–G5 committed before the resumed spike. The full shell is pending. |
+| U2–U8 | — | Pending. |
 
 ## Evidence
 
-Exact checkout candidate `ee29a95e6de578726b076038159089f1957ff538`,
-tested on 2026-12-01 with Bun 1.4.2. Setup, setup check, web-only setup and
-the scaffold help all failed at the missing Rolldown import. See
-[UI_SPIKE.md](UI_SPIKE.md) for commands and excerpts. Bundle sizes, headers, five
-daemon runs and verification gate totals are unavailable.
+Exact `ee29a95e6de578726b076038159089f1957ff538` with Bun 1.4.2.
+Chrome 158.0.8127.88 loaded the packaged root and nested route with zero
+CSP violations. The real-daemon proxy returned the required headers and
+Chrome showed signed-out and signed-in states. Two packaged builds
+matched byte for byte. `UI VERIFY OK 8 tests`. The current bundle is
+462,992 bytes raw and 113,876 bytes gzip. See the [spike](UI_SPIKE.md)
+for outputs and per-file sizes.
 
 ## Test matrix
 
-U0 ran CLI setup and scaffold probes on macOS arm64. No app, mock or
-real-daemon tests ran.
+The U0 gate covers one Contract screen test, three unit tests and four
+mock-backed browser scenarios. The real daemon ran the session scenarios
+once. A separate Exact app fixture proved header, form, JSON, error-body,
+cookie and timeout behavior through Exact's TypeScript seam.
 
 ## Unverified
 
-The build, deep links, CSP, cookies, UI flows, browser and phone layouts,
-zoom, screen readers, second-device pairing and tailnet behavior need
-verification. S1 was present in the checkout baseline and was not
-exercised. There was no final daemon contract comparison.
+The five production screens, phone layouts, zoom, screen readers,
+second-device pairing and tailnet behavior need verification. The Rust
+gate and U8 repetitions were outside this checkpoint.
 
 ## Decisions
 
 1. DN-U1. Use a separate Board checkout to avoid disrupting Rust work.
-2. DN-U2. Keep the candidate SHA in the spike until a hello build passes.
-3. DN-U3. Use the locally available pinned Bun 1.4.2 for the spike.
+2. DN-U2. Set the Exact pin after a successful web build.
+3. DN-U3. Use the existing Bun 1.4.2 binary and system Chrome.
+4. DN-U4. Package a base-free shell with same-origin asset paths while
+   preserving Exact's compiled mount and daemon headers.
+5. DN-U5. Provision only the pinned tools needed by the JavaScript web build.
 
 ## Deviations
 
-The spike stopped before scaffold, scripts, gate or tests because the
-toolchain could not start within the order's download rules. A Rustup
-toolchain query from the Exact checkout auto-installed stable 1.99.1.
+The initial bootstrap stopped under the original registry restriction.
+Amendment 1 authorized the frozen dependency install. The full Exact
+setup command attempted a Rustup self-update with a scoped tool directory
+and exited. The setup script provisions Exact's pinned Rust toolchains and
+locked crates without that self-update or a browser download.
 
 ## Next steps
 
-1. Supply offline tooling or authorize Exact's locked build-time downloads.
-2. Build the Exact scaffold from a clean checkout.
-3. Prove the mount, CSP and same-origin session before choosing a pin.
+1. Build the U1 shell and API against the pinned Exact checkout.
+2. Complete fixtures for each route.
+3. Exercise the decision flow against a seeded daemon at U8.
 
 ## Blocked and skipped
 
-U0 is parked on `wip/ui-U0`. See [UI_BLOCKED_U0.md](UI_BLOCKED_U0.md). U1–U8 depend on
-U0 and were skipped.
+The original U0 blocker is resolved. See [the bootstrap record](UI_BLOCKED_U0.md).
 
 ## API requests
 
-G1–G5 remain listed in the owner order. The formal API requests file
-belongs to U1.
+[G1–G5](UI_API_REQUESTS.md) are open.
 
 ## Claims check
 
-- `git diff --cached --stat` for the parked spike, report, progress and blocker.
-- `git -C app/.exact rev-parse HEAD` for the candidate SHA.
-- `cd app/.exact && ~/.bun-1.4.2/bin/bun scripts/exact.mjs setup --check`
-  for the bootstrap error.
+- `git show --stat e34da9b` verifies the first resume commit.
+- `cat app/exact.pin` shows the pin used by setup and build.
+- `bash app/scripts/ui-verify.sh` verifies the static app and gate total.
+- `bash app/scripts/probe-exact-network.sh` verifies the transport fixture.
+- `bash app/scripts/seed-demo.sh --check` verifies the real-daemon session
+  and headers when `HBOARD_BIN` points to a built binary.

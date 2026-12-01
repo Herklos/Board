@@ -1,4 +1,6 @@
-# U0 blocked on Exact bootstrap
+# U0 bootstrap blocker, resolved
+
+Amendment 1 authorized the locked Exact downloads. See the [amended spike](UI_SPIKE.md).
 
 Exact's CLI imports a registry dependency before it can check or install
 prerequisites. The order limits npm registry access to installing Bun.

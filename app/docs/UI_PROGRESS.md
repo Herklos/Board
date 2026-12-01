@@ -31,3 +31,12 @@
 - Move the UI documents under app/docs and verify the frozen dependency install.
 - Prioritize Q2. Check both the app root and a deep link under the existing CSP.
 - Run the remaining U0 checks after the mount probe. The main risk is that stock generated assets resolve through an HTML base element.
+
+- DN-U4. Keep Exact's compiled /app/ mount and package root-relative
+  shell assets without a base element or optional inline scheme script.
+- DN-U5. Provision the pinned packages and Rust toolchains for the
+  JavaScript web build. Reuse the installed Chrome.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:14:34Z | U0 | 8 | Go. Both CSP paths passed, including a real-daemon session. |

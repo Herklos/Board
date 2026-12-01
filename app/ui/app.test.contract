@@ -1,0 +1,3 @@
+test "opens the HBoard shell"
+  expect tree has "session"
+  expect text "page-title" == "HBoard"
