@@ -124,3 +124,6 @@
 | revoked_token_rejected_next_call_and_lease_not_freed | crates/hboard/tests/b8_tokens.rs (real daemon) | pass |
 | rotated_old_token_rejected_new_accepted | crates/hboard/tests/b8_tokens.rs (real daemon) | pass |
 | grants_list_never_prints_secret | crates/hboard/tests/b8_tokens.rs (spawned binary) | pass |
+| reject_can_cite_a_rule_id | crates/hboard/tests/m5.rs | pass |
+| failing_sentinel_files_exactly_one_open_item | crates/hboard/tests/m5.rs | pass |
+| judgement_fact_only_from_holder_or_coordinator | crates/hboard/tests/m5.rs | pass |

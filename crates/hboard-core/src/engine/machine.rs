@@ -2742,14 +2742,41 @@ impl Engine {
         // H2: fact text limit; sanitize before storing.
         self.limit_bytes(text, self.config.limits.max_criterion_bytes, "fact text")?;
         let text = sanitize_text(text);
-        let _sess = self.session(store, session_id)?;
-        let valid_kinds = ["attempt", "decision", "rejection", "root_cause", "note"];
+        let sess = self.session(store, session_id)?;
+        let valid_kinds = [
+            "attempt",
+            "decision",
+            "rejection",
+            "root_cause",
+            "note",
+            "judgement",
+        ];
         if !valid_kinds.contains(&kind) {
             return Err(err(
                 "bad_fact_kind",
                 &format!("Fact kind must be one of {:?}.", valid_kinds),
                 "Use a valid fact kind.",
             ));
+        }
+        // N1: a judgement fact may be written only by the step's lease holder
+        // or by the coordinator role.
+        if kind == "judgement" {
+            let is_coordinator = sess.role == "coordinator";
+            let is_holder = store
+                .list_steps_by_state(&self.config.project, "leased")
+                .map(|steps| {
+                    steps.iter().any(|s| {
+                        s.record_id == record_id && s.lease_owner.as_deref() == Some(session_id)
+                    })
+                })
+                .unwrap_or(false);
+            if !is_coordinator && !is_holder {
+                return Err(err(
+                    "judgement_not_allowed",
+                    "Only the step's holder or the coordinator may write a judgement fact.",
+                    "Ask the holder or the coordinator to record the judgement.",
+                ));
+            }
         }
         let fact = crate::store::Fact {
             id: self.uid("fact"),

@@ -20,7 +20,7 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | 14 Leases, sweeper, crash safety | partial | sweeper idempotent, cron schedules fire through start_run (C4), real daemon process driven over HTTP on port 0 (C10, tests/daemon_process.rs); kill-mid-move crash matrix is H1, not built |
 | 15 Session hygiene | done | hold/release/reopen/withdraw/refreeze — tests/m3.rs; grants from roles.yaml (F1.2, F2.7) |
 | 16 Teams, handoffs, landing (M4) | done (beyond scope, experimental) | tests/m4.rs |
-| 17 Records and checks (M5) | done (beyond scope, experimental) | tests/m5.rs |
+| 17 Records and checks (M5) | done (beyond scope, experimental); N1 pinned | tests/m5.rs: reject_can_cite_a_rule_id (doctrine rule id in failing_clause), failing_sentinel_files_exactly_one_open_item (sentinel), add_fact_typed_thread (typed thread), judgement_fact_only_from_holder_or_coordinator (judgement facts: holder or coordinator only, judgement_not_allowed) |
 | 18 Storage adapter | done | Store trait + SQLite + conformance suite (W6); tests use it directly |
 | 19 Testing and acceptance | done | 151 tests pass (`cargo test --workspace`); every section 19 name present — docs/TEST_MATRIX.md |
 | 20 Skills | missing | no SKILL.md shipped (F2.2) |
