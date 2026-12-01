@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Work order 7: run the E2E tests (reality scenarios, volume, abuse). Tests
+# that would add more than 60 s to scripts/verify.sh live behind #[ignore] in
+# these files and are run here with --include-ignored. Fails if the number of
+# entries in the temp dir changes (leaked fixtures).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+tmp_root="${TMPDIR:-/tmp}"
+before=$(ls -1 "$tmp_root" | wc -l | tr -d ' ')
+
+for t in e2e_solo_day; do
+    echo "== cargo test -p hboard --test $t (including ignored)"
+    timeout 1800 cargo test -p hboard --test "$t" -- --include-ignored
+done
+
+after=$(ls -1 "$tmp_root" | wc -l | tr -d ' ')
+if [ "$before" -ne "$after" ]; then
+    echo "E2E FAIL: temp dir entries $before -> $after" >&2
+    exit 1
+fi
+echo "E2E OK (temp entries $before -> $after)"

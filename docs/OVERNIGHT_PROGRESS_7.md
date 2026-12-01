@@ -8,3 +8,4 @@
 | UTC | ID | Commit | Minutes | Tests | Note |
 |---|---|---|---|---|---|
 | 2026-12-01T19:00Z | setup | 9a09b41 | 0 | 652 | WORK_ORDER_7 saved verbatim; base 4bb5bd8; baseline VERIFY OK 652 (342+310), fmt/clippy clean |
+| 2026-12-01T19:20Z | E1 | 8e01ff2 | ~20 | 653 | scenario A+H end-to-end real process: file/claim/submit/verify/approve/hold/release/export/backup; per-phase event+needs-you+board counts; idempotent replay, summary_changed, already_decided |

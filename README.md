@@ -322,6 +322,8 @@ cargo build --workspace
 cargo test --workspace          # run it a few times; tests are meant to be deterministic
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
+bash scripts/verify.sh          # the full gate (tests + failpoint pass + lint + dependency rules + probes)
+bash scripts/e2e.sh             # the E2E reality scenarios (work order 7); slow tests run here with --include-ignored
 ```
 
 ### Layout
