@@ -136,7 +136,13 @@ fn cookie(d: &D) -> String {
 async fn security_headers_on_every_page() {
     let d = fixture("headers").await;
     let client = reqwest::Client::new();
-    for path in ["/", "/login", "/v1/board", "/v1/status", "/no-such-page"] {
+    for path in [
+        "/legacy",
+        "/login",
+        "/v1/board",
+        "/v1/status",
+        "/no-such-page",
+    ] {
         let resp = client
             .get(format!("{}{}", d.base, path))
             .header(reqwest::header::COOKIE, cookie(&d))
@@ -177,7 +183,7 @@ async fn security_headers_on_every_page() {
 async fn script_fixture_renders_escaped_on_every_page() {
     let d = fixture("escape").await;
     let client = reqwest::Client::new();
-    for path in ["/", "/login"] {
+    for path in ["/legacy", "/login"] {
         let body = client
             .get(format!("{}{}", d.base, path))
             .header(reqwest::header::COOKIE, cookie(&d))
@@ -202,7 +208,7 @@ async fn script_fixture_renders_escaped_on_every_page() {
     }
     // The index page shows the malicious record title and approval summary escaped.
     let body = client
-        .get(format!("{}/", d.base))
+        .get(format!("{}/legacy", d.base))
         .header(reqwest::header::COOKIE, cookie(&d))
         .send()
         .await

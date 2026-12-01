@@ -51,7 +51,7 @@ pub fn render_index(
             let mark = if p == project { "<b>" } else { "" };
             let end = if p == project { "</b>" } else { "" };
             html.push_str(&format!(
-                "{} <a href='/?project={}'>{}</a>{} ",
+                "{} <a href='/legacy?project={}'>{}</a>{} ",
                 mark,
                 escape_html(p),
                 escape_html(p),

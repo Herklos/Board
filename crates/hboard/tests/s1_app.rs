@@ -275,7 +275,7 @@ async fn app_headers_cache_rules_and_legacy_pages_unchanged() {
         APP_CSP
     );
     // Legacy pages keep today's CSP and no-store byte for byte.
-    for p in ["/login", "/"] {
+    for p in ["/login", "/legacy"] {
         let r = c
             .get(format!("{}{}", fx.base, p))
             .header("cookie", format!("hboard_ui={}", fx.ui_secret))
@@ -522,6 +522,75 @@ async fn app_dir_override_serves_built_bundle_and_reports_status() {
 async fn cli_reports_the_embedded_bundle_without_an_override() {
     let (home, addr, mut child) = app_daemon(None, "127.0.0.1:0").await;
     assert_bundle_cli(&home, &addr, env!("HB_APP_SOURCE"));
+    child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn real_app_root_redirects_allowed_peers_and_keeps_legacy_protected() {
+    let dir = temp_dir("root-app");
+    std::fs::write(dir.join("index.html"), "<html>Real app</html>").unwrap();
+    let (_home, addr, mut child) = app_daemon(Some(&dir), "0.0.0.0:0").await;
+    let port = addr.parse::<std::net::SocketAddr>().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = client();
+    for (path, location) in [
+        ("/", "/app/"),
+        ("/?project=x&next=a%2Fb", "/app/?project=x&next=a%2Fb"),
+    ] {
+        let response = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(response.status(), 303);
+        assert_eq!(response.headers()["location"], location);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+    }
+    let response = client.get(format!("{base}/legacy")).send().await.unwrap();
+    assert_eq!(response.status(), 303);
+    assert_eq!(response.headers()["location"], "/login");
+
+    // Connecting a UDP socket selects the machine's LAN address without
+    // sending a packet. The HTTP probe then originates from that address.
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    socket.connect("192.0.2.1:80").unwrap();
+    let lan = socket.local_addr().unwrap().ip();
+    assert!(!hboard::api::server::peer_allowed(lan), "{lan}");
+    let response = reqwest::Client::builder()
+        .local_address(lan)
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!("http://{lan}:{port}/?project=x"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "source_not_allowed");
+    child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn root_without_override_follows_the_embedded_bundle_source() {
+    let (home, addr, mut child) = app_daemon(None, "127.0.0.1:0").await;
+    let url = format!("http://{addr}/?project=default");
+    let client = client();
+    let response = client.get(&url).send().await.unwrap();
+    assert_eq!(response.status(), 303);
+    if env!("HB_APP_SOURCE") == "placeholder" {
+        assert_eq!(response.headers()["location"], "/login");
+        let secret = std::fs::read_to_string(home.join(".hboard/ui-secret")).unwrap();
+        let response = client
+            .get(&url)
+            .header("Cookie", format!("hboard_ui={}", secret.trim()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let html = response.text().await.unwrap();
+        assert!(html.contains("<h2>Needs you</h2>"));
+        assert!(html.contains("action='/v1/records?project=default'"));
+    } else {
+        assert_eq!(response.headers()["location"], "/app/?project=default");
+        assert_eq!(response.headers()["cache-control"], "no-store");
+    }
     child.kill().await.unwrap();
 }
 

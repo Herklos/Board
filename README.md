@@ -111,11 +111,12 @@ One daemon on the host, one phone on the same tailnet:
 #   listen_all_interfaces: true
 #   public_url: http://<tailnet-address-of-the-host>:7878
 hboard up                # starts the daemon and prints the public_url address
-hboard pair --no-qr      # run on the host: prints the pairing link (QR on a terminal)
+hboard pair              # run on the host: prints the pairing link and a QR on a terminal
 ```
 
-Open the printed link (or scan the QR) on the phone and confirm the pairing; the phone gets a
-device session and the web UI at the `public_url` address. On a wildcard listen, the daemon
+Open the printed link (or scan the QR) on the phone and confirm the pairing. The phone gets a
+device session. At the `public_url` address, `/` opens the built app and `/legacy` is the
+server-rendered fallback. On a wildcard listen, the daemon
 also accepts UI posts from `127.0.0.1`, `localhost` and `[::1]` on the same port, so the host
 itself can use the UI over loopback. Every non-loopback, non-tailnet peer gets
 `source_not_allowed` (403) on every route, and every cross-site POST gets `foreign_origin`.
@@ -190,7 +191,7 @@ Each session follows the role's skill in `.hboard/skills/` (`plan`, `build`, `ve
 
 ### 5. Drive it from the browser
 
-Open `http://127.0.0.1:7878/login`. On the same machine, the login secret in
+Open `http://127.0.0.1:7878/`. On the same machine, the login secret in
 `~/.hboard/ui-secret` works. To use the UI from another device (phone, tablet,
 another laptop over the tailnet), pair it first:
 
@@ -253,6 +254,8 @@ cargo build --release
 
 `crates/hboard/build.rs` embeds `app/dist/` only if it contains an index.html
 when Cargo builds the binary. Otherwise it embeds `app/placeholder/`.
+With the built app, `/` opens `/app/` and `/legacy` is the server-rendered
+fallback. A placeholder build serves the legacy dashboard at both `/` and `/legacy`.
 On a running daemon, `hboard status --json` or `GET /v1/status` shows
 `app.source` and the bundle hash. The built UI reports `dist`. For development,
 `HBOARD_APP_DIR=<folder>` serves that folder on each request and reports `dir`.

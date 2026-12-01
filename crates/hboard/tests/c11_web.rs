@@ -139,7 +139,7 @@ async fn new_item_form_posts_urlencoded_redirects_and_escapes() {
     let client = reqwest::Client::new();
     // The board page carries the New item form posting to /v1/records.
     let resp = client
-        .get(format!("{}/", d.base))
+        .get(format!("{}/legacy", d.base))
         .header("Cookie", cookie(&d))
         .send()
         .await
@@ -172,7 +172,7 @@ async fn new_item_form_posts_urlencoded_redirects_and_escapes() {
     assert_eq!(resp.status(), 303, "body: {}", resp.text().await.unwrap());
     assert_eq!(
         resp.headers().get("location").unwrap().to_str().unwrap(),
-        "/?project=default"
+        "/legacy?project=default"
     );
     // The record exists and the hostile title is escaped on the board page.
     let records = d
@@ -184,7 +184,7 @@ async fn new_item_form_posts_urlencoded_redirects_and_escapes() {
         .find(|r| r.fields_json.contains("alert(1)"))
         .expect("filed record not found");
     let resp = client
-        .get(format!("{}/", d.base))
+        .get(format!("{}/legacy", d.base))
         .header("Cookie", cookie(&d))
         .send()
         .await

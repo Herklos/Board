@@ -38,6 +38,11 @@ test proves each row.
   carries a paired-device token, not the file secret; the file secret counts
   from loopback peers only, and `~/.hboard/devices.db` (mode 600, hashes
   only) is the second host secret next to `ui-secret`.
+- **Dashboard entry points**. GET `/` checks the peer first and returns 403
+  `source_not_allowed` for refused peers. With a real app it redirects allowed
+  peers to `/app/` with 303 and `Cache-Control: no-store`, preserving the query.
+  The app handles sign-in. GET `/legacy` and the placeholder root check the peer
+  and require a UI cookie to serve the server-rendered dashboard.
 - **Daemon to git**: the daemon is the single writer to the repository
   (one-writer rule, enforced by transactions and leases).
 - **Harness permission files**: guardrails, not boundaries (see below).

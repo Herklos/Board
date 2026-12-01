@@ -207,7 +207,7 @@ async fn ui_full_journey_form_posts() {
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{}", cookie);
 
         // 3. Empty board with headers.
-        let resp = client.get(format!("{}/", base)).header(reqwest::header::COOKIE, format!("hboard_ui={}", secret.trim())).send().await.unwrap();
+        let resp = client.get(format!("{}/legacy", base)).header(reqwest::header::COOKIE, format!("hboard_ui={}", secret.trim())).send().await.unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         assert_headers(resp.headers(), "/ (logged in)");
         let body = resp.text().await.unwrap();
@@ -228,7 +228,7 @@ async fn ui_full_journey_form_posts() {
             .await
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER, "{}", resp.status());
-        let resp = client.get(format!("{}/", base)).header(reqwest::header::COOKIE, format!("hboard_ui={}", secret.trim())).send().await.unwrap();
+        let resp = client.get(format!("{}/legacy", base)).header(reqwest::header::COOKIE, format!("hboard_ui={}", secret.trim())).send().await.unwrap();
         let body = resp.text().await.unwrap();
         assert!(body.contains("&lt;script&gt;alert(1)&lt;/script&gt; T1"), "inert: {}", body);
         assert!(!body.contains("<script>alert(1)</script>"), "raw script leaked");
@@ -260,7 +260,7 @@ async fn ui_full_journey_form_posts() {
         assert_eq!(approvals.len(), 1, "needs-you: {}", ny);
         let appr_id = approvals[0]["id"].as_str().unwrap().to_string();
         let hash = approvals[0]["summary_hash"].as_str().unwrap().to_string();
-        let resp = client.get(format!("{}/", base)).header(reqwest::header::COOKIE, format!("hboard_ui={}", secret.trim())).send().await.unwrap();
+        let resp = client.get(format!("{}/legacy", base)).header(reqwest::header::COOKIE, format!("hboard_ui={}", secret.trim())).send().await.unwrap();
         let page = resp.text().await.unwrap();
         assert!(page.contains(&appr_id), "approval on the page: {}", appr_id);
 
@@ -300,7 +300,7 @@ async fn ui_full_journey_form_posts() {
             .await
             .unwrap();
         assert!(resp.status().is_success() || resp.status() == reqwest::StatusCode::SEE_OTHER, "{}", resp.status());
-        let resp = client.get(format!("{}/", base)).header(reqwest::header::COOKIE, format!("hboard_ui={}", secret.trim())).send().await.unwrap();
+        let resp = client.get(format!("{}/legacy", base)).header(reqwest::header::COOKIE, format!("hboard_ui={}", secret.trim())).send().await.unwrap();
         let body = resp.text().await.unwrap();
         assert!(!body.contains("waiting on the owner"), "hold released: {}", body);
 
@@ -312,7 +312,7 @@ async fn ui_full_journey_form_posts() {
             .await
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
-        let resp = no_redirect.get(format!("{}/", base)).send().await.unwrap();
+        let resp = no_redirect.get(format!("{}/legacy", base)).send().await.unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER, "{}", resp.status());
         assert_eq!(
             resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()),
@@ -373,7 +373,7 @@ async fn ui_pages_ok_when_logged_in() {
         let secret = std::fs::read_to_string(home.join(".hboard/ui-secret")).unwrap();
         let cookie = format!("hboard_ui={}", secret.trim());
         let client = reqwest::Client::new();
-        for path in ["/", "/login"] {
+        for path in ["/legacy", "/login"] {
             let resp = client
                 .get(format!("{}{}", base, path))
                 .header(reqwest::header::COOKIE, &cookie)
@@ -438,7 +438,7 @@ async fn ui_pages_redirect_when_logged_out() {
             .build()
             .unwrap();
         // Protected page without a cookie redirects to /login.
-        let resp = client.get(format!("{}/", base)).send().await.unwrap();
+        let resp = client.get(format!("{}/legacy", base)).send().await.unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER);
         assert_eq!(
             resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()),

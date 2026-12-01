@@ -213,7 +213,7 @@ async fn needs_you_shows_holds_gate_approvals_needs_check_and_waiting_spec() {
 
     // HTML view: reasons visible, hold action forms present, script escaped.
     let html = client
-        .get(format!("{}/", d.base))
+        .get(format!("{}/legacy", d.base))
         .header("Cookie", format!("hboard_ui={}", d.ui_secret))
         .send()
         .await

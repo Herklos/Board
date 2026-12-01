@@ -219,7 +219,7 @@ async fn decide_approval_form_urlencoded_redirects_303_and_applies() {
     assert_eq!(resp.status(), 303);
     assert_eq!(
         resp.headers().get("location").unwrap().to_str().unwrap(),
-        "/?project=default"
+        "/legacy?project=default"
     );
     let appr = d.store.get_approval("appr-1").unwrap();
     assert_eq!(appr.state, "approved");
@@ -243,7 +243,7 @@ async fn hold_release_form_urlencoded_redirects_303_and_releases() {
     assert_eq!(resp.status(), 303);
     assert_eq!(
         resp.headers().get("location").unwrap().to_str().unwrap(),
-        "/?project=default"
+        "/legacy?project=default"
     );
     assert!(d.store.list_holds().unwrap().is_empty());
 }

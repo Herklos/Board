@@ -2,7 +2,7 @@
 
 use axum::{
     extract::{ConnectInfo, Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode, Uri},
     response::{Html, IntoResponse, Response},
     routing::{get, post, MethodRouter},
     Json, Router,
@@ -155,6 +155,7 @@ impl ApiState {
 /// networks; see docs/THREAT_MODEL.md).
 pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/", &["GET"]),
+    ("/legacy", &["GET"]),
     ("/login", &["GET", "POST"]),
     ("/logout", &["POST"]),
     ("/v1/needs-you", &["GET"]),
@@ -179,7 +180,8 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
 /// The MethodRouter for one (path, method) entry of OWNER_ROUTES.
 fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> {
     match (path, method) {
-        ("/", "GET") => get(index),
+        ("/", "GET") => get(root),
+        ("/legacy", "GET") => get(legacy),
         ("/login", "GET") => get(login_form),
         ("/login", "POST") => post(login_submit),
         ("/logout", "POST") => post(logout),
@@ -1190,7 +1192,7 @@ where
     match f(&engine, &target, &key) {
         Ok(result) => maybe_redirect(
             is_form,
-            &format!("/?project={}", project),
+            &format!("/legacy?project={}", project),
             Json(json!({ "ok": true, "action": action, "target": target, "result": result }))
                 .into_response(),
         ),
@@ -1549,7 +1551,7 @@ async fn create_record(
             if is_form {
                 (
                     StatusCode::SEE_OTHER,
-                    [(header::LOCATION, format!("/?project={}", project))],
+                    [(header::LOCATION, format!("/legacy?project={}", project))],
                 )
                     .into_response()
             } else {
@@ -1659,7 +1661,7 @@ async fn decide_approval(
     match engine.decide_approval(&id, decision, note, &key) {
         Ok(result) => maybe_redirect(
             is_form,
-            &format!("/?project={}", project),
+            &format!("/legacy?project={}", project),
             Json(json!({ "ok": true, "approval_id": id, "state": result["state"], "step_state": result["step_state"] })).into_response(),
         ),
         Err(hboard_core::engine::machine::EngineError::Tool(t)) => (
@@ -2422,25 +2424,52 @@ async fn owner_revoke_device(
     }
 }
 
-/// The board page: needs-you first, then records. Server-rendered, escaped.
-async fn index(
+/// Send allowed peers to the real app. Placeholder builds keep the legacy root.
+async fn root(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Query(q): Query<HashMap<String, String>>,
+    uri: Uri,
 ) -> Response {
-    // S4: the peer check applies to the page too.
     if !peer_allowed(peer.ip()) {
         return source_not_allowed();
     }
+    if matches!(state.app.source.as_str(), "dist" | "dir") {
+        let location = match uri.query() {
+            Some(query) => format!("/app/?{query}"),
+            None => "/app/".to_string(),
+        };
+        return (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response();
+    }
+    legacy_page(&state, &headers, &uri)
+}
+
+async fn legacy(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
+) -> Response {
+    if !peer_allowed(peer.ip()) {
+        return source_not_allowed();
+    }
+    legacy_page(&state, &headers, &uri)
+}
+
+/// The legacy board page: needs-you first, then records. Server-rendered, escaped.
+fn legacy_page(state: &ApiState, headers: &HeaderMap, uri: &Uri) -> Response {
     // B4: a protected page redirects to /login when there is no UI cookie.
-    if !ui_authed(&state, &headers) {
+    if !ui_authed(state, headers) {
         return (
             StatusCode::SEE_OTHER,
             [(header::LOCATION, "/login".to_string())],
         )
             .into_response();
     }
+    let q = match Query::<HashMap<String, String>>::try_from_uri(uri) {
+        Ok(Query(q)) => q,
+        Err(e) => return e.into_response(),
+    };
     let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
     let approvals = engine
         .store

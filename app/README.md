@@ -18,6 +18,8 @@ cargo build --release
 contains an index.html when Cargo builds the binary. Otherwise it embeds the
 committed `placeholder/` bundle. Run `hboard status --json` against the daemon
 or check `GET /v1/status` for `app.source`. The built UI reports `dist`.
+With the built app, `/` opens `/app/` and `/legacy` is the server-rendered
+fallback.
 
 For development, `HBOARD_APP_DIR=<folder>` reads from the given folder on each
 request and reports `dir`. The daemon requires an index.html in that folder.

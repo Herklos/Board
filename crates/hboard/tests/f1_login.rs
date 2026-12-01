@@ -84,7 +84,7 @@ async fn foreign_origin_refused() {
 async fn index_requires_login_and_csp_present() {
     let (base, _) = start().await;
     let client = reqwest::Client::new();
-    let resp = client.get(&base).send().await.unwrap();
+    let resp = client.get(format!("{base}/legacy")).send().await.unwrap();
     let csp = resp
         .headers()
         .get("content-security-policy")
