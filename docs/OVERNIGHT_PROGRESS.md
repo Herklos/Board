@@ -29,6 +29,9 @@
 | 2026-12-01T01:50Z | H9 | 91230e8 | 8 | 438 | THREAT_MODEL.md 16 rows; KC12 logged |
 | 2026-12-01T01:58Z | H11 | 90316e5 | 10 | 443 (230+213fp) | build.rs sha/schema; --version both binaries; CHANGELOG.md; docs/RELEASE.md |
 | 2026-12-01T02:05Z | B8 | 54dfb66 | 25 | 449 (233+216fp) | REAL BUG found: only join checked the token; now every /v1/call authenticates (bad_token on next call after revoke/rotate); token list/rotate added; lease of revoked token not freed at once (pinned) |
+| 2026-12-01T02:04Z | N1 | dcaf3cb | 10 | n/a (465 confirmed at N2) | M5 pinned: reject cites rule id, sentinel files one item, judgement facts holder/coordinator only |
+| 2026-12-01T02:21Z | N2 | 070afd1 | 17 | 465 (241+224fp) | after ordering; after_pending typed error; successors held on fail/withdraw |
+| 2026-12-01T07:39Z | N4 | 2efc9c6 | n/a (wall span includes context-compaction pauses) | 476 (247+229fp) | resources.yaml + uses; all-or-nothing acquisition; migration 4; I10; 5 named tests + v3 migration test; VERIFY OK on this tree; DN-10 |
 
 ## Decisions (DN-n)
 
@@ -41,8 +44,11 @@
 - DN-7: cron schedules are UTC only (no time zone support); documented and pinned by B6 tests.
 - DN-8: lease boundary pinned: lease_expires_at == now IS expired.
 - DN-9: SqliteStore::open tightens the db file and -wal/-shm to 0600 on open (tokens live in the db since C8); hboard doctor reads the on-disk mode before opening.
+- DN-10: N4 has no fairness queue — oldest-first plus capacity means a holder can keep re-claiming a capacity-1 resource while later records wait; only lease expiry (lease_minutes) bounds the wait. Logged as N4-starvation in docs/KNOWN_GAPS.md.
 
 ## Blocked
+
+- S7 hit at 2026-12-01T07:40Z (target end 07:14:18Z): queue items N3, B9, N10, N5, N12, B10, N8, N11, R1-R4 skipped, not started. No BLOCKED_*.md files: nothing failed, time ran out.
 
 ## Surprises
 - B7 stress tests immediately exposed the nested_transaction race and the double-approve replay; both fixed in the same commit with failing output in the body.
