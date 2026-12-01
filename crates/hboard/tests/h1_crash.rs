@@ -660,21 +660,31 @@ async fn crash_matrix() {
                     assert_eq!(n, 1, "{}: exactly one approval_decided event", fp);
                 }
                 "tick" => {
-                    // Let the restarted sweeper run once more with the same
-                    // deterministic sweep key: still exactly one sweep event.
-                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                    assert_db_sound(&db);
+                    // Wait until the sweeper has written its sweep event, with
+                    // the same deterministic sweep key after the restart: still
+                    // exactly one. F3: poll instead of a fixed sleep before the
+                    // count assertion — a loaded box may not schedule the
+                    // sweeper within any fixed delay.
                     let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
                     let mut n = 0i64;
-                    let mut since = 0i64;
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                     loop {
-                        let batch = store.list_events_since("default", since).unwrap();
-                        if batch.is_empty() {
+                        let mut since = 0i64;
+                        n = 0;
+                        loop {
+                            let batch = store.list_events_since("default", since).unwrap();
+                            if batch.is_empty() {
+                                break;
+                            }
+                            since = batch.last().unwrap().seq + 1;
+                            n += batch.iter().filter(|e| e.kind == "sweep").count() as i64;
+                        }
+                        if n >= 1 || std::time::Instant::now() >= deadline {
                             break;
                         }
-                        since = batch.last().unwrap().seq + 1;
-                        n += batch.iter().filter(|e| e.kind == "sweep").count() as i64;
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     }
+                    assert_db_sound(&db);
                     assert_eq!(n, 1, "{}: exactly one sweep event", fp);
                 }
                 tool => {

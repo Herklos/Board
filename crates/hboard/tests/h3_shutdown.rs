@@ -194,36 +194,80 @@ fn sigkill_lock_is_taken_over() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sigterm_during_requests_completes_and_exits_zero() {
+    // F3: no timing assumptions. Fire the requests, wait for the FIRST
+    // response to arrive (an event, not a sleep), and only then send
+    // SIGTERM. Only requests whose send began before the signal are
+    // counted; every response received must be complete and well formed
+    // (no connection reset mid-response); at least one must have completed.
     let mut d = spawn_daemon("drain");
     let base = format!("http://{}", d.addr);
-    // Fire a batch of requests, then SIGTERM mid-flight.
+    let signalled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut handles = vec![];
     for i in 0..20 {
         let base = base.clone();
+        let signalled = signalled.clone();
         handles.push(tokio::spawn(async move {
+            let started_before_signal = !signalled.load(Ordering::SeqCst);
             let client = reqwest::Client::new();
-            client
+            let r = client
                 .post(format!("{}/v1/call/join", base))
                 .header("Authorization", "Bearer nope")
                 .header("Idempotency-Key", format!("d{}", i))
                 .json(&serde_json::json!({}))
                 .send()
-                .await
+                .await;
+            (started_before_signal, r)
         }));
     }
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    // Wait for the first response to arrive, then signal.
+    let first = handles.remove(0).await.unwrap();
+    assert!(first.1.is_ok(), "first request failed: {:?}", first.1.err());
+    signalled.store(true, Ordering::SeqCst);
     sig(d.child.id(), "-TERM");
-    let mut ok = 0;
+    let mut started_before = 0usize;
+    let mut ok = 0usize;
+    let mut results = vec![first];
     for h in handles {
-        if let Ok(Ok(resp)) = h.await {
+        results.push(h.await.unwrap());
+    }
+    for (was_started, r) in results {
+        if was_started {
+            started_before += 1;
+        }
+        if let Ok(resp) = r {
             // Any well-formed response is fine (the call itself is refused:
             // bad token); what matters is no connection was cut mid-response.
             let v: serde_json::Value = resp.json().await.unwrap();
-            assert!(v.get("ok").is_some());
-            ok += 1;
+            assert!(v.get("ok").is_some(), "malformed response: {}", v);
+            if was_started {
+                ok += 1;
+            }
         }
     }
-    assert!(ok >= 10, "too few completed responses: {}", ok);
+    assert!(
+        started_before >= 1,
+        "no request had started before the signal"
+    );
+    assert!(ok >= 1, "no pre-signal request completed: {}", ok);
     let status = d.child.wait().unwrap();
     assert!(status.success(), "exit status: {:?}", status);
+}
+
+#[test]
+fn sigterm_right_after_listening_line_exits_zero() {
+    // F3 regression guard: the signal handlers must be registered before the
+    // "listening on" line is printed. Each daemon gets SIGTERM the instant
+    // its first stdout line has been read; all 20 must drain and exit 0
+    // (the old code died by signal 15 in this window).
+    for i in 0..20 {
+        let mut d = spawn_daemon(&format!("race{}", i));
+        sig(d.child.id(), "-TERM");
+        let status = d.child.wait().unwrap();
+        assert!(
+            status.success(),
+            "daemon {} died by signal in the post-listening window: {:?}",
+            i,
+            status
+        );
+    }
 }

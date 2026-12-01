@@ -768,6 +768,36 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
 
     let ui_secret = load_or_create_ui_secret()?;
     let default = engines[0].clone();
+    // F3: create the signal streams BEFORE binding and before the
+    // "listening on" line. tokio registers the process handler when the
+    // stream is created, not when it is first polled; creating them here
+    // means a SIGTERM arriving between the "listening on" line and the
+    // first poll of the shutdown future still drains (exit 0) instead of
+    // killing the process with the default action (signal 15).
+    let mut sigterm = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        Ok(s) => Some(s),
+        Err(e) => {
+            hlog!(
+                Warn,
+                "sigterm_handler_unavailable",
+                serde_json::json!({ "err": e.to_string() })
+            );
+            None
+        }
+    };
+    let mut sigint = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+    {
+        Ok(s) => Some(s),
+        Err(e) => {
+            hlog!(
+                Warn,
+                "sigint_handler_unavailable",
+                serde_json::json!({ "err": e.to_string() })
+            );
+            None
+        }
+    };
     // Bind first: H8's Origin/Host check on UI POSTs matches the bound address.
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
     let addr = listener.local_addr()?;
@@ -799,24 +829,27 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
     );
     // H3: graceful shutdown on SIGTERM/SIGINT — stop accepting, finish
     // in-flight requests, let the current sweep finish, checkpoint every
-    // database, release the locks, exit 0.
-    async fn wait_shutdown_signal() {
-        let term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
-        match term {
-            Ok(mut t) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = t.recv() => {}
+    // database, release the locks, exit 0. F3: the streams were created
+    // above, before "listening on" was printed, so the handlers are already
+    // registered when this future is first polled.
+    let shutdown = async move {
+        tokio::select! {
+            _ = async {
+                match &mut sigterm {
+                    Some(s) => { s.recv().await; }
+                    None => std::future::pending::<()>().await,
                 }
-            }
-            // No SIGTERM handler available: SIGINT/Ctrl-C only.
-            Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
-            }
+            } => {}
+            _ = async {
+                match &mut sigint {
+                    Some(s) => { s.recv().await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
         }
-    }
+    };
     axum::serve(listener, app)
-        .with_graceful_shutdown(wait_shutdown_signal())
+        .with_graceful_shutdown(shutdown)
         .await?;
     hlog!(
         Info,

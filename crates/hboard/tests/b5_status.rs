@@ -167,10 +167,16 @@ async fn status_json_shape() {
         assert_eq!(p["leases"].as_array().unwrap().len(), 0);
         assert!(p["db_bytes"].as_i64().unwrap() > 0, "db file exists: {}", p);
         assert_eq!(p["schema_version"], SCHEMA_VERSION);
-        // Sweeper runs every 1s in this fixture: the timestamp is a string.
-        tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
-        let (_, v2) = get_status(&client, &base, &secret).await;
-        assert!(v2["last_sweep_at"].is_string(), "after 1.6s: {}", v2);
+        // Sweeper runs every 1s in this fixture: poll until the timestamp
+        // appears (F3: no fixed sleep before a state assertion — on a loaded
+        // box the sweeper task may not have been scheduled yet).
+        let mut v2 = get_status(&client, &base, &secret).await.1;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !v2["last_sweep_at"].is_string() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            v2 = get_status(&client, &base, &secret).await.1;
+        }
+        assert!(v2["last_sweep_at"].is_string(), "after polling: {}", v2);
 
         // No cookie -> 401; a role token -> 403 wrong_credential.
         let resp = client
