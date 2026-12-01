@@ -179,3 +179,5 @@ V2 covers five owner errors in Chrome, including the numeric Retry-After header,
 V3 seeded both an MCP approval with a creation event and legacy workflow gates without one. Chrome checked expanded record titles, step names and ages, then removed the fields from an actual response and checked the fallbacks. UI gate passed 51 tests.
 
 V4 rebased onto main at 2723f9d, which includes G3–G5. Both real-daemon modes checked the hold and step expansions, absent-field behavior and cursor reads. The UI gate checked Show more against paged and legacy Board replies.
+
+V5 documents the phone check with fish commands. The CLI uses the loopback daemon to mint and revoke, while the phone uses the tailnet bind. Fish syntax and the CLI flags were checked locally.
