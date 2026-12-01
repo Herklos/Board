@@ -21,6 +21,9 @@ fn repo_root() -> PathBuf {
 fn temp_dir(tag: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let d = std::env::temp_dir().join(format!("hboard-c10-{}-{}-{}", tag, std::process::id(), n));
+    // X1: clear a stale dir first — a reused pid across runs otherwise makes
+    // the fresh HOME collide with a previous run's database ("exists").
+    let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
 }
