@@ -262,6 +262,7 @@ async fn double_approve_one_winner() {
             decided_by: None,
             decided_at: None,
             note: None,
+            created_at: None,
         })
         .unwrap();
     // Two simultaneous UI-cookie decide posts.

@@ -117,6 +117,7 @@ async fn start() -> D {
             decided_by: None,
             decided_at: None,
             note: None,
+            created_at: None,
         })
         .unwrap();
     let ui_secret = "test-ui-secret".to_string();

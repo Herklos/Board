@@ -20,6 +20,7 @@ fn hash_token(token: &str) -> String {
 
 struct D {
     base: String,
+    store: Arc<SqliteStore>,
     ui_secret: String,
 }
 
@@ -157,6 +158,8 @@ async fn start() -> D {
             decided_by: None,
             decided_at: None,
             note: None,
+            // W3-4 follow-up a: stored on the row (migration 6).
+            created_at: Some("2026-12-01T08:18:00Z".into()),
         })
         .unwrap();
     // An approval whose step does not exist: expansion must be absent.
@@ -170,6 +173,7 @@ async fn start() -> D {
             decided_by: None,
             decided_at: None,
             note: None,
+            created_at: None,
         })
         .unwrap();
     // Events for G2/G5: a request_approval event carrying the approval id in
@@ -224,6 +228,7 @@ async fn start() -> D {
     });
     D {
         base: format!("http://{}", addr),
+        store,
         ui_secret,
     }
 }
@@ -280,7 +285,7 @@ async fn g1_approval_expands_step_and_record_missing_association_absent() {
 // ---------- G2: approval creation time ----------
 
 #[tokio::test]
-async fn g2_approval_created_at_from_event_absent_for_older_rows() {
+async fn g2_approval_created_at_stored_on_row_absent_for_older_rows() {
     let d = start().await;
     let client = reqwest::Client::new();
     let (status, v) = get_json(&client, &d, "/v1/needs-you?project=default").await;
@@ -530,4 +535,58 @@ async fn g5_events_pagination_since_exclusive_and_cursors() {
     assert_eq!(r.status(), 400);
     let v: serde_json::Value = r.json().await.unwrap();
     assert_eq!(v["error"]["code"], "bad_cursor", "{v}");
+}
+
+// ---------- W3-4 follow-up (a): G2 is a bounded per-row read ----------
+
+/// The needs_you handler must not scan the project's events (the UI polls it).
+/// Source-level guard: the handler body contains no list_events_since call.
+#[test]
+fn needs_you_handler_does_not_scan_events() {
+    let src =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/api/server.rs")).unwrap();
+    let start = src.find("async fn needs_you(").unwrap();
+    let end = src[start..].find("\n}\n").unwrap() + start;
+    let body = &src[start..end];
+    assert!(
+        !body.contains("list_events_since"),
+        "needs_you must not scan events (W3-4 follow-up a)"
+    );
+}
+
+/// Behavioral bound: with thousands of unrelated events in the project,
+/// needs-you still answers the approval's stored created_at correctly.
+#[tokio::test]
+async fn g2_created_at_is_bounded_not_event_scanning() {
+    let d = start().await;
+    // 3000 unrelated events (not request_approval, different steps).
+    for i in 0..3000 {
+        d.store
+            .append_event(&Event {
+                seq: 0,
+                at: format!("2026-12-01T09:{:02}:{:02}Z", (i / 60) % 60, i % 60),
+                project: "default".into(),
+                record_id: Some("default#2".into()),
+                step_id: Some(format!("s-unrelated-{i}")),
+                session_id: None,
+                kind: "step.submitted".into(),
+                idempotency_key: Some(format!("unrelated-{i}")),
+                result_json: Some("{}".into()),
+            })
+            .unwrap();
+    }
+    let client = reqwest::Client::new();
+    let t0 = std::time::Instant::now();
+    let (status, v) = get_json(&client, &d, "/v1/needs-you?project=default").await;
+    let elapsed = t0.elapsed();
+    assert_eq!(status, 200);
+    let approvals = v["approvals"].as_array().unwrap();
+    let a12 = approvals.iter().find(|a| a["id"] == "a12").unwrap();
+    assert_eq!(a12["created_at"], "2026-12-01T08:18:00Z", "{a12}");
+    let a13 = approvals.iter().find(|a| a["id"] == "a13").unwrap();
+    assert!(a13.get("created_at").is_none(), "{a13}");
+    // Bounded by construction (no event read); the wall-clock check is a
+    // smoke guard only, generous for slow CI: 3003 events must not be
+    // parsed per call.
+    assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
 }

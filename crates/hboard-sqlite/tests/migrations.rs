@@ -70,7 +70,9 @@ fn v4_database_upgrades_to_agent_created_revoked() {
     }
     let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
     assert_eq!(schema_version(&store), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 5);
+    // W3-4 follow-up (a) bumped the schema to 6 (approvals.created_at); the
+    // assertion changed from == 5 to == 6 with migration 6 (Deviations).
+    assert_eq!(SCHEMA_VERSION, 6);
     // Migration 5 added created_at/revoked_at; the pre-migration row is
     // intact and active, with NULL created/revoked.
     let agent = store.get_agent_by_token_hash("cafe").unwrap().unwrap();
@@ -112,4 +114,59 @@ fn newer_database_is_refused() {
             .contains("database_newer_than_binary"),
         "must refuse with database_newer_than_binary"
     );
+}
+
+#[test]
+fn v5_database_upgrades_to_approval_created_at() {
+    // W3-4 follow-up (a): build a real v5 database (MIGRATIONS[..5] + rows),
+    // seed one approval, open with this binary -> migration 6 adds
+    // approvals.created_at; the old row keeps NULL (field omitted in JSON).
+    let path = temp_db("v5");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        for (version, name, sql) in hboard_sqlite::MIGRATIONS {
+            if *version > 5 {
+                continue;
+            }
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, '')",
+                rusqlite::params![version, name],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO approvals (id, step_id, summary, summary_hash, state, decided_by, decided_at, note) VALUES ('appr-old', 'default#1:0', 'old spec', 'hash', 'pending', NULL, NULL, NULL)",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(schema_version(&store), SCHEMA_VERSION);
+    assert_eq!(SCHEMA_VERSION, 6);
+    let old = store.get_approval("appr-old").unwrap();
+    assert_eq!(old.id, "appr-old");
+    assert!(old.created_at.is_none(), "pre-migration row: NULL");
+    // serde omits the field for None.
+    let v = serde_json::to_value(&old).unwrap();
+    assert!(v.get("created_at").is_none(), "{v}");
+    // A new approval stores its created_at and reads it back.
+    let a = hboard_core::store::Approval {
+        id: "appr-new".into(),
+        step_id: "default#1:0".into(),
+        summary: "new".into(),
+        summary_hash: "h".into(),
+        state: "pending".into(),
+        decided_by: None,
+        decided_at: None,
+        note: None,
+        created_at: Some("2026-12-01T08:18:00Z".into()),
+    };
+    store.create_approval(&a).unwrap();
+    let back = store.get_approval("appr-new").unwrap();
+    assert_eq!(back.created_at.as_deref(), Some("2026-12-01T08:18:00Z"));
 }

@@ -178,6 +178,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
         decided_by: None,
         decided_at: None,
         note: None,
+        created_at: None,
     };
     ok(store.create_approval(&a))?;
     if ok(store.list_pending_approvals("default"))?.len() != 1 {

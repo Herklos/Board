@@ -100,6 +100,12 @@ pub struct Approval {
     pub decided_by: Option<String>,
     pub decided_at: Option<String>,
     pub note: Option<String>,
+    /// Creation time (RFC 3339 UTC), set from the daemon clock when the
+    /// approval is created. NULL on rows predating migration 6 — the field
+    /// is omitted in JSON for those (W3-4 follow-up a: bounded per-row read,
+    /// no event scan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
 }
 
 /// A registered agent (role token).

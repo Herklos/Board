@@ -236,3 +236,9 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 ## Work order 3 (2026-12-01)
 
 - DN-30: with a wildcard listen and no `public_url`, `hboard up` refuses to print any wildcard address (the error string does not quote it either) and prints a next line asking for `public_url`; exit code stays 0 because the daemon did start/attach — only the printed address is refused. With `public_url` set, that URL is what `up` prints. `hboard doctor` warns on wildcard listen without public_url. (W3-3)
+
+## DN-31 — G2 follow-up: created_at on the approval row, not a filtered event query
+
+- Question: how does GET /v1/needs-you get an approval's created_at without scanning every event on each poll?
+- Choice: migration 6 adds `approvals.created_at TEXT` (nullable, so pre-migration rows keep the key absent); the engine stamps it at creation; the handler reads it from the row.
+- Reason: a bounded column read is O(1) per approval regardless of event count; a filtered event query still grows with the log. Chosen over an indexed event query for that reason.

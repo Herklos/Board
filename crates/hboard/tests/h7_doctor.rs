@@ -406,6 +406,7 @@ fn doctor_long_pending_approval_warns() {
             decided_by: None,
             decided_at: None,
             note: None,
+            created_at: None,
         })
         .unwrap();
     let checks = run_doctor(&home, None);

@@ -85,10 +85,15 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "agents.created_revoked",
         "ALTER TABLE agents ADD COLUMN created_at TEXT; ALTER TABLE agents ADD COLUMN revoked_at TEXT;",
     ),
+    (
+        6,
+        "approvals.created_at",
+        "ALTER TABLE approvals ADD COLUMN created_at TEXT;",
+    ),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// The v1 schema SQL, exposed for migration tests.
 pub fn debug_v1_schema() -> &'static str {
@@ -1069,24 +1074,47 @@ pub(crate) fn list_events_since(
     Ok(out)
 }
 
+pub(crate) const APPROVAL_COLS: &str =
+    "id, step_id, summary, summary_hash, state, decided_by, decided_at, note, created_at";
+
+fn row_to_approval(r: &rusqlite::Row) -> rusqlite::Result<Approval> {
+    Ok(Approval {
+        id: r.get(0)?,
+        step_id: r.get(1)?,
+        summary: r.get(2)?,
+        summary_hash: r.get(3)?,
+        state: r.get(4)?,
+        decided_by: r.get(5)?,
+        decided_at: r.get(6)?,
+        note: r.get(7)?,
+        created_at: r.get(8)?,
+    })
+}
+
 pub(crate) fn create_approval(c: &Connection, a: &Approval) -> Result<(), StoreError> {
     c.execute(
-            "INSERT INTO approvals (id, step_id, summary, summary_hash, state, decided_by, decided_at, note) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![a.id, a.step_id, a.summary, a.summary_hash, a.state, a.decided_by, a.decided_at, a.note],
+            "INSERT INTO approvals (id, step_id, summary, summary_hash, state, decided_by, decided_at, note, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![a.id, a.step_id, a.summary, a.summary_hash, a.state, a.decided_by, a.decided_at, a.note, a.created_at],
         ).map_err(sql_err)?;
     Ok(())
 }
 
 pub(crate) fn get_approval(c: &Connection, id: &str) -> Result<Approval, StoreError> {
-    c.query_row("SELECT id, step_id, summary, summary_hash, state, decided_by, decided_at, note FROM approvals WHERE id=?1", params![id],
-            |r| Ok(Approval { id: r.get(0)?, step_id: r.get(1)?, summary: r.get(2)?, summary_hash: r.get(3)?, state: r.get(4)?, decided_by: r.get(5)?, decided_at: r.get(6)?, note: r.get(7)? }))
-            .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("approval {}", id)), _ => StoreError::Backend(e.to_string()) })
+    c.query_row(
+        &format!("SELECT {APPROVAL_COLS} FROM approvals WHERE id=?1"),
+        params![id],
+        row_to_approval,
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("approval {}", id)),
+        _ => StoreError::Backend(e.to_string()),
+    })
 }
 
 pub(crate) fn update_approval(c: &Connection, a: &Approval) -> Result<(), StoreError> {
     c.execute(
-            "UPDATE approvals SET step_id=?2, summary=?3, summary_hash=?4, state=?5, decided_by=?6, decided_at=?7, note=?8 WHERE id=?1",
-            params![a.id, a.step_id, a.summary, a.summary_hash, a.state, a.decided_by, a.decided_at, a.note],
+            "UPDATE approvals SET step_id=?2, summary=?3, summary_hash=?4, state=?5, decided_by=?6, decided_at=?7, note=?8, created_at=?9 WHERE id=?1",
+            params![a.id, a.step_id, a.summary, a.summary_hash, a.state, a.decided_by, a.decided_at, a.note, a.created_at],
         ).map_err(sql_err)?;
     Ok(())
 }
@@ -1095,21 +1123,12 @@ pub(crate) fn list_pending_approvals(
     c: &Connection,
     _project: &str,
 ) -> Result<Vec<Approval>, StoreError> {
-    let mut stmt = c.prepare("SELECT id, step_id, summary, summary_hash, state, decided_by, decided_at, note FROM approvals WHERE state='pending' ORDER BY id ASC").map_err(sql_err)?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(Approval {
-                id: r.get(0)?,
-                step_id: r.get(1)?,
-                summary: r.get(2)?,
-                summary_hash: r.get(3)?,
-                state: r.get(4)?,
-                decided_by: r.get(5)?,
-                decided_at: r.get(6)?,
-                note: r.get(7)?,
-            })
-        })
+    let mut stmt = c
+        .prepare(&format!(
+            "SELECT {APPROVAL_COLS} FROM approvals WHERE state='pending' ORDER BY id ASC"
+        ))
         .map_err(sql_err)?;
+    let rows = stmt.query_map([], row_to_approval).map_err(sql_err)?;
     let mut out = vec![];
     for r in rows {
         out.push(r.map_err(sql_err)?);
@@ -1730,21 +1749,12 @@ impl Store for TxView<'_> {
 }
 
 pub(crate) fn list_all_approvals(c: &Connection) -> Result<Vec<Approval>, StoreError> {
-    let mut stmt = c.prepare("SELECT id, step_id, summary, summary_hash, state, decided_by, decided_at, note FROM approvals ORDER BY id ASC").map_err(sql_err)?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(Approval {
-                id: r.get(0)?,
-                step_id: r.get(1)?,
-                summary: r.get(2)?,
-                summary_hash: r.get(3)?,
-                state: r.get(4)?,
-                decided_by: r.get(5)?,
-                decided_at: r.get(6)?,
-                note: r.get(7)?,
-            })
-        })
+    let mut stmt = c
+        .prepare(&format!(
+            "SELECT {APPROVAL_COLS} FROM approvals ORDER BY id ASC"
+        ))
         .map_err(sql_err)?;
+    let rows = stmt.query_map([], row_to_approval).map_err(sql_err)?;
     let mut out = vec![];
     for r in rows {
         out.push(r.map_err(sql_err)?);

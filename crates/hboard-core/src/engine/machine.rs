@@ -1232,6 +1232,9 @@ impl Engine {
                         decided_by: None,
                         decided_at: None,
                         note: None,
+                        created_at: Some(crate::engine::clock::format_epoch(
+                            self.clock.now_epoch(),
+                        )),
                     };
                     store.create_approval(&approval)?;
                     self.log_event(
@@ -1908,6 +1911,9 @@ impl Engine {
             decided_by: None,
             decided_at: None,
             note: None,
+            // W3-4 follow-up a: stored on the row (migration 6), so reading
+            // needs-you never scans the events table.
+            created_at: Some(crate::engine::clock::format_epoch(self.clock.now_epoch())),
         };
         store.create_approval(&approval)?;
         crate::failpoint!("request_approval_mid");

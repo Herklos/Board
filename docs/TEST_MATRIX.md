@@ -209,8 +209,11 @@
 | up_wildcard_listen_with_public_url_prints_public_url | crates/hboard/tests/s2_up.rs (real process, --json) | pass |
 | doctor_wildcard_listen_without_public_url_warns | crates/hboard/tests/h7_doctor.rs | pass |
 | g1_approval_expands_step_and_record_missing_association_absent | crates/hboard/tests/w3_ui_fields.rs | pass |
-| g2_approval_created_at_from_event_absent_for_older_rows | crates/hboard/tests/w3_ui_fields.rs | pass |
+| g2_approval_created_at_stored_on_row_absent_for_older_rows (was: from_event; follow-up a stores it on the row, migration 6) | crates/hboard/tests/w3_ui_fields.rs | pass |
 | g3_record_hold_expands_record_team_and_ghost_holds_do_not | crates/hboard/tests/w3_ui_fields.rs | pass |
 | g4_record_detail_includes_steps_in_run_flow_order | crates/hboard/tests/w3_ui_fields.rs (+ Store::list_steps_for_record) | pass |
 | g5_board_pagination_stable_order_cursors_and_rejections | crates/hboard/tests/w3_ui_fields.rs | pass |
 | g5_events_pagination_since_exclusive_and_cursors | crates/hboard/tests/w3_ui_fields.rs | pass |
+| needs_you_handler_does_not_scan_events | crates/hboard/tests/w3_ui_fields.rs (source guard) | pass |
+| g2_created_at_is_bounded_not_event_scanning | crates/hboard/tests/w3_ui_fields.rs (3000 unrelated events) | pass |
+| v5_database_upgrades_to_approval_created_at | crates/hboard-sqlite/tests/migrations.rs | pass |
