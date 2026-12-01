@@ -199,3 +199,5 @@ V7-3 resumed on 250a007 after W4-1 and W4-2 landed. The single-daemon guide cove
 Started 2026-12-01T18:18:21Z on `origin/main` at `4bb5bd8584867f1edff1236bc07a20a34b4b57e5`. The [order](UI_ORDER_4.md) is saved verbatim.
 
 Z1 verified eight real worlds through CLI, MCP and HTTP. The daemon refused to start with an invalid eighth project. The renderable eight-project world uses a valid empty eighth project. Fresh approvals are dated by the daemon clock, so the five day-old rows and a fully omitted optional-field response remain unverified.
+
+Z2 stopped on U-002. The Rust-rendered /legacy board measured 172 px wide in a 160 px viewport in two real worlds. U-001 was fixed with a failing-then-passing Chrome width assertion. The partial coverage, findings and stop are recorded in [UI_REPORT_4.md](UI_REPORT_4.md).
