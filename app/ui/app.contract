@@ -1,18 +1,160 @@
+shape Labels
+  brand: string
+  signIn: string
+  signOut: string
+  secret: string
+  secretHelp: string
+  project: string
+  needsYou: string
+  board: string
+  newItem: string
+  devices: string
+  loading: string
+  retry: string
+  unknownSession: string
+  record: string
+
 shape Session
-  text: string
+  state: string
+  signedIn: bool
+  project: string
+  projects: string[]
+  devices: bool
+
+shape Auth
+  ok: bool
+  message: string
+  isLogout: bool
+
+shape Viewport
+  width: number
 
 routes nav
   tab home "/"
+    needsItem "/needs/:id"
+    board "/board"
     record "/board/:id"
+    newItem "/new"
+    devices "/devices"
+    signin "/signin"
+  notfound
+
+style Primary
+  background-color="ink" color="surface" border-radius=10 min-height=44 padding-left=16 padding-right=16 font-weight=600
+style NavLink
+  color="ink-2" min-height=44 display="flex" align-items="center" padding-left=12 padding-right=12 border-radius=10 font-size=14
+style Field
+  background-color="surface" color="ink" border-width=1 border-style="solid" border-color="control-edge" border-radius=10 min-height=44 width="100%" box-sizing="border-box" padding-left=12 padding-right=12
+style PageTitle
+  font-size=32 font-weight=600 letter-spacing=-0.7 color="ink"
+style Card
+  background-color="surface" border-width=1 border-style="solid" border-color="border" border-radius=16
 
 component Ui
-  resource session = session() as shape Session
+  derive current = top(nav)
+  derive requestedProject = searchParam(current, "project")
+  derive projectQuery = (session.project == "" ? "" : `?project=${encodeURIComponent(session.project)}`)
+  derive pathOnly = match current.url.split("?").at(0) { case some(value) => value, case none => "/" }
+  derive returnPath = searchParam(current, "next")
+  resource labels = labels() as shape Labels
+  resource session = session(requestedProject) as shape Session
+  resource viewport = exactViewport() as shape Viewport
+  derive wide = viewport.width >= 1024
+  state secretDraft = ""
+  mutation auth as shape Auth refreshes session then afterAuth
+
+  task requireSession when session.state == "signed_out" and current.name != "signin" key=current.url
+    after(1, toSignIn)
+  action toSignIn
+    if session.state == "signed_out" and current.name != "signin"
+      nav = replace(nav, path("signin") + `?next=${encodeURIComponent(current.url)}`)
+  task signedInRoute when session.signedIn and current.name == "signin" key=current.url
+    after(1, returnToApp)
+  action returnToApp
+    if session.signedIn and current.name == "signin"
+      let safe = returnPath == "/" or returnPath.startsWith("/?") or returnPath.startsWith("/needs/") or returnPath.startsWith("/board") or returnPath.startsWith("/new") or returnPath.startsWith("/devices")
+      nav = replace(nav, (safe ? returnPath : "/"))
+  action afterAuth
+    match auth
+      case some(result)
+        if result.ok and result.isLogout
+          nav = replace(nav, "/signin")
+      case none
+        secretDraft = ""
+  action writeSecret(value: string)
+    secretDraft = value
+  action signIn
+    if not pending(auth) and secretDraft != ""
+      send auth = login(secretDraft)
+      secretDraft = ""
+  action signOut
+    if not pending(auth)
+      send auth = logout()
+  action selectProject(project: string)
+    nav = replace(nav, pathOnly + `?project=${encodeURIComponent(project)}`)
+  action retry
+    refresh session
+
   view
-    main testId="root" navigationKey=`${top(nav).id}` width="100%" height="100%"
-      for entry in stack(nav) key=entry.id
-        column navigationKey=`${entry.id}` position="absolute" inset=0 padding=16
-          if entry.name == "record"
-            text `Record ${entry.params.id}` role="heading" aria-level=1 testId="page-title"
+    main testId="root" background-color="ground" color="ink" font-family="system-ui" min-height="100dvh"
+      if session.state == "signed_out" or current.name == "signin"
+        column min-height="100dvh" align-items="center" justify-content="center" padding=20
+          column class=Card width="100%" max-width="27.5rem" box-sizing="border-box" padding=24 gap=16
+            text labels.brand color="accent-ink" font-weight=600
+            text labels.signIn role="heading" aria-level=1 testId="page-title" class=PageTitle
+            text labels.secretHelp color="ink-3" line-height=1.5
+            text labels.secret font-size=14 font-weight=600
+            input class=Field type="password" value=secretDraft input=writeSecret submit=signIn autocomplete="off" aria-label=labels.secret testId="ui-secret"
+            match auth
+              case some(result)
+                if not result.ok
+                  text result.message role="status" aria-live="polite" color="danger" testId="login-message"
+              case none
+                box
+            button class=Primary press=signIn disabled=(pending(auth) or secretDraft == "") testId="sign-in"
+              text labels.signIn
+      else if session.signedIn
+        row min-height="100dvh" flex-direction=(wide ? "row" : "column")
+          column background-color="surface" min-width=(wide ? 232 : 0) padding=16 gap=16
+            text labels.brand color="accent-ink" font-weight=600
+            select class=Field value=session.project change=selectProject aria-label=labels.project testId="project"
+              for name in session.projects key=name
+                option name value=name
+            if wide
+              Navigation(labels=labels, projectQuery=projectQuery, devices=session.devices, wide=wide)
+            button press=signOut min-height=44 align-self="start"
+              text labels.signOut
+          column flex=1 min-width=0 padding=24
+            if current.name == "record"
+              text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle
+            else
+              text (current.name == "board" ? labels.board : current.name == "newItem" ? labels.newItem : current.name == "devices" ? labels.devices : labels.needsYou) role="heading" aria-level=1 testId="page-title" class=PageTitle
+          if not wide
+            Navigation(labels=labels, projectQuery=projectQuery, devices=session.devices, wide=wide)
+      else
+        column padding=24 gap=12
+          text labels.brand class=PageTitle role="heading" aria-level=1
+          if session.state == "error"
+            text labels.unknownSession role="status"
+            button class=Primary press=retry align-self="start"
+              text labels.retry
           else
-            text "HBoard" role="heading" aria-level=1 testId="page-title"
-          text session.text testId="session"
+            text labels.loading role="status"
+
+component Navigation
+  props
+    labels: Labels
+    projectQuery: string
+    devices: bool
+    wide: bool
+  view
+    column role="navigation" background-color="surface" flex-direction=(wide ? "column" : "row") flex-wrap="wrap" gap=4 padding=4
+      link class=NavLink href=(path("home") + projectQuery)
+        text labels.needsYou
+      link class=NavLink href=(path("board") + projectQuery)
+        text labels.board
+      link class=NavLink href=(path("newItem") + projectQuery)
+        text labels.newItem
+      if devices
+        link class=NavLink href=(path("devices") + projectQuery)
+          text labels.devices

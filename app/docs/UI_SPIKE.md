@@ -103,3 +103,7 @@ This means all packages with scripts are in "trustedDependencies" or none of you
 
 For more information, visit https://bun.com/docs/install/lifecycle#trusteddependencies
 ```
+
+A clean clone at the U0 checkpoint ran `app/scripts/setup.sh` followed
+by `app/scripts/build.sh`, produced the same bundle sizes and passed the
+installed-Chrome checks. The checkout had a clean Git status afterward.

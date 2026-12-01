@@ -29,12 +29,9 @@ try {
     });
   });
   const root = remote ?? server!.url;
-  const paths = [
-    ['/app/', 'HBoard'],
-    ['/app/board/r12', 'Record r12'],
-  ];
+  const paths = ['/app/', '/app/board/r12'];
   const failures: string[] = [];
-  for (const [path, title] of paths) {
+  for (const path of paths) {
     const page = await context.newPage();
     const broken: string[] = [];
     page.on('pageerror', error => broken.push(error.message));
@@ -53,8 +50,8 @@ try {
       if (path === '/app/') {
         for (const [name, value] of Object.entries(appHeaders)) console.log(name + ': ' + value);
       }
-      await page.getByRole('heading', { name: title, exact: true }).waitFor({ timeout: 5000 });
-      await page.getByText('signed out', { exact: true }).filter({ visible: true }).waitFor({ timeout: 5000 });
+      await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor({ timeout: 5000 });
+      await page.getByLabel('UI secret').waitFor({ timeout: 5000 });
     } catch (error) {
       broken.push(String(error));
     }
@@ -65,6 +62,44 @@ try {
     await page.close();
   }
   assert.deepEqual(failures, []);
+  if (!remote) {
+    const page = await context.newPage();
+    await page.goto(new URL('/app/board/r12', root).href);
+    await page.waitForURL(url => url.pathname === '/app/signin' && url.searchParams.get('next') === '/board/r12');
+    const field = page.getByLabel('UI secret');
+    const submit = page.getByRole('button', { name: 'Sign in' });
+    const cases = [
+      ['fake-wrong', 'That UI secret did not match.'],
+      ['fake-pair_required', 'Pair this device from the machine running hboard.'],
+      ['fake-source_not_allowed', 'Open HBoard from the host or an allowed device.'],
+      ['fake-rate_limited', 'Too many attempts. Try again in 12 seconds.'],
+      ['fake-offline', 'Could not reach HBoard. Check the connection and try again.'],
+    ];
+    await page.route('**/login', async route => {
+      if ((route.request().postDataJSON() as { secret?: string }).secret === 'fake-offline') {
+        await route.abort('failed');
+      } else {
+        await route.continue();
+      }
+    });
+    for (const [input, message] of cases) {
+      await field.fill(input);
+      await submit.click();
+      await page.getByText(message, { exact: true }).waitFor({ timeout: 5000 });
+      assert.equal(await field.inputValue(), '');
+    }
+    await field.fill('fake-ui-secret');
+    await submit.click();
+    try {
+      await page.getByRole('heading', { name: 'Record r12', exact: true }).waitFor({ timeout: 5000 });
+    } catch (error) {
+      console.error(new URL(page.url()).pathname + new URL(page.url()).search, await page.locator('body').innerText());
+      throw error;
+    }
+    assert.equal(new URL(page.url()).pathname, '/app/board/r12');
+    await page.close();
+    console.log('Six sign-in form scenarios passed.');
+  }
   const secret = process.argv[4] ? (await Bun.file(process.argv[4]).text()).trim() : 'fake-ui-secret';
   for (const json of [true, false]) {
     const signedIn = await browser.newContext();
@@ -75,7 +110,7 @@ try {
     assert.equal(login.status(), 200, json ? 'JSON login' : 'Form login');
     const page = await signedIn.newPage();
     await page.goto(new URL('/app/board/r12', root).href);
-    const session = page.getByText('signed in', { exact: true }).filter({ visible: true });
+    const session = page.getByRole('heading', { name: 'Record r12', exact: true });
     await session.waitFor({ timeout: 5000 });
     console.log(JSON.stringify({ encoding: json ? 'JSON' : 'form', text: await page.locator('body').innerText() }));
     await signedIn.close();

@@ -40,3 +40,24 @@
 | UTC | ID | Tests | Result |
 | --- | --- | --- | --- |
 | 2026-12-01T09:14:34Z | U0 | 8 | Go. Both CSP paths passed, including a real-daemon session. |
+
+## U1
+
+- Add the typed API module, defensive text and time formatting, and the
+  session shell to app/ui.
+- Extend the fixture daemon and verify every documented route and the
+  sign-in outcomes.
+- The main risk is browser-specific API behavior entering reusable code.
+  Keep request transport injectable and call it through Exact's data seam.
+- DN-U6. Use system sans and mono stacks while the product fonts remain
+  a U7 decision.
+- DN-U7. Keep workflow urgency in the inbox itself. Give Needs you the
+  strongest hierarchy, use ink and white for the shell, teal for active
+  status and amber for holds. Keep dense data and fingerprints secondary.
+- DN-U8. Place route destinations in a left rail on wide screens and a
+  bottom bar on narrow screens. Needs you will put list and detail on one
+  line at wide widths and give each its own screen at narrow widths.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:22:11Z | U1 | 32 | Contract shell, API fixtures and six sign-in form scenarios passed. |

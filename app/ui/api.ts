@@ -1,0 +1,202 @@
+import { asObject, type JsonObject } from './text';
+
+export interface ApiError {
+  status: number;
+  code: string;
+  rule: string;
+  next: string;
+  retryAfter?: number;
+}
+
+export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+export interface Project { name: string }
+export interface Status {
+  ok: boolean;
+  projects: Project[];
+}
+export interface RecordContext { id: string; title: string; kind: string; workflow: string; status: string }
+export interface StepContext { id: string; name: string; role: string; flow_index: number; state: string }
+export interface Approval {
+  id: string;
+  step_id: string;
+  summary: string;
+  summary_hash: string;
+  state: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  note: string | null;
+  record?: RecordContext;
+  step?: StepContext;
+  created_at?: string;
+}
+export interface Hold {
+  target: string;
+  reason: string;
+  who: string;
+  since: string;
+  record?: RecordContext;
+}
+export interface Step extends StepContext {
+  run_id: string;
+  record_id: string;
+  team: string | null;
+  attempt: number;
+  max_attempts: number;
+  lease_owner: string | null;
+  lease_expires_at: string | null;
+  last_activity_at: string | null;
+  next_run_at: string | null;
+  commit_sha: string | null;
+  payload_json: string;
+}
+export interface BoardRecord {
+  id: string;
+  project: string;
+  kind: string;
+  status: string;
+  fields_json: string;
+  links_json: string;
+  team: string | null;
+  workflow: string | null;
+  run_id: string | null;
+  frozen_digest: string | null;
+  hold_json: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+export interface Verdict {
+  id: string;
+  step_id: string;
+  record_id: string;
+  decision: string;
+  reason_code: string;
+  failing_clause: string | null;
+  note: string | null;
+  commit_sha: string | null;
+  digest: string | null;
+  verifier_session: string;
+  created_at: string;
+}
+export interface BoardEvent {
+  seq: number;
+  at: string;
+  project: string;
+  record_id: string | null;
+  step_id: string | null;
+  session_id: string | null;
+  kind: string;
+  idempotency_key: string | null;
+  result_json: string;
+}
+export interface Inbox {
+  approvals: Approval[];
+  holds: Hold[];
+  needs_check: Step[];
+  waiting_spec_rows: BoardRecord[];
+}
+export interface RecordInput {
+  title: string;
+  criterion: string;
+  kind?: string;
+  workflow?: string;
+  cited?: string;
+  source?: string;
+}
+export interface Device {
+  id: string;
+  label: string;
+  created_at: string;
+  last_seen_at: string | null;
+  revoked_at: string | null;
+}
+export interface PairCode {
+  code: string;
+  url?: string;
+  expires_at?: string;
+}
+
+type Options = RequestInit & { exactTimeout: number };
+type Transport = (path: string, options: Options) => Promise<Response>;
+
+const timeout = 8_000;
+const text = (value: unknown) => typeof value === 'string' ? value : '';
+const failure = (status: number, code: string, rule = '', next = '') =>
+  ({ ok: false, error: { status, code, rule, next } }) as const;
+const scoped = (path: string, project: string, extra?: Record<string, string>) =>
+  path + '?' + new URLSearchParams({ project, ...extra }).toString();
+
+function retryAfter(response: Response): number | undefined {
+  const value = response.headers.get('Retry-After');
+  if (!value) return;
+  const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000);
+  return Number.isFinite(seconds) ? Math.max(0, seconds) : undefined;
+}
+
+export function createApi(transport: Transport) {
+  async function send<T>(path: string, init: RequestInit = {}): Promise<ApiResult<T>> {
+    let response: Response;
+    try {
+      response = await transport(path, { ...init, credentials: 'same-origin', cache: 'no-store', exactTimeout: timeout });
+    } catch {
+      return failure(0, 'connection_failed');
+    }
+
+    let payload: JsonObject;
+    try {
+      const parsed = response.status === 204 ? {} : await response.json();
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return failure(response.status, 'invalid_response');
+      }
+      payload = asObject(parsed);
+    } catch {
+      return failure(response.status, 'invalid_response');
+    }
+    if (response.ok && payload.ok !== false) return { ok: true, data: payload as T };
+
+    const problem = asObject(payload.error);
+    return {
+      ok: false,
+      error: {
+        status: response.status,
+        code: text(problem.code) || 'request_failed',
+        rule: text(problem.rule),
+        next: text(problem.next),
+        retryAfter: retryAfter(response),
+      },
+    };
+  }
+
+  function post<T>(path: string, body?: object, headers?: Record<string, string>) {
+    return send<T>(path, {
+      method: 'POST',
+      ...(body && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', ...headers } }),
+    });
+  }
+
+  const hold = (project: string, target: string, action: string, body?: object) =>
+    post<JsonObject>(scoped('/v1/holds/' + encodeURIComponent(target) + '/' + action, project), body);
+
+  return {
+    status: () => send<Status>('/v1/status'),
+    login: (secret: string) => post<{ ok: boolean }>('/login', { secret }),
+    logout: () => post<{ ok: boolean }>('/logout'),
+    needsYou: (project: string) => send<Inbox>(scoped('/v1/needs-you', project)),
+    board: (project: string) => send<{ records: BoardRecord[] }>(scoped('/v1/board', project)),
+    record: (project: string, id: string) =>
+      send<{ record: BoardRecord; verdicts: Verdict[]; steps?: Step[] }>(scoped('/v1/records/' + encodeURIComponent(id), project)),
+    events: (project: string, since: number) =>
+      send<{ events: BoardEvent[] }>(scoped('/v1/events', project, { since: String(since) })),
+    decide: (project: string, id: string, decision: 'approve' | 'decline', summaryHash: string, note?: string) =>
+      post<JsonObject>(scoped('/v1/approvals/' + encodeURIComponent(id) + '/decide', project),
+        { decision, summary_hash: summaryHash, ...(note !== undefined && { note }) }),
+    release: (project: string, target: string) => hold(project, target, 'release'),
+    reopen: (project: string, target: string, reason: string) => hold(project, target, 'reopen', { reason }),
+    withdraw: (project: string, target: string, reason: string) => hold(project, target, 'withdraw', { reason }),
+    createRecord: (project: string, input: RecordInput, key: string) =>
+      post<JsonObject>(scoped('/v1/records', project), input, { 'Idempotency-Key': key }),
+    devices: () => send<{ devices: Device[] }>('/v1/owner/devices'),
+    revoke: (id: string) => post<JsonObject>('/v1/owner/devices/' + encodeURIComponent(id) + '/revoke'),
+    pairCode: () => post<PairCode>('/v1/owner/pair-codes'),
+  };
+}

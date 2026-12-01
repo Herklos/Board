@@ -5,7 +5,7 @@
 | ID | Tests | Result |
 | --- | ---: | --- |
 | U0 | 8 in the UI gate | Go. Pinned Exact, built the static app and verified the strict-CSP mount. |
-| U1 | — | G1–G5 committed before the resumed spike. The full shell is pending. |
+| U1 | 32 in the UI gate | Typed transport, route shell, login, project selection and fixtures. |
 | U2–U8 | — | Pending. |
 
 ## Evidence
@@ -20,6 +20,10 @@ for outputs and per-file sizes.
 
 ## Test matrix
 
+U1 ran 21 Bun tests, one Contract test and ten browser checks.
+The latter covered six sign-in form scenarios. The gate checked 18
+contrast pairs and scanned the app source for session storage.
+
 The U0 gate covers one Contract screen test, three unit tests and four
 mock-backed browser scenarios. The real daemon ran the session scenarios
 once. A separate Exact app fixture proved header, form, JSON, error-body,
@@ -27,7 +31,7 @@ cookie and timeout behavior through Exact's TypeScript seam.
 
 ## Unverified
 
-The five production screens, phone layouts, zoom, screen readers,
+The signed-in screen implementations, phone layouts, zoom, screen readers,
 second-device pairing and tailnet behavior need verification. The Rust
 gate and U8 repetitions were outside this checkpoint.
 
@@ -50,8 +54,8 @@ locked crates without that self-update or a browser download.
 
 ## Next steps
 
-1. Build the U1 shell and API against the pinned Exact checkout.
-2. Complete fixtures for each route.
+1. Build the Needs you inbox and connect live polling.
+2. Implement the remaining signed-in routes.
 3. Exercise the decision flow against a seeded daemon at U8.
 
 ## Blocked and skipped
