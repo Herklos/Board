@@ -10,7 +10,7 @@
 |---|---|---|---|---|
 | Q0 | e366abb | gate itself | 20 | verify.fish/sh; broken-tree proof |
 | C12 | 1c2a665 | 6 | 30 | shared JSON/urlencoded extractor, 303 redirects |
-| B1 | 49e0b68 | 2 | 15 | readme_commands_parse, docs_paths_exist |
+| B1 | 49e0b68 | 2 | 15 | readme_commands_parse, docs_paths_exist only — 49e0b68 did NOT remove the stale "Known bug … 415" and "not built yet" blocks from README.md (review of f415694); both are removed in the post-hand-off fix commit and pinned by readme_has_no_stale_claims |
 | H2 | 693c810 | 11 | 25 | limits + per-token rate bucket |
 | H5 | 7bd1893 | 3 | 25 | in-tree JSON-lines logger, no secrets |
 | H3 | b7e83ae | 4 (real process) | 30 | SIGTERM graceful, WAL checkpoint, .lock file |
@@ -68,6 +68,7 @@ DN-1 token-bucket rate limit on the daemon clock; DN-2 sanitize after the length
 - v3 migration fixture built in-test from MIGRATIONS[..3] instead of tests/fixtures/v3.sql (see section 4).
 - Wall-clock exceeded the 10 h target because of context-compaction pauses; S7 applied at 07:40Z with the queue not dry — items were skipped, not failed.
 - No new dependencies were added all night (H6 reused sha2+hex already in the lockfile, noted in docs/DEPENDENCIES.md).
+- Post-hand-off review fixes (after checkpoint/end): README.md stale "Known bug … 415" and "filing … not built yet" blocks removed (B1 line above corrected), README now documents doctor/status/backup/restore/export/--version, guard test readme_has_no_stale_claims added; seeded_invariants no longer asserts a wall-clock budget (prints elapsed instead) because a 2-core box needs ~40 s for 200 seeds.
 
 ## 7. Next step
 

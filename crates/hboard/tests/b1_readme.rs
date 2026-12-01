@@ -117,6 +117,19 @@ fn readme_commands_parse() {
 }
 
 #[test]
+fn readme_has_no_stale_claims() {
+    let text = std::fs::read_to_string(repo_root().join("README.md")).unwrap();
+    assert!(
+        !text.contains("Known bug"),
+        "README.md still contains a 'Known bug' block"
+    );
+    assert!(
+        !text.contains("not built yet"),
+        "README.md still claims a shipped feature is 'not built yet'"
+    );
+}
+
+#[test]
 fn docs_paths_exist() {
     let mut checked = 0;
     for f in doc_files() {

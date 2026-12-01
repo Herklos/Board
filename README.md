@@ -42,7 +42,8 @@ provider credentials. **You open the sessions; they pull work.**
 - **Humans approve, agents cannot.** Approvals exist only in the web UI behind a secret cookie.
   No MCP tool can grant one.
 - **Built for restarts.** One writer (the daemon), every move atomic in one SQLite transaction,
-  idempotency keys on every call, leases with a sweeper. Kill-the-process crash tests are still to come.
+  idempotency keys on every call, leases with a sweeper, and kill-the-process crash tests with
+  injected failpoints.
 
 > **Status: v0, under active development.** The engine, the shim and the web UI are tested.
 > It has **not yet been driven by a real Claude Code or Codex session on two machines**: that
@@ -123,17 +124,30 @@ Each session follows the role's skill in `.hboard/skills/` (`plan`, `build`, `ve
 
 Open `http://127.0.0.1:7878/login`. The login secret is in `~/.hboard/ui-secret`.
 
-> **Known bug:** the served HTML forms post urlencoded fields, but the login, approval and hold
-> routes only accept JSON, so a real browser gets `415` on login. Only the "New item" form works.
-> Fixing this (and testing it with a browser-like client) is the next piece of work.
 File new items with the New item form, approve gates and spec changes, release or
 withdraw holds, and see what needs you.
-Filing the very first task from the UI or the CLI is **not built yet** (see Roadmap): today a
-record enters the board from a workflow's `file` entry, or is seeded by a test.
+
+### 6. Operate the daemon
 
 ```sh
-hboard status      # the needs-you list and queue depths, as JSON
+hboard --version        # version, commit hash and schema version, e.g. "hboard 0.1.0 (f415694, schema 4)"
+hboard status           # one screen: version, uptime, per-project records per state, open approvals,
+                        # active holds and leases, last sweeper run, db size, schema version
+hboard status --json    # the same object as JSON; exit 0 when healthy, 2 when the daemon is unreachable
+hboard doctor           # health checks: config validity, ui-secret and token-store permissions, listen
+                        # address and tailnet advice, schema version, generated harness files vs roles.yaml;
+                        # exit 0 when clean, non-zero with the list of fixes otherwise
+hboard backup  --project default --out backup.db     # consistent copy of the project db (VACUUM INTO)
+hboard restore --project default --from backup.db    # refuses to overwrite a db used by a running daemon,
+                                                     # a newer schema or a corrupt file
+hboard export  --project default --out export/ --since 1234
+                        # NDJSON (events, records, steps, verdicts, approvals, facts, sessions, runs)
+                        # plus manifest.json with hashes, row counts and schema version;
+                        # drop --since for a full export
 ```
+
+`status`, `backup`, `restore`, `doctor` and `export` are owner operations: they use
+`~/.hboard/ui-secret` or the local daemon home, never a role token.
 
 A one-shot demo that does steps 1 to 3 in a throwaway directory: `bash scripts/demo.sh`
 (or `fish scripts/demo.fish`). Check the shim before attaching a harness: `bash scripts/probe-shim.sh`.
@@ -248,10 +262,11 @@ try, nothing more.
 
 ## Roadmap
 
-A way for a person to file a task or a spec row (web form and `hboard file`) comes first, because
-without it the first step of the loop cannot start from the shipped binary. Then hardening (crash tests, backup and restore, `hboard doctor`, limits, export) and features
-(ordering between items, questions up a chain, shared resources, landing on the exact tree,
-live notifications, capability tiers) are planned and tracked in `docs/`.
+Filing (web form and `hboard file`), hardening (crash tests, backup and restore, `hboard doctor`,
+limits, export, token lifecycle) and the first features (M5 pins, `after` ordering, shared
+resources with capacity) are built; see `docs/CONFORMANCE.md`. Next: the first real two-machine
+field test (`docs/FIELD_TEST.md`), then questions up a chain, landing on the exact tree, live
+notifications, capability tiers, workflow templates and stats — tracked in `docs/`.
 
 ## Licence
 
