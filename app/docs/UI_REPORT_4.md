@@ -20,6 +20,7 @@ See [findings and Rust reproduction commands](UI_FINDINGS.md). The measured reco
 | `7c1b5f4` | 2026-12-01T18:18:21Z | Saved the order and recorded the base |
 | `e53d7a6` | 2026-12-01T18:23:52Z | Added real daemon fixtures |
 | `8c21afb` | 2026-12-01T18:25:13Z | Recorded the failed width assertion and fixed the Exact record heading |
+| `715613f` | 2026-12-01T18:27:40Z | Published the findings and recorded the Z2 stop |
 
 ## Z1 fixture coverage
 
@@ -160,3 +161,5 @@ bash app/scripts/e2e-ui.sh layout solo-day 160 legacy --assert-width
 ```
 
 The last command is a failing reproduction. Its assertion reports the 172 px scroll width. The original matrix evidence remains under `app/.work/z2/` and in the per-world JSON logs. No temporary world directory or spawned daemon remained after the stop.
+
+The listed claims were replayed on published commit `715613f`. All eight fixture probes and the invalid-project rejection ran. The Exact record regression passed at both widths. The Pair and legacy target measurements reproduced, and the 160 px legacy assertion failed again at 172 px. The fast gate printed `UI VERIFY OK 52 tests`. The replay ran no new matrix combinations or later Z stages. Logs are under `app/.work/z2-published-*`.
