@@ -34,3 +34,5 @@
 
 | 2026-12-01T12:40Z | S5 | d1bb06e | ~90 | 597 (312+285fp) | wip/S5; VERIFY OK 597 on the wip tree; devices.db (DeviceStore in core, DevicesDb in sqlite, schema v1, 0600), /pair flow, owner pair-codes/devices routes, hboard pair/devices, device_idle_days (E-CFG-044), doctor + README + THREAT_MODEL; 16 s5 tests 3x green; h5 canaries extended; DN-25..29; deviations: h7_doctor make_home creates devices.db (input only), app/README.md one sentence reworded per UI-agent coordination |
 - DN-25..29 (S5, full text in docs/DECISIONS.md): file secret loopback-only with 403 pair_required for tailnet peers; QR link piped to qrencode stdin never argv; bad /pair shares the login limiter; synchronous in-memory active-device set with db fallback so revoked = 403 device_expired; devices.db as separate hash-only store left out of backup/export.
+
+| 2026-12-01T12:16Z | X1 | 9356008 | ~35 | 597 (312+285fp) | clean clone at 9356008, 3x VERIFY OK 597; h3/s2/s3/s5 20x each 0 failures; seeds 1..200 pass; probe-shim 4/4 vs hboard up; one flake found+fixed (daemon_process temp_dir hermetic); OVERNIGHT_REPORT_2.md written; tag checkpoint/end-2 |
