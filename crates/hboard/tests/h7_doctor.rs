@@ -494,11 +494,12 @@ fn spawn_doctor(home: &Path, extra: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn doctor_binary_clean_exit_0() {
+fn doctor_binary_clean_except_for_placeholder_warning() {
     let (home, _p) = make_home("binok", "127.0.0.1:0");
     let out = spawn_doctor(&home, &[]);
-    assert!(
-        out.status.success(),
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(env!("HB_APP_SOURCE") == "placeholder")),
         "exit {:?}: {}",
         out.status.code(),
         String::from_utf8_lossy(&out.stdout)
@@ -515,8 +516,9 @@ fn doctor_binary_clean_exit_0() {
 fn doctor_binary_json_and_bad_yaml_exit_2() {
     let (home, _p) = make_home("binjson", "127.0.0.1:0");
     let out = spawn_doctor(&home, &["--json"]);
-    assert!(
-        out.status.success(),
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(env!("HB_APP_SOURCE") == "placeholder")),
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );

@@ -145,10 +145,22 @@ fn projects_of(cfg: &DaemonConfig, home: &Path) -> Vec<hboard_core::config::daem
     }
 }
 
+pub fn embedded_app_check(source: &str) -> Check {
+    let subject = format!("embedded app bundle: {source}");
+    if source == "placeholder" {
+        Check::warn(
+            subject,
+            "build the UI with bash app/scripts/setup.sh and bash app/scripts/build.sh, then rebuild the binary with cargo build --release",
+        )
+    } else {
+        Check::info(subject)
+    }
+}
+
 /// Run all checks against the daemon home `home` (the directory that holds
 /// `.hboard/`). `project` filters to one project's checks where applicable.
 pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
-    let mut out = Vec::new();
+    let mut out = vec![embedded_app_check(crate::app::EMBEDDED_SOURCE)];
     let daemon_yaml = home.join(".hboard/daemon.yaml");
     let cfg = match DaemonConfig::load(&daemon_yaml) {
         Ok(c) => {

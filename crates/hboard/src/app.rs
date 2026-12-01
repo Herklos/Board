@@ -18,6 +18,8 @@ use crate::api::ApiState;
 
 include!(concat!(env!("OUT_DIR"), "/app_bundle.rs"));
 
+pub const EMBEDDED_SOURCE: &str = env!("HB_APP_SOURCE");
+
 /// S1 CSP for `/app/`: self-contained scripts/styles only. S6 (the Exact
 /// spike) will tighten or extend this policy; do not weaken it here.
 pub const APP_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -34,7 +36,7 @@ impl AppInfo {
     /// The embedded bundle (source from build.rs: "dist" or "placeholder").
     pub fn embedded() -> Self {
         AppInfo {
-            source: env!("HB_APP_SOURCE").to_string(),
+            source: EMBEDDED_SOURCE.to_string(),
             hash: hash_files(APP_FILES.iter().map(|&(p, b)| (p, b))),
         }
     }

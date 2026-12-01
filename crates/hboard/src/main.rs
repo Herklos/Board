@@ -1220,6 +1220,13 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
         v["started_at"].as_str().unwrap_or("?"),
         v["last_sweep_at"].as_str().unwrap_or("never"),
     );
+    if let Some(source) = v["app"]["source"].as_str() {
+        println!("app.source: {source}");
+        let embedded = v["app"]["embedded_source"]
+            .as_str()
+            .unwrap_or(if source == "dir" { "unknown" } else { source });
+        println!("{}", hboard::doctor::embedded_app_check(embedded).line());
+    }
     for p in v["projects"].as_array().cloned().unwrap_or_default() {
         println!("project {}", p["name"].as_str().unwrap_or("?"));
         let recs = p["records"].as_object().cloned().unwrap_or_default();

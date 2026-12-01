@@ -471,22 +471,6 @@ fn app_dir_missing_index_refuses_start_before_binding() {
 
 #[tokio::test]
 async fn app_dir_override_serves_built_bundle_and_reports_status() {
-    use std::process::Stdio;
-    use tokio::io::AsyncBufReadExt;
-
-    let home = temp_dir("ok-home");
-    let proj = temp_dir("ok-proj");
-    copy_dir(&repo_root().join(".hboard"), &proj.join(".hboard"));
-    std::fs::create_dir_all(home.join(".hboard")).unwrap();
-    std::fs::write(
-        home.join(".hboard/daemon.yaml"),
-        format!(
-            "listen: 127.0.0.1:0\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
-            proj.display(),
-            proj.join("board.db").display()
-        ),
-    )
-    .unwrap();
     let dir = temp_dir("built-app");
     let index = "<!DOCTYPE html><html><body>Built app</body></html>";
     let asset = "assets/app-0123456789abcdef.js";
@@ -494,25 +478,7 @@ async fn app_dir_override_serves_built_bundle_and_reports_status() {
     std::fs::create_dir(dir.join("assets")).unwrap();
     std::fs::write(dir.join("index.html"), index).unwrap();
     std::fs::write(dir.join(asset), script).unwrap();
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
-        .arg("daemon")
-        .env("HOME", &home)
-        .env("HBOARD_APP_DIR", &dir)
-        .current_dir(&proj)
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        stdout.read_line(&mut line),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let addr = line.trim_end().strip_prefix("listening on ").unwrap();
+    let (home, addr, mut child) = app_daemon(Some(&dir), "127.0.0.1:0").await;
     let c = client();
     let r = c.get(format!("http://{addr}/app/")).send().await.unwrap();
     assert_eq!(r.status(), 200);
@@ -542,9 +508,94 @@ async fn app_dir_override_serves_built_bundle_and_reports_status() {
         hash_files([(asset, script.as_bytes()), ("index.html", index.as_bytes())].into_iter());
     assert_eq!(
         v["app"],
-        serde_json::json!({"source": "dir", "hash": expected_hash})
+        serde_json::json!({
+            "source": "dir",
+            "hash": expected_hash,
+            "embedded_source": env!("HB_APP_SOURCE")
+        })
     );
+    assert_bundle_cli(&home, &addr, "dir");
     child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn cli_reports_the_embedded_bundle_without_an_override() {
+    let (home, addr, mut child) = app_daemon(None, "127.0.0.1:0").await;
+    assert_bundle_cli(&home, &addr, env!("HB_APP_SOURCE"));
+    child.kill().await.unwrap();
+}
+
+fn assert_bundle_cli(home: &Path, addr: &str, served: &str) {
+    let embedded = env!("HB_APP_SOURCE");
+    let level = if embedded == "placeholder" {
+        "warn"
+    } else {
+        "info"
+    };
+    let url = format!("http://{addr}");
+    for args in [&["doctor"][..], &["status", "--url", &url][..]] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+            .args(args)
+            .env("HOME", home)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let line = stdout
+            .lines()
+            .find(|line| line.starts_with(&format!("{level} embedded app bundle: {embedded}")))
+            .unwrap_or_else(|| panic!("missing embedded app row in {args:?}: {stdout}"));
+        if embedded == "placeholder" {
+            assert!(line.contains("bash app/scripts/build.sh"), "{line}");
+            assert!(line.contains("cargo build --release"), "{line}");
+        }
+        if args[0] == "status" {
+            assert!(out.status.success());
+            assert!(stdout
+                .lines()
+                .any(|line| line == format!("app.source: {served}")));
+        }
+    }
+}
+
+async fn app_daemon(dir: Option<&Path>, listen: &str) -> (PathBuf, String, tokio::process::Child) {
+    use std::process::Stdio;
+    use tokio::io::AsyncBufReadExt;
+
+    let home = temp_dir("ok-home");
+    let proj = temp_dir("ok-proj");
+    copy_dir(&repo_root().join(".hboard"), &proj.join(".hboard"));
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: {listen}\nlisten_all_interfaces: true\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            proj.display(),
+            proj.join("board.db").display()
+        ),
+    )
+    .unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"));
+    cmd.arg("daemon")
+        .env("HOME", &home)
+        .env_remove("HBOARD_APP_DIR")
+        .current_dir(&proj)
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(dir) = dir {
+        cmd.env("HBOARD_APP_DIR", dir);
+    }
+    let mut child = cmd.spawn().unwrap();
+    let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stdout.read_line(&mut line),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let addr = line.trim_end().strip_prefix("listening on ").unwrap();
+    (home, addr.into(), child)
 }
 
 fn copy_dir(src: &Path, dst: &Path) {

@@ -2028,7 +2028,11 @@ async fn status(
     Json(json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
-        "app": { "source": state.app.source, "hash": state.app.hash },
+        "app": {
+            "source": state.app.source,
+            "hash": state.app.hash,
+            "embedded_source": crate::app::EMBEDDED_SOURCE,
+        },
         "started_at": format_epoch(state.started_at),
         "uptime_secs": now - state.started_at,
         "last_sweep_at": if last_sweep > 0 { Value::String(format_epoch(last_sweep)) } else { Value::Null },
