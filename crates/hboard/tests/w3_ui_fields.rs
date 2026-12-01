@@ -1,0 +1,269 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! Work order 3 item 4: the additive UI fields G1-G5 of
+//! app/docs/UI_API_REQUESTS.md (ui/U8). One test per field; fields are absent
+//! when the association or the data is unavailable.
+
+use hboard::api::server::{router, summary_hash, ApiState};
+use hboard_core::config::workflows::BoardConfig;
+use hboard_core::engine::clock::FakeClock;
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::{Agent, Approval, Event, Hold, Record, Step, Store};
+use hboard_sqlite::SqliteStore;
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+fn hash_token(token: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(token.as_bytes());
+    hex::encode(h.finalize())
+}
+
+struct D {
+    base: String,
+    ui_secret: String,
+}
+
+fn record(id: &str, kind: &str, status: &str, title: &str) -> Record {
+    Record {
+        id: id.into(),
+        project: "default".into(),
+        kind: kind.into(),
+        status: status.into(),
+        fields_json: serde_json::json!({"title": title, "criterion": "[test] x", "cited": []})
+            .to_string(),
+        links_json: "[]".into(),
+        team: Some("implementation".into()),
+        workflow: Some("coding-task".into()),
+        run_id: None,
+        frozen_digest: None,
+        hold_json: None,
+        version: 1,
+        created_at: "2026-11-30T00:00:00Z".into(),
+        updated_at: "2026-11-30T00:00:00Z".into(),
+    }
+}
+
+fn step(id: &str, record_id: &str, flow_index: i64, state: &str) -> Step {
+    Step {
+        id: id.into(),
+        run_id: format!("run-{}", record_id),
+        record_id: record_id.into(),
+        flow_index,
+        name: "builder.implement".into(),
+        role: "builder".into(),
+        team: "implementation".into(),
+        state: state.into(),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at: None,
+        last_activity_at: Some("2026-12-01T08:18:00Z".into()),
+        next_run_at: None,
+        commit_sha: None,
+        payload_json: Some("{}".into()),
+    }
+}
+
+async fn start() -> D {
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let clock = Arc::new(FakeClock::new(1_700_000_000));
+    let board = BoardConfig::load(
+        &std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("examples/hboard"),
+    )
+    .unwrap();
+    let engine = Arc::new(Engine::new(
+        store.clone(),
+        clock.clone(),
+        EngineConfig {
+            board,
+            project: "default".into(),
+            ..EngineConfig::default()
+        },
+    ));
+    store
+        .create_agent(&Agent {
+            id: "b".into(),
+            role: "builder".into(),
+            machine: "m".into(),
+            token_hash: hash_token("b-tok"),
+            last_seen_at: None,
+            project: String::new(),
+            created_at: None,
+            revoked_at: None,
+        })
+        .unwrap();
+    // Records: one with steps+approval+hold, two plain ones for pagination,
+    // one with no steps at all.
+    store
+        .create_record(&record(
+            "default#1",
+            "task",
+            "on_hold",
+            "Publish the release notes",
+        ))
+        .unwrap();
+    store
+        .create_record(&record("default#2", "task", "open", "Second"))
+        .unwrap();
+    store
+        .create_record(&record("default#3", "task", "open", "Third"))
+        .unwrap();
+    store
+        .create_record(&record("default#4", "task", "open", "No steps"))
+        .unwrap();
+    // Holds: one record hold, one team hold (G3: team holds get no record).
+    store
+        .set_hold(&Hold {
+            target: "default#1".into(),
+            reason: "Waiting for release notes".into(),
+            who: "owner".into(),
+            since: "2026-12-01T08:30:00Z".into(),
+        })
+        .unwrap();
+    store
+        .set_hold(&Hold {
+            target: "team:core".into(),
+            reason: "Review staffing".into(),
+            who: "owner".into(),
+            since: "2026-12-01T08:35:00Z".into(),
+        })
+        .unwrap();
+    // Steps on default#1 (flow order 3 then 1 to prove ordering) and an
+    // approval on the gate step.
+    store
+        .create_step(&step("s-gate", "default#1", 3, "awaiting_approval"))
+        .unwrap();
+    store
+        .create_step(&step("s-build", "default#1", 1, "accepted"))
+        .unwrap();
+    let summary = "Confirm the release checklist";
+    store
+        .create_approval(&Approval {
+            id: "a12".into(),
+            step_id: "s-gate".into(),
+            summary: summary.into(),
+            summary_hash: summary_hash(summary),
+            state: "pending".into(),
+            decided_by: None,
+            decided_at: None,
+            note: None,
+        })
+        .unwrap();
+    // An approval whose step does not exist: expansion must be absent.
+    store
+        .create_approval(&Approval {
+            id: "a13".into(),
+            step_id: "s-missing".into(),
+            summary: "orphan".into(),
+            summary_hash: summary_hash("orphan"),
+            state: "pending".into(),
+            decided_by: None,
+            decided_at: None,
+            note: None,
+        })
+        .unwrap();
+    // Events for G2/G5: a request_approval event carrying the approval id in
+    // result_json, plus two plain events for pagination.
+    store
+        .append_event(&Event {
+            seq: 0, // assigned by the store
+            at: "2026-12-01T08:18:00Z".into(),
+            project: "default".into(),
+            record_id: Some("default#1".into()),
+            step_id: Some("s-gate".into()),
+            session_id: None,
+            kind: "request_approval".into(),
+            idempotency_key: None,
+            result_json: Some(
+                serde_json::json!({"approval_id": "a12", "step_id": "s-gate"}).to_string(),
+            ),
+        })
+        .unwrap();
+    for (seq_at, kind) in [
+        ("2026-12-01T08:18:00Z", "record.filed"),
+        ("2026-12-01T08:20:00Z", "step.submitted"),
+    ] {
+        store
+            .append_event(&Event {
+                seq: 0,
+                at: seq_at.into(),
+                project: "default".into(),
+                record_id: Some("default#1".into()),
+                step_id: None,
+                session_id: None,
+                kind: kind.into(),
+                idempotency_key: None,
+                result_json: None,
+            })
+            .unwrap();
+    }
+
+    let ui_secret = "w3-ui-secret".to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut state = ApiState::single(engine, clock, ui_secret.clone());
+    state.own_addr = addr.to_string();
+    let app = router(Arc::new(state));
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    D {
+        base: format!("http://{}", addr),
+        ui_secret,
+    }
+}
+
+fn cookie(d: &D) -> String {
+    format!("hboard_ui={}", d.ui_secret)
+}
+
+async fn get_json(client: &reqwest::Client, d: &D, path: &str) -> (u16, serde_json::Value) {
+    let r = client
+        .get(format!("{}{}", d.base, path))
+        .header("Cookie", cookie(d))
+        .send()
+        .await
+        .unwrap();
+    let status = r.status().as_u16();
+    let v = r.json().await.unwrap();
+    (status, v)
+}
+
+// ---------- G1: approval record and step ----------
+
+#[tokio::test]
+async fn g1_approval_expands_step_and_record_missing_association_absent() {
+    let d = start().await;
+    let client = reqwest::Client::new();
+    let (status, v) = get_json(&client, &d, "/v1/needs-you?project=default").await;
+    assert_eq!(status, 200);
+    let approvals = v["approvals"].as_array().unwrap();
+    assert_eq!(approvals.len(), 2);
+    let a12 = approvals.iter().find(|a| a["id"] == "a12").unwrap();
+    // Existing fields preserved.
+    assert_eq!(a12["step_id"], "s-gate");
+    assert_eq!(a12["state"], "pending");
+    assert!(a12["summary_hash"].is_string());
+    // G1: nested step matches step_id; record is the step's record.
+    assert_eq!(a12["step"]["id"], "s-gate");
+    assert_eq!(a12["step"]["flow_index"], 3);
+    assert_eq!(a12["step"]["state"], "awaiting_approval");
+    assert_eq!(a12["record"]["id"], "default#1");
+    assert_eq!(a12["record"]["status"], "on_hold");
+    assert_eq!(a12["record"]["kind"], "task");
+    assert!(a12["record"]["fields_json"]
+        .as_str()
+        .unwrap()
+        .contains("Publish the release notes"));
+    // The orphan approval keeps its fields but has no step/record keys.
+    let a13 = approvals.iter().find(|a| a["id"] == "a13").unwrap();
+    assert_eq!(a13["step_id"], "s-missing");
+    assert!(a13.get("step").is_none(), "{a13}");
+    assert!(a13.get("record").is_none(), "{a13}");
+}

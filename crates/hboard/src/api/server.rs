@@ -990,7 +990,23 @@ async fn needs_you(
         .into_iter()
         .filter(|r| r.status != "approved")
         .collect::<Vec<_>>();
-    Json(json!({ "approvals": approvals, "needs_check": needs_check, "holds": holds, "waiting_spec_rows": waiting_spec })).into_response()
+    // G1: expand each approval with its step and the record linked to that
+    // step. A missing association leaves that expansion absent and keeps the
+    // approval, its order and its decision hash unchanged.
+    let approvals_json: Vec<Value> = approvals
+        .iter()
+        .map(|a| {
+            let mut v = serde_json::to_value(a).unwrap_or_else(|_| json!({}));
+            if let Ok(step) = engine.store.get_step(&a.step_id) {
+                v["step"] = serde_json::to_value(&step).unwrap_or_else(|_| json!({}));
+                if let Ok(rec) = engine.store.get_record(&step.record_id) {
+                    v["record"] = serde_json::to_value(&rec).unwrap_or_else(|_| json!({}));
+                }
+            }
+            v
+        })
+        .collect();
+    Json(json!({ "approvals": approvals_json, "needs_check": needs_check, "holds": holds, "waiting_spec_rows": waiting_spec })).into_response()
 }
 
 /// POST /v1/holds/{target}/release — the person releases a hold. UI cookie only.
