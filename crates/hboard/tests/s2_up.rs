@@ -15,78 +15,110 @@ fn repo_root() -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let d = std::env::temp_dir().join(format!("hboard-s2-{}-{}-{}", tag, std::process::id(), n));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-/// A spawned `hboard up` result plus the daemon it started (kill guard).
-struct Up {
-    out: String,
-    err: String,
-    code: i32,
+/// One temporary directory per process test. Keep it until its detached
+/// daemon has released the database lock.
+struct Fixture {
+    root: PathBuf,
     home: PathBuf,
     proj: PathBuf,
-    daemon_pid: Option<u32>,
 }
 
-impl Drop for Up {
-    fn drop(&mut self) {
-        if let Some(pid) = self.daemon_pid {
-            let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+impl Fixture {
+    fn new(tag: &str) -> Self {
+        let root = loop {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("hboard-s2-{tag}-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break dir,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("create {}: {e}", dir.display()),
+            }
+        };
+        let fixture = Self {
+            home: root.join("home"),
+            proj: root.join("project"),
+            root,
+        };
+        std::fs::create_dir_all(fixture.home.join(".hboard")).unwrap();
+        std::fs::create_dir(&fixture.proj).unwrap();
+        fixture
+    }
+
+    fn configured(tag: &str, settings: &str) -> Self {
+        let fixture = Self::new(tag);
+        std::fs::write(
+            fixture.home.join(".hboard/daemon.yaml"),
+            format!(
+                "{settings}projects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}/board.db\n",
+                fixture.proj.display(),
+                fixture.proj.display()
+            ),
+        )
+        .unwrap();
+        fixture
+    }
+
+    fn command(&self, bin: impl AsRef<Path>) -> Command {
+        let mut cmd = Command::new(bin.as_ref());
+        cmd.env_remove("HBOARD_URL")
+            .env("HOME", &self.home)
+            .current_dir(&self.proj);
+        cmd
+    }
+
+    fn up(&self, args: &[&str]) -> std::process::Output {
+        self.command(env!("CARGO_BIN_EXE_hboard"))
+            .arg("up")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn daemon_pid(&self) -> Option<u32> {
+        std::fs::read_to_string(self.proj.join("board.db.lock"))
+            .ok()?
+            .lines()
+            .next()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    fn stop_daemon(&self) {
+        let Ok(lock) = std::fs::File::open(self.proj.join("board.db.lock")) else {
+            return;
+        };
+        if !matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+            return;
+        }
+        if let Some(pid) = self.daemon_pid() {
+            let killed = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status()
+                .is_ok_and(|status| status.success());
+            if killed {
+                // A detached daemon cannot be reaped by the test. Wait for
+                // the OS to release its project lock before deleting files.
+                let _ = lock.lock();
+            }
         }
     }
 }
 
-/// Run `hboard up --json` with a temp HOME and project cwd; collect output.
-/// daemon.yaml is pre-written with port 0 (the default fixed port would
-/// collide between parallel tests); init must not overwrite it.
-fn run_up(tag: &str) -> Up {
-    let (home, proj) = configure_up(tag, "listen: 127.0.0.1:0\n");
-    run_configured_up(home, proj, &["--json"])
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.stop_daemon();
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
 }
 
-fn configure_up(tag: &str, settings: &str) -> (PathBuf, PathBuf) {
-    let home = temp_dir(&format!("{}-home", tag));
-    let proj = temp_dir(&format!("{}-proj", tag));
-    std::fs::create_dir_all(home.join(".hboard")).unwrap();
-    std::fs::write(
-        home.join(".hboard/daemon.yaml"),
-        format!(
-            "{settings}projects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}/board.db\n",
-            proj.display(),
-            proj.display()
-        ),
-    )
-    .unwrap();
-    (home, proj)
-}
+struct Foreground(std::process::Child);
 
-fn run_configured_up(home: PathBuf, proj: PathBuf, args: &[&str]) -> Up {
-    let out = Command::new(env!("CARGO_BIN_EXE_hboard"))
-        .arg("up")
-        .args(args)
-        .env_remove("HBOARD_URL")
-        .env("HOME", &home)
-        .current_dir(&proj)
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    let code = out.status.code().unwrap_or(-1);
-    let daemon_pid = std::fs::read_to_string(proj.join("board.db.lock"))
-        .ok()
-        .and_then(|lock| lock.lines().next()?.trim().parse().ok());
-    Up {
-        out: stdout,
-        err: stderr,
-        code,
-        home,
-        proj,
-        daemon_pid,
+impl Drop for Foreground {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -189,20 +221,28 @@ fn url_answers_checks_tcp() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn up_on_empty_home_starts_daemon_and_status_answers() {
-    let mut up = run_up("start");
-    assert_eq!(up.code, 0, "err: {}", up.err);
-    let v: serde_json::Value = serde_json::from_str(up.out.trim()).unwrap();
+    let fixture = Fixture::configured("start", "listen: 127.0.0.1:0\n");
+    let out = fixture.up(&["--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["started"], true);
-    let url = v["url"].as_str().unwrap().to_string();
+    let url = v["url"].as_str().unwrap();
     assert!(v["pid"].as_u64().unwrap() > 0);
-    up.daemon_pid = v["pid"].as_u64().map(|p| p as u32);
+    assert_eq!(v["pid"], fixture.daemon_pid().unwrap());
     // init ran: config + example tree created, never overwritten.
-    assert!(up.proj.join(".hboard/roles.yaml").exists());
-    assert!(up.proj.join(".hboard/workflows/coding-task.yaml").exists());
-    assert!(up.home.join(".hboard/daemon.yaml").exists());
-    assert!(up.home.join(".hboard/daemon.log").exists());
+    assert!(fixture.proj.join(".hboard/roles.yaml").exists());
+    assert!(fixture
+        .proj
+        .join(".hboard/workflows/coding-task.yaml")
+        .exists());
+    assert!(fixture.home.join(".hboard/daemon.yaml").exists());
+    assert!(fixture.home.join(".hboard/daemon.log").exists());
     // The discovery file exists, mode 600, one line with the real address.
-    let addr_file = up.home.join(".hboard/daemon.addr");
+    let addr_file = fixture.home.join(".hboard/daemon.addr");
     assert!(addr_file.exists(), "daemon.addr written after bind");
     let content = std::fs::read_to_string(&addr_file).unwrap();
     assert_eq!(content.trim(), url);
@@ -216,11 +256,11 @@ async fn up_on_empty_home_starts_daemon_and_status_answers() {
     }
     // GET /v1/status with the file secret answers 200.
     assert!(
-        status_answers(&url, &secret_of(&up.home)).await,
+        status_answers(url, &secret_of(&fixture.home)).await,
         "status 200 at {url}"
     );
     // Graceful stop removes the discovery file.
-    let pid = up.daemon_pid.unwrap();
+    let pid = fixture.daemon_pid().unwrap();
     let _ = Command::new("kill")
         .args(["-TERM", &pid.to_string()])
         .output();
@@ -232,25 +272,22 @@ async fn up_on_empty_home_starts_daemon_and_status_answers() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(!addr_file.exists(), "daemon.addr removed on graceful exit");
-    up.daemon_pid = None; // already stopped
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn second_up_attaches_and_after_kill9_starts_new() {
-    let mut up1 = run_up("attach");
-    assert_eq!(up1.code, 0, "{}", up1.err);
-    let v1: serde_json::Value = serde_json::from_str(up1.out.trim()).unwrap();
-    let url1 = v1["url"].as_str().unwrap().to_string();
+    let fixture = Fixture::configured("attach", "listen: 127.0.0.1:0\n");
+    let first = fixture.up(&["--json"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let v1: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    let url1 = v1["url"].as_str().unwrap();
     let pid1 = v1["pid"].as_u64().unwrap();
     // Second up attaches: same URL, started false, same pid (from the db lock).
-    let home = up1.home.clone();
-    let proj = up1.proj.clone();
-    let out = Command::new(env!("CARGO_BIN_EXE_hboard"))
-        .args(["up", "--json"])
-        .env("HOME", &home)
-        .current_dir(&proj)
-        .output()
-        .unwrap();
+    let out = fixture.up(&["--json"]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -267,16 +304,8 @@ async fn second_up_attaches_and_after_kill9_starts_new() {
         "attach reports the lock holder pid"
     );
     // kill -9: the OS releases the lock; up starts a fresh daemon.
-    let _ = Command::new("kill")
-        .args(["-9", &pid1.to_string()])
-        .output();
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    let out = Command::new(env!("CARGO_BIN_EXE_hboard"))
-        .args(["up", "--json"])
-        .env("HOME", &home)
-        .current_dir(&proj)
-        .output()
-        .unwrap();
+    fixture.stop_daemon();
+    let out = fixture.up(&["--json"]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -288,8 +317,7 @@ async fn second_up_attaches_and_after_kill9_starts_new() {
     assert_eq!(v3["started"], true);
     let pid3 = v3["pid"].as_u64().unwrap();
     assert_ne!(pid3, pid1);
-    up1.daemon_pid = Some(pid3 as u32); // guard kills the new one
-    assert!(status_answers(v3["url"].as_str().unwrap(), &secret_of(&home)).await);
+    assert!(status_answers(v3["url"].as_str().unwrap(), &secret_of(&fixture.home)).await);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -305,20 +333,8 @@ async fn up_exit_3_on_foreign_listener() {
                 s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi");
         }
     });
-    let home = temp_dir("foreign-home");
-    let proj = temp_dir("foreign-proj");
-    std::fs::create_dir_all(home.join(".hboard")).unwrap();
-    std::fs::write(
-        home.join(".hboard/daemon.yaml"),
-        format!("listen: {}\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}/board.db\n", addr, proj.display(), proj.display()),
-    )
-    .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_hboard"))
-        .args(["up"])
-        .env("HOME", &home)
-        .current_dir(&proj)
-        .output()
-        .unwrap();
+    let fixture = Fixture::configured("foreign", &format!("listen: {addr}\n"));
+    let out = fixture.up(&[]);
     assert_eq!(out.status.code(), Some(3), "status: {:?}", out.status);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -326,22 +342,19 @@ async fn up_exit_3_on_foreign_listener() {
         "names the address: {err}"
     );
     // Nothing was started: no discovery file, no log.
-    assert!(!home.join(".hboard/daemon.addr").exists());
-    assert!(!home.join(".hboard/daemon.log").exists());
+    assert!(!fixture.home.join(".hboard/daemon.addr").exists());
+    assert!(!fixture.home.join(".hboard/daemon.log").exists());
 }
 
 #[test]
 fn up_exit_1_on_corrupt_daemon_yaml() {
-    let home = temp_dir("corrupt-home");
-    let proj = temp_dir("corrupt-proj");
-    std::fs::create_dir_all(home.join(".hboard")).unwrap();
-    std::fs::write(home.join(".hboard/daemon.yaml"), "listen: [unclosed\n").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_hboard"))
-        .args(["up"])
-        .env("HOME", &home)
-        .current_dir(&proj)
-        .output()
-        .unwrap();
+    let fixture = Fixture::new("corrupt");
+    std::fs::write(
+        fixture.home.join(".hboard/daemon.yaml"),
+        "listen: [unclosed\n",
+    )
+    .unwrap();
+    let out = fixture.up(&[]);
     assert_eq!(out.status.code(), Some(1), "status: {:?}", out.status);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -353,16 +366,17 @@ fn up_exit_1_on_corrupt_daemon_yaml() {
 
 #[test]
 fn up_foreground_prints_url_and_exits_zero_on_sigterm() {
-    let home = temp_dir("fg-home");
-    let proj = temp_dir("fg-proj");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hboard"))
-        .args(["up", "--foreground"])
-        .env("HOME", &home)
-        .current_dir(&proj)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let fixture = Fixture::configured("fg", "listen: 127.0.0.1:0\n");
+    let mut child = Foreground(
+        fixture
+            .command(env!("CARGO_BIN_EXE_hboard"))
+            .args(["up", "--foreground"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let child = &mut child.0;
     let stdout = child.stdout.take().unwrap();
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
@@ -393,33 +407,24 @@ fn up_foreground_prints_url_and_exits_zero_on_sigterm() {
 fn init_from_installed_binary_in_empty_dir() {
     // Copy the release/debug binary into an empty dir: no source tree, no
     // CARGO_MANIFEST_DIR at runtime.
-    let bin_dir = temp_dir("bin");
-    let bin = bin_dir.join("hboard-copy");
+    let fixture = Fixture::new("bin");
+    let bin = fixture.root.join("hboard-copy");
     std::fs::copy(env!("CARGO_BIN_EXE_hboard"), &bin).unwrap();
-    let home = temp_dir("inst-home");
-    let proj = temp_dir("inst-proj");
-    let out = Command::new(&bin)
-        .arg("init")
-        .env("HOME", &home)
-        .current_dir(&proj)
-        .output()
-        .unwrap();
+    let out = fixture.command(&bin).arg("init").output().unwrap();
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(proj.join(".hboard/roles.yaml").exists());
-    assert!(proj.join(".hboard/teams.yaml").exists());
-    assert!(proj.join(".hboard/workflows/coding-task.yaml").exists());
-    assert!(home.join(".hboard/daemon.yaml").exists());
+    assert!(fixture.proj.join(".hboard/roles.yaml").exists());
+    assert!(fixture.proj.join(".hboard/teams.yaml").exists());
+    assert!(fixture
+        .proj
+        .join(".hboard/workflows/coding-task.yaml")
+        .exists());
+    assert!(fixture.home.join(".hboard/daemon.yaml").exists());
     // validate passes on the result
-    let out = Command::new(&bin)
-        .arg("validate")
-        .env("HOME", &home)
-        .current_dir(&proj)
-        .output()
-        .unwrap();
+    let out = fixture.command(&bin).arg("validate").output().unwrap();
     assert!(
         out.status.success(),
         "validate: {}",
@@ -428,19 +433,39 @@ fn init_from_installed_binary_in_empty_dir() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("OK") || stdout.contains("ok"), "{stdout}");
     // init again: nothing is overwritten
-    std::fs::write(proj.join(".hboard/roles.yaml"), "roles: {}\n").unwrap();
-    let out = Command::new(&bin)
-        .arg("init")
-        .env("HOME", &home)
-        .current_dir(&proj)
-        .output()
-        .unwrap();
+    std::fs::write(fixture.proj.join(".hboard/roles.yaml"), "roles: {}\n").unwrap();
+    let out = fixture.command(&bin).arg("init").output().unwrap();
     assert!(out.status.success());
     assert_eq!(
-        std::fs::read_to_string(proj.join(".hboard/roles.yaml")).unwrap(),
+        std::fs::read_to_string(fixture.proj.join(".hboard/roles.yaml")).unwrap(),
         "roles: {}\n",
         "init never overwrites"
     );
+}
+
+#[test]
+fn fixture_stops_daemon_and_cleans_up_on_unwind() {
+    let fixture = Fixture::configured("cleanup", "listen: 127.0.0.1:0\n");
+    let root = fixture.root.clone();
+    let out = fixture.up(&["--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let url = status["url"].as_str().unwrap();
+    assert!(url_answers(url));
+    let unwind = std::panic::catch_unwind(move || {
+        let _fixture = fixture;
+        panic!("simulated test failure");
+    });
+    assert!(unwind.is_err());
+    assert!(
+        !url_answers(url),
+        "fixture left its daemon listening at {url}"
+    );
+    assert!(!root.exists(), "fixture left {}", root.display());
 }
 
 #[test]
@@ -484,23 +509,22 @@ fn display_url_rules() {
 
 #[test]
 fn up_wildcard_listen_starts_and_attaches_without_printing_wildcard_url() {
-    let (home, proj) = configure_up(
+    let fixture = Fixture::configured(
         "wildcard",
         "listen: 0.0.0.0:0\nlisten_all_interfaces: true\n",
     );
-    let up = run_configured_up(home, proj, &[]);
-    assert_eq!(up.code, 0, "{}", up.err);
-    assert!(!up.out.contains("0.0.0.0"), "{}", up.out);
-    assert!(up.out.contains("public_url"), "{}", up.out);
-    let daemon_pid = up.daemon_pid.unwrap();
+    let up = fixture.up(&[]);
+    let stdout = String::from_utf8(up.stdout).unwrap();
+    assert!(
+        up.status.success(),
+        "{}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    assert!(!stdout.contains("0.0.0.0"), "{stdout}");
+    assert!(stdout.contains("public_url"), "{stdout}");
+    let daemon_pid = fixture.daemon_pid().unwrap();
 
-    let attach = Command::new(env!("CARGO_BIN_EXE_hboard"))
-        .args(["up", "--json"])
-        .env_remove("HBOARD_URL")
-        .env("HOME", &up.home)
-        .current_dir(&up.proj)
-        .output()
-        .unwrap();
+    let attach = fixture.up(&["--json"]);
     assert!(attach.status.success(), "{attach:?}");
     let v: serde_json::Value = serde_json::from_slice(&attach.stdout).unwrap();
     assert!(v["url"].is_null(), "{v}");
@@ -511,30 +535,35 @@ fn up_wildcard_listen_starts_and_attaches_without_printing_wildcard_url() {
 
 #[test]
 fn up_wildcard_listen_with_public_url_prints_public_url() {
-    let (home, proj) = configure_up(
+    let fixture = Fixture::configured(
         "wildcard-public",
         "listen: 0.0.0.0:0\nlisten_all_interfaces: true\npublic_url: https://h.tailnet.ts.net\n",
     );
-    let up = run_configured_up(home, proj, &["--json"]);
-    assert_eq!(up.code, 0, "{}", up.err);
-    let v: serde_json::Value = serde_json::from_str(up.out.trim()).unwrap();
+    let up = fixture.up(&["--json"]);
+    assert!(
+        up.status.success(),
+        "{}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&up.stdout).unwrap();
     assert_eq!(v["url"], "https://h.tailnet.ts.net");
     assert_eq!(v["started"], true);
-    assert_eq!(v["pid"], up.daemon_pid.unwrap());
+    assert_eq!(v["pid"], fixture.daemon_pid().unwrap());
 }
 
 #[tokio::test]
 async fn foreground_wildcard_json_stdout_contains_only_the_status() {
     use tokio::io::AsyncBufReadExt;
 
-    let (home, proj) = configure_up(
+    let fixture = Fixture::configured(
         "wildcard-fg",
         "listen: 0.0.0.0:0\nlisten_all_interfaces: true\n",
     );
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
         .args(["up", "--foreground", "--json"])
-        .env("HOME", &home)
-        .current_dir(&proj)
+        .env_remove("HBOARD_URL")
+        .env("HOME", &fixture.home)
+        .current_dir(&fixture.proj)
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()

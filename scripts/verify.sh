@@ -20,6 +20,17 @@ trap cleanup EXIT
 fail() { echo "VERIFY FAIL: $*" >&2; exit 1; }
 step() { echo "== $*"; }
 
+check_s2_binary_copies() {
+    local path temp_root="${TMPDIR:-/tmp}"
+    for path in /tmp/hboard-s2-bin-* "${temp_root%/}"/hboard-s2-bin-*; do
+        if [ -e "$path" ] || [ -L "$path" ]; then
+            fail "leftover s2_up binary copy directory: $path"
+        fi
+    done
+}
+
+check_s2_binary_copies
+
 step "build + cargo test --workspace"
 timeout 900 cargo test --workspace >"$LOG" 2>&1 || { tail -30 "$LOG"; fail "cargo test --workspace"; }
 passed=$(grep -E '^test result' "$LOG" | awk '{s+=$4} END {print s+0}')
@@ -111,5 +122,8 @@ unset HOME HBOARD_URL
 step "no leftover hboard daemon from this run"
 leftover="$(pgrep -f "$BIN daemon" || true)"
 [ -z "$leftover" ] || fail "leftover hboard daemon pids: $leftover"
+
+step "no leftover s2_up binary copies"
+check_s2_binary_copies
 
 echo "VERIFY OK $((passed + fp_passed)) tests (default $passed + failpoint $fp_passed)"
