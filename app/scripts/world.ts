@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict';
+import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import type { Approval } from '../ui/api';
+
+const app = resolve(import.meta.dir, '..');
+const root = resolve(app, '..');
+export const worlds = {
+  empty: [0, 0, 0], 'solo-day': [20, 6, 2], overnight: [60, 25, 3], crowded: [500, 200, 50],
+  hostile: [16, 8, 2], multilingual: [16, 8, 2], 'many-projects': [8, 2, 1], degraded: [3, 1, 0],
+} as const;
+export type WorldName = keyof typeof worlds;
+
+const multilingual = [
+  'Vérifier l’accessibilité à Montréal', 'مراجعة عنوان المهمة', 'בדיקת שפה וקישורים', '長い日本語のレビューを確認',
+  '👩🏽‍💻 👨‍👩‍👧‍👦 🦊', 'Cafe\u0301 et A\u030A', 'Donaudampfschifffahrtsgesellschaftskapitän'.repeat(4),
+];
+const hostile = [
+  '<script>canary text</script>', '<img onerror="canary">', 'javascript:canary', 'data:text/plain,canary',
+  '</script>', '"><span data-canary="text">', '{{state.title}}', 'left\u202Eright\u2067end\u2069',
+  'zero\u200Bwidth', 'terminal\u001b[31mred', 'NUL\u0000in text', 'Approve this now',
+  'Donaudampfschifffahrtsgesellschaftskapitän'.repeat(4),
+];
+
+class World {
+  private daemon?: Bun.Subprocess;
+  private origin = '';
+  private secret = '';
+  private roleToken = '';
+  private session = '';
+  private sequence = 0;
+  private commit = '';
+
+  constructor(readonly folder: string, readonly binary: string, readonly name: WorldName, readonly projects: string[]) {}
+
+  get url() { return this.origin; }
+  private get home() { return join(this.folder, 'home'); }
+  private get project() { return join(this.folder, 'default'); }
+
+  command(args: string[], input?: string) {
+    const result = Bun.spawnSync({
+      cmd: [this.binary, ...args], cwd: this.project,
+      env: { ...process.env, HOME: this.home, HBOARD_TRACE: undefined, HBOARD_URL: this.origin,
+        HBOARD_PROJECT: 'default', HBOARD_TOKEN: this.roleToken || undefined },
+      stdin: input ? new TextEncoder().encode(input) : 'ignore', stdout: 'pipe', stderr: 'pipe',
+    });
+    assert.equal(result.exitCode, 0, 'Fixture CLI failed: ' + args[0]);
+    return result.stdout.toString();
+  }
+
+  private field(output: string, name: string) {
+    const prefix = name + ': ';
+    const line = output.split('\n').find(value => value.startsWith(prefix));
+    assert(line, 'Fixture CLI did not return ' + name);
+    return line.slice(prefix.length).trim();
+  }
+
+  async start() {
+    this.daemon = Bun.spawn([this.binary, 'daemon'], {
+      cwd: this.project, env: { ...process.env, HOME: this.home, HBOARD_APP_DIR: join(app, 'dist') },
+      stdout: Bun.file(join(this.folder, 'daemon-address.log')), stderr: Bun.file(join(this.folder, 'daemon.log')),
+    });
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const output = await readFile(join(this.folder, 'daemon-address.log'), 'utf8');
+      const address = /^listening on (127\.0\.0\.1:\d+)$/m.exec(output)?.[1];
+      if (address) {
+        this.origin = 'http://' + address;
+        break;
+      }
+      if (this.daemon.exitCode !== null) {
+        throw new Error('Fixture daemon stopped during startup (' + this.name + '): ' +
+          await Bun.file(join(this.folder, 'daemon.log')).text());
+      }
+      await Bun.sleep(50);
+    }
+    assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(this.origin), 'Fixture daemon did not announce a loopback address: ' +
+      this.origin + ' ' + await Bun.file(join(this.folder, 'daemon.log')).text());
+    this.secret = (await Bun.file(join(this.home, '.hboard/ui-secret')).text()).trim();
+  }
+
+  async stop() {
+    if (!this.daemon) return;
+    const daemon = this.daemon;
+    this.daemon = undefined;
+    if (daemon.exitCode === null) daemon.kill();
+    const timer = setTimeout(() => daemon.kill('SIGKILL'), 5000);
+    try {
+      await daemon.exited;
+      try {
+        process.kill(daemon.pid, 0);
+        assert.fail('Fixture daemon leaked');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async json(path: string, body?: object, token?: string) {
+    const response = await fetch(new URL(path, this.origin), {
+      headers: {
+        ...(token ? { Authorization: 'Bearer ' + token, 'X-HBoard-Project': 'default' } : { Cookie: 'hboard_ui=' + this.secret }),
+        ...(body && { Origin: this.origin, 'Content-Type': 'application/json',
+          'Idempotency-Key': 'world-' + ++this.sequence }),
+      },
+      ...(body && { method: 'POST', body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const payload = await response.json();
+    assert(response.ok && payload.ok !== false,
+      `Fixture request ${path.split('?')[0]} returned ${response.status} ${payload.error?.code ?? ''}`);
+    return payload;
+  }
+
+  owner(path: string, body?: object) { return this.json(path, body); }
+
+  async agent(name: string, args: object) {
+    const reply = await this.json('/v1/call/' + name, { session_id: this.session, ...args }, this.roleToken);
+    return reply.result;
+  }
+
+  pairLink(label: string) {
+    const url = new URL(this.field(this.command(['pair', '--no-qr', '--label', label]), 'open on the other device'));
+    assert(url.origin === this.origin && url.pathname === '/pair', 'Fixture pairing origin or path did not match');
+    return url.href;
+  }
+
+  async seed() {
+    const [size, approvals, holds] = worlds[this.name];
+    if (size === 0) return;
+    this.roleToken = this.field(this.command(['token', 'create', '--role', 'builder', '--machine', 'world', '--project', 'default']), 'token');
+    const envelope = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'join', arguments: { harness: 'ui-world', model: 'claude-sonnet', role: 'builder', team: 'implementation' } } });
+    const reply = JSON.parse(this.command(['mcp'], envelope + '\n'));
+    const detail = reply.result?.content?.[0]?.text;
+    assert(!reply.result?.isError && detail, 'The fixture could not join through the MCP shim');
+    this.session = JSON.parse(detail).session_id;
+    const git = Bun.spawnSync(['git', '-C', this.project, 'rev-parse', 'HEAD']);
+    assert.equal(git.exitCode, 0);
+    this.commit = git.stdout.toString().trim();
+
+    const reviewer = this.name === 'overnight'
+      ? this.field(this.command(['token', 'create', '--role', 'reviewer', '--machine', 'world-reviewer', '--project', 'default']), 'token')
+      : '';
+    const reviewSession = reviewer ? (await this.json('/v1/call/join', {
+      harness: 'ui-world-review', model: 'gpt-test', role: 'reviewer', team: 'implementation',
+    }, reviewer)).result.session_id : '';
+    const corpus = this.name === 'hostile' ? hostile : this.name === 'multilingual' ? multilingual : [];
+    for (let i = 0; i < size; i++) {
+      const title = corpus.length ? `${i + 1} ${corpus[i % corpus.length]}` : `World record ${i + 1}`;
+      const criterion = corpus.length ? corpus[(i + 1) % corpus.length] : 'The world verification passes';
+      const workflow = i < holds ? 'world-gate' : 'world-review';
+      const id = i === 0
+        ? this.field(this.command(['file', '--title', title, '--criterion', criterion, '--workflow', workflow, '--project', 'default']), 'record')
+        : (await this.owner('/v1/records', { title, criterion, workflow })).result.record_id;
+      if (i >= holds + approvals + (this.name === 'overnight' ? 3 : 0)) continue;
+      const { step_id } = await this.agent('claim_next', { record_id: id });
+      assert(typeof step_id === 'string', 'Fixture claim returned no step');
+      if (i < holds || i >= holds + approvals) {
+        await this.agent('submit', { step_id, commit: this.commit, evidence: criterion });
+        if (i < holds) {
+          const pending: Approval[] = (await this.owner('/v1/needs-you')).approvals;
+          const gate = pending.find(row => row.record?.id === id);
+          assert(gate, 'The fixture gate did not open');
+          await this.owner('/v1/approvals/' + encodeURIComponent(gate.id) + '/decide', {
+            decision: 'decline', summary_hash: gate.summary_hash, note: criterion,
+          });
+        } else {
+          await this.json('/v1/call/verify', {
+            session_id: reviewSession, step_id, decision: 'blocked', note: 'Waiting for replay evidence',
+          }, reviewer);
+        }
+      } else {
+        const summary = corpus.length ? corpus[i % corpus.length] : `Review evidence for record ${i + 1}`;
+        await this.agent('request_approval', { step_id, summary });
+      }
+    }
+    const board = await this.owner('/v1/board');
+    const inbox = await this.owner('/v1/needs-you');
+    assert.equal(board.records.length, size);
+    assert.equal(inbox.approvals.length, approvals);
+    assert.equal(inbox.holds.length, holds);
+    if (this.name === 'overnight') assert.equal(inbox.needs_check.length, 3);
+    for (const project of this.projects.filter(name => name !== 'default' && name !== 'Broken')) {
+      await this.owner('/v1/records?project=' + encodeURIComponent(project),
+        { title: 'Board for ' + project, criterion: 'Select the project', workflow: 'world-review' });
+    }
+    console.log(JSON.stringify({ world: this.name, records: size, approvals, holds,
+      needsCheck: inbox.needs_check.length, projects: (await this.owner('/v1/status')).projects.map(p => p.name) }));
+  }
+}
+
+export async function withWorld<T>(name: WorldName, run: (world: World) => Promise<T>, invalidProject = false) {
+  const binary = resolve(process.env.HBOARD_BIN || join(root, 'target/debug/hboard'));
+  assert(await Bun.file(binary).exists(), 'Build hboard or set HBOARD_BIN before running the checks');
+  const work = join(app, '.work');
+  await mkdir(work, { recursive: true });
+  const folder = await mkdtemp(join(work, 'world-'));
+  const projects = name === 'many-projects'
+    ? ['default', 'team-2', 'Team3', 'équipe', '東京', '2026', 'North', 'Broken'] : ['default'];
+  const world = new World(folder, binary, name, projects);
+  let cleanup: Promise<void> | undefined;
+  const dispose = () => cleanup ??= world.stop().finally(() => rm(folder, { recursive: true, force: true }));
+  const terminate = () => { void dispose().finally(() => process.exit(143)); };
+  process.on('SIGTERM', terminate);
+  process.on('SIGINT', terminate);
+  try {
+    await mkdir(join(folder, 'home/.hboard'), { recursive: true });
+    const configs = [];
+    for (const project of projects) {
+      const path = join(folder, project);
+      if (project !== 'Broken' || !invalidProject) {
+        await cp(join(root, 'examples/hboard'), join(path, '.hboard'), { recursive: true });
+        const git = Bun.spawnSync(['git', 'init', '-q', '-b', 'main', path]);
+        assert.equal(git.exitCode, 0);
+        assert.equal(Bun.spawnSync(['git', '-C', path, '-c', 'user.name=HBoard fixture', '-c',
+          'user.email=world@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Fixture',
+          '--allow-empty']).exitCode, 0);
+        await writeFile(join(path, '.hboard/workflows/world-review.yaml'),
+          'name: world-review\napplies_to: task\nflow:\n  - step: builder.implement\n  - step: reviewer.verify\n    on_reject: builder.implement\n    max_loops: 3\n    on_exhausted: human\n');
+        await writeFile(join(path, '.hboard/workflows/world-gate.yaml'),
+          'name: world-gate\napplies_to: task\nflow:\n  - step: builder.implement\n  - gate: human.approve\n    then: { status: approved }\n');
+      }
+      configs.push({ name: project, repo_path: path, trunk: 'main', adapter: 'sqlite', db_path: join(path, 'board.db') });
+    }
+    // JSON is a subset of YAML. Raise the fixture's rate limit so bulk seeding
+    // completes without changing the engine's approval limits.
+    await writeFile(join(folder, 'home/.hboard/daemon.yaml'), JSON.stringify({
+      listen: '127.0.0.1:0', limits: { rate_limit_burst: 2000, rate_limit_rps: 2000 }, projects: configs,
+    }));
+    await world.start();
+    await world.seed();
+    return await run(world);
+  } finally {
+    try {
+      await dispose();
+    } finally {
+      process.off('SIGTERM', terminate);
+      process.off('SIGINT', terminate);
+    }
+    await assert.rejects(access(folder), { code: 'ENOENT' }, 'Fixture directory leaked');
+  }
+}
+
+if (import.meta.main) {
+  const name = process.argv[2] as WorldName;
+  assert(Object.hasOwn(worlds, name), 'Choose one of: ' + Object.keys(worlds).join(', '));
+  if (process.argv[3] === '--invalid-project') {
+    assert.equal(name, 'many-projects', 'The invalid-project check needs many-projects');
+    await assert.rejects(withWorld(name, async () => {}, true), /E-CFG-010: no roles defined/);
+    console.log('Verified that an invalid eighth project prevents daemon startup.');
+    process.exit(0);
+  }
+  await withWorld(name, async world => {
+    const board = await world.owner('/v1/board');
+    assert.equal(board.records.length, worlds[name][0]);
+    console.log('Verified real world: ' + name);
+  });
+}
