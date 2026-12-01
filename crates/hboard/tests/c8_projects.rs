@@ -106,6 +106,8 @@ async fn start_two_projects() -> Daemon {
         last_sweep: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
         db_paths: std::collections::HashMap::new(),
         own_addr: addr.to_string(), // H8: Origin/Host check target
+        app: hboard::app::AppInfo::embedded(), // S1
+        app_dir: None,              // S1
     };
     let app = router(Arc::new(state));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

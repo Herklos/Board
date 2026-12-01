@@ -10,11 +10,13 @@
 
 | UTC | ID | Commit | Minutes | Tests | Note |
 |---|---|---|---|---|---|
-| 2026-12-01T08:20Z | Q1 | (below) | 5 | 478 (248+230fp) | baseline VERIFY OK on 10-core box; WORK_ORDER_2.md saved verbatim (cmp-checked); b1_readme skips it |
+| 2026-12-01T08:20Z | Q1 | 8c9cc64 | 5 | 478 (248+230fp) | baseline VERIFY OK on 10-core box; WORK_ORDER_2.md saved verbatim (cmp-checked); b1_readme skips it |
+| 2026-12-01T08:55Z | F3 | 2f5bf61 | 35 | 480 (249+231fp) | signal handlers registered before "listening on"; drain test event-driven; +sigterm_right_after_listening_line_exits_zero; h3 30/30; verify 3x VERIFY OK; DN-12 |
 
 ## Decisions (DN-n, continuing from night 1; first new is DN-11)
 
 - DN-11: b1_readme's doc set excludes docs/WORK_ORDER_2.md only. The order is saved verbatim (Q1), so its shorthand references (verify.sh, daemon.yaml) and forward references (app/README.md, docs/OVERNIGHT_REPORT_2.md) cannot be edited away; scanning it made the gate red for a reason unrelated to code. README.md and all other docs/*.md are still scanned in full.
+- DN-12: the new sigterm_right_after_listening_line_exits_zero did not fail on the old code (a657ecd) in 3 batches of 20 on this 10-core macOS box — the race window is too narrow without core pressure, and taskset is absent so the 1-core pin could not run. The reviewer's 4-of-6 reproduction was on a 2-core Linux box. The test stays as a regression guard; the fix itself (handlers created before bind) removes the window by construction.
 
 ## Blocked
 

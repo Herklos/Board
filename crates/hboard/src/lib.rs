@@ -1,6 +1,7 @@
 //! hboard: the daemon binary crate. Thin glue over hboard-core, hboard-sqlite, hboard-mcp.
 
 pub mod api;
+pub mod app;
 pub mod cli;
 pub mod doctor;
 pub mod export;

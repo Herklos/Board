@@ -1,0 +1,516 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! S1: the embedded app bundle under /app/ — content types, path safety
+//! (raw and double-encoded), the HBOARD_APP_DIR override, the /app/ header
+//! set vs the legacy pages, cache rules, /v1/status "app" field, and a
+//! real-process refusal when the override folder has no index.html.
+
+use hboard::api::server::{router, ApiState, CSP};
+use hboard::app::{hash_files, AppInfo, APP_CSP};
+use hboard_core::config::workflows::BoardConfig;
+use hboard_core::engine::clock::FakeClock;
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_sqlite::SqliteStore;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn repo_root() -> PathBuf {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let d = std::env::temp_dir().join(format!("hboard-s1-{}-{}-{}", tag, std::process::id(), n));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+struct D {
+    base: String,
+    ui_secret: String,
+    _listener_guard: (),
+}
+
+/// Serve the router on 127.0.0.1:0 with the given app_dir override.
+async fn fixture(tag: &str, app_dir: Option<PathBuf>) -> D {
+    let dir = temp_dir(tag);
+    let store = Arc::new(SqliteStore::open(dir.join("board.db").to_str().unwrap()).unwrap());
+    let clock = Arc::new(FakeClock::new(1_700_000_000));
+    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let engine = Engine::new(
+        store,
+        clock,
+        EngineConfig {
+            board,
+            project: "default".into(),
+            ..EngineConfig::default()
+        },
+    );
+    let ui_secret = format!("s1-secret-{}", tag);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut state = ApiState::single(
+        Arc::new(engine),
+        Arc::new(FakeClock::new(1_700_000_000)),
+        ui_secret.clone(),
+    );
+    state.own_addr = addr.to_string();
+    if let Some(d) = &app_dir {
+        // Hash the folder's files the way startup_app does.
+        let mut files: Vec<(String, Vec<u8>)> = vec![];
+        collect_dir(d, d, &mut files);
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        state.app = AppInfo {
+            source: "dir".into(),
+            hash: hash_files(files.iter().map(|(p, b)| (p.as_str(), b.as_slice()))),
+        };
+        state.app_dir = Some(d.clone());
+    }
+    let app = router(Arc::new(state));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    D {
+        base: format!("http://{}", addr),
+        ui_secret,
+        _listener_guard: (),
+    }
+}
+
+fn collect_dir(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            collect_dir(root, &p, out);
+        } else {
+            let rel = p
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('\\', "/");
+            out.push((rel, std::fs::read(&p).unwrap()));
+        }
+    }
+}
+
+/// A fixture app dir with one file per content-type extension plus a hashed js.
+fn fixture_dir(tag: &str) -> PathBuf {
+    let d = temp_dir(tag);
+    std::fs::create_dir_all(d.join("assets")).unwrap();
+    std::fs::write(d.join("index.html"), "<html>s1 fixture</html>").unwrap();
+    std::fs::write(d.join("assets/app-a1b2c3d4.js"), "// js").unwrap();
+    std::fs::write(d.join("style.css"), "body{}").unwrap();
+    std::fs::write(d.join("icon.svg"), "<svg/>").unwrap();
+    std::fs::write(d.join("pic.png"), b"\x89PNG fake").unwrap();
+    d
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+/// Raw HTTP/1.1 GET over TCP so the request line keeps dot/percent segments
+/// that a URL parser would normalise away.
+async fn raw_get(base: &str, raw_path: &str) -> (u16, String, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = base.strip_prefix("http://").unwrap();
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(
+        format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            raw_path, addr
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let status: u16 = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let (head, body) = match text.split_once("\r\n\r\n") {
+        Some((h, b)) => (h.to_string(), b.to_string()),
+        None => (text.clone(), String::new()),
+    };
+    (status, head, body)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_serves_dir_bundle_with_content_types() {
+    let d = fixture_dir("ct");
+    let fx = fixture("ct", Some(d)).await;
+    let c = client();
+    for (path, ct) in [
+        ("/app/", "text/html; charset=utf-8"),
+        ("/app/index.html", "text/html; charset=utf-8"),
+        (
+            "/app/assets/app-a1b2c3d4.js",
+            "text/javascript; charset=utf-8",
+        ),
+        ("/app/style.css", "text/css; charset=utf-8"),
+        ("/app/icon.svg", "image/svg+xml"),
+        ("/app/pic.png", "image/png"),
+    ] {
+        let r = c.get(format!("{}{}", fx.base, path)).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 200, "{}", path);
+        assert_eq!(
+            r.headers().get("content-type").unwrap().to_str().unwrap(),
+            ct,
+            "{}",
+            path
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_traversal_and_encoded_paths_are_404() {
+    let fx = fixture("trav", None).await; // embedded placeholder
+    for raw in [
+        "/app/../v1/status",
+        "/app/%2e%2e/%2e%2e/etc/passwd",
+        "/app/..%2f..%2fetc%2fpasswd",
+        "/app/%252e%252e/x",
+        "/app/assets/..%5c..",
+        "/app//etc/passwd",
+        "/app/%00",
+    ] {
+        let (status, _head, body) = raw_get(&fx.base, raw).await;
+        assert_eq!(status, 404, "{} -> {}", raw, status);
+        assert!(
+            !body.contains("root:") && !body.contains("\"ok\""),
+            "{} leaked content: {}",
+            raw,
+            &body[..body.len().min(120)]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_dir_edit_seen_between_requests() {
+    let d = temp_dir("edit");
+    std::fs::write(d.join("index.html"), "version one").unwrap();
+    let fx = fixture("edit", Some(d.clone())).await;
+    let c = client();
+    let r = c.get(format!("{}/app/", fx.base)).send().await.unwrap();
+    let b1 = r.text().await.unwrap();
+    assert!(b1.contains("version one"), "{b1}");
+    std::fs::write(d.join("index.html"), "version two").unwrap();
+    let r = c.get(format!("{}/app/", fx.base)).send().await.unwrap();
+    let b2 = r.text().await.unwrap();
+    assert!(b2.contains("version two"), "{b2}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_dir_symlink_out_is_404() {
+    let d = temp_dir("sym");
+    std::fs::write(d.join("index.html"), "ok").unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", d.join("secret.txt")).unwrap();
+    let fx = fixture("sym", Some(d)).await;
+    let (status, _h, body) = raw_get(&fx.base, "/app/secret.txt").await;
+    assert_eq!(status, 404, "{}", status);
+    assert!(
+        !body.contains("root:"),
+        "leaked: {}",
+        &body[..body.len().min(80)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_headers_cache_rules_and_legacy_pages_unchanged() {
+    let d = fixture_dir("hdr");
+    let fx = fixture("hdr", Some(d)).await;
+    let c = client();
+    // /app/ : its own CSP byte for byte, nosniff, no-referrer, no-cache, ETag.
+    let r = c.get(format!("{}/app/", fx.base)).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(
+        r.headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        APP_CSP
+    );
+    assert_eq!(
+        r.headers()
+            .get("x-content-type-options")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "nosniff"
+    );
+    assert_eq!(
+        r.headers()
+            .get("referrer-policy")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "no-referrer"
+    );
+    assert_eq!(
+        r.headers().get("cache-control").unwrap().to_str().unwrap(),
+        "no-cache"
+    );
+    let etag = r
+        .headers()
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    // If-None-Match -> 304.
+    let r = c
+        .get(format!("{}/app/", fx.base))
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 304, "etag {etag}");
+    // Hashed asset: immutable, no no-store.
+    let r = c
+        .get(format!("{}/app/assets/app-a1b2c3d4.js", fx.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let cc = r.headers().get("cache-control").unwrap().to_str().unwrap();
+    assert_eq!(cc, "public, max-age=31536000, immutable", "{cc}");
+    assert_ne!(cc, "no-store");
+    assert_eq!(
+        r.headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        APP_CSP
+    );
+    // Legacy pages keep today's CSP and no-store byte for byte.
+    for p in ["/login", "/"] {
+        let r = c
+            .get(format!("{}{}", fx.base, p))
+            .header("cookie", format!("hboard_ui={}", fx.ui_secret))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            r.headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            CSP,
+            "{}",
+            p
+        );
+        assert_eq!(
+            r.headers().get("cache-control").unwrap().to_str().unwrap(),
+            "no-store",
+            "{}",
+            p
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_redirect_methods_fallback_404() {
+    let d = fixture_dir("redir");
+    let fx = fixture("redir", Some(d)).await;
+    let c = client();
+    // GET /app -> 308 to /app/ (redirects not followed).
+    let r = c.get(format!("{}/app", fx.base)).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 308, "{}", r.status());
+    assert_eq!(
+        r.headers().get("location").unwrap().to_str().unwrap(),
+        "/app/"
+    );
+    // Other methods on /app/ -> 405.
+    let r = c.post(format!("{}/app/", fx.base)).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 405, "{}", r.status());
+    // Extensionless unknown path -> index.html fallback with 200.
+    let r = c
+        .get(format!("{}/app/somepage", fx.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert!(r.text().await.unwrap().contains("s1 fixture"));
+    // Unknown path with an extension -> 404.
+    let r = c
+        .get(format!("{}/app/missing.png", fx.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 404);
+    // HEAD works.
+    let r = c.head(format!("{}/app/", fx.base)).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embedded_placeholder_served_and_status_reports_app() {
+    let fx = fixture("emb", None).await; // app/dist is absent in a fresh clone
+    let c = client();
+    let r = c.get(format!("{}/app/", fx.base)).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert!(r.text().await.unwrap().contains("HBoard"));
+    // The hashed placeholder script is immutable.
+    let r = c
+        .get(format!("{}/app/assets/placeholder-a1b2c3d4.js", fx.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(
+        r.headers().get("cache-control").unwrap().to_str().unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    // /v1/status gains the app block; source is "placeholder" in this build.
+    let r = c
+        .get(format!("{}/v1/status", fx.base))
+        .header("cookie", format!("hboard_ui={}", fx.ui_secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(v["app"]["source"], "placeholder", "{}", v["app"]);
+    let h = v["app"]["hash"].as_str().unwrap();
+    assert_eq!(h.len(), 16, "{h}");
+    assert!(h.chars().all(|c| c.is_ascii_hexdigit()), "{h}");
+    // /v1/* behaves as before without a cookie.
+    let r = c
+        .get(format!("{}/v1/status", fx.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+}
+
+#[test]
+fn app_dir_missing_index_refuses_start_before_binding() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let home = temp_dir("ref-home");
+    let proj = temp_dir("ref-proj");
+    // Copy the repo's .hboard as the project config.
+    copy_dir(&repo_root().join(".hboard"), &proj.join(".hboard"));
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:0\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            proj.display(),
+            proj.join("board.db").display()
+        ),
+    )
+    .unwrap();
+    let empty = temp_dir("ref-empty-appdir"); // no index.html
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .arg("daemon")
+        .env("HOME", &home)
+        .env("HBOARD_APP_DIR", &empty)
+        .current_dir(&proj)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Must exit on its own within 2 s, before printing "listening on".
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "did not refuse in 2s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let mut out = String::new();
+    if let Some(mut so) = child.stdout.take() {
+        let mut r = BufReader::new(&mut so);
+        let mut l = String::new();
+        while r.read_line(&mut l).unwrap() > 0 {
+            out.push_str(&l);
+            l.clear();
+        }
+    }
+    let mut err = String::new();
+    if let Some(mut se) = child.stderr.take() {
+        use std::io::Read;
+        let _ = se.read_to_string(&mut err);
+    }
+    assert!(
+        status.code().is_some() && status.code() != Some(0),
+        "status: {:?}",
+        status
+    );
+    assert!(!out.contains("listening on"), "bound anyway: {out}");
+    assert!(
+        out.contains("E-CFG-041") || err.contains("E-CFG-041"),
+        "E-CFG-041 missing: out={out:?} err={err:?}"
+    );
+    assert!(
+        out.contains("HBOARD_APP_DIR") || err.contains("HBOARD_APP_DIR"),
+        "variable not named: {err}"
+    );
+}
+
+#[test]
+fn app_dir_valid_starts_daemon() {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    let home = temp_dir("ok-home");
+    let proj = temp_dir("ok-proj");
+    copy_dir(&repo_root().join(".hboard"), &proj.join(".hboard"));
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:0\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            proj.display(),
+            proj.join("board.db").display()
+        ),
+    )
+    .unwrap();
+    let d = fixture_dir("ok-appdir");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .arg("daemon")
+        .env("HOME", &home)
+        .env("HBOARD_APP_DIR", &d)
+        .current_dir(&proj)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = std::io::BufReader::new(stdout);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.starts_with("listening on "), "first line: {line:?}");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for e in std::fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let to = dst.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), &to).unwrap();
+        }
+    }
+}

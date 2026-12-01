@@ -298,6 +298,8 @@ fn every_error_code_is_documented() {
         "crates/hboard-core/src/config/validator.rs",
         "crates/hboard-core/src/config/workflows.rs",
         "crates/hboard-core/src/config/daemon.rs",
+        // S1: the daemon-side startup error (HBOARD_APP_DIR) lives in hboard.
+        "crates/hboard/src/app.rs",
     ] {
         src.push_str(&std::fs::read_to_string(root.join(f)).unwrap());
     }

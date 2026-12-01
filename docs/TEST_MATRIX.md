@@ -138,3 +138,12 @@
 | all_or_nothing_acquisition | crates/hboard/tests/n4_resources.rs | pass |
 | unknown_resource_refused_by_validator | crates/hboard/tests/n4_resources.rs | pass |
 | v3_database_upgrades_to_resource_leases | crates/hboard-sqlite/tests/migrations.rs | pass |
+| app_serves_dir_bundle_with_content_types | crates/hboard/tests/s1_app.rs | pass |
+| app_traversal_and_encoded_paths_are_404 | crates/hboard/tests/s1_app.rs (raw TCP) | pass |
+| app_dir_edit_seen_between_requests | crates/hboard/tests/s1_app.rs | pass |
+| app_dir_symlink_out_is_404 | crates/hboard/tests/s1_app.rs | pass |
+| app_headers_cache_rules_and_legacy_pages_unchanged | crates/hboard/tests/s1_app.rs | pass |
+| app_redirect_methods_fallback_404 | crates/hboard/tests/s1_app.rs | pass |
+| embedded_placeholder_served_and_status_reports_app | crates/hboard/tests/s1_app.rs | pass |
+| app_dir_missing_index_refuses_start_before_binding | crates/hboard/tests/s1_app.rs (spawned binary) | pass |
+| app_dir_valid_starts_daemon | crates/hboard/tests/s1_app.rs (spawned binary) | pass |

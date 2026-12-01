@@ -152,6 +152,16 @@ hboard export  --project default --out export/ --since 1234
 A one-shot demo that does steps 1 to 3 in a throwaway directory: `bash scripts/demo.sh`
 (or `fish scripts/demo.fish`). Check the shim before attaching a harness: `bash scripts/probe-shim.sh`.
 
+### The app bundle under /app/
+
+The daemon also serves a static web-app bundle at `/app/` — no login, because the app has to
+load before it can ask for one, so the bundle contains no data and no secret. Today that is a
+committed placeholder (`app/placeholder/`); nothing builds a real app into `app/dist/` yet
+(`app/README.md` explains). The daemon embeds the bundle at build time and reports it on
+`GET /v1/status` as `"app": {"source": "placeholder"|"dist"|"dir", "hash": "<16 hex>"}`. For
+development, `HBOARD_APP_DIR=<folder>` serves that folder instead (read per request); without
+an `index.html` in it the daemon refuses to start with `E-CFG-041`.
+
 ## How work flows
 
 A workflow is a YAML file. This is the shipped `coding-task`:
@@ -199,6 +209,7 @@ The shim exposes 10 MCP tools by default: `join`, `claim_next`, `heartbeat`, `re
 | `~/.hboard/daemon.yaml` | Listen address, projects, lease and inactivity limits |
 | `HBOARD_TOKEN`, `HBOARD_URL` | Used by the shim: the role token and the daemon address |
 | `HBOARD_TRACE=<path>` | Log shim methods and protocol versions only (mode 0600, no arguments, no token) |
+| `HBOARD_APP_DIR=<folder>` | Serve this folder under `/app/` instead of the embedded bundle (must contain `index.html`) |
 
 A change to `.hboard/` takes effect when the daemon restarts, and runs already in flight keep the
 workflow they started with.

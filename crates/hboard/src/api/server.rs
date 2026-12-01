@@ -37,6 +37,10 @@ pub struct ApiState {
     /// H8: the daemon's own bound address ("host:port"); every UI POST must
     /// carry an Origin (or, absent that, a Host) matching it, else 403.
     pub own_addr: String,
+    /// S1: the /app/ bundle info reported by /v1/status.
+    pub app: crate::app::AppInfo,
+    /// S1: HBOARD_APP_DIR override folder, read from disk per request.
+    pub app_dir: Option<std::path::PathBuf>,
 }
 
 impl ApiState {
@@ -52,6 +56,8 @@ impl ApiState {
             last_sweep: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             db_paths: HashMap::new(),
             own_addr: "127.0.0.1:7878".into(),
+            app: crate::app::AppInfo::embedded(),
+            app_dir: None,
         }
     }
 
@@ -125,6 +131,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/login", get(login_form).post(login_submit))
         .route("/logout", post(logout))
         .route("/", get(index))
+        // S1: the static app bundle on its own origin path, no login.
+        .route("/app", get(crate::app::app_redirect))
+        .route("/app/", get(crate::app::app_file))
+        .route("/app/{*path}", get(crate::app::app_file))
         .layer(axum::middleware::from_fn(security_headers_mw))
         .with_state(state)
 }
@@ -153,7 +163,15 @@ async fn security_headers_mw(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    add_security_headers(next.run(req).await)
+    let path = req.uri().path().to_string();
+    let resp = next.run(req).await;
+    // S1: /app/ carries its own header set (its own CSP, its own
+    // Cache-Control rules), set by the app route — leave those alone by an
+    // explicit path-prefix check, not by a global change.
+    if path == "/app" || path.starts_with("/app/") {
+        return resp;
+    }
+    add_security_headers(resp)
 }
 
 fn with_csp(resp: Response) -> Response {
@@ -1038,6 +1056,7 @@ async fn status(State(state): State<Arc<ApiState>>, headers: HeaderMap) -> Respo
     Json(json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
+        "app": { "source": state.app.source, "hash": state.app.hash },
         "started_at": format_epoch(state.started_at),
         "uptime_secs": now - state.started_at,
         "last_sweep_at": if last_sweep > 0 { Value::String(format_epoch(last_sweep)) } else { Value::Null },

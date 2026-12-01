@@ -40,3 +40,4 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-038 | A role's `independent_of` names itself | Point at a different role |
 | E-CFG-039 | A resource in resources.yaml has `capacity` below 1 | Set `capacity: 1` or more |
 | E-CFG-040 | A resource in resources.yaml has `lease_minutes` below 1 | Set `lease_minutes: 1` or more |
+| E-CFG-041 | `HBOARD_APP_DIR` is set but the folder has no `index.html` (daemon refuses to start) | Add an `index.html` to the folder or unset `HBOARD_APP_DIR` |

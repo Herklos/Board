@@ -767,6 +767,9 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let ui_secret = load_or_create_ui_secret()?;
+    // S1: resolve the /app/ bundle (HBOARD_APP_DIR must contain an index.html,
+    // else E-CFG-041 and the daemon refuses to start before binding anything).
+    let (app_info, app_dir) = hboard::app::startup_app()?;
     let default = engines[0].clone();
     // F3: create the signal streams BEFORE binding and before the
     // "listening on" line. tokio registers the process handler when the
@@ -815,6 +818,8 @@ async fn run_daemon(check: bool) -> Result<(), Box<dyn std::error::Error>> {
             .map(|p| (p.name.clone(), p.db_path.clone()))
             .collect(),
         own_addr: addr.to_string(),
+        app: app_info,
+        app_dir,
     });
     let app = api::server::router(state);
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
