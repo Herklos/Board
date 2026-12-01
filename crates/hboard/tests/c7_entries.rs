@@ -151,6 +151,7 @@ fn spec_change_approval_unblocks_task() {
     let approvals = f.store.list_pending_approvals("default").unwrap();
     assert_eq!(approvals.len(), 1);
     let appr = &approvals[0];
+    assert_eq!(appr.created_at.as_deref(), Some("2023-11-14T22:13:20Z"));
     let gate_step = f.store.get_step(&appr.step_id).unwrap();
     assert_eq!(gate_step.name, "gate:human.approve");
     assert_eq!(gate_step.role, "human");

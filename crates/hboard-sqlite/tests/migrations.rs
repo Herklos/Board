@@ -15,6 +15,24 @@ fn schema_version(store: &SqliteStore) -> i64 {
     store.debug_schema_version().unwrap()
 }
 
+fn database_at(tag: &str, version: i64) -> (std::path::PathBuf, rusqlite::Connection) {
+    let path = temp_db(tag);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);",
+    )
+    .unwrap();
+    for (number, name, sql) in &hboard_sqlite::MIGRATIONS[..version as usize] {
+        conn.execute_batch(sql).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, '')",
+            rusqlite::params![number, name],
+        )
+        .unwrap();
+    }
+    (path, conn)
+}
+
 #[test]
 fn fresh_database_reaches_latest_version() {
     let path = temp_db("fresh");
@@ -41,38 +59,15 @@ fn legacy_fixture_upgrades_with_data_intact() {
 
 #[test]
 fn v4_database_upgrades_to_agent_created_revoked() {
-    // S3: build a real v4 database by applying exactly the migrations a v4
-    // binary knows (MIGRATIONS[..4]) plus its schema_migrations rows, seed one
-    // agent row, and close.
-    let path = temp_db("v4");
-    {
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);",
-        )
-        .unwrap();
-        for (version, name, sql) in hboard_sqlite::MIGRATIONS {
-            if *version > 4 {
-                continue;
-            }
-            conn.execute_batch(sql).unwrap();
-            conn.execute(
-                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, '')",
-                rusqlite::params![version, name],
-            )
-            .unwrap();
-        }
-        conn.execute(
-            "INSERT INTO agents (id, role, machine, token_hash, last_seen_at, project) VALUES ('builder-laptop', 'builder', 'laptop', 'cafe', NULL, 'default')",
-            [],
-        )
-        .unwrap();
-    }
+    let (path, conn) = database_at("v4", 4);
+    conn.execute(
+        "INSERT INTO agents (id, role, machine, token_hash, last_seen_at, project) VALUES ('builder-laptop', 'builder', 'laptop', 'cafe', NULL, 'default')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
     let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
     assert_eq!(schema_version(&store), SCHEMA_VERSION);
-    // W3-4 follow-up (a) bumped the schema to 6 (approvals.created_at); the
-    // assertion changed from == 5 to == 6 with migration 6 (Deviations).
-    assert_eq!(SCHEMA_VERSION, 6);
     // Migration 5 added created_at/revoked_at; the pre-migration row is
     // intact and active, with NULL created/revoked.
     let agent = store.get_agent_by_token_hash("cafe").unwrap().unwrap();
@@ -118,36 +113,15 @@ fn newer_database_is_refused() {
 
 #[test]
 fn v5_database_upgrades_to_approval_created_at() {
-    // W3-4 follow-up (a): build a real v5 database (MIGRATIONS[..5] + rows),
-    // seed one approval, open with this binary -> migration 6 adds
-    // approvals.created_at; the old row keeps NULL (field omitted in JSON).
-    let path = temp_db("v5");
-    {
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);",
-        )
-        .unwrap();
-        for (version, name, sql) in hboard_sqlite::MIGRATIONS {
-            if *version > 5 {
-                continue;
-            }
-            conn.execute_batch(sql).unwrap();
-            conn.execute(
-                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, '')",
-                rusqlite::params![version, name],
-            )
-            .unwrap();
-        }
-        conn.execute(
-            "INSERT INTO approvals (id, step_id, summary, summary_hash, state, decided_by, decided_at, note) VALUES ('appr-old', 'default#1:0', 'old spec', 'hash', 'pending', NULL, NULL, NULL)",
-            [],
-        )
-        .unwrap();
-    }
+    let (path, conn) = database_at("v5", 5);
+    conn.execute(
+        "INSERT INTO approvals (id, step_id, summary, summary_hash, state, decided_by, decided_at, note) VALUES ('appr-old', 'default#1:0', 'old spec', 'hash', 'pending', NULL, NULL, NULL)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
     let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
     assert_eq!(schema_version(&store), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 6);
     let old = store.get_approval("appr-old").unwrap();
     assert_eq!(old.id, "appr-old");
     assert!(old.created_at.is_none(), "pre-migration row: NULL");

@@ -28,7 +28,9 @@ fn main() {
         .unwrap_or(false);
     // Schema version: parse the const out of hboard-sqlite's source so the
     // two never drift.
-    let src = std::fs::read_to_string("../hboard-sqlite/src/lib.rs").unwrap_or_default();
+    let schema_source = "../hboard-sqlite/src/lib.rs";
+    println!("cargo:rerun-if-changed={schema_source}");
+    let src = std::fs::read_to_string(schema_source).unwrap_or_default();
     let schema = src
         .split("pub const SCHEMA_VERSION: i64 = ")
         .nth(1)

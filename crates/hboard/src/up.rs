@@ -4,7 +4,9 @@
 //! `listen` from daemon.yaml, then `http://127.0.0.1:7878`.
 
 use hboard_core::config::daemon::DaemonConfig;
+use std::borrow::Cow;
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 include!(concat!(env!("OUT_DIR"), "/examples_hboard.rs"));
@@ -59,36 +61,53 @@ pub fn daemon_addr_path(home: &Path) -> PathBuf {
     home.join(".hboard/daemon.addr")
 }
 
-/// W3-3: the address `hboard up` may print. A wildcard listen (0.0.0.0, ::) is
-/// not a usable address, so with no `public_url` in daemon.yaml this refuses
-/// (Err) and the caller prints a next line asking for public_url instead.
-/// With public_url set, that URL is the printed one.
-pub fn display_url(url: &str, public_url: Option<&str>) -> Result<String, String> {
-    if let Some(p) = public_url.map(str::trim).filter(|s| !s.is_empty()) {
-        return Ok(p.to_string());
+/// Detect unspecified IPs in numeric listen addresses.
+pub(crate) fn is_wildcard_listen(listen: &str) -> bool {
+    listen
+        .parse::<SocketAddr>()
+        .is_ok_and(|addr| addr.ip().is_unspecified())
+}
+
+fn wildcard_loopback(url: &reqwest::Url) -> Option<IpAddr> {
+    match url.host_str() {
+        Some("0.0.0.0") => Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        Some("[::]") => Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        _ => None,
     }
-    let no_scheme = url.split("://").nth(1).unwrap_or(url);
-    let authority = no_scheme.split('/').next().unwrap_or(no_scheme);
-    let hostport = authority.rsplit('@').next().unwrap_or(authority);
-    let host = if let Some(rest) = hostport.strip_prefix('[') {
-        match rest.find(']') {
-            Some(i) => rest[..i].to_string(),
-            None => hostport.to_string(),
-        }
-    } else {
-        match hostport.rfind(':') {
-            Some(i) if hostport[i + 1..].parse::<u16>().is_ok() => hostport[..i].to_string(),
-            _ => hostport.to_string(),
-        }
+}
+
+/// A wildcard listener is reachable locally on the loopback address of the
+/// same family. Keep the original URL for presentation and configuration.
+pub fn local_probe_url(url: &str) -> Cow<'_, str> {
+    let Ok(mut parsed) = reqwest::Url::parse(url) else {
+        return Cow::Borrowed(url);
     };
-    if host.is_empty() || host == "0.0.0.0" || host == "::" {
-        // The wildcard address itself is never printed back (W3-3).
+    let Some(loopback) = wildcard_loopback(&parsed) else {
+        return Cow::Borrowed(url);
+    };
+    if parsed.set_ip_host(loopback).is_err() {
+        return Cow::Borrowed(url);
+    }
+    Cow::Owned(parsed.to_string().trim_end_matches('/').to_string())
+}
+
+/// Prefer the configured public URL and refuse to display a wildcard.
+pub fn display_url<'a>(url: &'a str, public_url: Option<&'a str>) -> Result<&'a str, &'static str> {
+    let shown = public_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(url);
+    let absolute = if shown.contains("://") {
+        Cow::Borrowed(shown)
+    } else {
+        Cow::Owned(format!("http://{shown}"))
+    };
+    if reqwest::Url::parse(&absolute).is_ok_and(|parsed| wildcard_loopback(&parsed).is_some()) {
         return Err(
-            "the listen address is a wildcard (binds every interface); no usable address can be printed"
-                .to_string(),
+            "the address is a wildcard (binds every interface); no usable address can be printed",
         );
     }
-    Ok(url.to_string())
+    Ok(shown)
 }
 
 /// Write the real bound address, one line, mode 600. Called after bind.
@@ -120,8 +139,9 @@ pub fn remove_daemon_addr(home: &Path) {
 
 /// Does the URL's address answer TCP at all (300 ms ceiling)?
 pub fn url_answers(url: &str) -> bool {
-    use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-    let no_scheme = url.trim().split("://").last().unwrap_or(url);
+    use std::net::{TcpStream, ToSocketAddrs};
+    let url = local_probe_url(url.trim());
+    let no_scheme = url.split("://").last().unwrap_or(&url);
     let hp = no_scheme.split('/').next().unwrap_or(no_scheme).trim();
     let addrs: Vec<SocketAddr> = match hp.parse::<SocketAddr>() {
         Ok(a) => vec![a],

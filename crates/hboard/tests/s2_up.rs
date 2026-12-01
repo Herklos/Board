@@ -6,7 +6,7 @@
 use hboard::up::{resolve_url_order, url_answers};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -44,23 +44,32 @@ impl Drop for Up {
 /// Run `hboard up --json` with a temp HOME and project cwd; collect output.
 /// daemon.yaml is pre-written with port 0 (the default fixed port would
 /// collide between parallel tests); init must not overwrite it.
-fn run_up(tag: &str, extra_args: &[&str]) -> Up {
+fn run_up(tag: &str) -> Up {
+    let (home, proj) = configure_up(tag, "listen: 127.0.0.1:0\n");
+    run_configured_up(home, proj, &["--json"])
+}
+
+fn configure_up(tag: &str, settings: &str) -> (PathBuf, PathBuf) {
     let home = temp_dir(&format!("{}-home", tag));
     let proj = temp_dir(&format!("{}-proj", tag));
     std::fs::create_dir_all(home.join(".hboard")).unwrap();
     std::fs::write(
         home.join(".hboard/daemon.yaml"),
         format!(
-            "listen: 127.0.0.1:0\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}/board.db\n",
+            "{settings}projects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}/board.db\n",
             proj.display(),
             proj.display()
         ),
     )
     .unwrap();
-    let mut args = vec!["up", "--json"];
-    args.extend_from_slice(extra_args);
+    (home, proj)
+}
+
+fn run_configured_up(home: PathBuf, proj: PathBuf, args: &[&str]) -> Up {
     let out = Command::new(env!("CARGO_BIN_EXE_hboard"))
-        .args(&args)
+        .arg("up")
+        .args(args)
+        .env_remove("HBOARD_URL")
         .env("HOME", &home)
         .current_dir(&proj)
         .output()
@@ -68,15 +77,16 @@ fn run_up(tag: &str, extra_args: &[&str]) -> Up {
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     let code = out.status.code().unwrap_or(-1);
-    let v: serde_json::Value =
-        serde_json::from_str(stdout.trim()).unwrap_or(serde_json::Value::Null);
+    let daemon_pid = std::fs::read_to_string(proj.join("board.db.lock"))
+        .ok()
+        .and_then(|lock| lock.lines().next()?.trim().parse().ok());
     Up {
         out: stdout,
         err: stderr,
         code,
         home,
         proj,
-        daemon_pid: v["pid"].as_u64().map(|p| p as u32),
+        daemon_pid,
     }
 }
 
@@ -179,7 +189,7 @@ fn url_answers_checks_tcp() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn up_on_empty_home_starts_daemon_and_status_answers() {
-    let mut up = run_up("start", &[]);
+    let mut up = run_up("start");
     assert_eq!(up.code, 0, "err: {}", up.err);
     let v: serde_json::Value = serde_json::from_str(up.out.trim()).unwrap();
     assert_eq!(v["started"], true);
@@ -227,7 +237,7 @@ async fn up_on_empty_home_starts_daemon_and_status_answers() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn second_up_attaches_and_after_kill9_starts_new() {
-    let mut up1 = run_up("attach", &[]);
+    let mut up1 = run_up("attach");
     assert_eq!(up1.code, 0, "{}", up1.err);
     let v1: serde_json::Value = serde_json::from_str(up1.out.trim()).unwrap();
     let url1 = v1["url"].as_str().unwrap().to_string();
@@ -355,12 +365,9 @@ fn up_foreground_prints_url_and_exits_zero_on_sigterm() {
         .unwrap();
     let stdout = child.stdout.take().unwrap();
     let mut reader = BufReader::new(stdout);
-    let mut line1 = String::new();
-    reader.read_line(&mut line1).unwrap();
-    assert!(line1.starts_with("listening on "), "line1: {line1:?}");
-    let mut line2 = String::new();
-    reader.read_line(&mut line2).unwrap();
-    assert!(line2.contains("is running at http://"), "line2: {line2:?}");
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.contains("is running at http://"), "{line:?}");
     let pid = child.id();
     let _ = Command::new("kill")
         .args(["-TERM", &pid.to_string()])
@@ -436,27 +443,6 @@ fn init_from_installed_binary_in_empty_dir() {
     );
 }
 
-/// Read all stdout lines of a child with a timeout (used by foreground test helpers).
-#[allow(dead_code)]
-fn read_lines(child: &mut Child, n: usize) -> Vec<String> {
-    let stdout = child.stdout.take().unwrap();
-    let mut reader = BufReader::new(stdout);
-    let mut out = vec![];
-    for _ in 0..n {
-        let mut l = String::new();
-        if reader.read_line(&mut l).unwrap_or(0) == 0 {
-            break;
-        }
-        out.push(l);
-    }
-    out
-}
-
-#[allow(dead_code)]
-fn unused(_w: &mut dyn Write) {}
-
-// ---------- W3-3: wildcard listen is never printed as a usable URL ----------
-
 #[test]
 fn display_url_rules() {
     // public_url wins when set.
@@ -477,6 +463,14 @@ fn display_url_rules() {
         hboard::up::display_url("http://100.64.1.2:7878", None).unwrap(),
         "http://100.64.1.2:7878"
     );
+    assert_eq!(
+        hboard::up::local_probe_url("http://0.0.0.0:7878"),
+        "http://127.0.0.1:7878"
+    );
+    assert_eq!(
+        hboard::up::local_probe_url("http://[::]:7878"),
+        "http://[::1]:7878"
+    );
     // Wildcard addresses are refused (also in [::]:port and bare forms).
     for bad in ["http://0.0.0.0:7878", "http://[::]:7878", "0.0.0.0:7878"] {
         assert!(
@@ -484,108 +478,83 @@ fn display_url_rules() {
             "{bad} must be refused"
         );
         assert!(hboard::up::display_url(bad, Some("")).is_err());
-    }
-}
-
-/// Run `hboard up` against a pre-written wildcard daemon.yaml. Returns the Up
-/// with daemon_pid set from the JSON (drop guard kills the daemon).
-fn run_up_wildcard(tag: &str, extra_yaml: &str, json: bool) -> Up {
-    let home = temp_dir(&format!("{}-home", tag));
-    let proj = temp_dir(&format!("{}-proj", tag));
-    std::fs::create_dir_all(home.join(".hboard")).unwrap();
-    std::fs::write(
-        home.join(".hboard/daemon.yaml"),
-        format!(
-            "listen: 0.0.0.0:0\nlisten_all_interfaces: true\n{extra_yaml}projects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}/board.db\n",
-            proj.display(),
-            proj.display()
-        ),
-    )
-    .unwrap();
-    let mut args = vec!["up"];
-    if json {
-        args.push("--json");
-    }
-    let out = Command::new(env!("CARGO_BIN_EXE_hboard"))
-        .args(&args)
-        .env("HOME", &home)
-        .current_dir(&proj)
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    let v: serde_json::Value =
-        serde_json::from_str(stdout.trim()).unwrap_or(serde_json::Value::Null);
-    Up {
-        out: stdout,
-        err: stderr,
-        code: out.status.code().unwrap_or(-1),
-        home,
-        proj,
-        daemon_pid: v["pid"].as_u64().map(|p| p as u32),
+        assert!(hboard::up::display_url("http://127.0.0.1:7878", Some(bad)).is_err());
     }
 }
 
 #[test]
-fn up_wildcard_listen_without_public_url_refuses_to_print_0000() {
-    // Plain output: never http://0.0.0.0:..., and a next line asks for public_url.
-    let up = run_up_wildcard("wild", "", false);
-    assert_eq!(
-        up.code, 0,
-        "daemon started; only the printed address is refused: {}",
-        up.err
+fn up_wildcard_listen_starts_and_attaches_without_printing_wildcard_url() {
+    let (home, proj) = configure_up(
+        "wildcard",
+        "listen: 0.0.0.0:0\nlisten_all_interfaces: true\n",
     );
-    assert!(
-        !up.out.contains("0.0.0.0"),
-        "up must never print the wildcard address: {}",
-        up.out
-    );
-    assert!(
-        up.out.contains("public_url"),
-        "the next line must ask for public_url: {}",
-        up.out
-    );
-    // Stop the daemon we started: attach with --json to learn its pid, then
-    // the drop guard kills it.
+    let up = run_configured_up(home, proj, &[]);
+    assert_eq!(up.code, 0, "{}", up.err);
+    assert!(!up.out.contains("0.0.0.0"), "{}", up.out);
+    assert!(up.out.contains("public_url"), "{}", up.out);
+    let daemon_pid = up.daemon_pid.unwrap();
+
     let attach = Command::new(env!("CARGO_BIN_EXE_hboard"))
         .args(["up", "--json"])
+        .env_remove("HBOARD_URL")
         .env("HOME", &up.home)
         .current_dir(&up.proj)
         .output()
         .unwrap();
-    let v: serde_json::Value =
-        serde_json::from_str(&String::from_utf8_lossy(&attach.stdout)).unwrap_or_default();
-    if let Some(pid) = v["pid"].as_u64() {
-        let _ = Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .output();
-    }
-}
-
-#[test]
-fn up_wildcard_listen_json_refuses_url_and_asks_public_url() {
-    let mut up = run_up_wildcard("wildjson", "", true);
-    assert_eq!(up.code, 0, "{}", up.err);
-    assert!(!up.out.contains("0.0.0.0"), "{}", up.out);
-    let v: serde_json::Value = serde_json::from_str(up.out.trim()).unwrap();
-    assert_eq!(v["url"], serde_json::Value::Null, "{v}");
-    assert_eq!(v["started"], true, "{v}");
-    assert!(v["pid"].as_u64().unwrap() > 0, "{v}");
+    assert!(attach.status.success(), "{attach:?}");
+    let v: serde_json::Value = serde_json::from_slice(&attach.stdout).unwrap();
+    assert!(v["url"].is_null(), "{v}");
+    assert_eq!(v["started"], false, "{v}");
+    assert_eq!(v["pid"], daemon_pid, "{v}");
     assert!(v["next"].as_str().unwrap().contains("public_url"), "{v}");
-    // Drop guard kills the daemon (daemon_pid set from the JSON).
-    up.daemon_pid = v["pid"].as_u64().map(|p| p as u32);
 }
 
 #[test]
 fn up_wildcard_listen_with_public_url_prints_public_url() {
-    let mut up = run_up_wildcard("wildpub", "public_url: https://h.tailnet.ts.net\n", true);
-    assert_eq!(up.code, 0, "{}", up.err);
-    assert!(!up.out.contains("0.0.0.0"), "{}", up.out);
-    let v: serde_json::Value = serde_json::from_str(up.out.trim()).unwrap();
-    assert_eq!(
-        v["url"].as_str().unwrap(),
-        "https://h.tailnet.ts.net",
-        "{v}"
+    let (home, proj) = configure_up(
+        "wildcard-public",
+        "listen: 0.0.0.0:0\nlisten_all_interfaces: true\npublic_url: https://h.tailnet.ts.net\n",
     );
-    up.daemon_pid = v["pid"].as_u64().map(|p| p as u32);
+    let up = run_configured_up(home, proj, &["--json"]);
+    assert_eq!(up.code, 0, "{}", up.err);
+    let v: serde_json::Value = serde_json::from_str(up.out.trim()).unwrap();
+    assert_eq!(v["url"], "https://h.tailnet.ts.net");
+    assert_eq!(v["started"], true);
+    assert_eq!(v["pid"], up.daemon_pid.unwrap());
+}
+
+#[tokio::test]
+async fn foreground_wildcard_json_stdout_contains_only_the_status() {
+    use tokio::io::AsyncBufReadExt;
+
+    let (home, proj) = configure_up(
+        "wildcard-fg",
+        "listen: 0.0.0.0:0\nlisten_all_interfaces: true\n",
+    );
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["up", "--foreground", "--json"])
+        .env("HOME", &home)
+        .current_dir(&proj)
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stdout.read_line(&mut line),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert!(v["url"].is_null(), "{v}");
+    assert_eq!(v["started"], true, "{v}");
+    assert_eq!(v["pid"], child.id().unwrap(), "{v}");
+    assert!(v["next"].as_str().unwrap().contains("public_url"), "{v}");
+    assert!(!line.contains("0.0.0.0"), "{line}");
+    child.kill().await.unwrap();
+    line.clear();
+    assert_eq!(stdout.read_line(&mut line).await.unwrap(), 0, "{line}");
 }

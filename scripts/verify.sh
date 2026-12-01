@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 BIN="$PWD/target/debug/hboard"
-LOG="$(mktemp /tmp/hboard-verify-XXXXXX.log)"
+LOG="$(mktemp /tmp/hboard-verify-XXXXXX)"
 DAEMON_PID=""
 cleanup() {
     if [ -n "$DAEMON_PID" ] && kill -0 "$DAEMON_PID" 2>/dev/null; then
@@ -31,11 +31,9 @@ step "H1 failpoint pass: cargo test -p hboard --features failpoints"
 # The crash tests only compile with the failpoints feature; the spawned
 # daemon binary is rebuilt with it for this pass (HBOARD_FAILPOINT is unset
 # everywhere else, so no other test can abort).
-FPLOG="$(mktemp /tmp/hboard-verify-fp-XXXXXX.log)"
-timeout 900 cargo test -p hboard --features failpoints >"$FPLOG" 2>&1 || { tail -30 "$FPLOG"; fail "failpoint tests"; }
-fp_passed=$(grep -E '^test result' "$FPLOG" | awk '{s+=$4} END {print s+0}')
-fp_failed=$(grep -E '^test result' "$FPLOG" | awk '{s+=$6} END {print s+0}')
-rm -f "$FPLOG"
+timeout 900 cargo test -p hboard --features failpoints >"$LOG" 2>&1 || { tail -30 "$LOG"; fail "failpoint tests"; }
+fp_passed=$(grep -E '^test result' "$LOG" | awk '{s+=$4} END {print s+0}')
+fp_failed=$(grep -E '^test result' "$LOG" | awk '{s+=$6} END {print s+0}')
 [ "$fp_failed" -eq 0 ] || fail "$fp_failed failpoint tests failed"
 echo "   failpoint pass: $fp_passed passed, $fp_failed failed"
 

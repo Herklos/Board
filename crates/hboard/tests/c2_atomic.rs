@@ -91,6 +91,15 @@ impl Store for FailingStore {
         self.inner.list_records(filter)
     }
 
+    fn list_records_page(
+        &self,
+        project: &str,
+        after: Option<(&str, &str)>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Record>, StoreError> {
+        self.inner.list_records_page(project, after, limit)
+    }
+
     fn create_run(&self, run: &Run) -> Result<(), StoreError> {
         if self.bump() {
             return Err(StoreError::Backend("injected failure".into()));
@@ -129,6 +138,10 @@ impl Store for FailingStore {
 
     fn list_steps_by_state(&self, project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
         self.inner.list_steps_by_state(project, state)
+    }
+
+    fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
+        self.inner.list_steps_for_record(record_id)
     }
 
     fn list_queued_steps(
@@ -171,8 +184,13 @@ impl Store for FailingStore {
         self.inner.get_event_by_key(key)
     }
 
-    fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
-        self.inner.list_events_since(project, since)
+    fn list_events_page(
+        &self,
+        project: &str,
+        since: i64,
+        limit: Option<i64>,
+    ) -> Result<Vec<Event>, StoreError> {
+        self.inner.list_events_page(project, since, limit)
     }
 
     fn create_approval(&self, a: &Approval) -> Result<(), StoreError> {
@@ -382,6 +400,15 @@ impl Store for FailingView<'_> {
         self.inner.list_records(filter)
     }
 
+    fn list_records_page(
+        &self,
+        project: &str,
+        after: Option<(&str, &str)>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Record>, StoreError> {
+        self.inner.list_records_page(project, after, limit)
+    }
+
     fn create_run(&self, run: &Run) -> Result<(), StoreError> {
         if self.bump() {
             return Err(StoreError::Backend("injected failure".into()));
@@ -420,6 +447,10 @@ impl Store for FailingView<'_> {
 
     fn list_steps_by_state(&self, project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
         self.inner.list_steps_by_state(project, state)
+    }
+
+    fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
+        self.inner.list_steps_for_record(record_id)
     }
 
     fn list_queued_steps(
@@ -462,8 +493,13 @@ impl Store for FailingView<'_> {
         self.inner.get_event_by_key(key)
     }
 
-    fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
-        self.inner.list_events_since(project, since)
+    fn list_events_page(
+        &self,
+        project: &str,
+        since: i64,
+        limit: Option<i64>,
+    ) -> Result<Vec<Event>, StoreError> {
+        self.inner.list_events_page(project, since, limit)
     }
 
     fn create_approval(&self, a: &Approval) -> Result<(), StoreError> {

@@ -191,10 +191,8 @@ fn home_dir() -> std::path::PathBuf {
 /// S2: `hboard up [--foreground] [--json]`. Returns the exit code.
 async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error::Error>> {
     let version = env!("CARGO_PKG_VERSION");
+    hboard::up::init_missing()?;
     if foreground {
-        // Run the daemon in this process, exactly like `hboard daemon`, and
-        // print the same "is running at" line after "listening on".
-        hboard::up::init_missing()?;
         let (tx, rx) = tokio::sync::oneshot::channel::<String>();
         let task =
             tokio::spawn(
@@ -215,9 +213,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
         task.await.map_err(|e| e.to_string())??;
         return Ok(0);
     }
-    // 1. Init anything missing; never overwrite.
-    hboard::up::init_missing()?;
-    // 2. Probe the resolved URL with the file secret.
+    // Probe the resolved URL with the file secret.
     let url = hboard::up::resolve_url(None);
     let home = home_dir();
     let secret = std::fs::read_to_string(home.join(".hboard/ui-secret")).unwrap_or_default();
@@ -225,8 +221,9 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()?;
+    let probe_url = hboard::up::local_probe_url(&url);
     let probe = client
-        .get(format!("{}/v1/status", url))
+        .get(format!("{}/v1/status", probe_url.trim_end_matches('/')))
         .header(reqwest::header::COOKIE, format!("hboard_ui={}", secret))
         .send()
         .await;
@@ -315,11 +312,6 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
     Ok(0)
 }
 
-/// W3-3: the up output with a usable address. A wildcard listen (0.0.0.0/::)
-/// with no public_url in daemon.yaml is never printed as http://0.0.0.0:...;
-/// instead the run prints a next line asking for public_url (DN-30: exit code
-/// stays 0 — the daemon did start or attach, only the printed address is
-/// refused). With public_url set, that URL is printed.
 fn print_up_display(
     url: &str,
     pid: Option<u32>,
@@ -330,8 +322,9 @@ fn print_up_display(
 ) {
     let cfg = config::DaemonConfig::load(&home.join(".hboard/daemon.yaml")).ok();
     let public_url = cfg.as_ref().and_then(|c| c.public_url.as_deref());
+    let next = "set public_url in ~/.hboard/daemon.yaml to the address other devices use, then run hboard up again";
     match hboard::up::display_url(url, public_url) {
-        Ok(shown) => print_up_lines(&shown, pid, started, version, json, home),
+        Ok(shown) => print_up_lines(shown, pid, started, version, json, home),
         Err(why) => {
             if json {
                 println!(
@@ -339,7 +332,7 @@ fn print_up_display(
                     serde_json::json!({
                         "url": null, "pid": pid, "started": started, "version": version,
                         "error": why,
-                        "next": "set public_url in ~/.hboard/daemon.yaml to the address other devices use (e.g. https://host.tailnet.ts.net), then run hboard up again"
+                        "next": next
                     })
                 );
             } else {
@@ -347,7 +340,7 @@ fn print_up_display(
                     "HBoard {} is running, but no usable address can be printed",
                     version
                 );
-                println!("listen is a wildcard address; next: set public_url in ~/.hboard/daemon.yaml to the address other devices use, then run hboard up again", );
+                println!("{why}; next: {next}");
             }
         }
     }
@@ -1669,11 +1662,7 @@ async fn run_daemon(
     });
     let app = api::server::router(state);
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
-    // First stdout line: the real bound address (port 0 resolves here).
-    println!("listening on {}", addr);
-    use std::io::Write as _;
-    std::io::stdout().flush()?;
-    // S2: discovery file with the real address (mode 600, one line); removed
+    // Discovery file with the real address (mode 600, one line); removed
     // on graceful exit. A stale file is only trusted after it answers.
     let home = home_dir();
     if let Err(e) = hboard::up::write_daemon_addr(&home, &addr.to_string()) {
@@ -1685,6 +1674,11 @@ async fn run_daemon(
     }
     if let Some(tx) = announce {
         let _ = tx.send(addr.to_string());
+    } else {
+        // First stdout line for daemon mode, also read by background up.
+        println!("listening on {}", addr);
+        use std::io::Write as _;
+        std::io::stdout().flush()?;
     }
     hlog!(
         Info,

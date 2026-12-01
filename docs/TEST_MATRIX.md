@@ -144,9 +144,9 @@
 | app_dir_symlink_out_is_404 | crates/hboard/tests/s1_app.rs | pass |
 | app_headers_cache_rules_and_legacy_pages_unchanged | crates/hboard/tests/s1_app.rs | pass |
 | app_redirect_methods_fallback_404 | crates/hboard/tests/s1_app.rs | pass |
-| embedded_placeholder_served_and_status_reports_app | crates/hboard/tests/s1_app.rs | pass |
+| embedded_bundle_served_and_status_reports_app | crates/hboard/tests/s1_app.rs | pass |
 | app_dir_missing_index_refuses_start_before_binding | crates/hboard/tests/s1_app.rs (spawned binary) | pass |
-| app_dir_valid_starts_daemon | crates/hboard/tests/s1_app.rs (spawned binary) | pass |
+| app_dir_override_serves_built_bundle_and_reports_status | crates/hboard/tests/s1_app.rs (spawned binary) | pass |
 | no_cargo_manifest_dir_in_hboard_src | crates/hboard/tests/s2_up.rs | pass |
 | resolve_url_order_priority | crates/hboard/tests/s2_up.rs | pass |
 | url_answers_checks_tcp | crates/hboard/tests/s2_up.rs | pass |
@@ -200,12 +200,10 @@
 | device_idle_days_is_validated | crates/hboard-core/tests/config_errors.rs | pass |
 | devices_schema (fresh v1 + 0600, legacy upgrade, newer refused, pair-code atomicity) | crates/hboard-sqlite/tests/devices_schema.rs | pass |
 | logs_never_contain_secrets (S5 pair-code/device-token/query-string canaries) | crates/hboard/tests/h5_logging.rs | pass |
-| app_dir_dist_case_served_and_status_reports_dir_source | crates/hboard/tests/s1_app.rs (temp HBOARD_APP_DIR dist bundle) | pass |
-| embedded_placeholder_served_and_status_reports_app (bundle-independent via HB_APP_SOURCE) | crates/hboard/tests/s1_app.rs | pass |
 | pair_form_post_redirects_to_app_and_json_stays_token_once | crates/hboard/tests/s5_pair.rs (303 Location /app/ + cookie; JSON unchanged) | pass |
 | display_url_rules | crates/hboard/tests/s2_up.rs (unit) | pass |
-| up_wildcard_listen_without_public_url_refuses_to_print_0000 | crates/hboard/tests/s2_up.rs (real process, plain output) | pass |
-| up_wildcard_listen_json_refuses_url_and_asks_public_url | crates/hboard/tests/s2_up.rs (real process, --json) | pass |
+| up_wildcard_listen_starts_and_attaches_without_printing_wildcard_url | crates/hboard/tests/s2_up.rs (real process, plain startup and JSON attach) | pass |
+| foreground_wildcard_json_stdout_contains_only_the_status | crates/hboard/tests/s2_up.rs (real process, --foreground --json) | pass |
 | up_wildcard_listen_with_public_url_prints_public_url | crates/hboard/tests/s2_up.rs (real process, --json) | pass |
 | doctor_wildcard_listen_without_public_url_warns | crates/hboard/tests/h7_doctor.rs | pass |
 | g1_approval_expands_step_and_record_missing_association_absent (follow-up b: nested step/record are slim, exactly the documented keys; fields_json/links_json/hold_json never travel) | crates/hboard/tests/w3_ui_fields.rs | pass |
@@ -213,8 +211,6 @@
 | g3_record_hold_expands_record_team_and_ghost_holds_do_not (follow-up b: slim record) | crates/hboard/tests/w3_ui_fields.rs | pass |
 | g4_record_detail_includes_steps_in_run_flow_order | crates/hboard/tests/w3_ui_fields.rs (+ Store::list_steps_for_record) | pass |
 | g5_board_pagination_stable_order_cursors_and_rejections | crates/hboard/tests/w3_ui_fields.rs | pass |
+| board_cursor_round_trips_for_hyphenated_project | crates/hboard/tests/w3_ui_fields.rs | pass |
 | g5_events_pagination_since_exclusive_and_cursors | crates/hboard/tests/w3_ui_fields.rs | pass |
-| needs_you_handler_does_not_scan_events | crates/hboard/tests/w3_ui_fields.rs (source guard) | pass |
-| g2_created_at_is_bounded_not_event_scanning | crates/hboard/tests/w3_ui_fields.rs (3000 unrelated events) | pass |
 | v5_database_upgrades_to_approval_created_at | crates/hboard-sqlite/tests/migrations.rs | pass |
-| slim_projections_omit_fields_when_unavailable | crates/hboard/tests/w3_ui_fields.rs (W3-4 follow-up b) | pass |

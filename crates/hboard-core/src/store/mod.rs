@@ -101,9 +101,7 @@ pub struct Approval {
     pub decided_at: Option<String>,
     pub note: Option<String>,
     /// Creation time (RFC 3339 UTC), set from the daemon clock when the
-    /// approval is created. NULL on rows predating migration 6 — the field
-    /// is omitted in JSON for those (W3-4 follow-up a: bounded per-row read,
-    /// no event scan).
+    /// approval is created. Rows predating migration 6 omit it in JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
 }
@@ -231,6 +229,14 @@ pub trait Store: Send + Sync {
     fn get_record(&self, id: &str) -> Result<Record, StoreError>;
     fn update_record(&self, rec: &Record) -> Result<(), StoreError>;
     fn list_records(&self, filter: &RecordFilter) -> Result<Vec<Record>, StoreError>;
+    /// List one project's records in (created_at, id) order, excluding the
+    /// cursor key. A missing limit returns the entire remaining range.
+    fn list_records_page(
+        &self,
+        project: &str,
+        after: Option<(&str, &str)>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Record>, StoreError>;
 
     // Runs
     fn create_run(&self, run: &Run) -> Result<(), StoreError>;
@@ -242,13 +248,8 @@ pub trait Store: Send + Sync {
     fn get_step(&self, id: &str) -> Result<Step, StoreError>;
     fn update_step(&self, step: &Step) -> Result<(), StoreError>;
     fn list_steps_by_state(&self, project: &str, state: &str) -> Result<Vec<Step>, StoreError>;
-    /// G4: the steps of one record in deterministic run and flow order.
-    /// Adapters that cannot list by record yet return an empty list (the API
-    /// then answers `steps: []`).
-    fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
-        let _ = record_id;
-        Ok(vec![])
-    }
+    /// The steps of one record in deterministic run and flow order.
+    fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError>;
     fn list_queued_steps(
         &self,
         project: &str,
@@ -269,7 +270,16 @@ pub trait Store: Send + Sync {
     // Events
     fn append_event(&self, ev: &Event) -> Result<i64, StoreError>;
     fn get_event_by_key(&self, key: &str) -> Result<Option<Event>, StoreError>;
-    fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError>;
+    fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
+        self.list_events_page(project, since, None)
+    }
+    /// List events with seq strictly above since, in ascending seq order.
+    fn list_events_page(
+        &self,
+        project: &str,
+        since: i64,
+        limit: Option<i64>,
+    ) -> Result<Vec<Event>, StoreError>;
 
     // Approvals
     fn create_approval(&self, a: &Approval) -> Result<(), StoreError>;

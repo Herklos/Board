@@ -90,10 +90,17 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "approvals.created_at",
         "ALTER TABLE approvals ADD COLUMN created_at TEXT;",
     ),
+    (
+        7,
+        "project read indexes",
+        "CREATE INDEX records_project_created_id ON records(project, created_at, id);
+         CREATE INDEX events_project_seq ON events(project, seq);
+         CREATE INDEX steps_record_run_flow_id ON steps(record_id, run_id, flow_index, id);",
+    ),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// The v1 schema SQL, exposed for migration tests.
 pub fn debug_v1_schema() -> &'static str {
@@ -511,6 +518,16 @@ impl Store for SqliteStore {
         list_records(&c, f)
     }
 
+    fn list_records_page(
+        &self,
+        project: &str,
+        after: Option<(&str, &str)>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Record>, StoreError> {
+        let c = self.lock()?;
+        list_records_page(&c, project, after, limit)
+    }
+
     fn create_run(&self, run: &Run) -> Result<(), StoreError> {
         let c = self.lock()?;
         create_run(&c, run)
@@ -591,9 +608,14 @@ impl Store for SqliteStore {
         get_event_by_key(&c, key)
     }
 
-    fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
+    fn list_events_page(
+        &self,
+        project: &str,
+        since: i64,
+        limit: Option<i64>,
+    ) -> Result<Vec<Event>, StoreError> {
         let c = self.lock()?;
-        list_events_since(&c, project, since)
+        list_events_page(&c, project, since, limit)
     }
 
     fn create_approval(&self, a: &Approval) -> Result<(), StoreError> {
@@ -867,6 +889,29 @@ pub(crate) fn list_records(c: &Connection, f: &RecordFilter) -> Result<Vec<Recor
     Ok(out)
 }
 
+fn list_records_page(
+    c: &Connection,
+    project: &str,
+    after: Option<(&str, &str)>,
+    limit: Option<i64>,
+) -> Result<Vec<Record>, StoreError> {
+    let limit = limit.unwrap_or(-1);
+    let (sql, args) = match &after {
+        Some((created_at, id)) => (
+            "SELECT * FROM records WHERE project=?1 AND (created_at, id) > (?2, ?3)
+             ORDER BY created_at, id LIMIT ?4",
+            params![project, *created_at, *id, limit],
+        ),
+        None => (
+            "SELECT * FROM records WHERE project=?1 ORDER BY created_at, id LIMIT ?2",
+            params![project, limit],
+        ),
+    };
+    let mut stmt = c.prepare(sql).map_err(sql_err)?;
+    let rows = stmt.query_map(args, row_to_record).map_err(sql_err)?;
+    rows.map(|row| row.map_err(sql_err)).collect()
+}
+
 pub(crate) fn create_run(c: &Connection, run: &Run) -> Result<(), StoreError> {
     c.execute(
             "INSERT INTO runs (id, record_id, workflow, yaml_snapshot, yaml_hash, state, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -1046,14 +1091,18 @@ pub(crate) fn get_event_by_key(c: &Connection, key: &str) -> Result<Option<Event
         ).optional().map_err(sql_err)
 }
 
-pub(crate) fn list_events_since(
+fn list_events_page(
     c: &Connection,
     project: &str,
     since: i64,
+    limit: Option<i64>,
 ) -> Result<Vec<Event>, StoreError> {
-    let mut stmt = c.prepare("SELECT seq, at, project, record_id, step_id, session_id, kind, idempotency_key, result_json FROM events WHERE project=?1 AND seq>?2 ORDER BY seq ASC").map_err(sql_err)?;
+    let mut stmt = c.prepare(
+        "SELECT seq, at, project, record_id, step_id, session_id, kind, idempotency_key, result_json
+         FROM events WHERE project=?1 AND seq>?2 ORDER BY seq LIMIT ?3",
+    ).map_err(sql_err)?;
     let rows = stmt
-        .query_map(params![project, since], |r| {
+        .query_map(params![project, since, limit.unwrap_or(-1)], |r| {
             Ok(Event {
                 seq: r.get(0)?,
                 at: r.get(1)?,
@@ -1520,6 +1569,15 @@ impl Store for TxView<'_> {
         list_records(self.0, f)
     }
 
+    fn list_records_page(
+        &self,
+        project: &str,
+        after: Option<(&str, &str)>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Record>, StoreError> {
+        list_records_page(self.0, project, after, limit)
+    }
+
     fn create_run(&self, run: &Run) -> Result<(), StoreError> {
         create_run(self.0, run)
     }
@@ -1586,8 +1644,13 @@ impl Store for TxView<'_> {
         get_event_by_key(self.0, key)
     }
 
-    fn list_events_since(&self, project: &str, since: i64) -> Result<Vec<Event>, StoreError> {
-        list_events_since(self.0, project, since)
+    fn list_events_page(
+        &self,
+        project: &str,
+        since: i64,
+        limit: Option<i64>,
+    ) -> Result<Vec<Event>, StoreError> {
+        list_events_page(self.0, project, since, limit)
     }
 
     fn create_approval(&self, a: &Approval) -> Result<(), StoreError> {

@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use hboard_core::engine::clock::{format_epoch, parse_epoch, SharedClock};
 use hboard_core::engine::machine::{Engine, EngineError};
+use hboard_core::store::{Record, RecordFilter, Step, StoreError};
 
 use crate::hlog;
 
@@ -949,12 +950,8 @@ fn dispatch(
     }
 }
 
-/// W3-4 follow-up b: slim record projection for the polled /v1/needs-you
-/// payload — only the fields documented in app/docs/UI_API_REQUESTS.md
-/// (G1, G3), so fields_json, links_json, hold_json and the other full-struct
-/// fields never travel on each poll. `workflow` and `title` (which lives
-/// inside fields_json) are absent when unavailable.
-pub fn slim_record(rec: &hboard_core::store::Record) -> Value {
+/// Record context for the inbox. Omit title and workflow when unavailable.
+fn slim_record(rec: &Record) -> Value {
     let mut v = json!({ "id": rec.id, "kind": rec.kind, "status": rec.status });
     if let Some(w) = &rec.workflow {
         v["workflow"] = json!(w);
@@ -967,9 +964,8 @@ pub fn slim_record(rec: &hboard_core::store::Record) -> Value {
     v
 }
 
-/// Slim step projection for /v1/needs-you (G1): id, name, role, flow_index,
-/// state only — lease and payload fields stay off the polled payload.
-pub fn slim_step(step: &hboard_core::store::Step) -> Value {
+/// Step context for the inbox.
+fn slim_step(step: &Step) -> Value {
     json!({
         "id": step.id,
         "name": step.name,
@@ -1014,7 +1010,9 @@ async fn needs_you(
             // Record ids carry the project prefix, so the target IS the id.
             if h.target.starts_with(&prefix) {
                 if let Ok(rec) = engine.store.get_record(&h.target) {
-                    v["record"] = slim_record(&rec);
+                    if rec.project == project {
+                        v["record"] = slim_record(&rec);
+                    }
                 }
             }
             v
@@ -1033,13 +1031,7 @@ async fn needs_you(
         .into_iter()
         .filter(|r| r.status != "approved")
         .collect::<Vec<_>>();
-    // G1: expand each approval with its step and the record linked to that
-    // step. A missing association leaves that expansion absent and keeps the
-    // approval, its order and its decision hash unchanged.
-    // G2: created_at is stored on the approval row (migration 6, set from the
-    // daemon clock at creation) — a bounded per-row read, no event scan
-    // (W3-4 follow-up a). It is skip_serializing_if None, so rows predating
-    // migration 6 simply omit the field.
+    // Missing associations leave the approval and its decision hash intact.
     let approvals_json: Vec<Value> = approvals
         .iter()
         .map(|a| {
@@ -1047,7 +1039,9 @@ async fn needs_you(
             if let Ok(step) = engine.store.get_step(&a.step_id) {
                 v["step"] = slim_step(&step);
                 if let Ok(rec) = engine.store.get_record(&step.record_id) {
-                    v["record"] = slim_record(&rec);
+                    if rec.project == project {
+                        v["record"] = slim_record(&rec);
+                    }
                 }
             }
             v
@@ -1199,6 +1193,119 @@ where
     }
 }
 
+struct Pagination<'a> {
+    limit: Option<i64>,
+    after: Option<&'a str>,
+}
+
+impl<'a> Pagination<'a> {
+    fn parse(query: &'a HashMap<String, String>) -> Result<Self, Box<Response>> {
+        let limit = query
+            .get("limit")
+            .map(|s| {
+                s.trim()
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| {
+                        Box::new(pagination_error(
+                            "bad_limit",
+                            "limit must be a positive integer.",
+                            "Omit limit or send limit >= 1.",
+                        ))
+                    })
+            })
+            .transpose()?;
+        Ok(Self {
+            limit,
+            after: query.get("after").map(String::as_str),
+        })
+    }
+
+    fn is_requested(&self) -> bool {
+        self.limit.is_some() || self.after.is_some()
+    }
+
+    fn fetch_limit(&self) -> Option<i64> {
+        self.limit.map(|limit| limit.saturating_add(1))
+    }
+
+    fn response<T: serde::Serialize>(
+        &self,
+        key: &str,
+        mut rows: Vec<T>,
+        cursor: impl FnOnce(&T) -> String,
+    ) -> Response {
+        let next_after = if let Some(limit) = self.limit.and_then(|n| usize::try_from(n).ok()) {
+            if rows.len() > limit {
+                rows.truncate(limit);
+                rows.last().map(cursor)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut body = json!({ key: rows });
+        if self.is_requested() {
+            body["next_after"] = json!(next_after);
+        }
+        Json(body).into_response()
+    }
+}
+
+fn pagination_error(code: &str, rule: &str, next: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "ok": false, "error": { "code": code, "rule": rule, "next": next } })),
+    )
+        .into_response()
+}
+
+fn bad_cursor(endpoint: &str) -> Response {
+    pagination_error(
+        "bad_cursor",
+        "after must be a cursor issued by this endpoint.",
+        &format!("Re-read /v1/{endpoint} without after, or use next_after from the previous page."),
+    )
+}
+
+fn page_store_error() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "ok": false, "error": { "code": "store", "rule": "Could not read the page." } })),
+    )
+        .into_response()
+}
+
+fn board_cursor_id<'a>(cursor: &'a str, project: &str) -> Result<&'a str, Box<Response>> {
+    let (owner_matches, id) = if let Some(encoded) = cursor.strip_prefix("board:") {
+        let (owner, id) = encoded
+            .split_once(':')
+            .ok_or_else(|| Box::new(bad_cursor("board")))?;
+        let owner = hex::decode(owner).map_err(|_| Box::new(bad_cursor("board")))?;
+        (owner == project.as_bytes(), id)
+    } else {
+        // Accept cursors issued before project names were encoded.
+        let (owner, id) = cursor
+            .strip_prefix("board-")
+            .and_then(|s| s.split_once('-'))
+            .ok_or_else(|| Box::new(bad_cursor("board")))?;
+        (owner == project, id)
+    };
+    if id.is_empty() {
+        return Err(Box::new(bad_cursor("board")));
+    }
+    if !owner_matches {
+        return Err(Box::new(pagination_error(
+            "wrong_project_cursor",
+            "The cursor belongs to a different project.",
+            "Use a cursor issued for this project.",
+        )));
+    }
+    Ok(id)
+}
+
 async fn board(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
@@ -1208,79 +1315,45 @@ async fn board(
     if let Some(r) = gate(&state, &headers, peer.ip()) {
         return r;
     }
-    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
-    let project = engine.config.project.clone();
-    let records = engine
-        .store
-        .list_records(&hboard_core::store::RecordFilter::default())
-        .unwrap_or_default();
-    // G5: optional limit/after pagination. Without both parameters the
-    // response shape is exactly the current one (no next_after key).
-    let limit_q = q.get("limit").map(|s| s.trim().parse::<i64>());
-    let after_q = q.get("after").map(|s| s.as_str());
-    if limit_q.is_none() && after_q.is_none() {
+    let pagination = match Pagination::parse(&q) {
+        Ok(pagination) => pagination,
+        Err(r) => return *r,
+    };
+    let engine = state.resolve_query(q.get("project").map(String::as_str));
+    if !pagination.is_requested() {
+        let records = engine
+            .store
+            .list_records(&RecordFilter::default())
+            .unwrap_or_default();
         return Json(json!({ "records": records })).into_response();
     }
-    let limit = match limit_q {
-        None => None,
-        Some(Ok(l)) if l >= 1 => Some(l),
-        Some(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "ok": false, "error": { "code": "bad_limit", "rule": "limit must be a positive integer.", "next": "Omit limit or send limit >= 1." } })),
-            )
-                .into_response()
-        }
-    };
-    // Stable order with a unique tie breaker: created_at, then id.
-    let mut sorted = records;
-    sorted.sort_by(|a, b| {
-        a.created_at
-            .cmp(&b.created_at)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    let mut start = 0usize;
-    if let Some(after) = after_q {
-        // Board cursor: "board-<project>-<record id>".
-        let bad = || {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "ok": false, "error": { "code": "bad_cursor", "rule": format!("after must be a cursor this endpoint issued, e.g. board-{project}-<record id>; got '{after}'"), "next": "Re-read /v1/board without after, or use the next_after value of the previous page." } })),
-            )
-                .into_response()
+
+    let project = &engine.config.project;
+    let anchor = if let Some(cursor) = pagination.after {
+        let id = match board_cursor_id(cursor, project) {
+            Ok(id) => id,
+            Err(r) => return *r,
         };
-        let rest = match after.strip_prefix("board-") {
-            Some(r) => r,
-            None => return bad(),
-        };
-        let (cur_proj, cur_id) = match rest.split_once('-') {
-            Some(p) => p,
-            None => return bad(),
-        };
-        if cur_proj != project {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "ok": false, "error": { "code": "wrong_project_cursor", "rule": format!("cursor belongs to project '{cur_proj}', not '{project}'"), "next": "Use a cursor issued for this project." } })),
-            )
-                .into_response();
+        match engine.store.get_record(id) {
+            Ok(record) if &record.project == project => Some(record),
+            Ok(_) | Err(StoreError::NotFound(_)) => return bad_cursor("board"),
+            Err(_) => return page_store_error(),
         }
-        match sorted.iter().position(|r| r.id == cur_id) {
-            Some(i) => start = i + 1,
-            None => return bad(),
-        }
-    }
-    let take = limit.unwrap_or(i64::MAX) as usize;
-    let page: Vec<&hboard_core::store::Record> = sorted.iter().skip(start).take(take + 1).collect();
-    let has_more = page.len() > take;
-    let page: Vec<&hboard_core::store::Record> = page.into_iter().take(take).collect();
-    let next_after = if has_more {
-        page.last()
-            .map(|r| json!(format!("board-{}-{}", project, r.id)))
     } else {
         None
     };
-    Json(json!({ "records": page, "next_after": next_after.unwrap_or(Value::Null) }))
-        .into_response()
+    let after = anchor
+        .as_ref()
+        .map(|r| (r.created_at.as_str(), r.id.as_str()));
+    match engine
+        .store
+        .list_records_page(project, after, pagination.fetch_limit())
+    {
+        Ok(records) => pagination.response("records", records, |r| {
+            format!("board:{}:{}", hex::encode(project.as_bytes()), r.id)
+        }),
+        Err(_) => page_store_error(),
+    }
 }
 
 /// C12: shared body extractor for the UI endpoints. Accepts JSON (the CLI and
@@ -1596,65 +1669,34 @@ async fn events(
         return r;
     }
     let since: i64 = q.get("since").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let engine = state.resolve_query(q.get("project").map(|s| s.as_str()));
-    let project = engine.config.project.clone();
-    // G5: optional limit/after pagination. Without both parameters the
-    // response shape is exactly the current one (no next_after key, since
-    // stays an exclusive filter).
-    let limit_q = q.get("limit").map(|s| s.trim().parse::<i64>());
-    let after_q = q.get("after").map(|s| s.as_str());
-    if limit_q.is_none() && after_q.is_none() {
-        let evs = engine
+    let pagination = match Pagination::parse(&q) {
+        Ok(pagination) => pagination,
+        Err(r) => return *r,
+    };
+    let lower = match pagination.after {
+        Some(after) => {
+            let Some(seq) = after
+                .strip_prefix("events-")
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|seq| *seq >= 0)
+            else {
+                return bad_cursor("events");
+            };
+            since.max(seq)
+        }
+        None => since,
+    };
+    let engine = state.resolve_query(q.get("project").map(String::as_str));
+    let events =
+        match engine
             .store
-            .list_events_since(&project, since)
-            .unwrap_or_default();
-        return Json(json!({ "events": evs })).into_response();
-    }
-    let limit = match limit_q {
-        None => None,
-        Some(Ok(l)) if l >= 1 => Some(l),
-        Some(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "ok": false, "error": { "code": "bad_limit", "rule": "limit must be a positive integer.", "next": "Omit limit or send limit >= 1." } })),
-            )
-                .into_response()
-        }
-    };
-    // Event cursor: "events-<seq>"; both since and after are exclusive.
-    let mut lower = since;
-    if let Some(after) = after_q {
-        let bad = || {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "ok": false, "error": { "code": "bad_cursor", "rule": format!("after must be a cursor this endpoint issued, e.g. events-41; got '{after}'"), "next": "Re-read /v1/events without after, or use the next_after value of the previous page." } })),
-            )
-                .into_response()
+            .list_events_page(&engine.config.project, lower, pagination.fetch_limit())
+        {
+            Ok(events) => events,
+            Err(_) if !pagination.is_requested() => Vec::new(),
+            Err(_) => return page_store_error(),
         };
-        let seq = match after.strip_prefix("events-") {
-            Some(r) => r,
-            None => return bad(),
-        };
-        match seq.parse::<i64>() {
-            Ok(n) if n >= 0 => lower = lower.max(n),
-            _ => return bad(),
-        }
-    }
-    let evs = engine
-        .store
-        .list_events_since(&project, lower)
-        .unwrap_or_default();
-    let take = limit.unwrap_or(i64::MAX) as usize;
-    let page: Vec<&hboard_core::store::Event> = evs.iter().take(take + 1).collect();
-    let has_more = page.len() > take;
-    let page: Vec<&hboard_core::store::Event> = page.into_iter().take(take).collect();
-    // Ascending seq order; next_after points at the last returned event.
-    let next_after = if has_more {
-        page.last().map(|e| json!(format!("events-{}", e.seq)))
-    } else {
-        None
-    };
-    Json(json!({ "events": page, "next_after": next_after.unwrap_or(Value::Null) })).into_response()
+    pagination.response("events", events, |e| format!("events-{}", e.seq))
 }
 
 /// S3+S4: shared gate for the /v1/owner/* routes — the S4 gate (peer,
@@ -2050,18 +2092,8 @@ async fn login_submit(
         Err(r) => return *r,
     };
     let cookie = device_cookie(&state, &token);
-    // C12: a browser form post gets a 303, keeping the cookie. W3-2: the
-    // target is /app/ (the app bundle), not the legacy board page; JSON
-    // responses are unchanged.
     if body.is_form {
-        (
-            StatusCode::SEE_OTHER,
-            [
-                (header::LOCATION, "/app/".to_string()),
-                (header::SET_COOKIE, cookie),
-            ],
-        )
-            .into_response()
+        signed_in_redirect(cookie)
     } else {
         (
             StatusCode::OK,
@@ -2070,6 +2102,17 @@ async fn login_submit(
         )
             .into_response()
     }
+}
+
+fn signed_in_redirect(cookie: String) -> Response {
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (header::LOCATION, "/app/".to_string()),
+            (header::SET_COOKIE, cookie),
+        ],
+    )
+        .into_response()
 }
 
 /// POST /logout: clear the cookie.
@@ -2226,14 +2269,7 @@ async fn pair_submit(
             .map(|a| a.contains("text/html"))
             .unwrap_or(false);
     if wants_html {
-        (
-            StatusCode::SEE_OTHER,
-            [
-                (header::LOCATION, "/app/".to_string()),
-                (header::SET_COOKIE, device_cookie(&state, &token)),
-            ],
-        )
-            .into_response()
+        signed_in_redirect(device_cookie(&state, &token))
     } else {
         // The token is shown exactly once, here.
         (

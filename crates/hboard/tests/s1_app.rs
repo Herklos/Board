@@ -5,7 +5,7 @@
 //! real-process refusal when the override folder has no index.html.
 
 use hboard::api::server::{router, ApiState, CSP};
-use hboard::app::{hash_files, AppInfo, APP_CSP};
+use hboard::app::{hash_files, APP_CSP, APP_FILES};
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
@@ -58,17 +58,7 @@ async fn fixture(tag: &str, app_dir: Option<PathBuf>) -> D {
         ui_secret.clone(),
     );
     state.own_addr = addr.to_string();
-    if let Some(d) = &app_dir {
-        // Hash the folder's files the way startup_app does.
-        let mut files: Vec<(String, Vec<u8>)> = vec![];
-        collect_dir(d, d, &mut files);
-        files.sort_by(|a, b| a.0.cmp(&b.0));
-        state.app = AppInfo {
-            source: "dir".into(),
-            hash: hash_files(files.iter().map(|(p, b)| (p.as_str(), b.as_slice()))),
-        };
-        state.app_dir = Some(d.clone());
-    }
+    state.app_dir = app_dir;
     let app = router(Arc::new(state));
     tokio::spawn(async move {
         axum::serve(
@@ -82,23 +72,6 @@ async fn fixture(tag: &str, app_dir: Option<PathBuf>) -> D {
         base: format!("http://{}", addr),
         ui_secret,
         _listener_guard: (),
-    }
-}
-
-fn collect_dir(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
-    for e in std::fs::read_dir(dir).unwrap() {
-        let p = e.unwrap().path();
-        if p.is_dir() {
-            collect_dir(root, &p, out);
-        } else {
-            let rel = p
-                .strip_prefix(root)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .replace('\\', "/");
-            out.push((rel, std::fs::read(&p).unwrap()));
-        }
     }
 }
 
@@ -364,28 +337,22 @@ async fn app_redirect_methods_fallback_404() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn embedded_placeholder_served_and_status_reports_app() {
-    // Bundle-independent (work order 3 item 1): build.rs picks app/dist when
-    // it has an index.html, else app/placeholder, and stamps HB_APP_SOURCE.
-    // The expected source and hash are derived from the same env var and the
-    // embedded APP_FILES table, so this test passes with either bundle.
-    let expected_source = env!("HB_APP_SOURCE");
+async fn embedded_bundle_served_and_status_reports_app() {
     let fx = fixture("emb", None).await;
     let c = client();
     let r = c.get(format!("{}/app/", fx.base)).send().await.unwrap();
-    assert_eq!(r.status().as_u16(), 200);
-    let body = r.text().await.unwrap();
-    assert!(
-        body.contains("<!doctype html>"),
-        "index must be html: {body}"
-    );
-    // Every hashed asset in the embedded bundle is served immutable.
-    let hashed: Vec<&&str> = hboard::app::APP_FILES
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], "text/html; charset=utf-8");
+    let (_, index) = APP_FILES
         .iter()
-        .map(|(p, _)| p)
-        .filter(|p| hboard::app::is_hashed_name(p))
-        .collect();
-    for p in &hashed {
+        .find(|(path, _)| *path == "index.html")
+        .unwrap();
+    assert_eq!(r.bytes().await.unwrap().as_ref(), *index);
+    let hashed = APP_FILES
+        .iter()
+        .map(|(path, _)| *path)
+        .filter(|path| hboard::app::is_hashed_name(path));
+    for p in hashed {
         let r = c
             .get(format!("{}/app/{}", fx.base, p))
             .send()
@@ -409,11 +376,11 @@ async fn embedded_placeholder_served_and_status_reports_app() {
     let v: serde_json::Value = r.json().await.unwrap();
     assert_eq!(
         v["app"]["source"].as_str().unwrap(),
-        expected_source,
+        env!("HB_APP_SOURCE"),
         "{}",
         v["app"]
     );
-    let expected_hash = hash_files(hboard::app::APP_FILES.iter().map(|&(p, b)| (p, b)));
+    let expected_hash = hash_files(APP_FILES.iter().map(|&(p, b)| (p, b)));
     assert_eq!(
         v["app"]["hash"].as_str().unwrap(),
         expected_hash,
@@ -430,55 +397,6 @@ async fn embedded_placeholder_served_and_status_reports_app() {
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 401);
-}
-
-/// Work order 3 item 1, dist case: a temporary HBOARD_APP_DIR holding a
-/// "built" bundle (its own index.html and a hashed asset) is served instead
-/// of the embedded one, and /v1/status reports source "dir" with the hash of
-/// that folder.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn app_dir_dist_case_served_and_status_reports_dir_source() {
-    let dir = fixture_dir("dist");
-    std::fs::write(
-        dir.join("index.html"),
-        "<!doctype html><html><body><h1>Built app</h1></body></html>",
-    )
-    .unwrap();
-    std::fs::create_dir_all(dir.join("assets")).unwrap();
-    std::fs::write(dir.join("assets/app-0123456789abcdef.js"), "console.log(1)").unwrap();
-    let fx = fixture("dist", Some(dir.clone())).await;
-    let c = client();
-    let r = c.get(format!("{}/app/", fx.base)).send().await.unwrap();
-    assert_eq!(r.status().as_u16(), 200);
-    assert!(
-        r.text().await.unwrap().contains("Built app"),
-        "the HBOARD_APP_DIR bundle must be served, not the embedded one"
-    );
-    let r = c
-        .get(format!("{}/app/assets/app-0123456789abcdef.js", fx.base))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status().as_u16(), 200);
-    assert_eq!(
-        r.headers().get("cache-control").unwrap().to_str().unwrap(),
-        "public, max-age=31536000, immutable"
-    );
-    let r = c
-        .get(format!("{}/v1/status", fx.base))
-        .header("cookie", format!("hboard_ui={}", fx.ui_secret))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status().as_u16(), 200);
-    let v: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(v["app"]["source"], "dir", "{}", v["app"]);
-    // Recompute the folder hash the way startup_app does and compare.
-    let mut files: Vec<(String, Vec<u8>)> = vec![];
-    collect_dir(&dir, &dir, &mut files);
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    let expected = hash_files(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
-    assert_eq!(v["app"]["hash"].as_str().unwrap(), expected, "{}", v["app"]);
 }
 
 #[test]
@@ -551,10 +469,11 @@ fn app_dir_missing_index_refuses_start_before_binding() {
     );
 }
 
-#[test]
-fn app_dir_valid_starts_daemon() {
-    use std::io::BufRead;
-    use std::process::{Command, Stdio};
+#[tokio::test]
+async fn app_dir_override_serves_built_bundle_and_reports_status() {
+    use std::process::Stdio;
+    use tokio::io::AsyncBufReadExt;
+
     let home = temp_dir("ok-home");
     let proj = temp_dir("ok-proj");
     copy_dir(&repo_root().join(".hboard"), &proj.join(".hboard"));
@@ -568,23 +487,64 @@ fn app_dir_valid_starts_daemon() {
         ),
     )
     .unwrap();
-    let d = fixture_dir("ok-appdir");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hboard"))
+    let dir = temp_dir("built-app");
+    let index = "<!DOCTYPE html><html><body>Built app</body></html>";
+    let asset = "assets/app-0123456789abcdef.js";
+    let script = "console.log(1)";
+    std::fs::create_dir(dir.join("assets")).unwrap();
+    std::fs::write(dir.join("index.html"), index).unwrap();
+    std::fs::write(dir.join(asset), script).unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
         .arg("daemon")
         .env("HOME", &home)
-        .env("HBOARD_APP_DIR", &d)
+        .env("HBOARD_APP_DIR", &dir)
         .current_dir(&proj)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let mut reader = std::io::BufReader::new(stdout);
+    let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    assert!(line.starts_with("listening on "), "first line: {line:?}");
-    let _ = child.kill();
-    let _ = child.wait();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stdout.read_line(&mut line),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let addr = line.trim_end().strip_prefix("listening on ").unwrap();
+    let c = client();
+    let r = c.get(format!("http://{addr}/app/")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.text().await.unwrap(), index);
+    let r = c
+        .get(format!("http://{addr}/app/{asset}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(
+        r.headers()["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(r.text().await.unwrap(), script);
+
+    let secret = std::fs::read_to_string(home.join(".hboard/ui-secret")).unwrap();
+    let r = c
+        .get(format!("http://{addr}/v1/status"))
+        .header("Cookie", format!("hboard_ui={}", secret.trim()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: serde_json::Value = r.json().await.unwrap();
+    let expected_hash =
+        hash_files([(asset, script.as_bytes()), ("index.html", index.as_bytes())].into_iter());
+    assert_eq!(
+        v["app"],
+        serde_json::json!({"source": "dir", "hash": expected_hash})
+    );
+    child.kill().await.unwrap();
 }
 
 fn copy_dir(src: &Path, dst: &Path) {

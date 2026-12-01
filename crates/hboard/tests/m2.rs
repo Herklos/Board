@@ -78,7 +78,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
 
 #[test]
 fn approval_flow_via_engine() {
-    let (engine, _store, _clock) = fixture();
+    let (engine, store, clock) = fixture();
     let sid = engine
         .join(
             "planner-token",
@@ -97,9 +97,12 @@ fn approval_flow_via_engine() {
         .request_approval(&sid, &step_id, "Please approve this spec row", "a1")
         .unwrap();
     assert_eq!(appr["state"], "awaiting_approval");
-    let appr_id = appr["approval_id"].as_str().unwrap().to_string();
-    // Step is awaiting_approval; a person approves via UI (tested at HTTP level below).
-    let _ = appr_id;
+    let appr_id = appr["approval_id"].as_str().unwrap();
+    clock.advance(60);
+    assert_eq!(
+        store.get_approval(appr_id).unwrap().created_at.as_deref(),
+        Some("2023-11-14T22:13:20Z")
+    );
 }
 
 #[test]

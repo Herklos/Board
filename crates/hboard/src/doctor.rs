@@ -9,6 +9,7 @@ use hboard_core::store::devices::DeviceStore;
 use hboard_core::store::Store;
 use hboard_sqlite::{SqliteStore, SCHEMA_VERSION};
 use serde_json::{json, Value};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 const STATES: [&str; 10] = [
@@ -163,11 +164,12 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         }
     };
 
-    // Listen address: loopback expected (tailnet-only ground rule).
-    if cfg.listen.starts_with("127.0.0.1:")
-        || cfg.listen.starts_with("[::1]:")
-        || cfg.listen.starts_with("localhost:")
-    {
+    let loopback = cfg.listen.starts_with("localhost:")
+        || cfg
+            .listen
+            .parse::<SocketAddr>()
+            .is_ok_and(|addr| addr.ip().is_loopback());
+    if loopback {
         out.push(Check::ok(format!("listen {} is loopback", cfg.listen)));
     } else {
         out.push(Check::warn(
@@ -175,41 +177,24 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
             "bind 127.0.0.1 or a tailnet address; HBoard is tailnet-only",
         ));
     }
-    // S4: a non-loopback, non-tailnet listen is refused at start unless
-    // listen_all_interfaces is set; without public_url the Origin/Host check
-    // would refuse pages opened under the tailnet name — warn about that.
     if let Err(e) = crate::api::server::check_listen(&cfg.listen, cfg.listen_all_interfaces) {
         out.push(Check::fail("listen is allowed", e));
     }
-    if cfg.public_url.is_none()
-        && !cfg.listen.starts_with("127.0.0.1:")
-        && !cfg.listen.starts_with("[::1]:")
-        && !cfg.listen.starts_with("localhost:")
-    {
-        out.push(Check::warn(
-            "public_url is not set and listen is not loopback",
-            "set public_url in daemon.yaml to the http(s) URL the tailnet peers use, or UI POSTs from that name are refused by the Origin check",
-        ));
+    if cfg.public_url.is_none() && !loopback {
+        if crate::up::is_wildcard_listen(&cfg.listen) {
+            out.push(Check::warn(
+                format!("listen {} is a wildcard address and public_url is not set", cfg.listen),
+                "set public_url in daemon.yaml to give hboard up a usable address and allow UI POSTs from that address",
+            ));
+        } else {
+            out.push(Check::warn(
+                "public_url is not set and listen is not loopback",
+                "set public_url in daemon.yaml to the http(s) URL the tailnet peers use, or UI POSTs from that name are refused by the Origin check",
+            ));
+        }
     }
     if let Err(e) = hboard_core::config::validator::validate_daemon(&cfg) {
         out.push(Check::fail("daemon.yaml public_url", e));
-    }
-    // W3-3: a wildcard listen (0.0.0.0/::) with no public_url means `hboard
-    // up` cannot print a usable address (it refuses with a next line instead).
-    let listen_host = cfg
-        .listen
-        .rsplit_once(':')
-        .map(|(h, _)| h.trim())
-        .unwrap_or(&cfg.listen);
-    let listen_host = listen_host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(listen_host);
-    if cfg.public_url.is_none() && (listen_host == "0.0.0.0" || listen_host == "::") {
-        out.push(Check::warn(
-            format!("listen {} is a wildcard address and public_url is not set", cfg.listen),
-            "set public_url in daemon.yaml to the address other devices use, or hboard up prints no usable address",
-        ));
     }
 
     // UI secret mode (created on first daemon start / login).

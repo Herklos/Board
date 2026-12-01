@@ -320,6 +320,20 @@ impl Engine {
         hex::encode(h.finalize())
     }
 
+    fn pending_approval(&self, step_id: &str, summary: &str) -> crate::store::Approval {
+        crate::store::Approval {
+            id: self.uid("appr"),
+            step_id: step_id.into(),
+            summary: summary.into(),
+            summary_hash: hex::encode(Sha256::digest(summary.as_bytes())),
+            state: "pending".into(),
+            decided_by: None,
+            decided_at: None,
+            note: None,
+            created_at: Some(self.now()),
+        }
+    }
+
     /// Append an event row.
     #[allow(clippy::too_many_arguments)]
     fn log_event(
@@ -1221,21 +1235,7 @@ impl Engine {
                         "step_name": gate_step.name,
                     })
                     .to_string();
-                    let mut h = Sha256::new();
-                    h.update(summary.as_bytes());
-                    let approval = crate::store::Approval {
-                        id: self.uid("appr"),
-                        step_id: gate_step.id.clone(),
-                        summary: summary.clone(),
-                        summary_hash: hex::encode(h.finalize()),
-                        state: "pending".into(),
-                        decided_by: None,
-                        decided_at: None,
-                        note: None,
-                        created_at: Some(crate::engine::clock::format_epoch(
-                            self.clock.now_epoch(),
-                        )),
-                    };
+                    let approval = self.pending_approval(&gate_step.id, &summary);
                     store.create_approval(&approval)?;
                     self.log_event(
                     store,
@@ -1899,22 +1899,7 @@ impl Engine {
                 "Claim the step first.",
             ));
         }
-        let mut h = Sha256::new();
-        h.update(summary.as_bytes());
-        let hash = hex::encode(h.finalize());
-        let approval = crate::store::Approval {
-            id: self.uid("appr"),
-            step_id: step.id.clone(),
-            summary: summary.to_string(),
-            summary_hash: hash,
-            state: "pending".into(),
-            decided_by: None,
-            decided_at: None,
-            note: None,
-            // W3-4 follow-up a: stored on the row (migration 6), so reading
-            // needs-you never scans the events table.
-            created_at: Some(crate::engine::clock::format_epoch(self.clock.now_epoch())),
-        };
+        let approval = self.pending_approval(&step.id, &summary);
         store.create_approval(&approval)?;
         crate::failpoint!("request_approval_mid");
         step.state = "awaiting_approval".into();
