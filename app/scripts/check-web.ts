@@ -100,6 +100,63 @@ try {
     await page.close();
     console.log('Six sign-in form scenarios passed.');
   }
+  if (!remote) {
+    for (const width of [1280, 390]) {
+      const signedIn = await browser.newContext({ viewport: { width, height: 900 } });
+      await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+      const page = await signedIn.newPage();
+      await page.goto(new URL('/app/?project=default', root).href);
+      const list = page.getByTestId('inbox-list');
+      await list.waitFor();
+      assert.equal(await list.getByRole('link').count(), 5);
+      await page.getByRole('button', { name: 'Holds 1' }).click();
+      assert.equal(await list.getByRole('link').count(), 1);
+      await page.getByRole('button', { name: 'Approvals 4' }).click();
+      assert.equal(await list.getByRole('link').count(), 4);
+      const first = list.getByRole('link').first();
+      await first.focus();
+      await first.press('Enter');
+      await page.getByRole('heading', { name: 'Publish the release notes' }).waitFor();
+      const detail = page.getByTestId('inbox-detail');
+      const detailBox = await detail.boundingBox();
+      assert(detailBox);
+      if (width > 1024) {
+        const listBox = await list.boundingBox();
+        assert(listBox && listBox.x < detailBox.x && Math.abs(listBox.y - detailBox.y) < 2);
+      } else {
+        assert.equal(await list.count(), 0);
+        await page.getByRole('link', { name: 'Back to Needs you' }).waitFor();
+      }
+      await page.reload();
+      await page.getByRole('heading', { name: 'Publish the release notes' }).waitFor();
+      await signedIn.close();
+      console.log(`Inbox checks passed at ${width}px.`);
+    }
+  }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    let fail = true;
+    await page.route(/\/v1\/needs-you/, async route => {
+      if (fail) {
+        await route.fulfill({ status: 500, json: { ok: false, error: {
+          code: 'server_error', rule: 'Fixture rule.', next: 'Fixture next.',
+        } } });
+      } else {
+        await route.fulfill({ json: { approvals: [], holds: [], needs_check: [], waiting_spec_rows: [] } });
+      }
+    });
+    await page.goto(new URL('/app/', root).href);
+    await page.getByText('Fixture rule.', { exact: true }).waitFor();
+    await page.getByText('Fixture next.', { exact: true }).waitFor();
+    fail = false;
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await page.getByText('Nothing needs you right now.', { exact: true }).waitFor();
+    await page.getByText('Live', { exact: true }).waitFor();
+    await signedIn.close();
+    console.log('Inbox error, retry, empty and Live checks passed.');
+  }
   const secret = process.argv[4] ? (await Bun.file(process.argv[4]).text()).trim() : 'fake-ui-secret';
   for (const json of [true, false]) {
     const signedIn = await browser.newContext();

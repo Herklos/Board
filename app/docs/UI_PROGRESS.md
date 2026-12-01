@@ -61,3 +61,20 @@
 | UTC | ID | Tests | Result |
 | --- | --- | --- | --- |
 | 2026-12-01T09:22:11Z | U1 | 32 | Contract shell, API fixtures and six sign-in form scenarios passed. |
+
+## U2
+
+- Add inbox projection, route-driven selection and responsive list/detail
+  composition. Keep daemon order and G1–G3 fallbacks.
+- Connect the poll clock to Exact's visibility signal and refresh the
+  list when the cursor advances.
+- Check browser tab counts, keyboard selection and deep links at narrow
+  and wide widths.
+- The main risk is an earlier project's response applying after a
+  switch. Scope poll results and inbox reads to the active project.
+- DN-U9. Give the inbox most of the signed-in screen. The quiet navigation
+  rail and smaller detail metadata leave the pending item titles dominant.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:25:54Z | U2 | 36 | Inbox layout, keyboard selection, deep links, retry and live indicator verified in Chrome. |

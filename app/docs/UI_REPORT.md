@@ -6,7 +6,8 @@
 | --- | ---: | --- |
 | U0 | 8 in the UI gate | Go. Pinned Exact, built the static app and verified the strict-CSP mount. |
 | U1 | 32 in the UI gate | Typed transport, route shell, login, project selection and fixtures. |
-| U2–U8 | — | Pending. |
+| U2 | 36 in the UI gate | Needs you list, filters, route selection and polling. |
+| U3–U8 | — | Pending. |
 
 ## Evidence
 
@@ -19,6 +20,9 @@ matched byte for byte. `UI VERIFY OK 8 tests`. The current bundle is
 for outputs and per-file sizes.
 
 ## Test matrix
+
+U2 added one inbox projection test and three Chrome scenarios covering
+phone-width and wide layouts, selection, retry, empty state and Live.
 
 U1 ran 21 Bun tests, one Contract test and ten browser checks.
 The latter covered six sign-in form scenarios. The gate checked 18
@@ -54,7 +58,7 @@ locked crates without that self-update or a browser download.
 
 ## Next steps
 
-1. Build the Needs you inbox and connect live polling.
+1. Implement approval and hold decisions.
 2. Implement the remaining signed-in routes.
 3. Exercise the decision flow against a seeded daemon at U8.
 

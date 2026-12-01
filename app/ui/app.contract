@@ -13,6 +13,25 @@ shape Labels
   retry: string
   unknownSession: string
   record: string
+  all: string
+  approvals: string
+  holds: string
+  approval: string
+  hold: string
+  waiting: string
+  loadingInbox: string
+  slowInbox: string
+  emptyInbox: string
+  inboxFailed: string
+  selectItem: string
+  itemGone: string
+  backToInbox: string
+  live: string
+  reconnecting: string
+  stale: string
+  agentNotes: string
+  untrusted: string
+  fingerprint: string
 
 shape Session
   state: string
@@ -28,6 +47,45 @@ shape Auth
 
 shape Viewport
   width: number
+
+shape InboxItem
+  key: string
+  id: string
+  kind: string
+  title: string
+  why: string
+  flow: string
+  age: string
+  summary: string
+  hash: string
+  recordId: string
+
+shape Waiting
+  id: string
+  title: string
+
+shape Inbox
+  ok: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  items: InboxItem[]
+  waiting: Waiting[]
+  allCount: number
+  approvalCount: number
+  holdCount: number
+
+shape Clock
+  epochAtZero: number
+
+shape BrowserPage
+  visibilityState: string
+
+shape Poll
+  project: string
+  refreshInbox: bool
+  unauthorized: bool
+  lastSuccess: number
 
 routes nav
   tab home "/"
@@ -60,6 +118,53 @@ component Ui
   resource session = session(requestedProject) as shape Session
   resource viewport = exactViewport() as shape Viewport
   derive wide = viewport.width >= 1024
+  derive inboxRoute = current.name == "home" or current.name == "needsItem"
+  derive selected = (current.name == "needsItem" ? current.params.id : "")
+  resource inbox = inbox((session.signedIn and inboxRoute ? session.project : "")) as shape Inbox
+  resource time = exactTime() as shape Clock
+  resource page = exactPage() as shape BrowserPage
+  mutation pollResult as shape Poll then onPoll
+  state clock = 0
+  state enteredAt = 0
+  state lastSuccess = -1
+  state slow = false
+  derive showLive = lastSuccess >= 0 and clock - lastSuccess < 15000
+  derive showStale = (lastSuccess >= 0 ? clock - lastSuccess : clock - enteredAt) >= 30000
+  task pollWhenVisible when session.signedIn and inboxRoute and page.visibilityState == "visible" key=session.project
+    after(1, resumePolling)
+  task pollTick when session.signedIn and inboxRoute and page.visibilityState == "visible" key=session.project
+    every(1000, tickPoll)
+  task slowRead when pending(inbox)
+    after(3000, flagSlow)
+  task lostSession when inbox.unauthorized
+    after(1, retry)
+  action flagSlow
+    if pending(inbox)
+      slow = true
+  action resumePolling
+    enteredAt = time.epochAtZero + performanceNow()
+    lastSuccess = -1
+    if not pending(pollResult)
+      send pollResult = poll(session.project, time.epochAtZero + performanceNow(), true)
+  action tickPoll
+    clock = time.epochAtZero + performanceNow()
+    if not pending(pollResult)
+      send pollResult = poll(session.project, time.epochAtZero + performanceNow(), false)
+  action onPoll
+    match pollResult
+      case some(result)
+        if result.project == session.project and session.signedIn
+          lastSuccess = result.lastSuccess
+          if result.unauthorized
+            refresh session
+          else if result.refreshInbox
+            slow = false
+            refresh inbox
+      case none
+        lastSuccess = -1
+  action retryInbox
+    slow = false
+    refresh inbox
   state secretDraft = ""
   mutation auth as shape Auth refreshes session then afterAuth
 
@@ -124,11 +229,31 @@ component Ui
               Navigation(labels=labels, projectQuery=projectQuery, devices=session.devices, wide=wide)
             button press=signOut min-height=44 align-self="start"
               text labels.signOut
-          column flex=1 min-width=0 padding=24
-            if current.name == "record"
+          column flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
+            if inboxRoute
+              row align-items="center" justify-content="space-between" gap=12
+                text labels.needsYou class=PageTitle role="heading" aria-level=1 testId="page-title"
+                text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") background-color=(showLive ? "accent-wash" : "amber-wash") padding=8 border-radius=14 font-size=13 role="status" testId="live-status"
+              if showStale
+                text labels.stale background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 role="status"
+              if pending(inbox) and inbox.items.length == 0
+                column class=Card padding=16 gap=12
+                  box height=12 width="75%" background-color="border" border-radius=10
+                  box height=12 width="55%" background-color="border" border-radius=10
+                  text (slow ? labels.slowInbox : labels.loadingInbox) role="status"
+              else if not inbox.ok
+                column class=Card padding=16 gap=8
+                  text (inbox.rule == "" ? labels.inboxFailed : inbox.rule) role="status" color="danger"
+                  if inbox.next != ""
+                    text inbox.next
+                  button class=Primary press=retryInbox align-self="start"
+                    text labels.retry
+              else
+                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, projectQuery=projectQuery)
+            else if current.name == "record"
               text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle
             else
-              text (current.name == "board" ? labels.board : current.name == "newItem" ? labels.newItem : current.name == "devices" ? labels.devices : labels.needsYou) role="heading" aria-level=1 testId="page-title" class=PageTitle
+              text (current.name == "board" ? labels.board : current.name == "newItem" ? labels.newItem : labels.devices) role="heading" aria-level=1 testId="page-title" class=PageTitle
           if not wide
             Navigation(labels=labels, projectQuery=projectQuery, devices=session.devices, wide=wide)
       else
@@ -158,3 +283,66 @@ component Navigation
       if devices
         link class=NavLink href=(path("devices") + projectQuery)
           text labels.devices
+
+style InboxCard
+  color="ink" background-color="surface" border-color="border" border-width=1 border-style="solid" border-radius=12 display="flex" flex-direction="column" min-height=68 padding=14 gap=6
+style Filter
+  min-height=44 border-radius=10 padding-left=10 padding-right=10 font-size=14
+
+component InboxView
+  props
+    data: Inbox
+    labels: Labels
+    selected: string
+    wide: bool
+    projectQuery: string
+  state filter = "all"
+  derive shown = data.items.filter(item => filter == "all" or item.kind == filter)
+  derive selection = first(data.items.filter(item => item.key == selected))
+  action choose(value: string)
+    filter = value
+  view
+    row display="flex" flex-direction=(wide ? "row" : "column") align-items="start" gap=16
+      if wide or selected == ""
+        column flex=1 min-width=0 width="100%" gap=12 testId="inbox-list"
+          row gap=4 flex-wrap="wrap"
+            button class=Filter aria-pressed=(filter == "all") press=choose("all") testId="filter-all"
+              text `${labels.all} ${data.allCount}`
+            button class=Filter aria-pressed=(filter == "approval") press=choose("approval") testId="filter-approvals"
+              text `${labels.approvals} ${data.approvalCount}`
+            button class=Filter aria-pressed=(filter == "hold") press=choose("hold") testId="filter-holds"
+              text `${labels.holds} ${data.holdCount}`
+          if shown.length == 0
+            text labels.emptyInbox color="muted" padding=12 role="status"
+          for item in shown key=item.key
+            link class=InboxCard href=(path("needsItem", item.key) + projectQuery) aria-current=(item.key == selected ? "page" : "false") testId=`inbox-${item.key}`
+              row justify-content="space-between" align-items="center" gap=8
+                text (item.kind == "approval" ? labels.approval : labels.hold) color=(item.kind == "approval" ? "accent-ink" : "amber-ink") background-color=(item.kind == "approval" ? "accent-wash" : "amber-wash") border-radius=10 padding=4 font-size=12 font-weight=600 text-transform="uppercase"
+                if item.age != ""
+                  text item.age color="muted" font-size=12
+              text item.title font-size=16 font-weight=600 overflow-wrap="anywhere"
+              if item.why != ""
+                text item.why color="ink-3" font-size=14 overflow-wrap="anywhere"
+          if data.waiting.length > 0
+            column gap=8 padding=12
+              text labels.waiting role="heading" aria-level=2 font-weight=600
+              for item in data.waiting key=item.id
+                text item.title color="ink-3" overflow-wrap="anywhere"
+      if wide or selected != ""
+        column class=Card flex=1 width="100%" min-width=0 box-sizing="border-box" padding=20 gap=12 testId="inbox-detail"
+          if not wide
+            link class=NavLink href=(path("home") + projectQuery)
+              text labels.backToInbox
+          match selection
+            case some(item)
+              text (item.kind == "approval" ? labels.approval : labels.hold) color="accent-ink" font-size=12 font-weight=600
+              text item.title role="heading" aria-level=2 font-size=26 font-weight=600 overflow-wrap="anywhere"
+              if item.flow != ""
+                text item.flow font-family="ui-monospace" font-size=12 color="muted"
+              text labels.agentNotes font-weight=600
+              text labels.untrusted color="muted" font-size=13
+              text item.summary white-space="pre-wrap" overflow-wrap="anywhere"
+              if item.hash != ""
+                text `${labels.fingerprint} ${item.hash.slice(0, 12)}` color="muted" font-family="ui-monospace" font-size=12
+            case none
+              text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"

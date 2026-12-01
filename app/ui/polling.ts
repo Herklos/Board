@@ -1,5 +1,6 @@
 export interface PollState {
   cursor: number;
+  startedAt: number;
   lastSuccess: number | null;
   nextPoll: number;
   delay: number;
@@ -10,7 +11,7 @@ export const pollInterval = 5_000;
 const maxDelay = 60_000;
 
 export function startPolling(now: number): PollState {
-  return { cursor: 0, lastSuccess: null, nextPoll: now, delay: pollInterval, revision: 0 };
+  return { cursor: 0, startedAt: now, lastSuccess: null, nextPoll: now, delay: pollInterval, revision: 0 };
 }
 
 export function finishPoll(state: PollState, now: number, cursor: number | null): PollState {
@@ -19,6 +20,7 @@ export function finishPoll(state: PollState, now: number, cursor: number | null)
     return { ...state, delay, nextPoll: now + delay };
   }
   return {
+    startedAt: state.startedAt,
     cursor: Math.max(cursor, state.cursor),
     lastSuccess: now,
     nextPoll: now + pollInterval,
@@ -29,5 +31,5 @@ export function finishPoll(state: PollState, now: number, cursor: number | null)
 
 export function pollHealth(state: PollState, now: number) {
   const age = state.lastSuccess === null ? Infinity : now - state.lastSuccess;
-  return { live: age < 15_000, stale: age >= 30_000 };
+  return { live: age < 15_000, stale: now - (state.lastSuccess ?? state.startedAt) >= 30_000 };
 }
