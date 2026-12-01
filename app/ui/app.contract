@@ -450,7 +450,7 @@ component Ui
               else
                 InboxView(data=inbox, labels=labels, selected=selected, wide=wide, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision)
             else if current.name == "record"
-              text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle
+              text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
               RecordView(data=recordData, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
             else if current.name == "board"
               text labels.board role="heading" aria-level=1 testId="page-title" class=PageTitle
