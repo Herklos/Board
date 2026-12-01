@@ -55,6 +55,8 @@ fn fixture_with(dir: std::path::PathBuf) -> F {
                 token_hash: hash_token(token),
                 last_seen_at: None,
                 project: String::new(),
+                created_at: None,
+                revoked_at: None,
             })
             .unwrap();
     }

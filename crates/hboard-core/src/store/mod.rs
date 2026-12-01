@@ -112,6 +112,13 @@ pub struct Agent {
     /// match any single-project daemon.
     #[serde(default)]
     pub project: String,
+    /// S3: when the token was created (daemon clock, epoch seconds as text).
+    /// None for rows that predate migration 5.
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// S3: when the token was revoked (soft delete), if ever.
+    #[serde(default)]
+    pub revoked_at: Option<String>,
 }
 
 /// A joined session.
@@ -265,9 +272,22 @@ pub trait Store: Send + Sync {
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError>;
     fn get_agent_by_token_hash(&self, hash: &str) -> Result<Option<Agent>, StoreError>;
     fn delete_agent(&self, role: &str, machine: &str) -> Result<(), StoreError>;
+    /// S3: soft-revoke an agent at time `at`; returns false when no active row
+    /// matched. Adapters without a revoked column fall back to a hard delete.
+    fn revoke_agent(&self, role: &str, machine: &str, at: &str) -> Result<bool, StoreError> {
+        let _ = at;
+        self.delete_agent(role, machine)?;
+        Ok(true)
+    }
     /// B8: all registered agents (token hashes included — never print them).
+    /// Active rows only: revoked rows are invisible here.
     fn list_agents(&self) -> Result<Vec<Agent>, StoreError> {
         Ok(vec![])
+    }
+    /// S3: every agent row including revoked ones, for the owner list route.
+    /// Adapters without a revoked column return the same as `list_agents`.
+    fn list_agents_with_revoked(&self) -> Result<Vec<Agent>, StoreError> {
+        self.list_agents()
     }
     fn update_agent_seen(&self, id: &str, at: &str) -> Result<(), StoreError>;
 

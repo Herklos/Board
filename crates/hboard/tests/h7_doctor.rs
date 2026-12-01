@@ -139,6 +139,8 @@ fn scenario(home: &Path, project: &Path) -> (Arc<SqliteStore>, Engine, String, S
             token_hash: hash_token("b-tok-secret"),
             last_seen_at: None,
             project: "default".into(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     let r = engine

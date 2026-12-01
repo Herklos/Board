@@ -90,6 +90,8 @@ async fn start() -> D {
             token_hash: hash_token("b-tok"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     store.create_record(&record("default#1")).unwrap();

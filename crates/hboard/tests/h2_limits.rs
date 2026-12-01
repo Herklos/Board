@@ -51,6 +51,8 @@ fn fixture(limits: LimitsConfig) -> F {
             token_hash: hash_token("b-tok"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     store
@@ -61,6 +63,8 @@ fn fixture(limits: LimitsConfig) -> F {
             token_hash: hash_token("r-tok"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     F { engine, store }
@@ -286,6 +290,8 @@ async fn http_state(limits: LimitsConfig) -> (String, Arc<FakeClock>) {
             token_hash: hash_token("t"),
             last_seen_at: None,
             project: "default".into(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     let engine = Arc::new(Engine::new(

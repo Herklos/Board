@@ -43,10 +43,40 @@ pub enum Commands {
     Init,
     /// Validate .hboard/ configuration.
     Validate,
-    /// Manage role tokens.
+    /// Manage role tokens. When a daemon answers, these call its owner
+    /// routes; otherwise they use the database directly (S3).
     Token {
         #[command(subcommand)]
         action: TokenAction,
+    },
+    /// S3: one-command agent setup — create (or rotate) a role token through
+    /// the running daemon and write the harness files plus the env block.
+    Enroll {
+        /// The role to enroll (must exist in roles.yaml).
+        role: String,
+        /// This machine's name, e.g. laptop.
+        #[arg(long)]
+        machine: String,
+        /// The project the token belongs to (required when the daemon hosts
+        /// several).
+        #[arg(long)]
+        project: Option<String>,
+        /// Harness files to write: claude-code (.mcp.json), codex (config.toml)
+        /// or none.
+        #[arg(long, default_value = "none")]
+        harness: String,
+        /// Directory for the harness files (default: the current directory).
+        #[arg(long)]
+        dir: Option<String>,
+        /// Replace an existing token for this role/machine instead of exiting 4.
+        #[arg(long)]
+        rotate: bool,
+        /// Write the env block to this file (mode 600) instead of printing it.
+        #[arg(long)]
+        env_file: Option<String>,
+        /// Print one JSON object instead of the env block.
+        #[arg(long)]
+        json: bool,
     },
     /// Write per-role harness settings.
     Grants {
@@ -141,17 +171,27 @@ pub enum TokenAction {
         /// configures several projects.
         #[arg(long)]
         project: Option<String>,
+        /// S3: force the direct database path even when a daemon answers
+        /// (prints a stderr warning and one {"event":"direct_db"} line).
+        #[arg(long)]
+        direct: bool,
     },
     Revoke {
         #[arg(long)]
         role: String,
         #[arg(long)]
         machine: String,
+        /// S3: force the direct database path.
+        #[arg(long)]
+        direct: bool,
     },
     /// B8: list role tokens (never prints a secret, only hashes stay in the db).
     List {
         #[arg(long)]
         project: Option<String>,
+        /// S3: force the direct database path.
+        #[arg(long)]
+        direct: bool,
     },
     /// B8: rotate: issue a new token for role+machine and revoke the old one.
     Rotate {
@@ -161,5 +201,8 @@ pub enum TokenAction {
         machine: String,
         #[arg(long)]
         project: Option<String>,
+        /// S3: force the direct database path.
+        #[arg(long)]
+        direct: bool,
     },
 }

@@ -30,6 +30,8 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
             token_hash: hash_token("planner-token"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     let rec = Record {

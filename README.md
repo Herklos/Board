@@ -110,6 +110,36 @@ hboard mcp-config --harness claude-code      # .mcp.json entry that runs `hboard
 hboard mcp-config --harness codex            # TOML [mcp_servers.hboard] block
 ```
 
+Or all of it in one command while the daemon runs — `enroll` creates the
+token through the daemon's owner route, writes the harness file into `--dir`
+(existing files are kept and reported as `kept`), and prints the environment
+block once, in bash and fish form:
+
+```sh
+hboard enroll builder --machine laptop-a --harness claude-code --dir .
+```
+
+With `--env-file agent.env` the block goes to a mode 600 file and only the
+path is printed; with `--json` you get one JSON object. The token itself is
+shown exactly once and is never written into a file. Enrolling a
+role/machine that already has a token exits 4 with a `--rotate` hint; with
+`--rotate` the old token is replaced and refused on its next call. With no
+daemon running, `enroll` exits 2 and says `start it with: hboard up`.
+
+`hboard token create|revoke|list|rotate` call the daemon's owner routes
+(`POST /v1/owner/tokens`, `GET /v1/owner/tokens`, `POST
+/v1/owner/tokens/revoke`, `POST /v1/owner/tokens/rotate`; UI cookie only, a
+role token gets `wrong_credential`) whenever a daemon answers at the resolved
+URL, and print exactly what they printed before. With no daemon — or with
+`--direct` — they use the database directly and emit one
+`{"event":"direct_db"}` line on stderr. The list route returns role, machine,
+project, created, last seen and revoked — never a token, never a hash.
+
+With `HBOARD_AUTOSTART=1`, `hboard mcp` starts the daemon itself when nothing
+answers at a loopback `HBOARD_URL` (`127.0.0.1`, `::1` or `localhost`) and
+`~/.hboard/daemon.yaml` exists: one line on stderr
+(`hboard: started daemon at <url>`), stdout stays pure MCP.
+
 ### 3b. File work
 
 ```sh
@@ -224,6 +254,8 @@ The shim exposes 10 MCP tools by default: `join`, `claim_next`, `heartbeat`, `re
 | `<repo>/.hboard/skills/` | The instructions each role's session follows |
 | `~/.hboard/daemon.yaml` | Listen address, projects, lease and inactivity limits |
 | `HBOARD_TOKEN`, `HBOARD_URL` | Used by the shim: the role token and the daemon address |
+| `HBOARD_PROJECT` | Project the shim talks to (sent as `X-HBoard-Project`) |
+| `HBOARD_AUTOSTART=1` | `hboard mcp` starts the daemon itself when a loopback URL has no answer |
 | `HBOARD_TRACE=<path>` | Log shim methods and protocol versions only (mode 0600, no arguments, no token) |
 | `HBOARD_APP_DIR=<folder>` | Serve this folder under `/app/` instead of the embedded bundle (must contain `index.html`) |
 

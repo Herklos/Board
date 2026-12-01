@@ -80,10 +80,15 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "resource_leases",
         "CREATE TABLE resource_leases (resource TEXT NOT NULL, step_id TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, PRIMARY KEY (resource, step_id));",
     ),
+    (
+        5,
+        "agents.created_revoked",
+        "ALTER TABLE agents ADD COLUMN created_at TEXT; ALTER TABLE agents ADD COLUMN revoked_at TEXT;",
+    ),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// The v1 schema SQL, exposed for migration tests.
 pub fn debug_v1_schema() -> &'static str {
@@ -636,6 +641,16 @@ impl Store for SqliteStore {
         list_agents(&c)
     }
 
+    fn revoke_agent(&self, role: &str, machine: &str, at: &str) -> Result<bool, StoreError> {
+        let c = self.lock()?;
+        revoke_agent(&c, role, machine, at)
+    }
+
+    fn list_agents_with_revoked(&self) -> Result<Vec<Agent>, StoreError> {
+        let c = self.lock()?;
+        list_agents_with_revoked(&c)
+    }
+
     fn list_resource_leases(&self, resource: &str) -> Result<Vec<ResourceLease>, StoreError> {
         let c = self.lock()?;
         list_resource_leases(&c, resource)
@@ -1077,10 +1092,26 @@ pub(crate) fn list_pending_approvals(
     Ok(out)
 }
 
+const AGENT_COLS: &str =
+    "id, role, machine, token_hash, last_seen_at, project, created_at, revoked_at";
+
+fn row_to_agent(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
+    Ok(Agent {
+        id: r.get(0)?,
+        role: r.get(1)?,
+        machine: r.get(2)?,
+        token_hash: r.get(3)?,
+        last_seen_at: r.get(4)?,
+        project: r.get(5)?,
+        created_at: r.get(6)?,
+        revoked_at: r.get(7)?,
+    })
+}
+
 pub(crate) fn create_agent(c: &Connection, a: &Agent) -> Result<(), StoreError> {
     c.execute(
-        "INSERT INTO agents (id, role, machine, token_hash, last_seen_at, project) VALUES (?1,?2,?3,?4,?5,?6)",
-        params![a.id, a.role, a.machine, a.token_hash, a.last_seen_at, a.project],
+        "INSERT INTO agents (id, role, machine, token_hash, last_seen_at, project, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![a.id, a.role, a.machine, a.token_hash, a.last_seen_at, a.project, a.created_at],
     )
     .map_err(sql_err)?;
     Ok(())
@@ -1091,44 +1122,52 @@ pub(crate) fn get_agent_by_token_hash(
     hash: &str,
 ) -> Result<Option<Agent>, StoreError> {
     c.query_row(
-        "SELECT id, role, machine, token_hash, last_seen_at, project FROM agents WHERE token_hash=?1",
+        &format!("SELECT {AGENT_COLS} FROM agents WHERE token_hash=?1 AND revoked_at IS NULL"),
         params![hash],
-        |r| {
-            Ok(Agent {
-                id: r.get(0)?,
-                role: r.get(1)?,
-                machine: r.get(2)?,
-                token_hash: r.get(3)?,
-                last_seen_at: r.get(4)?,
-                project: r.get(5)?,
-            })
-        },
+        row_to_agent,
     )
     .optional()
     .map_err(sql_err)
 }
 
 pub(crate) fn list_agents(c: &Connection) -> Result<Vec<Agent>, StoreError> {
+    // Active rows only (S3): revoked tokens are invisible to auth and to B8 list.
+    list_agents_where(c, "revoked_at IS NULL")
+}
+
+pub(crate) fn list_agents_with_revoked(c: &Connection) -> Result<Vec<Agent>, StoreError> {
+    list_agents_where(c, "1=1")
+}
+
+fn list_agents_where(c: &Connection, cond: &str) -> Result<Vec<Agent>, StoreError> {
     let mut stmt = c
-        .prepare("SELECT id, role, machine, token_hash, last_seen_at, project FROM agents ORDER BY id ASC")
+        .prepare(&format!(
+            "SELECT {AGENT_COLS} FROM agents WHERE {cond} ORDER BY id ASC"
+        ))
         .map_err(sql_err)?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(Agent {
-                id: r.get(0)?,
-                role: r.get(1)?,
-                machine: r.get(2)?,
-                token_hash: r.get(3)?,
-                last_seen_at: r.get(4)?,
-                project: r.get(5)?,
-            })
-        })
-        .map_err(sql_err)?;
+    let rows = stmt.query_map([], row_to_agent).map_err(sql_err)?;
     let mut out = vec![];
     for r in rows {
         out.push(r.map_err(sql_err)?);
     }
     Ok(out)
+}
+
+/// S3: soft revoke — the row stays (the owner list shows created/revoked),
+/// but auth (`get_agent_by_token_hash`) and `list_agents` no longer see it.
+pub(crate) fn revoke_agent(
+    c: &Connection,
+    role: &str,
+    machine: &str,
+    at: &str,
+) -> Result<bool, StoreError> {
+    let n = c
+        .execute(
+            "UPDATE agents SET revoked_at=?3 WHERE role=?1 AND machine=?2 AND revoked_at IS NULL",
+            params![role, machine, at],
+        )
+        .map_err(sql_err)?;
+    Ok(n > 0)
 }
 
 fn row_to_resource_lease(r: &rusqlite::Row) -> rusqlite::Result<ResourceLease> {
@@ -1545,6 +1584,14 @@ impl Store for TxView<'_> {
 
     fn list_agents(&self) -> Result<Vec<Agent>, StoreError> {
         list_agents(self.0)
+    }
+
+    fn revoke_agent(&self, role: &str, machine: &str, at: &str) -> Result<bool, StoreError> {
+        revoke_agent(self.0, role, machine, at)
+    }
+
+    fn list_agents_with_revoked(&self) -> Result<Vec<Agent>, StoreError> {
+        list_agents_with_revoked(self.0)
     }
 
     fn list_resource_leases(&self, resource: &str) -> Result<Vec<ResourceLease>, StoreError> {

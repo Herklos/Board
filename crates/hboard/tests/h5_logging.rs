@@ -16,7 +16,8 @@ use std::sync::Arc;
 const CANARY_TOKEN: &str = "CANARY-TOKEN-9f8e7d6c";
 const CANARY_SECRET: &str = "CANARY-SECRET-1a2b3c4d";
 const CANARY_EVIDENCE: &str = "CANARY-EVIDENCE-5e5e5e";
-const CANARY_SUMMARY: &str = "CANARY-SUMMARY-6f6f6f";
+const CANARY_SUMMARY: &str = "CANARY-SUMMARY-6f5e4d3c";
+const CANARY_ENROLLED: &str = "hb-canary-ENROLLED-0011223344556677";
 
 fn hash_token(token: &str) -> String {
     let mut h = Sha256::new();
@@ -56,6 +57,8 @@ fn logs_never_contain_secrets() {
             token_hash: hash_token(CANARY_TOKEN),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     let mut state = ApiState::single(engine, clock, CANARY_SECRET.to_string());
@@ -65,6 +68,7 @@ fn logs_never_contain_secrets() {
         .enable_all()
         .build()
         .unwrap();
+    let mut enrolled = String::new();
     rt.block_on(async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -113,6 +117,30 @@ fn logs_never_contain_secrets() {
             .header("Idempotency-Key", "la1")
             .json(&serde_json::json!({"session_id": sid, "step_id": step, "summary": CANARY_SUMMARY}))
             .send().await.unwrap().json().await.unwrap();
+        // S3: an enrolled token goes through the owner route; the route's
+        // response carries it once, and a role token on the owner route is
+        // refused. Neither the enrolled token nor the canary token may land
+        // in the log.
+        let v: serde_json::Value = client
+            .post(format!("{}/v1/owner/tokens", base))
+            .header("Cookie", format!("hboard_ui={}", CANARY_SECRET))
+            .json(&serde_json::json!({"role": "reviewer", "machine": "canary"}))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(v["ok"], true, "owner create: {}", v);
+        enrolled = v["result"]["token"].as_str().unwrap().to_string();
+        let r = client
+            .get(format!("{}/v1/owner/tokens", base))
+            .header("Cookie", format!("hboard_ui={}", CANARY_SECRET))
+            .header("Authorization", format!("Bearer {}", CANARY_ENROLLED))
+            .send().await.unwrap();
+        assert_eq!(r.status(), 403);
+        let r = client
+            .get(format!("{}/v1/owner/tokens", base))
+            .header("Cookie", format!("hboard_ui={}", CANARY_SECRET))
+            .send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let body = r.text().await.unwrap();
+        assert!(!body.contains(&enrolled), "list must not contain the token");
     });
 
     let log = std::fs::read_to_string(&log_path).unwrap();
@@ -125,10 +153,22 @@ fn logs_never_contain_secrets() {
     // One info line per tool call, with the tool name.
     assert!(log.contains("\"tool_call\""));
     assert!(log.contains("\"tool\":\"submit\""));
-    // No canary anywhere.
-    for canary in [CANARY_TOKEN, CANARY_SECRET, CANARY_EVIDENCE, CANARY_SUMMARY] {
+    // No canary anywhere — including the S3 enrolled token.
+    for canary in [
+        CANARY_TOKEN,
+        CANARY_SECRET,
+        CANARY_EVIDENCE,
+        CANARY_SUMMARY,
+        CANARY_ENROLLED,
+    ] {
         assert!(!log.contains(canary), "log contains {}: {}", canary, log);
     }
+    assert!(!enrolled.is_empty());
+    assert!(
+        !log.contains(&enrolled),
+        "log contains the enrolled token: {}",
+        log
+    );
     // File mode is 0600.
     #[cfg(unix)]
     {

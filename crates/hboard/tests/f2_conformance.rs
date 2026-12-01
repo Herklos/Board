@@ -28,6 +28,8 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
                 token_hash: hash_token(token),
                 last_seen_at: None,
                 project: String::new(),
+                created_at: None,
+                revoked_at: None,
             })
             .unwrap();
     }
@@ -156,6 +158,8 @@ fn claim_survives_restart() {
             token_hash: hash_token("bt"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     store1
@@ -283,6 +287,8 @@ fn loop_limit_then_human() {
                 token_hash: hash_token(token),
                 last_seen_at: None,
                 project: String::new(),
+                created_at: None,
+                revoked_at: None,
             })
             .unwrap();
     }

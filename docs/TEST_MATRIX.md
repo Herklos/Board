@@ -156,3 +156,15 @@
 | up_exit_1_on_corrupt_daemon_yaml | crates/hboard/tests/s2_up.rs (spawned binary) | pass |
 | up_foreground_prints_url_and_exits_zero_on_sigterm | crates/hboard/tests/s2_up.rs (spawned binary) | pass |
 | init_from_installed_binary_in_empty_dir | crates/hboard/tests/s2_up.rs (copied binary) | pass |
+| owner_routes_gate_credentials | crates/hboard/tests/s3_enroll.rs | pass |
+| owner_token_lifecycle_and_list_never_leaks_secret | crates/hboard/tests/s3_enroll.rs | pass |
+| token_cli_uses_daemon_when_running_and_direct_flag_shows_direct_db | crates/hboard/tests/s3_enroll.rs (spawned daemon) | pass |
+| enroll_flow_exit_codes_files_env_block_and_json | crates/hboard/tests/s3_enroll.rs (spawned daemon) | pass |
+| enroll_without_daemon_exits_2 | crates/hboard/tests/s3_enroll.rs (spawned binary) | pass |
+| enrolled_token_passes_shim_probe | crates/hboard/tests/s3_enroll.rs (daemon + `hboard mcp`) | pass |
+| autostart_starts_daemon_and_second_shim_attaches | crates/hboard/tests/s3_enroll.rs (spawned daemon via shim) | pass |
+| without_autostart_variable_the_failure_is_todays | crates/hboard/tests/s3_enroll.rs (spawned binary) | pass |
+| url_host_port_parses_hosts | crates/hboard-mcp/tests/autostart.rs | pass |
+| loopback_hosts_are_exactly_the_three | crates/hboard-mcp/tests/autostart.rs | pass |
+| autostart_allowed_needs_loopback_url_and_daemon_yaml | crates/hboard-mcp/tests/autostart.rs | pass |
+| v4_database_upgrades_to_agent_created_revoked | crates/hboard-sqlite/tests/migrations.rs | pass |

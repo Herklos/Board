@@ -40,11 +40,11 @@ fn legacy_fixture_upgrades_with_data_intact() {
 }
 
 #[test]
-fn v3_database_upgrades_to_resource_leases() {
-    // N4: build a real v3 database by applying exactly the migrations a v3
-    // binary knows (MIGRATIONS[..3]) plus its schema_migrations rows, then
-    // seed one row and close.
-    let path = temp_db("v3");
+fn v4_database_upgrades_to_agent_created_revoked() {
+    // S3: build a real v4 database by applying exactly the migrations a v4
+    // binary knows (MIGRATIONS[..4]) plus its schema_migrations rows, seed one
+    // agent row, and close.
+    let path = temp_db("v4");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
@@ -52,7 +52,7 @@ fn v3_database_upgrades_to_resource_leases() {
         )
         .unwrap();
         for (version, name, sql) in hboard_sqlite::MIGRATIONS {
-            if *version > 3 {
+            if *version > 4 {
                 continue;
             }
             conn.execute_batch(sql).unwrap();
@@ -63,20 +63,30 @@ fn v3_database_upgrades_to_resource_leases() {
             .unwrap();
         }
         conn.execute(
-            "INSERT INTO records (id, project, kind, status, fields_json, created_at, updated_at) VALUES ('default#v3', 'default', 'task', 'open', '{\"title\":\"v3 row\"}', 't', 't')",
+            "INSERT INTO agents (id, role, machine, token_hash, last_seen_at, project) VALUES ('builder-laptop', 'builder', 'laptop', 'cafe', NULL, 'default')",
             [],
         )
         .unwrap();
     }
     let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
     assert_eq!(schema_version(&store), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 4);
-    // Migration 4 created resource_leases; it must be usable and empty.
-    let leases = store.list_resource_leases("test-db").unwrap();
-    assert!(leases.is_empty());
-    // The pre-migration row is intact.
-    let rec = store.get_record("default#v3").unwrap();
-    assert!(rec.fields_json.contains("v3 row"));
+    assert_eq!(SCHEMA_VERSION, 5);
+    // Migration 5 added created_at/revoked_at; the pre-migration row is
+    // intact and active, with NULL created/revoked.
+    let agent = store.get_agent_by_token_hash("cafe").unwrap().unwrap();
+    assert_eq!(agent.id, "builder-laptop");
+    assert!(agent.created_at.is_none());
+    assert!(agent.revoked_at.is_none());
+    // S3 soft revoke: the hash stops authenticating, but the row is listed
+    // with its revoked stamp.
+    assert!(store
+        .revoke_agent("builder", "laptop", "1700000000")
+        .unwrap());
+    assert!(store.get_agent_by_token_hash("cafe").unwrap().is_none());
+    let all = store.list_agents_with_revoked().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].revoked_at.as_deref(), Some("1700000000"));
+    assert!(store.list_agents().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

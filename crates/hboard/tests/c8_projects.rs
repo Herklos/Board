@@ -44,6 +44,8 @@ fn agent(id: &str, role: &str, token: &str, project: &str) -> Agent {
         token_hash: hash_token(token),
         last_seen_at: None,
         project: project.into(),
+        created_at: None,
+        revoked_at: None,
     }
 }
 

@@ -113,6 +113,8 @@ fn planner_session_can_claim_next() {
             token_hash: hash_token("planner-token"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     store

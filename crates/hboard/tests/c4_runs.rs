@@ -44,6 +44,8 @@ fn fixture() -> F {
             token_hash: hash_token("builder-token"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     store
@@ -54,6 +56,8 @@ fn fixture() -> F {
             token_hash: hash_token("planner-token"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     F {

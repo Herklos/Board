@@ -3,7 +3,6 @@
 use hboard::api;
 use hboard::cli::{Cli, Commands, TokenAction};
 use hboard::hlog;
-use hboard::store;
 use hboard_core::{config, engine, engine::machine::Engine};
 
 use clap::Parser;
@@ -12,7 +11,6 @@ use engine::lease::LeaseConfig;
 
 use hboard_sqlite::SqliteStore;
 use std::sync::Arc;
-use store::Store;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -40,7 +38,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Mcp => hboard_mcp::run_shim().await?,
         Commands::Init => cmd_init()?,
         Commands::Validate => cmd_validate()?,
-        Commands::Token { action } => cmd_token(action)?,
+        Commands::Token { action } => {
+            let code = cmd_token(action).await?;
+            std::process::exit(code);
+        }
+        Commands::Enroll {
+            role,
+            machine,
+            project,
+            harness,
+            dir,
+            rotate,
+            env_file,
+            json,
+        } => {
+            let code = cmd_enroll(EnrollArgs {
+                role,
+                machine,
+                project,
+                harness,
+                dir,
+                rotate,
+                env_file,
+                json,
+            })
+            .await?;
+            std::process::exit(code);
+        }
         Commands::Grants { role, harness, out } => cmd_grants(&role, &harness, out.as_deref())?,
         Commands::McpConfig { harness } => cmd_mcp_config(&harness)?,
         Commands::File {
@@ -362,20 +386,280 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn cmd_token(action: TokenAction) -> Result<(), Box<dyn std::error::Error>> {
-    use sha2::{Digest, Sha256};
-    // C8: tokens live in the project database the daemon authenticates
-    // against, stamped with the project name (agents.project, migration 3).
-    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {}", e))?;
-    let projects = daemon_projects(&cfg);
-    match action {
+/// S3: read the UI secret (cookie value) from ~/.hboard/ui-secret, mode 600.
+fn read_ui_secret() -> Result<String, Box<dyn std::error::Error>> {
+    let secret_path = home_dir().join(".hboard/ui-secret");
+    if !secret_path.exists() {
+        return Err(format!(
+            "{} not found; start the daemon once or log in to the web UI first",
+            secret_path.display()
+        )
+        .into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&secret_path)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "{} is readable by group/others (mode {:o}). Fix with: chmod 600 {}",
+                secret_path.display(),
+                mode,
+                secret_path.display()
+            )
+            .into());
+        }
+    }
+    Ok(std::fs::read_to_string(&secret_path)?.trim().to_string())
+}
+
+/// One owner-route POST with the UI cookie.
+async fn owner_post(
+    client: &reqwest::Client,
+    url: &str,
+    cookie: &str,
+    path: &str,
+    body: &serde_json::Value,
+) -> Result<reqwest::Response, reqwest::Error> {
+    client
+        .post(format!("{}{}", url, path))
+        .header("Cookie", cookie)
+        .json(body)
+        .send()
+        .await
+}
+
+/// The operation behind a `token` subcommand, without the --direct flag.
+enum TokenOp {
+    Create {
+        role: String,
+        machine: String,
+        project: Option<String>,
+    },
+    Revoke {
+        role: String,
+        machine: String,
+    },
+    List {
+        project: Option<String>,
+    },
+    Rotate {
+        role: String,
+        machine: String,
+        project: Option<String>,
+    },
+}
+
+/// S3: `hboard token ...` — when a daemon answers at the resolved URL (S2),
+/// the CLI is a client of its owner routes and prints exactly what it printed
+/// before; otherwise it uses the database directly. The direct path emits one
+/// {"event":"direct_db"} line on stderr. `--direct` forces the database path,
+/// with a warning when a daemon answers. Returns the process exit code.
+async fn cmd_token(action: TokenAction) -> Result<i32, Box<dyn std::error::Error>> {
+    let (direct, op) = match action {
         TokenAction::Create {
             role,
             machine,
             project,
+            direct,
+        } => (
+            direct,
+            TokenOp::Create {
+                role,
+                machine,
+                project,
+            },
+        ),
+        TokenAction::Revoke {
+            role,
+            machine,
+            direct,
+        } => (direct, TokenOp::Revoke { role, machine }),
+        TokenAction::List { project, direct } => (direct, TokenOp::List { project }),
+        TokenAction::Rotate {
+            role,
+            machine,
+            project,
+            direct,
+        } => (
+            direct,
+            TokenOp::Rotate {
+                role,
+                machine,
+                project,
+            },
+        ),
+    };
+    let url = hboard::up::resolve_url(None);
+    let daemon_up = hboard::up::url_answers(&url);
+    if !direct && daemon_up {
+        // The daemon stopped answering mid-call: fall through to direct.
+        if let Some(code) = cmd_token_client(&url, &op).await? {
+            return Ok(code);
+        }
+    }
+    if direct && daemon_up {
+        eprintln!(
+            "warning: a daemon answers at {}; --direct uses the database anyway",
+            url
+        );
+    }
+    eprintln!("{}", serde_json::json!({"event": "direct_db"}));
+    cmd_token_direct(&op)
+}
+
+/// S3: the client path — call the daemon's owner routes and print exactly the
+/// lines the direct path prints. Ok(Some(code)) when the exchange finished
+/// (route errors included, as a printed message and a non-zero code);
+/// Ok(None) on a transport failure, so the caller can fall back to direct.
+async fn cmd_token_client(
+    url: &str,
+    op: &TokenOp,
+) -> Result<Option<i32>, Box<dyn std::error::Error>> {
+    let secret = match read_ui_secret() {
+        Ok(s) => s,
+        Err(_) => return Ok(None), // no UI secret: behave as if no daemon
+    };
+    let client = reqwest::Client::new();
+    let cookie = format!("hboard_ui={}", secret);
+    match op {
+        TokenOp::Create {
+            role,
+            machine,
+            project,
         } => {
-            let p = match &project {
+            let body = serde_json::json!({"role": role, "machine": machine, "project": project});
+            let resp = match owner_post(&client, url, &cookie, "/v1/owner/tokens", &body).await {
+                Ok(r) => r,
+                Err(_) => return Ok(None),
+            };
+            let status = resp.status();
+            let v: serde_json::Value = resp.json().await?;
+            if status == 200 && v["ok"] == true {
+                println!("token: {}", v["result"]["token"].as_str().unwrap_or(""));
+                println!("project: {}", v["result"]["project"].as_str().unwrap_or(""));
+                Ok(Some(0))
+            } else {
+                let e = &v["error"];
+                eprintln!(
+                    "{} — {} Next: {}",
+                    e["code"].as_str().unwrap_or("error"),
+                    e["rule"].as_str().unwrap_or(""),
+                    e["next"].as_str().unwrap_or("")
+                );
+                Ok(Some(1))
+            }
+        }
+        TokenOp::Revoke { role, machine } => {
+            let body = serde_json::json!({"role": role, "machine": machine});
+            let resp =
+                match owner_post(&client, url, &cookie, "/v1/owner/tokens/revoke", &body).await {
+                    Ok(r) => r,
+                    Err(_) => return Ok(None),
+                };
+            let v: serde_json::Value = resp.json().await?;
+            if v["ok"] == true {
+                println!("revoked {}/{}", role, machine);
+                Ok(Some(0))
+            } else {
+                let e = &v["error"];
+                eprintln!(
+                    "{} — {} Next: {}",
+                    e["code"].as_str().unwrap_or("error"),
+                    e["rule"].as_str().unwrap_or(""),
+                    e["next"].as_str().unwrap_or("")
+                );
+                Ok(Some(1))
+            }
+        }
+        TokenOp::List { project } => {
+            let mut link = format!("{}/v1/owner/tokens", url);
+            if let Some(p) = project {
+                link.push_str(&format!("?project={}", p));
+            }
+            let resp = match client.get(&link).header("Cookie", &cookie).send().await {
+                Ok(r) => r,
+                Err(_) => return Ok(None),
+            };
+            let v: serde_json::Value = resp.json().await?;
+            if v["ok"] == true {
+                // Today's line, for active tokens only (revoked rows are not
+                // printed; the hash and the token never leave the daemon).
+                if let Some(arr) = v["result"].as_array() {
+                    for a in arr {
+                        if a["revoked"].is_null() {
+                            println!(
+                                "{} role={} machine={} project={} last_seen={}",
+                                a["id"].as_str().unwrap_or(""),
+                                a["role"].as_str().unwrap_or(""),
+                                a["machine"].as_str().unwrap_or(""),
+                                a["project"].as_str().unwrap_or(""),
+                                a["last_seen"].as_str().unwrap_or("never")
+                            );
+                        }
+                    }
+                }
+                Ok(Some(0))
+            } else {
+                let e = &v["error"];
+                eprintln!(
+                    "{} — {} Next: {}",
+                    e["code"].as_str().unwrap_or("error"),
+                    e["rule"].as_str().unwrap_or(""),
+                    e["next"].as_str().unwrap_or("")
+                );
+                Ok(Some(1))
+            }
+        }
+        TokenOp::Rotate {
+            role,
+            machine,
+            project,
+        } => {
+            let body = serde_json::json!({"role": role, "machine": machine, "project": project});
+            let resp =
+                match owner_post(&client, url, &cookie, "/v1/owner/tokens/rotate", &body).await {
+                    Ok(r) => r,
+                    Err(_) => return Ok(None),
+                };
+            let v: serde_json::Value = resp.json().await?;
+            if v["ok"] == true {
+                println!("token: {}", v["result"]["token"].as_str().unwrap_or(""));
+                println!(
+                    "rotated {}/{} in project {}",
+                    role,
+                    machine,
+                    v["result"]["project"].as_str().unwrap_or("")
+                );
+                Ok(Some(0))
+            } else {
+                let e = &v["error"];
+                eprintln!(
+                    "{} — {} Next: {}",
+                    e["code"].as_str().unwrap_or("error"),
+                    e["rule"].as_str().unwrap_or(""),
+                    e["next"].as_str().unwrap_or("")
+                );
+                Ok(Some(1))
+            }
+        }
+    }
+}
+
+/// S3: the direct database path — what `hboard token ...` did before the
+/// daemon routes existed (B8 semantics), now sharing hboard::tokens.
+fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
+        .map_err(|e| format!("daemon.yaml: {}", e))?;
+    let projects = daemon_projects(&cfg);
+    let now = engine::clock::format_epoch(real_clock().now_epoch());
+    match op {
+        TokenOp::Create {
+            role,
+            machine,
+            project,
+        } => {
+            let p = match project {
                 Some(name) => projects
                     .iter()
                     .find(|p| &p.name == name)
@@ -393,45 +677,35 @@ fn cmd_token(action: TokenAction) -> Result<(), Box<dyn std::error::Error>> {
                 std::fs::create_dir_all(parent)?;
             }
             let store = SqliteStore::open(&p.db_path)?;
-            let token = format!("hb-{}-{}", role, hex::encode(rand::random::<[u8; 16]>()));
-            let mut h = Sha256::new();
-            h.update(token.as_bytes());
-            let agent = store::Agent {
-                id: format!("{}-{}", role, machine),
-                role: role.clone(),
-                machine: machine.clone(),
-                token_hash: hex::encode(h.finalize()),
-                last_seen_at: None,
-                project: p.name.clone(),
-            };
-            store.create_agent(&agent)?;
+            let (token, _) = hboard::tokens::create_token(&store, role, machine, &p.name, &now)
+                .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
             println!("token: {}", token);
             println!("project: {}", p.name);
         }
-        TokenAction::Revoke { role, machine } => {
+        TokenOp::Revoke { role, machine } => {
             // Revoke in every hosted project's database. The token is refused
             // on its next call (bad_token); a lease it holds is NOT freed at
             // once — it expires normally (docs/CONFORMANCE.md, B8).
             for p in &projects {
                 if let Ok(store) = SqliteStore::open(&p.db_path) {
-                    let _ = store.delete_agent(&role, &machine);
+                    let _ = hboard::tokens::revoke_token(&store, role, machine, &now);
                 }
             }
             println!("revoked {}/{}", role, machine);
         }
-        TokenAction::List { project } => {
+        TokenOp::List { project } => {
             // B8: list never prints a secret — only id/role/machine/project/
             // last_seen. The token and its hash stay in the database.
             let mut any = false;
             for p in &projects {
-                if let Some(name) = &project {
+                if let Some(name) = project {
                     if &p.name != name {
                         continue;
                     }
                 }
                 any = true;
                 let store = SqliteStore::open(&p.db_path)?;
-                for a in store.list_agents()? {
+                for a in hboard::tokens::list_tokens(&store).map_err(|e| e.message())? {
                     println!(
                         "{} role={} machine={} project={} last_seen={}",
                         a.id,
@@ -445,19 +719,17 @@ fn cmd_token(action: TokenAction) -> Result<(), Box<dyn std::error::Error>> {
             if !any {
                 return Err(format!(
                     "unknown_project '{}': not in daemon.yaml",
-                    project.unwrap_or_default()
+                    project.clone().unwrap_or_default()
                 )
                 .into());
             }
         }
-        TokenAction::Rotate {
+        TokenOp::Rotate {
             role,
             machine,
             project,
         } => {
-            // B8: one transaction per project db: delete the old agent row,
-            // insert the new one. The old token is refused on its next call.
-            let p = match &project {
+            let p = match project {
                 Some(name) => projects
                     .iter()
                     .find(|p| &p.name == name)
@@ -475,31 +747,171 @@ fn cmd_token(action: TokenAction) -> Result<(), Box<dyn std::error::Error>> {
                 std::fs::create_dir_all(parent)?;
             }
             let store = SqliteStore::open(&p.db_path)?;
-            let new_token = format!("hb-{}-{}", role, hex::encode(rand::random::<[u8; 16]>()));
-            let mut h = Sha256::new();
-            h.update(new_token.as_bytes());
-            let new_hash = hex::encode(h.finalize());
-            let pname = p.name.clone();
-            store.transact(&mut |tx| {
-                let store_err = |e: store::StoreError| serde_json::json!({"code":"store","message":e.to_string()});
-                tx.delete_agent(&role, &machine).map_err(store_err)?;
-                tx.create_agent(&store::Agent {
-                    id: format!("{}-{}", role, machine),
-                    role: role.clone(),
-                    machine: machine.clone(),
-                    token_hash: new_hash.clone(),
-                    last_seen_at: None,
-                    project: pname.clone(),
-                })
-                .map_err(store_err)?;
-                Ok(serde_json::json!({"ok": true}))
-            })?;
+            let new_token = hboard::tokens::rotate_token(&store, role, machine, &p.name, &now)
+                .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
             // Printed exactly once, after the commit.
             println!("token: {}", new_token);
             println!("rotated {}/{} in project {}", role, machine, p.name);
         }
     }
-    Ok(())
+    Ok(0)
+}
+
+/// Arguments of `hboard enroll` (S3), bundled to stay under the argument limit.
+struct EnrollArgs {
+    role: String,
+    machine: String,
+    project: Option<String>,
+    harness: String,
+    dir: Option<String>,
+    rotate: bool,
+    env_file: Option<String>,
+    json: bool,
+}
+
+/// S3: `hboard enroll <role> --machine <name>` — one command instead of
+/// token create + grants + env vars. Needs a reachable daemon (exit 2
+/// otherwise); the token is created through the owner route and shown exactly
+/// once (in the env block, the --json object, or the --env-file), never
+/// written into a harness file.
+async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
+    let url = hboard::up::resolve_url(None);
+    if !hboard::up::url_answers(&url) {
+        eprintln!("no daemon answers at {} — start it with: hboard up", url);
+        return Ok(2);
+    }
+    let secret = read_ui_secret()?;
+    let client = reqwest::Client::new();
+    let cookie = format!("hboard_ui={}", secret);
+    let body = serde_json::json!({"role": a.role, "machine": a.machine, "project": a.project});
+    let resp = match owner_post(&client, &url, &cookie, "/v1/owner/tokens", &body).await {
+        Ok(r) => r,
+        Err(e) => return Err(format!("daemon at {} unreachable: {}", url, e).into()),
+    };
+    let status = resp.status();
+    let v: serde_json::Value = resp.json().await?;
+    let (token, project) = if status == 200 && v["ok"] == true {
+        (
+            v["result"]["token"].as_str().unwrap_or("").to_string(),
+            v["result"]["project"].as_str().unwrap_or("").to_string(),
+        )
+    } else if status == 409 && a.rotate {
+        let resp = owner_post(&client, &url, &cookie, "/v1/owner/tokens/rotate", &body).await?;
+        let v: serde_json::Value = resp.json().await?;
+        if v["ok"] == true {
+            (
+                v["result"]["token"].as_str().unwrap_or("").to_string(),
+                v["result"]["project"].as_str().unwrap_or("").to_string(),
+            )
+        } else {
+            let e = &v["error"];
+            eprintln!(
+                "{} — {} Next: {}",
+                e["code"].as_str().unwrap_or("error"),
+                e["rule"].as_str().unwrap_or(""),
+                e["next"].as_str().unwrap_or("")
+            );
+            return Ok(1);
+        }
+    } else if status == 409 {
+        eprintln!(
+            "exists: a token already exists for {}/{}; pass --rotate to replace it",
+            a.role, a.machine
+        );
+        return Ok(4);
+    } else {
+        let e = &v["error"];
+        eprintln!(
+            "{} — {} Next: {}",
+            e["code"].as_str().unwrap_or("error"),
+            e["rule"].as_str().unwrap_or(""),
+            e["next"].as_str().unwrap_or("")
+        );
+        return Ok(1);
+    };
+    // Harness files into --dir, reusing the grants/mcp-config functions; the
+    // files reference the env vars, never the token. Existing files are kept.
+    let mut written: Vec<String> = vec![];
+    let mut kept: Vec<String> = vec![];
+    if a.harness != "none" {
+        let dir = a.dir.clone().unwrap_or_else(|| ".".into());
+        std::fs::create_dir_all(&dir)?;
+        let (fname, content) = match a.harness.as_str() {
+            "claude-code" => (
+                ".mcp.json",
+                format!(
+                    "{}\n",
+                    serde_json::to_string_pretty(&mcp_json_claude_code())?
+                ),
+            ),
+            "codex" => {
+                let roles = config::workflows::BoardConfig::load(&hboard_dir())?.roles;
+                let role = roles
+                    .roles
+                    .get(&a.role)
+                    .ok_or_else(|| format!("unknown role '{}' in .hboard/roles.yaml", a.role))?;
+                ("config.toml", format!("{}\n", grants_codex(role, &a.role)))
+            }
+            other => return Err(format!("unsupported harness '{}'", other).into()),
+        };
+        let fpath = std::path::Path::new(&dir).join(fname);
+        if fpath.exists() {
+            kept.push(fpath.display().to_string());
+        } else {
+            std::fs::write(&fpath, content)?;
+            written.push(fpath.display().to_string());
+        }
+    }
+    if a.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "token": token,
+                "role": a.role,
+                "machine": a.machine,
+                "project": project,
+                "url": url,
+                "written": written,
+                "kept": kept,
+            })
+        );
+        return Ok(0);
+    }
+    // The env block, in bash and fish form — printed once; with --env-file it
+    // goes to a mode 600 file and only the path is printed.
+    let block = format!(
+        "# bash\nexport HBOARD_TOKEN='{}'\nexport HBOARD_URL='{}'\nexport HBOARD_PROJECT='{}'\n# fish\nset -gx HBOARD_TOKEN '{}'\nset -gx HBOARD_URL '{}'\nset -gx HBOARD_PROJECT '{}'\n",
+        token, url, project, token, url, project
+    );
+    if let Some(path) = &a.env_file {
+        #[cfg(unix)]
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(path)?;
+            f.write_all(block.as_bytes())?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(path, &block)?;
+        }
+        println!("env file: {}", path);
+    } else {
+        println!("enrolled {}/{} in project {}", a.role, a.machine, project);
+        for f in &written {
+            println!("wrote {}", f);
+        }
+        for f in &kept {
+            println!("kept {}", f);
+        }
+        print!("{}", block);
+    }
+    Ok(0)
 }
 
 fn cmd_grants(
@@ -566,20 +978,25 @@ fn grants_codex(role: &config::workflows::Role, role_name: &str) -> String {
     )
 }
 
+/// The .mcp.json content for Claude Code: the token only via the environment
+/// (S3: `hboard enroll` writes this file verbatim, never the token into it).
+fn mcp_json_claude_code() -> serde_json::Value {
+    serde_json::json!({
+        "mcpServers": {
+            "hboard": {
+                "command": "hboard",
+                "args": ["mcp"],
+                "env": { "HBOARD_TOKEN": "${HBOARD_TOKEN}", "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}", "HBOARD_PROJECT": "${HBOARD_PROJECT:-default}" }
+            }
+        }
+    })
+}
+
 fn cmd_mcp_config(harness: &str) -> Result<(), Box<dyn std::error::Error>> {
     match harness {
         // .mcp.json for Claude Code: JSON, token only via the environment.
         "claude-code" => {
-            let json = serde_json::json!({
-                "mcpServers": {
-                    "hboard": {
-                        "command": "hboard",
-                        "args": ["mcp"],
-                        "env": { "HBOARD_TOKEN": "${HBOARD_TOKEN}", "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}", "HBOARD_PROJECT": "${HBOARD_PROJECT:-default}" }
-                    }
-                }
-            });
-            println!("{}", serde_json::to_string_pretty(&json)?);
+            println!("{}", serde_json::to_string_pretty(&mcp_json_claude_code())?);
         }
         // C11: Codex wants TOML, not JSON — [mcp_servers.hboard] block.
         "codex" => {

@@ -192,6 +192,8 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
         token_hash: "hash-of-token".into(),
         last_seen_at: None,
         project: String::new(),
+        created_at: None,
+        revoked_at: None,
     };
     ok(store.create_agent(&agent))?;
     if ok(store.get_agent_by_token_hash("hash-of-token"))?.is_none() {
@@ -201,6 +203,34 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
     ok(store.delete_agent("builder", "laptop"))?;
     if ok(store.get_agent_by_token_hash("hash-of-token"))?.is_some() {
         return Err("agent delete failed".into());
+    }
+    // S3: soft revoke hides the token from auth but keeps the row visible to
+    // the owner list.
+    ok(store.create_agent(&Agent {
+        id: "reviewer-desktop".into(),
+        role: "reviewer".into(),
+        machine: "desktop".into(),
+        token_hash: "hash-of-token-2".into(),
+        last_seen_at: None,
+        project: String::new(),
+        created_at: Some("1700000000".into()),
+        revoked_at: None,
+    }))?;
+    ok(store.revoke_agent("reviewer", "desktop", "1700000100"))?;
+    if ok(store.get_agent_by_token_hash("hash-of-token-2"))?.is_some() {
+        return Err("revoked token still authenticates".into());
+    }
+    if !ok(store.list_agents())?.is_empty() {
+        return Err("revoked agent still listed as active".into());
+    }
+    // Adapters with soft revoke list the row with its stamp; adapters whose
+    // default revoke is a hard delete simply do not list it. Both are valid.
+    let all = ok(store.list_agents_with_revoked())?;
+    if all
+        .iter()
+        .any(|a| a.id == "reviewer-desktop" && a.revoked_at.is_none())
+    {
+        return Err("revoked agent listed without a revoked stamp".into());
     }
 
     // Sessions.

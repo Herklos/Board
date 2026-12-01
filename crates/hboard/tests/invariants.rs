@@ -111,6 +111,8 @@ fn mk_project(name: &str, clock: Arc<FakeClock>, tokens: &[(&str, &str, &str, &s
                 token_hash: hash_token(tok),
                 last_seen_at: None,
                 project: String::new(),
+                created_at: None,
+                revoked_at: None,
             })
             .unwrap();
     }

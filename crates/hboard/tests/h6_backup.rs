@@ -56,6 +56,8 @@ fn scenario_store(dir: &Path) -> (Arc<SqliteStore>, Engine, Arc<FakeClock>) {
             token_hash: hash_token("b-tok-secret"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     let r = engine

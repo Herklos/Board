@@ -128,6 +128,13 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v1/holds/{target}/withdraw", post(hold_withdraw))
         .route("/v1/events", get(events))
         .route("/v1/status", get(status))
+        // S3: owner token routes (UI cookie only; a role token gets wrong_credential).
+        .route(
+            "/v1/owner/tokens",
+            post(owner_create_token).get(owner_list_tokens),
+        )
+        .route("/v1/owner/tokens/revoke", post(owner_revoke_token))
+        .route("/v1/owner/tokens/rotate", post(owner_rotate_token))
         .route("/login", get(login_form).post(login_submit))
         .route("/logout", post(logout))
         .route("/", get(index))
@@ -964,6 +971,232 @@ async fn events(
         .list_events_since(&engine.config.project, since)
         .unwrap_or_default();
     Json(json!({ "events": evs })).into_response()
+}
+
+/// S3: shared gate for the /v1/owner/* routes — a role token is the wrong
+/// credential, the UI cookie is required, and POSTs pass the H8 origin check.
+fn owner_gate(state: &ApiState, headers: &HeaderMap, is_post: bool) -> Option<Response> {
+    if headers.get(header::AUTHORIZATION).is_some() {
+        return Some(wrong_credential());
+    }
+    if !ui_authed(state, headers, None) {
+        return Some(
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "ok": false, "error": { "code": "no_ui_cookie", "rule": "The UI cookie is required.", "next": "Log in with the UI secret." } })),
+            )
+                .into_response(),
+        );
+    }
+    if is_post && !origin_ok(state, headers) {
+        return Some(foreign_origin());
+    }
+    None
+}
+
+fn token_err(e: crate::tokens::TokenError) -> Response {
+    let status = match e.code() {
+        "exists" => StatusCode::CONFLICT,
+        "unknown_role" | "project_required" => StatusCode::BAD_REQUEST,
+        "unknown_project" => StatusCode::NOT_FOUND,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(json!({ "ok": false, "error": { "code": e.code(), "rule": e.message(), "next": "Check roles.yaml and daemon.yaml." } })),
+    )
+        .into_response()
+}
+
+/// S3: resolve the project for a token operation — an explicit project name,
+/// else the only hosted project, else 400 project_required.
+fn owner_token_engine(
+    state: &ApiState,
+    project: Option<&str>,
+) -> Result<Arc<Engine>, Box<Response>> {
+    match project {
+        Some(name) => state
+            .engines
+            .iter()
+            .find(|e| e.config.project == name)
+            .cloned()
+            .ok_or_else(|| {
+                Box::new(token_err(crate::tokens::TokenError::UnknownProject(
+                    name.to_string(),
+                )))
+            }),
+        None if state.engines.len() == 1 => Ok(state.engines[0].clone()),
+        None => Err(Box::new(token_err(
+            crate::tokens::TokenError::ProjectRequired,
+        ))),
+    }
+}
+
+fn owner_now(state: &ApiState) -> String {
+    format_epoch(state.clock.now_epoch())
+}
+
+/// S3: POST /v1/owner/tokens {role, machine, project?} -> {token, role,
+/// machine, project}. The token appears in this response only.
+async fn owner_create_token(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(r) = owner_gate(&state, &headers, true) {
+        return r;
+    }
+    let role = body["role"].as_str().unwrap_or("");
+    let machine = body["machine"].as_str().unwrap_or("");
+    if role.is_empty() || machine.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": { "code": "bad_request", "rule": "role and machine are required.", "next": "Pass both." } })),
+        )
+            .into_response();
+    }
+    let engine = match owner_token_engine(&state, body["project"].as_str()) {
+        Ok(e) => e,
+        Err(r) => return *r,
+    };
+    if !engine.config.board.roles.roles.contains_key(role) {
+        return token_err(crate::tokens::TokenError::UnknownRole(role.to_string()));
+    }
+    match crate::tokens::create_token(
+        &*engine.store,
+        role,
+        machine,
+        &engine.config.project,
+        &owner_now(&state),
+    ) {
+        Ok((token, a)) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "result": { "token": token, "role": a.role, "machine": a.machine, "project": a.project } })),
+        )
+            .into_response(),
+        Err(e) => token_err(e),
+    }
+}
+
+/// S3: GET /v1/owner/tokens?project= — role, machine, project, created, last
+/// seen, revoked. Never a token, never a hash.
+async fn owner_list_tokens(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(r) = owner_gate(&state, &headers, false) {
+        return r;
+    }
+    let engines: Vec<Arc<Engine>> = match q.get("project").map(|s| s.as_str()) {
+        Some(name) => match state.engines.iter().find(|e| e.config.project == name) {
+            Some(e) => vec![e.clone()],
+            None => return token_err(crate::tokens::TokenError::UnknownProject(name.to_string())),
+        },
+        None => state.engines.clone(),
+    };
+    let mut out: Vec<Value> = vec![];
+    for e in &engines {
+        match crate::tokens::list_tokens_with_revoked(&*e.store) {
+            Ok(agents) => {
+                for a in agents {
+                    out.push(json!({
+                        "id": a.id,
+                        "role": a.role,
+                        "machine": a.machine,
+                        "project": a.project,
+                        "created": a.created_at,
+                        "last_seen": a.last_seen_at,
+                        "revoked": a.revoked_at,
+                    }));
+                }
+            }
+            Err(e) => return token_err(e),
+        }
+    }
+    (StatusCode::OK, Json(json!({ "ok": true, "result": out }))).into_response()
+}
+
+/// S3: POST /v1/owner/tokens/revoke {role, machine, project?}. With no
+/// project the token is revoked in every hosted project (B8 CLI semantics).
+/// A lease the token holds is NOT freed at once — it expires normally.
+async fn owner_revoke_token(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(r) = owner_gate(&state, &headers, true) {
+        return r;
+    }
+    let role = body["role"].as_str().unwrap_or("");
+    let machine = body["machine"].as_str().unwrap_or("");
+    if role.is_empty() || machine.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": { "code": "bad_request", "rule": "role and machine are required.", "next": "Pass both." } })),
+        )
+            .into_response();
+    }
+    let engines: Vec<Arc<Engine>> = match body["project"].as_str() {
+        Some(name) => match state.engines.iter().find(|e| e.config.project == name) {
+            Some(e) => vec![e.clone()],
+            None => return token_err(crate::tokens::TokenError::UnknownProject(name.to_string())),
+        },
+        None => state.engines.clone(),
+    };
+    let at = owner_now(&state);
+    for e in &engines {
+        if let Err(err) = crate::tokens::revoke_token(&*e.store, role, machine, &at) {
+            return token_err(err);
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "result": { "revoked": format!("{role}/{machine}") } })),
+    )
+        .into_response()
+}
+
+/// S3: POST /v1/owner/tokens/rotate {role, machine, project?} -> {token, ...}.
+/// The old token is refused on its next call.
+async fn owner_rotate_token(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(r) = owner_gate(&state, &headers, true) {
+        return r;
+    }
+    let role = body["role"].as_str().unwrap_or("");
+    let machine = body["machine"].as_str().unwrap_or("");
+    if role.is_empty() || machine.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": { "code": "bad_request", "rule": "role and machine are required.", "next": "Pass both." } })),
+        )
+            .into_response();
+    }
+    let engine = match owner_token_engine(&state, body["project"].as_str()) {
+        Ok(e) => e,
+        Err(r) => return *r,
+    };
+    if !engine.config.board.roles.roles.contains_key(role) {
+        return token_err(crate::tokens::TokenError::UnknownRole(role.to_string()));
+    }
+    match crate::tokens::rotate_token(
+        &*engine.store,
+        role,
+        machine,
+        &engine.config.project,
+        &owner_now(&state),
+    ) {
+        Ok(token) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "result": { "token": token, "role": role, "machine": machine, "project": engine.config.project } })),
+        )
+            .into_response(),
+        Err(e) => token_err(e),
+    }
 }
 
 /// B5: GET /v1/status — owner-only. A role token (Authorization header) is

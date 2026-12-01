@@ -26,6 +26,8 @@ fn fixture() -> (Engine, Arc<SqliteStore>) {
             token_hash: hash_token("r-tok"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     store
@@ -36,6 +38,8 @@ fn fixture() -> (Engine, Arc<SqliteStore>) {
             token_hash: hash_token("b-tok"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     let rec = Record {
@@ -246,6 +250,8 @@ fn judgement_fact_only_from_holder_or_coordinator() {
             token_hash: hash_token("c-tok"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     // Builder claims step-1: it is the lease holder of the record.

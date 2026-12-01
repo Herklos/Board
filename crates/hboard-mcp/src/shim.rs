@@ -123,10 +123,138 @@ fn unix_now() -> String {
         .unwrap_or_else(|_| "0".into())
 }
 
+/// S3: host and port of a URL. `http://[::1]:7878/x` -> ("::1", 7878);
+/// `http://localhost` -> ("localhost", 80); https defaults to 443.
+pub fn url_host_port(url: &str) -> (String, u16) {
+    let after_scheme = match url.find("://") {
+        Some(i) => &url[i + 3..],
+        None => url,
+    };
+    let end = after_scheme.find('/').unwrap_or(after_scheme.len());
+    let hostport = &after_scheme[..end];
+    let default_port: u16 = if url.starts_with("https") { 443 } else { 80 };
+    if let Some(rest) = hostport.strip_prefix('[') {
+        // Bracketed IPv6: [::1]:7878
+        let close = rest.find(']').unwrap_or(rest.len());
+        let host = &rest[..close];
+        let port = rest[close + 1..]
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        (host.to_string(), port)
+    } else {
+        match hostport.rfind(':') {
+            Some(i) if hostport[i + 1..].parse::<u16>().is_ok() => (
+                hostport[..i].to_string(),
+                hostport[i + 1..].parse().unwrap_or(default_port),
+            ),
+            _ => (hostport.to_string(), default_port),
+        }
+    }
+}
+
+/// S3: loopback hosts eligible for shim autostart (the URL's host must be
+/// exactly one of these).
+pub fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "::1" | "localhost")
+}
+
+/// S3: the autostart decision, as its own function: the URL host is loopback
+/// AND ~/.hboard/daemon.yaml exists in this HOME. Pure — no network contact.
+pub fn autostart_allowed(url: &str, home: &std::path::Path) -> bool {
+    is_loopback_host(&url_host_port(url).0) && home.join(".hboard/daemon.yaml").exists()
+}
+
+/// Loopback TCP connect with a short timeout: does something answer here?
+fn tcp_answers(url: &str) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+    let (host, port) = url_host_port(url);
+    let addr = format!("{}:{}", host, port);
+    let sa = match addr.to_socket_addrs() {
+        Ok(mut it) => match it.next() {
+            Some(a) => a,
+            None => return false,
+        },
+        Err(_) => return false,
+    };
+    TcpStream::connect_timeout(&sa, Duration::from_millis(300)).is_ok()
+}
+
+/// S3: with HBOARD_AUTOSTART=1, start the daemon when no daemon answers at
+/// the URL — same binary, `daemon` subcommand (works when the shim runs as
+/// `hboard mcp`) — only for a loopback URL with ~/.hboard/daemon.yaml present.
+/// One line on stderr; stdout stays pure MCP. When HBOARD_URL is unset and
+/// the daemon bound an ephemeral port (daemon.addr), the shim follows it.
+/// Returns the URL the shim should use, if a daemon was started.
+async fn maybe_autostart(url: &str) -> Option<String> {
+    use std::time::Duration;
+    if std::env::var("HBOARD_AUTOSTART").as_deref() != Ok("1") {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+    if !autostart_allowed(url, &home) {
+        return None;
+    }
+    if tcp_answers(url) {
+        return None; // a daemon is already running
+    }
+    let url_env_set = std::env::var("HBOARD_URL").is_ok();
+    let exe = std::env::current_exe().ok()?;
+    let child = std::process::Command::new(&exe)
+        .arg("daemon")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    // Record the pid (mode 600) so tests and operators can stop exactly this
+    // daemon later; it is not a secret.
+    let pid_path = home.join(".hboard/autostart.pid");
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&pid_path)
+        {
+            let _ = writeln!(f, "{}", child.id());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::fs::write(&pid_path, format!("{}\n", child.id()));
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        if tcp_answers(url) {
+            eprintln!("hboard: started daemon at {}", url);
+            return Some(url.to_string());
+        }
+        if !url_env_set {
+            if let Ok(addr) = std::fs::read_to_string(home.join(".hboard/daemon.addr")) {
+                let candidate = format!("http://{}", addr.trim());
+                if candidate != url && tcp_answers(&candidate) {
+                    eprintln!("hboard: started daemon at {}", candidate);
+                    return Some(candidate);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
 /// Run the shim loop on stdin/stdout.
 pub async fn run_shim() -> Result<(), String> {
     let token = std::env::var("HBOARD_TOKEN").map_err(|_| "HBOARD_TOKEN is not set")?;
-    let url = std::env::var("HBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:7878".into());
+    let env_url = std::env::var("HBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:7878".into());
+    // S3: HBOARD_AUTOSTART=1 may start the daemon first; stdout stays pure MCP.
+    let url = maybe_autostart(&env_url).await.unwrap_or(env_url);
     // C8: optional project selection, sent as X-HBoard-Project.
     let project = std::env::var("HBOARD_PROJECT").ok();
     let mut tracer = Tracer::new();

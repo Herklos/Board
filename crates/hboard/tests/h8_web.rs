@@ -67,6 +67,8 @@ async fn fixture(tag: &str) -> D {
             token_hash: hash_token("b-tok"),
             last_seen_at: None,
             project: "default".into(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     let r = engine

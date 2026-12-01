@@ -92,6 +92,8 @@ async fn start() -> D {
             token_hash: hash_token("b-tok"),
             last_seen_at: None,
             project: String::new(),
+            created_at: None,
+            revoked_at: None,
         })
         .unwrap();
     // Records: a held task, a spec row waiting, and one with hostile title text.
