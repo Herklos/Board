@@ -97,6 +97,9 @@ URL resolution everywhere (`up`, `enroll`, `status`, `file`, `token`): `--url`, 
 
 It binds to `127.0.0.1` by default. To reach it from another machine, put it on a tailnet
 and set `listen` in `~/.hboard/daemon.yaml` yourself; do not expose it to the internet.
+With a wildcard `listen` (`0.0.0.0`/`::`, needs `listen_all_interfaces: true`), `hboard up`
+never prints `http://0.0.0.0:...` — with no `public_url` it prints a next line asking you to
+set `public_url` to the address other devices use; `hboard doctor` warns about the same.
 
 ### 3. Mint a token per role and generate each harness's settings
 

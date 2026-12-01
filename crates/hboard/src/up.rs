@@ -59,6 +59,38 @@ pub fn daemon_addr_path(home: &Path) -> PathBuf {
     home.join(".hboard/daemon.addr")
 }
 
+/// W3-3: the address `hboard up` may print. A wildcard listen (0.0.0.0, ::) is
+/// not a usable address, so with no `public_url` in daemon.yaml this refuses
+/// (Err) and the caller prints a next line asking for public_url instead.
+/// With public_url set, that URL is the printed one.
+pub fn display_url(url: &str, public_url: Option<&str>) -> Result<String, String> {
+    if let Some(p) = public_url.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(p.to_string());
+    }
+    let no_scheme = url.split("://").nth(1).unwrap_or(url);
+    let authority = no_scheme.split('/').next().unwrap_or(no_scheme);
+    let hostport = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(rest) = hostport.strip_prefix('[') {
+        match rest.find(']') {
+            Some(i) => rest[..i].to_string(),
+            None => hostport.to_string(),
+        }
+    } else {
+        match hostport.rfind(':') {
+            Some(i) if hostport[i + 1..].parse::<u16>().is_ok() => hostport[..i].to_string(),
+            _ => hostport.to_string(),
+        }
+    };
+    if host.is_empty() || host == "0.0.0.0" || host == "::" {
+        // The wildcard address itself is never printed back (W3-3).
+        return Err(
+            "the listen address is a wildcard (binds every interface); no usable address can be printed"
+                .to_string(),
+        );
+    }
+    Ok(url.to_string())
+}
+
 /// Write the real bound address, one line, mode 600. Called after bind.
 pub fn write_daemon_addr(home: &Path, addr: &str) -> std::io::Result<()> {
     let p = daemon_addr_path(home);

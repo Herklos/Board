@@ -203,3 +203,8 @@
 | app_dir_dist_case_served_and_status_reports_dir_source | crates/hboard/tests/s1_app.rs (temp HBOARD_APP_DIR dist bundle) | pass |
 | embedded_placeholder_served_and_status_reports_app (bundle-independent via HB_APP_SOURCE) | crates/hboard/tests/s1_app.rs | pass |
 | pair_form_post_redirects_to_app_and_json_stays_token_once | crates/hboard/tests/s5_pair.rs (303 Location /app/ + cookie; JSON unchanged) | pass |
+| display_url_rules | crates/hboard/tests/s2_up.rs (unit) | pass |
+| up_wildcard_listen_without_public_url_refuses_to_print_0000 | crates/hboard/tests/s2_up.rs (real process, plain output) | pass |
+| up_wildcard_listen_json_refuses_url_and_asks_public_url | crates/hboard/tests/s2_up.rs (real process, --json) | pass |
+| up_wildcard_listen_with_public_url_prints_public_url | crates/hboard/tests/s2_up.rs (real process, --json) | pass |
+| doctor_wildcard_listen_without_public_url_warns | crates/hboard/tests/h7_doctor.rs | pass |

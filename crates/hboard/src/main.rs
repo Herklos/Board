@@ -203,7 +203,15 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
         let addr = rx
             .await
             .map_err(|_| "daemon exited before listening".to_string())?;
-        println!("HBoard {} is running at http://{}/", version, addr);
+        let home = home_dir();
+        print_up_display(
+            &format!("http://{addr}"),
+            Some(std::process::id()),
+            true,
+            version,
+            json,
+            &home,
+        );
         task.await.map_err(|e| e.to_string())??;
         return Ok(0);
     }
@@ -232,7 +240,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
                     .unwrap_or(false);
             if is_hboard {
                 // Attach: print with started: false.
-                print_up_lines(&url, lock_pid(&home), false, version, json, &home);
+                print_up_display(&url, lock_pid(&home), false, version, json, &home);
                 return Ok(0);
             }
             eprintln!(
@@ -303,8 +311,46 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     };
     let url = format!("http://{}", addr);
-    print_up_lines(&url, Some(child.id()), true, version, json, &home);
+    print_up_display(&url, Some(child.id()), true, version, json, &home);
     Ok(0)
+}
+
+/// W3-3: the up output with a usable address. A wildcard listen (0.0.0.0/::)
+/// with no public_url in daemon.yaml is never printed as http://0.0.0.0:...;
+/// instead the run prints a next line asking for public_url (DN-30: exit code
+/// stays 0 — the daemon did start or attach, only the printed address is
+/// refused). With public_url set, that URL is printed.
+fn print_up_display(
+    url: &str,
+    pid: Option<u32>,
+    started: bool,
+    version: &str,
+    json: bool,
+    home: &std::path::Path,
+) {
+    let cfg = config::DaemonConfig::load(&home.join(".hboard/daemon.yaml")).ok();
+    let public_url = cfg.as_ref().and_then(|c| c.public_url.as_deref());
+    match hboard::up::display_url(url, public_url) {
+        Ok(shown) => print_up_lines(&shown, pid, started, version, json, home),
+        Err(why) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "url": null, "pid": pid, "started": started, "version": version,
+                        "error": why,
+                        "next": "set public_url in ~/.hboard/daemon.yaml to the address other devices use (e.g. https://host.tailnet.ts.net), then run hboard up again"
+                    })
+                );
+            } else {
+                println!(
+                    "HBoard {} is running, but no usable address can be printed",
+                    version
+                );
+                println!("listen is a wildcard address; next: set public_url in ~/.hboard/daemon.yaml to the address other devices use, then run hboard up again", );
+            }
+        }
+    }
 }
 
 fn print_up_lines(

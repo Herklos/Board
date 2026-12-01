@@ -255,6 +255,35 @@ fn doctor_non_loopback_listen_warns() {
 }
 
 #[test]
+fn doctor_wildcard_listen_without_public_url_warns() {
+    // W3-3: a wildcard listen with no public_url means `hboard up` cannot
+    // print a usable address; doctor must say so.
+    let (home, _p) = make_home("wild-nopub", "0.0.0.0:7878");
+    let checks = run_doctor(&home, None);
+    assert!(
+        has(
+            &checks,
+            Level::Warn,
+            "wildcard address and public_url is not set"
+        ),
+        "{:?}",
+        checks.iter().map(|c| c.line()).collect::<Vec<_>>()
+    );
+    // With public_url set, no such warning.
+    let (home2, _p2) = make_home("wild-pub", "0.0.0.0:7878");
+    let yaml = std::fs::read_to_string(home2.join(".hboard/daemon.yaml")).unwrap();
+    std::fs::write(
+        home2.join(".hboard/daemon.yaml"),
+        format!("public_url: https://host.tailnet.ts.net\n{yaml}"),
+    )
+    .unwrap();
+    let checks2 = run_doctor(&home2, None);
+    assert!(!checks2
+        .iter()
+        .any(|c| c.subject.contains("wildcard address and public_url")));
+}
+
+#[test]
 fn doctor_ui_secret_mode_fails() {
     let (home, _p) = make_home("secretmode", "127.0.0.1:0");
     #[cfg(unix)]

@@ -194,6 +194,23 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
     if let Err(e) = hboard_core::config::validator::validate_daemon(&cfg) {
         out.push(Check::fail("daemon.yaml public_url", e));
     }
+    // W3-3: a wildcard listen (0.0.0.0/::) with no public_url means `hboard
+    // up` cannot print a usable address (it refuses with a next line instead).
+    let listen_host = cfg
+        .listen
+        .rsplit_once(':')
+        .map(|(h, _)| h.trim())
+        .unwrap_or(&cfg.listen);
+    let listen_host = listen_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(listen_host);
+    if cfg.public_url.is_none() && (listen_host == "0.0.0.0" || listen_host == "::") {
+        out.push(Check::warn(
+            format!("listen {} is a wildcard address and public_url is not set", cfg.listen),
+            "set public_url in daemon.yaml to the address other devices use, or hboard up prints no usable address",
+        ));
+    }
 
     // UI secret mode (created on first daemon start / login).
     let secret = home.join(".hboard/ui-secret");

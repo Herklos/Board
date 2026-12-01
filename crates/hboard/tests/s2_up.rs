@@ -454,3 +454,138 @@ fn read_lines(child: &mut Child, n: usize) -> Vec<String> {
 
 #[allow(dead_code)]
 fn unused(_w: &mut dyn Write) {}
+
+// ---------- W3-3: wildcard listen is never printed as a usable URL ----------
+
+#[test]
+fn display_url_rules() {
+    // public_url wins when set.
+    assert_eq!(
+        hboard::up::display_url("http://0.0.0.0:7878", Some("https://h.tailnet.ts.net")).unwrap(),
+        "https://h.tailnet.ts.net"
+    );
+    assert_eq!(
+        hboard::up::display_url("http://127.0.0.1:7878", Some("https://h.tailnet.ts.net")).unwrap(),
+        "https://h.tailnet.ts.net"
+    );
+    // Normal addresses pass through.
+    assert_eq!(
+        hboard::up::display_url("http://127.0.0.1:7878", None).unwrap(),
+        "http://127.0.0.1:7878"
+    );
+    assert_eq!(
+        hboard::up::display_url("http://100.64.1.2:7878", None).unwrap(),
+        "http://100.64.1.2:7878"
+    );
+    // Wildcard addresses are refused (also in [::]:port and bare forms).
+    for bad in ["http://0.0.0.0:7878", "http://[::]:7878", "0.0.0.0:7878"] {
+        assert!(
+            hboard::up::display_url(bad, None).is_err(),
+            "{bad} must be refused"
+        );
+        assert!(hboard::up::display_url(bad, Some("")).is_err());
+    }
+}
+
+/// Run `hboard up` against a pre-written wildcard daemon.yaml. Returns the Up
+/// with daemon_pid set from the JSON (drop guard kills the daemon).
+fn run_up_wildcard(tag: &str, extra_yaml: &str, json: bool) -> Up {
+    let home = temp_dir(&format!("{}-home", tag));
+    let proj = temp_dir(&format!("{}-proj", tag));
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 0.0.0.0:0\nlisten_all_interfaces: true\n{extra_yaml}projects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}/board.db\n",
+            proj.display(),
+            proj.display()
+        ),
+    )
+    .unwrap();
+    let mut args = vec!["up"];
+    if json {
+        args.push("--json");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(&args)
+        .env("HOME", &home)
+        .current_dir(&proj)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let v: serde_json::Value =
+        serde_json::from_str(stdout.trim()).unwrap_or(serde_json::Value::Null);
+    Up {
+        out: stdout,
+        err: stderr,
+        code: out.status.code().unwrap_or(-1),
+        home,
+        proj,
+        daemon_pid: v["pid"].as_u64().map(|p| p as u32),
+    }
+}
+
+#[test]
+fn up_wildcard_listen_without_public_url_refuses_to_print_0000() {
+    // Plain output: never http://0.0.0.0:..., and a next line asks for public_url.
+    let up = run_up_wildcard("wild", "", false);
+    assert_eq!(
+        up.code, 0,
+        "daemon started; only the printed address is refused: {}",
+        up.err
+    );
+    assert!(
+        !up.out.contains("0.0.0.0"),
+        "up must never print the wildcard address: {}",
+        up.out
+    );
+    assert!(
+        up.out.contains("public_url"),
+        "the next line must ask for public_url: {}",
+        up.out
+    );
+    // Stop the daemon we started: attach with --json to learn its pid, then
+    // the drop guard kills it.
+    let attach = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["up", "--json"])
+        .env("HOME", &up.home)
+        .current_dir(&up.proj)
+        .output()
+        .unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&attach.stdout)).unwrap_or_default();
+    if let Some(pid) = v["pid"].as_u64() {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .output();
+    }
+}
+
+#[test]
+fn up_wildcard_listen_json_refuses_url_and_asks_public_url() {
+    let mut up = run_up_wildcard("wildjson", "", true);
+    assert_eq!(up.code, 0, "{}", up.err);
+    assert!(!up.out.contains("0.0.0.0"), "{}", up.out);
+    let v: serde_json::Value = serde_json::from_str(up.out.trim()).unwrap();
+    assert_eq!(v["url"], serde_json::Value::Null, "{v}");
+    assert_eq!(v["started"], true, "{v}");
+    assert!(v["pid"].as_u64().unwrap() > 0, "{v}");
+    assert!(v["next"].as_str().unwrap().contains("public_url"), "{v}");
+    // Drop guard kills the daemon (daemon_pid set from the JSON).
+    up.daemon_pid = v["pid"].as_u64().map(|p| p as u32);
+}
+
+#[test]
+fn up_wildcard_listen_with_public_url_prints_public_url() {
+    let mut up = run_up_wildcard("wildpub", "public_url: https://h.tailnet.ts.net\n", true);
+    assert_eq!(up.code, 0, "{}", up.err);
+    assert!(!up.out.contains("0.0.0.0"), "{}", up.out);
+    let v: serde_json::Value = serde_json::from_str(up.out.trim()).unwrap();
+    assert_eq!(
+        v["url"].as_str().unwrap(),
+        "https://h.tailnet.ts.net",
+        "{v}"
+    );
+    up.daemon_pid = v["pid"].as_u64().map(|p| p as u32);
+}
