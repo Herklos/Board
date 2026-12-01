@@ -129,3 +129,22 @@
 | UTC | ID | Tests | Result |
 | --- | --- | --- | --- |
 | 2026-12-01T09:38:51Z | U6 | 46 | Device visibility, revoke confirmation and ephemeral pairing checked against mock. |
+
+## U7
+
+- Check keyboard order and narrow widths across all five screens. Fix
+  any horizontal overflow and put a cap on each bundle measurement.
+- Keep the system font decision small. Test files from the vendor
+  repository where their licensing and size are clear.
+- The main risk is a visual regression from hidden focus or from text
+  wrapping in unusually narrow viewports.
+
+- DN-U11. Use IBM Plex Latin1 regular and semibold from IBM's repository.
+  Exact's Contract compiler rejects WOFF2 sources at the pin, so the web
+  app loads them through a local stylesheet and keeps system monospace.
+- DN-U12. Set the initial release budgets to twice the measured 638,779
+  raw bytes and 190,634 gzip bytes. Keep the font license in the bundle.
+
+| UTC | ID | Tests | Result |
+| --- | --- | --- | --- |
+| 2026-12-01T09:43:41Z | U7 | 47 | Tab order, 320px layout and locally hosted fonts verified in Chrome. |

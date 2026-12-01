@@ -9,7 +9,15 @@
   },
   "host": {
     "web": {
-      "base": "/app/"
+      "base": "/app/",
+      "head": [
+        {
+          "link": {
+            "rel": "stylesheet",
+            "href": "./assets/hboard-fonts.css"
+          }
+        }
+      ]
     }
   },
   "deploy": {

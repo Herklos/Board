@@ -22,4 +22,4 @@ for (const path of files) {
   if (match) throw new Error('External URL in ' + path + ': ' + match[0]);
 }
 console.log('Bundle bytes (raw/gzip)', raw, compressed);
-if (raw > 1_000_000 || compressed > 250_000) throw new Error('Spike bundle budget exceeded.');
+if (raw > 1_277_558 || compressed > 381_268) throw new Error('Web bundle budget exceeded.');

@@ -393,7 +393,7 @@ component Ui
     refresh session
 
   view
-    main testId="root" background-color="ground" color="ink" font-family="system-ui" min-height="100dvh"
+    main testId="root" background-color="ground" color="ink" font-size=15 min-height="100dvh"
       if session.state == "signed_out" or current.name == "signin"
         column min-height="100dvh" align-items="center" justify-content="center" padding=20
           column class=Card width="100%" max-width="27.5rem" box-sizing="border-box" padding=24 gap=16
@@ -476,7 +476,7 @@ component Navigation
     devices: bool
     wide: bool
   view
-    column role="navigation" background-color="surface" flex-direction=(wide ? "column" : "row") flex-wrap="wrap" gap=4 padding=4
+    column role="navigation" background-color="surface" flex-direction=(wide ? "column" : "row") flex-wrap="wrap" gap=4 padding=4 position=(wide ? "static" : "sticky") bottom=0 z-index=1
       link class=NavLink href=(path("home") + projectQuery)
         text labels.needsYou
       link class=NavLink href=(path("board") + projectQuery)

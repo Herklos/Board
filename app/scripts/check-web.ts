@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chromium } from '../.exact/node_modules/playwright-core/index.mjs';
 import { appHeaders, serveApp } from './app-static';
 import { mockDaemon } from './mock-daemon';
+import { checkAccessibility } from './check-accessibility';
 
 const directory = process.argv[2];
 const chrome = process.env.CHROME;
@@ -353,6 +354,7 @@ try {
     await signedIn.close();
     console.log('Device feature detection, revoke confirmation and ephemeral pairing checks passed.');
   }
+  if (!remote) await checkAccessibility(browser, root);
   const secret = process.argv[4] ? (await Bun.file(process.argv[4]).text()).trim() : 'fake-ui-secret';
   for (const json of [true, false]) {
     const signedIn = await browser.newContext();

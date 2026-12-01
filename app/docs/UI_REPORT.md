@@ -11,7 +11,8 @@
 | U4 | 42 in the UI gate | Read-only Board, record detail, mobile filter and paging. |
 | U5 | 44 in the UI gate | New item form, validation and form-scoped idempotency. |
 | U6 | 46 in the UI gate | Feature-detected Devices, revoke and temporary pairing. |
-| U7–U8 | — | Pending. |
+| U7 | 47 in the UI gate | Keyboard checks, 320px layout, local fonts and measured budgets. |
+| U8 | — | Pending. |
 
 ## Evidence
 
@@ -24,6 +25,8 @@ matched byte for byte. `UI VERIFY OK 8 tests`. The current bundle is
 for outputs and per-file sizes.
 
 ## Test matrix
+
+U7 added a browser keyboard-order and narrow-layout scenario.
 
 U6 added one expiry test and one browser Devices scenario with fake pairing data.
 
@@ -48,8 +51,8 @@ cookie and timeout behavior through Exact's TypeScript seam.
 
 ## Unverified
 
-The signed-in screen implementations, phone layouts, zoom, screen readers,
-second-device pairing and tailnet behavior need verification. U8 repetitions were outside this checkpoint.
+Real phones, 200% browser zoom, screen readers, second-device pairing and
+tailnet behavior need verification. U8 repetitions were outside this checkpoint.
 
 ## Decisions
 
