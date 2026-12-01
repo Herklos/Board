@@ -18,6 +18,8 @@
 | 2026-12-01T00:05Z | B7 | e586497 | 45 | 178 | 2 real concurrency bugs found+fixed (nested_transaction race in sqlite transact; decide idempotency key replay); b7 binary 10x green |
 | 2026-12-01T00:40Z | H1 | 0e0ac3f | 55 | 179+168fp | failpoints feature, 9 failpoints, crash_matrix + sigkill 3x green; VERIFY OK 347 (default+failpoint passes) |
 | 2026-12-01T01:15Z | H4 | e8e4c39 | 40 | 185+174fp | seeded invariants I1-I9; 200 seeds 12.8s, 2000 seeds once 127s; fixed I2 lease-owner bug in request_approval |
+| 2026-12-01T01:40Z | B2 | 28bc8fb | 30 | 187+174fp | validator mutations, 500/run, seeds 42/7/1234; fixed empty-roles + duplicate-step rules |
+| 2026-12-01T01:50Z | B3 | 042e027 | 15 | 189+174fp | E-CFG codes 001-038, 32-case catalogue, doc-set equality test |
 
 ## Decisions (DN-n)
 
