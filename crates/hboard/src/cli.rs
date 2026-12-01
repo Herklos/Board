@@ -6,12 +6,15 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "hboard",
-    version,
+    disable_version_flag = true,
     about = "HBoard v0: a self-hosted work board for AI agents"
 )]
 pub struct Cli {
+    /// Print `<name> <semver> (<short git sha>[-dirty], schema <n>)` and exit.
+    #[arg(long)]
+    pub version: bool,
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
 }
 
 #[derive(Subcommand)]

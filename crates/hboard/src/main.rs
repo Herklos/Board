@@ -19,7 +19,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     hboard::log::init();
 
     let cli = Cli::parse();
-    match cli.command {
+    // H11: hboard --version prints <name> <semver> (<sha>[-dirty], schema <n>).
+    if cli.version {
+        println!("hboard {}", hboard::VERSION_STRING);
+        return Ok(());
+    }
+    let Some(command) = cli.command else {
+        use clap::CommandFactory as _;
+        let mut cmd = Cli::command();
+        cmd.print_help()?;
+        println!();
+        std::process::exit(2);
+    };
+    match command {
         Commands::Daemon { check } => run_daemon(check).await?,
         Commands::Mcp => hboard_mcp::run_shim().await?,
         Commands::Init => cmd_init()?,

@@ -8,6 +8,18 @@ pub mod log;
 pub mod store;
 pub mod web;
 
+/// H11: full version string, `<semver> (<git sha>[-dirty], schema <n>)`.
+/// The parts come from build.rs (git sha, schema parsed from hboard-sqlite).
+pub const VERSION_STRING: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("HB_GIT_SHA"),
+    env!("HB_GIT_DIRTY"),
+    ", schema ",
+    env!("HB_SCHEMA"),
+    ")"
+);
+
 use hboard_core::config::daemon::ProjectConfig;
 use hboard_core::config::validator::{validate, Problem};
 use hboard_core::config::workflows::BoardConfig;

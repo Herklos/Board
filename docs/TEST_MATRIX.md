@@ -118,3 +118,6 @@
 | ui_full_journey_form_posts | crates/hboard/tests/b4_ui_journey.rs (real daemon + forms) | pass |
 | ui_pages_ok_when_logged_in | crates/hboard/tests/b4_ui_journey.rs | pass |
 | ui_pages_redirect_when_logged_out | crates/hboard/tests/b4_ui_journey.rs | pass |
+| version_output_matches_format_and_schema | crates/hboard/tests/h11_version.rs (spawned binary) | pass |
+| version_string_const_matches_binary | crates/hboard/tests/h11_version.rs | pass |
+| mcp_version_output_matches_format | crates/hboard-mcp/tests/version.rs (spawned hboard-mcp) | pass |
