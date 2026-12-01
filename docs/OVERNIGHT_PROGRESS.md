@@ -23,6 +23,7 @@
 | 2026-12-01T01:58Z | H10 | df45bab | 8 | 197+182fp | NDJSON export + manifest, 0600; Store list_all_* methods |
 | 2026-12-01T02:02Z | H6 | 27e21f5 | 12 | 380 | VACUUM INTO backup, restore with lock/schema/integrity checks; sha2+hex reused from lockfile (DEPENDENCIES.md noted) |
 | 2026-12-01T01:11Z | H7 | 744e62a | 25 | 414 (215+199fp) | doctor 17 checks exit 0/1/2; SqliteStore::open chmods db+wal+shm 0600; orphan-seed test impossible (FK on), check kept as defense-in-depth |
+| 2026-12-01T01:30Z | B5 | f6ef05d | 20 | 420 (218+202fp) | /v1/status owner-only (cookie, token 403); CLI screen/--json exit 0/2; Store::schema_version; parse_epoch in core |
 
 ## Decisions (DN-n)
 
