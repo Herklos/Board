@@ -8,6 +8,9 @@ license = "MIT"
 [lints]
 workspace = true
 
+[features]
+testing = ["rusqlite/trace"]
+
 [dependencies]
 hboard-core = { path = "../hboard-core" }
 rusqlite = { workspace = true }

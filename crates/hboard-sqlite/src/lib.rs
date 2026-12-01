@@ -336,6 +336,13 @@ impl SqliteStore {
         .map_err(sql_err)
     }
 
+    /// Observe SQL statements executed by this store in integration tests.
+    #[cfg(feature = "testing")]
+    pub fn trace_statements(&self, trace: Option<fn(&str)>) -> Result<(), StoreError> {
+        self.lock()?.trace(trace);
+        Ok(())
+    }
+
     /// In-memory store for tests.
     pub fn in_memory() -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory().map_err(sql_err)?;

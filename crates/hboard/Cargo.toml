@@ -38,3 +38,4 @@ reqwest = { workspace = true }
 [dev-dependencies]
 # H1/H4: the shared invariant checker lives behind hboard-core's testing feature.
 hboard-core = { path = "../hboard-core", features = ["testing"] }
+hboard-sqlite = { path = "../hboard-sqlite", features = ["testing"] }

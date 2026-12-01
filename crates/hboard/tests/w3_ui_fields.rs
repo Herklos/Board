@@ -14,6 +14,7 @@ struct D {
     base: String,
     client: reqwest::Client,
     project: String,
+    store: Arc<SqliteStore>,
 }
 
 fn record(project: &str, id: &str, kind: &str, status: &str, title: &str) -> Record {
@@ -216,6 +217,7 @@ async fn start(project: &str) -> D {
     D {
         base: format!("http://{addr}"),
         project: project.into(),
+        store,
         client: reqwest::Client::builder()
             .default_headers(headers)
             .build()
@@ -269,6 +271,56 @@ async fn g1_approval_expands_step_and_record_missing_association_absent() {
 }
 
 // ---------- G2: approval creation time ----------
+
+#[tokio::test]
+async fn needs_you_does_no_event_queries_with_3000_unrelated_events() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+    static EVENT_STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+
+    fn trace(sql: &str) {
+        STATEMENTS.fetch_add(1, Relaxed);
+        if sql
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|token| token.eq_ignore_ascii_case("events"))
+        {
+            EVENT_STATEMENTS.fetch_add(1, Relaxed);
+        }
+    }
+
+    let d = start("default").await;
+    d.store.trace_statements(Some(trace)).unwrap();
+    let (status, before) = d.get("/v1/needs-you", &[]).await;
+    d.store.trace_statements(None).unwrap();
+    assert_eq!(status, 200);
+    let baseline = STATEMENTS.swap(0, Relaxed);
+    assert!(baseline > 0, "the route must execute SQL");
+    assert_eq!(EVENT_STATEMENTS.swap(0, Relaxed), 0);
+
+    for i in 0..3000 {
+        d.store
+            .append_event(&Event {
+                seq: 0,
+                at: "2026-12-01T09:00:00Z".into(),
+                project: "default".into(),
+                record_id: Some("default#2".into()),
+                step_id: Some(format!("s-unrelated-{i}")),
+                session_id: None,
+                kind: "step.submitted".into(),
+                idempotency_key: Some(format!("unrelated-{i}")),
+                result_json: None,
+            })
+            .unwrap();
+    }
+    d.store.trace_statements(Some(trace)).unwrap();
+    let (status, after) = d.get("/v1/needs-you", &[]).await;
+    d.store.trace_statements(None).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(after, before);
+    assert_eq!(STATEMENTS.load(Relaxed), baseline);
+    assert_eq!(EVENT_STATEMENTS.load(Relaxed), 0);
+}
 
 #[tokio::test]
 async fn g2_approval_created_at_stored_on_row_absent_for_older_rows() {
@@ -325,6 +377,26 @@ async fn g3_record_hold_expands_record_team_and_ghost_holds_do_not() {
         .find(|h| h["target"] == "default#ghost")
         .unwrap();
     assert!(hg.get("record").is_none(), "{hg}");
+}
+
+#[tokio::test]
+async fn slim_record_omits_title_for_malformed_fields() {
+    let d = start("default").await;
+    let mut record = d.store.get_record("default#2").unwrap();
+    record.fields_json = "not json".into();
+    d.store.update_record(&record).unwrap();
+    let (status, body) = d.get("/v1/needs-you", &[]).await;
+    assert_eq!(status, 200);
+    let hold = body["holds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hold| hold["target"] == "default#2")
+        .unwrap();
+    assert_eq!(
+        hold["record"],
+        serde_json::json!({"id": "default#2", "kind": "task", "status": "open"})
+    );
 }
 
 // ---------- G4: record steps ----------
