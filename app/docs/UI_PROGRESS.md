@@ -177,3 +177,5 @@ V1 passed the UI gate and both real-daemon checks, including Chrome pairing and 
 V2 covers five owner errors in Chrome, including the numeric Retry-After header, and uses the same copy on decisions and session checks.
 
 V3 seeded both an MCP approval with a creation event and legacy workflow gates without one. Chrome checked expanded record titles, step names and ages, then removed the fields from an actual response and checked the fallbacks. UI gate passed 51 tests.
+
+V4 rebased onto main at 2723f9d, which includes G3–G5. Both real-daemon modes checked the hold and step expansions, absent-field behavior and cursor reads. The UI gate checked Show more against paged and legacy Board replies.

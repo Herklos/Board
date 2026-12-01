@@ -32,6 +32,19 @@ try {
     return body.projects[0];
   }
 
+  const eventRoute = /\/v1\/events\?/;
+  await page.route(eventRoute, async route => {
+    const url = new URL(route.request().url());
+    assert(Number(url.searchParams.get('limit')) > 0);
+    // Force the real daemon to issue a cursor with the small fixture.
+    url.searchParams.set('limit', '1');
+    await route.fulfill({ response: await route.fetch({ url: url.href }) });
+  }, { times: 2 });
+  const eventPage = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/v1/events' && url.searchParams.get('since') === '0' && url.searchParams.has('after');
+  });
+
   const app = await page.goto(new URL('/app/', origin).href);
   assert(app?.ok(), 'App index was not served');
   for (const [name, value] of Object.entries(appHeaders)) {
@@ -49,6 +62,7 @@ try {
   assert.equal(before.open_approvals, 3);
   assert.equal(before.holds.length, 2);
 
+  assert((await eventPage).ok());
   phase = 'approval context and age';
   const needsYou = '/v1/needs-you';
   const { approvals } = await get(needsYou);
@@ -81,10 +95,70 @@ try {
   await datedRow.getByText(expanded.summary, { exact: true }).waitFor();
   await detail.getByText(expanded.step_id, { exact: true }).waitFor();
   assert.equal(await datedRow.getByText(age).count(), 0);
-  await page.unroute(inboxRoute);
+  await page.unrouteAll({ behavior: 'wait' });
   await page.reload();
   await datedRow.getByText(dated.title, { exact: true }).waitFor();
   console.log('Real approval titles, step names, ages and legacy fallbacks passed.');
+
+  phase = 'hold context and record steps';
+  const holdRow = page.getByTestId('inbox-hold:' + release.record);
+  const payload = await get(needsYou);
+  const expandedHold = payload.holds.find(hold => hold.target === release.record);
+  assert.equal(expandedHold.record.id, release.record);
+  await holdRow.getByText(release.title, { exact: true }).waitFor();
+  await page.route(inboxRoute, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    for (const hold of data.holds) delete hold.record;
+    await route.fulfill({ response, json: data });
+  });
+  const boardJoin = page.waitForResponse(response => new URL(response.url()).pathname === '/v1/board');
+  await page.reload();
+  assert((await boardJoin).ok());
+  await holdRow.getByText(release.title, { exact: true }).waitFor();
+  await page.unrouteAll({ behavior: 'wait' });
+
+  const encodedRecord = encodeURIComponent(dated.record);
+  const recordDetail = await get('/v1/records/' + encodedRecord);
+  assert(recordDetail.steps.some(step => step.id === expanded.step.id));
+  const detailUrl = new URL('/app/board/' + encodedRecord, origin).href;
+  await page.goto(detailUrl);
+  const stepsHeading = page.getByRole('heading', { name: 'Steps', exact: true });
+  await stepsHeading.waitFor();
+  await page.getByText(expanded.step.name, { exact: true }).waitFor();
+
+  const recordRoute = '**/v1/records/**';
+  await page.route(recordRoute, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    delete data.steps;
+    await route.fulfill({ response, json: data });
+  });
+  await page.reload();
+  await page.getByRole('heading', { name: dated.title, exact: true }).waitFor();
+  assert.equal(await stepsHeading.count(), 0);
+  await page.unrouteAll({ behavior: 'wait' });
+  console.log('Real hold expansions and record steps passed, including absent-field fallbacks.');
+
+  phase = 'Board cursors';
+  const boardRoute = /\/v1\/board\?/;
+  const boardCursors: string[] = [];
+  await page.route(boardRoute, async route => {
+    const url = new URL(route.request().url());
+    assert(Number(url.searchParams.get('limit')) > 0);
+    const after = url.searchParams.get('after');
+    if (after) boardCursors.push(after);
+    // Keep the real data small and force the daemon to issue cursors.
+    url.searchParams.set('limit', '1');
+    await route.fulfill({ response: await route.fetch({ url: url.href }) });
+  });
+  await page.getByRole('link', { name: 'Board', exact: true }).click();
+  const boardLinks = page.getByTestId('board-groups').getByRole('link');
+  await page.getByTestId('board-record-' + dated.record).waitFor();
+  assert.equal(await boardLinks.count(), 5);
+  assert.equal(new Set(boardCursors).size, 4);
+  await page.unrouteAll({ behavior: 'wait' });
+  await page.getByRole('link', { name: 'Needs you', exact: true }).click();
 
   phase = 'approve';
   await page.getByTestId('inbox-approval:' + approve.approval).click();
@@ -154,6 +228,15 @@ try {
   for (const kind of ['gate_decision', 'release', 'reopen', 'withdraw']) {
     assert(events.some(event => event.kind === kind), 'Expected daemon event ' + kind);
   }
+  const since = events[0].seq;
+  const firstEvents = await get('/v1/events?since=' + since + '&limit=1');
+  assert.equal(firstEvents.events.length, 1);
+  assert.equal(firstEvents.events[0].seq, events[1].seq);
+  assert(firstEvents.next_after);
+  const nextEvents = await get('/v1/events?since=' + since + '&limit=1&after=' + encodeURIComponent(firstEvents.next_after));
+  assert.equal(nextEvents.events.length, 1);
+  assert.equal(nextEvents.events[0].seq, events[2].seq);
+  console.log('Chrome followed real Board and event cursors, and event pages preserved the since filter.');
   assert.deepEqual(violations, []);
   phase = 'pairing and revocation';
   await checkPairing(browser, origin, daemon, binary, demo);

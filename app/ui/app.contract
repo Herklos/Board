@@ -124,7 +124,7 @@ shape Board
   unauthorized: bool
   rule: string
   next: string
-  total: number
+  hasMore: bool
   groups: BoardGroup[]
 
 shape FieldRow
@@ -277,7 +277,8 @@ component Ui
   resource viewport = exactViewport() as shape Viewport
   derive wide = viewport.width >= 1024
   derive inboxRoute = current.name == "home" or current.name == "needsItem"
-  resource boardData = board((session.signedIn and current.name == "board" ? session.project : "")) as shape Board
+  state boardLimit = 200
+  resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit) as shape Board
   resource recordData = record((session.signedIn and current.name == "record" ? session.project : ""), current.params.id) as shape RecordDetails
   derive selected = (current.name == "needsItem" ? current.params.id : "")
   resource inbox = inbox((session.signedIn and inboxRoute ? session.project : "")) as shape Inbox
@@ -351,6 +352,9 @@ component Ui
             focus("decision-status")
       case none
         slow = false
+  action showMoreBoard
+    if not pending(boardData)
+      boardLimit = boardLimit + 200
   action retryBoard
     refresh boardData
   action retryRecord
@@ -450,7 +454,7 @@ component Ui
               RecordView(data=recordData, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
             else if current.name == "board"
               text labels.board role="heading" aria-level=1 testId="page-title" class=PageTitle
-              BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard)
+              BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard, limit=boardLimit, more=showMoreBoard)
             else if current.name == "newItem"
               text labels.newItem role="heading" aria-level=1 testId="page-title" class=PageTitle
               NewItem(project=session.project, labels=labels, projectQuery=projectQuery, epochAtZero=time.epochAtZero, lostSession=retry)
@@ -665,15 +669,13 @@ component BoardView
     loading: bool
     projectQuery: string
     retry: action
+    limit: number
+    more: action
   state status = ""
-  state limit = 200
   derive shownGroups = data.groups.filter(group => status == "" or group.status == status)
   derive total = sum(shownGroups.map(group => group.rows.length))
   action selectStatus(value: string)
     status = value
-    limit = 200
-  action more
-    limit = limit + 200
   view
     column gap=16
       if not wide
@@ -704,9 +706,9 @@ component BoardView
                   text record.title font-weight=600 overflow-wrap="anywhere"
                   if record.workflow != ""
                     text record.workflow font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
-        if limit < total
-          button class=Secondary press=more align-self="start"
-            text labels.showMore
+      if data.ok and (data.hasMore or limit < total)
+        button class=Secondary press=more disabled=loading align-self="start"
+          text labels.showMore
 
 component RecordView
   props

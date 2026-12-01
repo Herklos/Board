@@ -3,7 +3,7 @@ const fixtureSecret = 'fake-ui-secret';
 const errorStatus: Record<string, number> = {
   no_ui_cookie: 401, wrong_credential: 401, bad_secret: 401,
   pair_required: 403, source_not_allowed: 403, device_expired: 403, foreign_origin: 403,
-  bad_fields: 400, bad_decision: 400, no_approval: 404, not_found: 404,
+  bad_limit: 400, bad_cursor: 400, bad_fields: 400, bad_decision: 400, no_approval: 404, not_found: 404,
   summary_changed: 409, already_decided: 409, engine_error: 409,
   rate_limited: 429, server_error: 500,
 };
@@ -27,6 +27,11 @@ const approvals = titles.map((title, index) => ({
   summary_hash: 'fixture-hash-' + index, state: 'pending', decided_by: null, decided_at: null, note: null,
   ...(index !== 3 && { record: records[index], step: steps[index] }),
   ...(index === 0 && { created_at: epoch }),
+}));
+
+const events = [41, 42].map(seq => ({
+  seq, at: epoch, project: 'default', record_id: 'r0', step_id: 's0',
+  session_id: null, kind: 'fixture', idempotency_key: null, result_json: null,
 }));
 
 export async function mockDaemon(request: Request): Promise<Response> {
@@ -71,16 +76,35 @@ export async function mockDaemon(request: Request): Promise<Response> {
   if (method === 'GET' && pathname === '/v1/needs-you') {
     return Response.json({
       approvals, needs_check: [], waiting_spec_rows: [],
-      holds: [{ target: 'default#r1', reason: 'Verifier evidence pending', who: 'owner', since: epoch }],
+      holds: [{ target: 'default#r1', reason: 'Verifier evidence pending', who: 'owner', since: epoch, record: records[1] }],
     });
   }
-  if (method === 'GET' && pathname === '/v1/board') return Response.json({ records });
+  const since = Number(url.searchParams.get('since') ?? 0);
+  const limit = url.searchParams.get('limit');
+  const after = url.searchParams.get('after');
+  const project = url.searchParams.get('project') ?? 'default';
+
+  function page<T>(key: string, rows: T[], cursor: (row: T) => string) {
+    if (limit === null && after === null) return Response.json({ [key]: rows });
+    const count = limit === null ? rows.length : Number(limit);
+    if (limit !== null && (!Number.isSafeInteger(count) || count < 1)) return error('bad_limit');
+    const start = after === null ? 0 : rows.findIndex(row => cursor(row) === after) + 1;
+    if (after !== null && start === 0) return error('bad_cursor');
+    const batch = rows.slice(start, start + count);
+    return Response.json({ [key]: batch, next_after: start + batch.length < rows.length ? cursor(batch.at(-1)!) : null });
+  }
+
+  if (method === 'GET' && pathname === '/v1/board') {
+    return page('records', records, row => 'board-' + project + '-' + row.id);
+  }
   if (method === 'GET' && pathname.startsWith('/v1/records/')) {
     const id = decodeURIComponent(pathname.slice('/v1/records/'.length));
     const record = records.find(row => row.id === id);
-    return record ? Response.json({ record, verdicts: [] }) : error('not_found');
+    return record ? Response.json({ record, verdicts: [], steps: steps.filter(step => step.record_id === id) }) : error('not_found');
   }
-  if (method === 'GET' && pathname === '/v1/events') return Response.json({ events: [] });
+  if (method === 'GET' && pathname === '/v1/events') {
+    return page('events', events.filter(row => row.seq > since), row => 'events-' + row.seq);
+  }
   if (method === 'POST' && /^\/v1\/approvals\/[^/]+\/decide$/.test(pathname)) {
     const body = await request.json();
     if (!['approve', 'decline'].includes(body.decision)) return error('bad_decision');

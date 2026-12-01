@@ -256,15 +256,40 @@ try {
     await page.getByRole('heading', { name: 'Check the timeout fallback' }).waitFor();
     await page.goto(new URL('/app/board/does-not-exist', root).href);
     await page.getByText('This item was not found.').waitFor();
-    await page.route(/\/v1\/board\?/, async route => {
-      const response = await route.fetch();
+    const pagingRoute = /\/v1\/board\?/;
+    let afterRequests = 0;
+    await page.route(pagingRoute, async route => {
+      const url = new URL(route.request().url());
+      assert.equal(url.searchParams.get('limit'), '200');
+      const after = url.searchParams.get('after');
+      if (after) afterRequests += 1;
+      url.searchParams.delete('after');
+      const response = await route.fetch({ url: url.href });
       const fixture = (await response.json()).records[0];
-      await route.fulfill({ json: { records: Array.from({ length: 500 }, (_, index) => ({ ...fixture, id: 'bulk-' + index })) } });
+      const offset = after ? 200 : 0;
+      const records = Array.from({ length: 200 }, (_, index) => ({ ...fixture, id: 'bulk-' + (offset + index) }));
+      await route.fulfill({ json: { records, next_after: after ? null : 'fixture-200' } });
     });
     await page.goto(new URL('/app/board?project=default', root).href);
     await groups.waitFor();
     assert.equal(await groups.getByRole('link').count(), 200);
     await page.getByRole('button', { name: 'Show more' }).click();
+    await groups.getByTestId('board-record-bulk-399').waitFor();
+    assert.equal(await groups.getByRole('link').count(), 400);
+    assert.equal(afterRequests, 1);
+    assert.equal(await page.getByRole('button', { name: 'Show more' }).count(), 0);
+
+    await page.unroute(pagingRoute);
+    await page.route(pagingRoute, async route => {
+      const response = await route.fetch();
+      const fixture = (await response.json()).records[0];
+      await route.fulfill({ json: { records: Array.from({ length: 500 }, (_, index) => ({ ...fixture, id: 'bulk-' + index })) } });
+    });
+    await page.reload();
+    await groups.waitFor();
+    assert.equal(await groups.getByRole('link').count(), 200);
+    await page.getByRole('button', { name: 'Show more' }).click();
+    await groups.getByTestId('board-record-bulk-399').waitFor();
     assert.equal(await groups.getByRole('link').count(), 400);
     await signedIn.close();
     console.log('Board status order, mobile filter, missing record and paging checks passed.');

@@ -123,7 +123,7 @@ export function ownerErrorCopy(error: ApiError): { rule: string; next: string } 
         : `Try again in ${error.retryAfter} ${error.retryAfter === 1 ? 'second' : 'seconds'}.`,
     };
   }
-  return ownerErrors[error.code];
+  return Object.hasOwn(ownerErrors, error.code) ? ownerErrors[error.code] : undefined;
 }
 
 export function signInMessage(error: ApiError): string {

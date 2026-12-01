@@ -1,5 +1,5 @@
 import type { Answer, Sources } from './app.contract.d.ts';
-import { createApi, requiresSignIn, type ApiError } from './api';
+import { collectPages, createApi, requiresSignIn, type ApiError, type BoardEvent, type BoardRecord } from './api';
 import { presentBoard, presentRecord } from './board';
 import { presentPairing } from './devices';
 import { runDecision } from './decisions';
@@ -67,14 +67,22 @@ const sources: Sources = {
       ? { ok: true, rule: '', next: '', unauthorized: false }
       : { ok: false, ...errorCopy(reply.error), unauthorized: requiresSignIn(reply.error) };
   },
-  board: async ([project]) => {
-    if (!project) return { ok: true, unauthorized: false, rule: '', next: '', total: 0, groups: [] };
-    const reply = await api.board(project);
-    if (!reply.ok) return {
-      ok: false, unauthorized: requiresSignIn(reply.error), ...errorCopy(reply.error), total: 0, groups: [],
+  board: async ([project, limit]) => {
+    const empty = { hasMore: false, groups: [] };
+    if (!project) return { ok: true, unauthorized: false, rule: '', next: '', ...empty };
+    const result = await collectPages<BoardRecord>(async page => {
+      const reply = await api.board(project, page);
+      return reply.ok
+        ? { ok: true, data: { rows: reply.data.records ?? [], next_after: reply.data.next_after } }
+        : reply;
+    }, limit);
+    if (!result.ok) return {
+      ok: false, unauthorized: requiresSignIn(result.error), ...errorCopy(result.error), ...empty,
     };
-    const records = reply.data.records ?? [];
-    return { ok: true, unauthorized: false, rule: '', next: '', total: records.length, groups: presentBoard(records) };
+    return {
+      ok: true, unauthorized: false, rule: '', next: '',
+      hasMore: result.data.hasMore, groups: presentBoard(result.data.rows),
+    };
   },
   record: async ([project, id]) => {
     const empty = { id, title: '', status: '', fields: [], links: [], steps: [], verdicts: [], held: false };
@@ -116,8 +124,13 @@ const sources: Sources = {
     if (!force && now < current.nextPoll) {
       return { project, refreshInbox: false, unauthorized: false, lastSuccess: current.lastSuccess ?? -1 };
     }
-    const reply = await api.events(project, current.cursor);
-    const cursor = reply.ok ? (reply.data.events ?? []).reduce((high, event) => Math.max(high, event.seq), current.cursor) : null;
+    const reply = await collectPages<BoardEvent>(async page => {
+      const response = await api.events(project, current.cursor, page);
+      return response.ok
+        ? { ok: true, data: { rows: response.data.events ?? [], next_after: response.data.next_after } }
+        : response;
+    });
+    const cursor = reply.ok ? reply.data.rows.reduce((high, event) => Math.max(high, event.seq), current.cursor) : null;
     const state = finishPoll(current, now, cursor);
     polls.set(project, state);
     return {

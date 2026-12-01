@@ -137,6 +137,35 @@ const failure = (status: number, code: string, rule = '', next = '') =>
 const scoped = (path: string, project: string, extra?: Record<string, string>) =>
   path + '?' + new URLSearchParams({ project, ...extra }).toString();
 
+interface Pagination {
+  limit: number;
+  after?: string;
+}
+
+const pageQuery = (page?: Pagination) => page
+  ? { limit: String(page.limit), ...(page.after && { after: page.after }) }
+  : {};
+
+export async function collectPages<T>(
+  read: (page: Pagination) => Promise<ApiResult<{ rows: T[]; next_after?: string | null }>>,
+  maxRows = Infinity,
+): Promise<ApiResult<{ rows: T[]; hasMore: boolean }>> {
+  const rows: T[] = [];
+  const seen = new Set<string>();
+  let after: string | undefined;
+  do {
+    const reply = await read({ limit: Math.min(200, maxRows - rows.length), after });
+    if (!reply.ok) return reply;
+    for (const row of reply.data.rows) rows.push(row);
+    after = reply.data.next_after ?? undefined;
+    if (after) {
+      if (seen.has(after)) return failure(200, 'invalid_response');
+      seen.add(after);
+    }
+  } while (after && rows.length < maxRows);
+  return { ok: true, data: { rows, hasMore: Boolean(after) } };
+}
+
 function retryAfter(response: Response): number | undefined {
   const value = response.headers.get('Retry-After');
   if (!value) return;
@@ -193,11 +222,12 @@ export function createApi(transport: Transport) {
     login: (secret: string) => post<{ ok: boolean }>('/login', { secret }),
     logout: () => post<{ ok: boolean }>('/logout'),
     needsYou: (project: string) => send<Inbox>(scoped('/v1/needs-you', project)),
-    board: (project: string) => send<{ records: BoardRecord[] }>(scoped('/v1/board', project)),
+    board: (project: string, page?: Pagination) =>
+      send<{ records: BoardRecord[]; next_after?: string | null }>(scoped('/v1/board', project, pageQuery(page))),
     record: (project: string, id: string) =>
       send<{ record: BoardRecord; verdicts: Verdict[]; steps?: Step[] }>(scoped('/v1/records/' + encodeURIComponent(id), project)),
-    events: (project: string, since: number) =>
-      send<{ events: BoardEvent[] }>(scoped('/v1/events', project, { since: String(since) })),
+    events: (project: string, since: number, page?: Pagination) =>
+      send<{ events: BoardEvent[]; next_after?: string | null }>(scoped('/v1/events', project, { since: String(since), ...pageQuery(page) })),
     decide: (project: string, id: string, decision: 'approve' | 'decline', summaryHash: string, note?: string) =>
       post<JsonObject>(scoped('/v1/approvals/' + encodeURIComponent(id) + '/decide', project),
         { decision, summary_hash: summaryHash, ...(note !== undefined && { note }) }),
