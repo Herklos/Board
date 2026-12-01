@@ -25,6 +25,7 @@
 | 2026-12-01T01:11Z | H7 | 744e62a | 25 | 414 (215+199fp) | doctor 17 checks exit 0/1/2; SqliteStore::open chmods db+wal+shm 0600; orphan-seed test impossible (FK on), check kept as defense-in-depth |
 | 2026-12-01T01:30Z | B5 | f6ef05d | 20 | 420 (218+202fp) | /v1/status owner-only (cookie, token 403); CLI screen/--json exit 0/2; Store::schema_version; parse_epoch in core |
 | 2026-12-01T01:42Z | H8 | 928e560 | 35 | 432 (224+208fp) | wip/H8 ff-merged; full header set on every response; Origin/Host vs bound addr on all UI POSTs; skills Untrusted text; 6 new tests, 6 fixtures patched for own_addr |
+| 2026-12-01T01:52Z | B4 | 243d14c | 15 | 438 (227+211fp) | full UI journey on a real daemon; / redirects to /login when logged out; script fixture inert; headers asserted |
 
 ## Decisions (DN-n)
 
