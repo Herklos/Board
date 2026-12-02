@@ -66,6 +66,17 @@ Size is S (under a day), M (one to three days), L (more than three days) of agen
 | PL-55 | U | M | PL-02, PL-53 | Project-aware Settings and Agents (inheritance, library, one row per identity); inheriting projects shown on a shared document | Browser checks with a two-project fixture world |
 | PL-56 | R, U | M | PL-50 | Needs you across projects: read-only aggregate, each item opens in its own project | Aggregate equals the union of the per-project lists; acting on an item uses its project |
 
+## Wave G: start harnesses from the CLI (plan 09), after work order 13
+
+| Id | Agent | Size | Depends on | What | Acceptance |
+| --- | --- | --- | --- | --- | --- |
+| PL-60 | R | M | WO 13 landed | `hboard run <role>`: resolve project and role, identity, per-role config with absolute paths, worktree, minimal environment, `exec` of the unmodified harness with an initial prompt (Unix); Claude Code and Codex built in | Works from any directory; no token in files, arguments, logs or process list; no `hboard` wrapper left on Unix |
+| PL-61 | R | S | PL-60 | Doctor checks for harness binaries, versions and the flags used, read from the installed binary's help; never opens credential files | Fixture binaries that lack a flag are reported; a grep test finds no credential path in the sources |
+| PL-62 | R | S | PL-60 | `hboard run --all` with tmux, or printed commands without it; no key sending | Pane per role in a test using a fake multiplexer binary |
+| PL-63 | R | M | PL-60 | Generic harness entry in configuration (binary, argument template, environment) | A fake harness started through it receives the expected arguments and environment |
+| PL-64 | U | S | PL-02 | Agents view shows the exact command to start a role, copy only | Browser check; nothing in the app starts a process |
+| PL-65 | R | M | PL-60 | Optional headless runner with the API-key guard for Claude and an explicit choice for Codex | Refusal without a key with explanation; one bounded task then exit |
+
 ## Wave E: later
 
 | Id | Agent | Size | What |

@@ -30,6 +30,11 @@ Status: four answered on 2026-12-02 (marked Decided), the rest waiting for the o
 | 24 | Can a project override an inherited document? | Yes, by its own document with an approved `overrides` link | PL-53 |
 | 25 | Does the shared project need a conventional name? | No. Any hosted project can be a source. `org` is only a suggestion | PL-53 |
 | 26 | Session limit across projects | Keep per project; the agents view shows the total | PL-50 |
+| 27 | `hboard run`: replace the process (`exec`) or start a child and wait? | `exec` on Unix, so nothing sits between the person and the harness | PL-60 |
+| 28 | Which harnesses are built in | Claude Code and Codex, others through the generic entry | PL-60, PL-63 |
+| 29 | Headless runs on a Claude subscription | Refused by default; API key required. Your decision after reading the grey zone in plan 09 | PL-65 |
+| 30 | Tmux layout for `--all` | Yes when tmux is present, printed commands otherwise | PL-62 |
+| 31 | Initial prompt text for a started role | A short fixed text per role from `roles.yaml` (title and description), no free-form instructions from the daemon | PL-60 |
 
 ## Anytype through its MCP server instead of its REST API
 

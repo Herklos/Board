@@ -23,6 +23,10 @@ Independent of each other once the SQLite content store lands.
 - Wave D (plan 05): vision, decisions, personas, design and theme with tokens and preview, experience, the product agent trio, canon given to builders and reviewers.
 - Wave F, second half (plan 08): organization-level documents that projects inherit, Needs you across projects.
 
+## Also planned: starting harnesses from the CLI
+
+- Wave G (plan 09): `hboard run <role>` to start Claude Code or Codex interactively with the right configuration, after work order 13. The headless runner is optional and guarded.
+
 ## Later
 
 - Anytype adapter (experimental first), then the GitHub content adapter. The owner allows one shared HTTP client dependency if needed and agreed to re-scope N6 to a content adapter.
