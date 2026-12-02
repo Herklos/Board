@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from '../.exact/node_modules/playwright-core/index.mjs';
 import { forwardToDaemon } from './dev-proxy';
+import { pairForTest } from './native-pair';
 import { withWorld } from './world';
 
 type Fault = (request: Request) => Response | Promise<Response>;
@@ -62,11 +63,7 @@ await withWorld('solo-day', async world => {
   ];
   try {
     const login = await browser.newContext();
-    const pair = new URL(world.pairLink('Fault test'));
-    const res = await login.request.post(origin + '/pair', {
-      form: { code: pair.searchParams.get('code')! }, headers: { Origin: origin }, maxRedirects: 0,
-    });
-    assert.equal(res.status(), 303);
+    await pairForTest(await login.newPage(), world.pairLink('Fault test'), origin);
     const state = await login.storageState();
     await login.close();
 
@@ -118,6 +115,31 @@ await withWorld('solo-day', async world => {
     await succeeded;
     assert(!(await world.owner('/v1/needs-you')).approvals.some((row: { id: string }) => row.id === approval.id));
     console.log(JSON.stringify({ scenario: 'failed approval and retry', confirmedByDaemon: true }));
+
+    if (process.argv.includes('--restart')) {
+      await page.goto(origin + '/app/');
+      const inbox = page.getByTestId('inbox-list');
+      await inbox.waitFor();
+      const outage = page.waitForResponse(response => response.status() === 502 &&
+        new URL(response.url()).pathname === '/v1/events', { timeout: 15_000 });
+      const began = Date.now();
+      await world.stop();
+      await outage;
+      await world.start();
+      const { record_id } = (await world.owner('/v1/records', {
+        title: 'After restart', criterion: 'Daemon came back', workflow: 'world-review',
+      })).result;
+      const { step_id } = await world.agent('claim_next', { record_id });
+      const { approval_id } = await world.agent('request_approval', { step_id, summary: 'A new event causes recovery' });
+      const recovered = await inbox.getByTestId('inbox-approval:' + approval_id).waitFor({ timeout: 28_000 })
+        .then(() => true, () => false);
+      const recoveryMs = Date.now() - began;
+      await Bun.sleep(Math.max(0, 60_000 - (Date.now() - began)));
+      const minute = events.filter(event => event.at >= began && event.at < began + 60_000);
+      console.log(JSON.stringify({ scenario: 'daemon stopped and restarted with the inbox open', recovered, recoveryMs,
+        requestsInMinute: minute.length, pollRequestsInMinute: minute.filter(event => event.path === '/v1/events').length }));
+      assert(recovered, 'The inbox did not recover after the daemon restarted');
+    }
 
     await ctx.setOffline(true);
     await page.goto(origin + '/app/').catch(() => undefined);

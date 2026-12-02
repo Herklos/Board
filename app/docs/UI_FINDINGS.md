@@ -23,7 +23,7 @@ bash app/scripts/e2e-ui.sh layout solo-day 180 record --assert-width
 - **Expected.** The page fits without horizontal scrolling.
 - **Actual.** Chrome reports `innerWidth: 160` and `document.documentElement.scrollWidth: 172`. The affected forms come from the daemon’s server-rendered board.
 - **Evidence.** `app/.work/z2/solo-day/legacy-160x400.png` and `app/.work/z2/overnight/legacy-160x400.png`. Both recorded `200 /legacy` with no page exception. See `app/.work/z2-solo-day.jsonl` and `app/.work/z2-overnight.jsonl`.
-- **Status.** Open. Correcting the layout requires changing the HTML or styles served by `crates/hboard/src/web/pages.rs`. This was the stop condition.
+- **Status.** Open on current `main`. W8-3 fixed the touch target sizes but not the width: on current `main`, `/legacy` at 160 px still reports `scrollWidth: 182` and at 180 px `182`, with the 174 px note inputs clipped (`app/.work/z6-w9-layout-160-legacy.jsonl`). In the hostile and multilingual worlds the corpus text (a 100 KB unbroken string) pushes the server-rendered `/legacy` page to `scrollWidth: 1147` at every viewport from 160 to 1280 px (`app/.work/z6-rest-hostile.jsonl`, `app/.work/z6-rest-multilingual.jsonl`). Correcting the layout requires changing the HTML or styles served by `crates/hboard/src/web/pages.rs`.
 
 ```bash
 bash app/scripts/e2e-ui.sh layout solo-day 160 legacy --assert-width
@@ -36,7 +36,7 @@ bash app/scripts/e2e-ui.sh layout solo-day 160 legacy --assert-width
 - **Expected.** The button’s short side is at least 44 CSS px.
 - **Actual.** **Pair** measures 40 × 21 px. It took keyboard focus with a visible browser outline.
 - **Evidence.** `app/.work/z2/solo-day/pair-320x740.png` and the matching result in `app/.work/z2-solo-day.jsonl`. The harness suppresses pairing response URLs because they contain the code. The page reported no exception.
-- **Status.** Open. The daemon builds this form in `crates/hboard/src/api/server.rs`.
+- **Status.** Fixed by W8-3. On current `main` the **Pair** button measures 44 × 44 px at 320 × 740 with touch enabled, focus-visible, not clipped (`app/.work/z6-w9-layout-320-pair.jsonl`).
 
 ```bash
 bash app/scripts/e2e-ui.sh layout solo-day 320 pair
@@ -49,7 +49,7 @@ bash app/scripts/e2e-ui.sh layout solo-day 320 pair
 - **Expected.** Each control’s short side is at least 44 px.
 - **Actual.** **Approve** measures 66 × 21 px, **Decline** 60 × 21 px, and the note input 153 × 21 px.
 - **Evidence.** `app/.work/z2/solo-day/legacy-320x740.png` and the matching line in `app/.work/z2-solo-day.jsonl`. The response was `200 /legacy`, with no page exception.
-- **Status.** Open. The controls are emitted by `crates/hboard/src/web/pages.rs`.
+- **Status.** Fixed by W8-3. On current `main` every `/legacy` control (note inputs, Approve, Decline, Release, Reopen, Withdraw, File) has a 44 px short side at 320 × 740 (`app/.work/z6-w9-layout-320-legacy.jsonl`). The 160/180 px width overflow of U-002 remains open.
 
 ```bash
 bash app/scripts/e2e-ui.sh layout solo-day 320 legacy
@@ -75,7 +75,7 @@ bash app/scripts/e2e-ui.sh decisions
 - **Expected.** The native form exchanges the code for a device session and navigates to `/app/`.
 - **Actual.** The confirmation response has `Referrer-Policy: no-referrer`. Chrome sends `Origin: null` on the form POST. The real daemon returns `403 foreign_origin`, so the browser stays at the failure response. The earlier setup helper sent a same-origin header via Playwright’s request API and did not exercise this native navigation.
 - **Evidence.** `app/.work/z6-pairing-repro.jsonl` contains the policy, origin classification and response code. `app/.work/z6/native-pairing-refused.png` shows the error. The reproduction output contains no pairing link or session cookie.
-- **Status.** Open. The daemon serves the form and response policy and checks the origin in `crates/hboard/src/api/server.rs`. This P1 requires a Rust-owned fix and stopped Order 5.
+- **Status.** Fixed by W9-1 (`27a9f09`, referrer policy of the daemon pages). Re-run on current `main`: the native Pair click, the native `/login` form and the native Approve and Decline buttons on `/legacy` each return `303` with a same-origin `Origin` header and the correct redirect, in real Chrome (`app/.work/z6-sessions.jsonl`, `app/.work/z6-w9-after.log`). All four native forms were also broken before the fix — checked on the pre-fix daemon binary, each returned `403 foreign_origin` with `Origin: null` and `Referrer-Policy: no-referrer` (`app/.work/z6-w9-before.log`). The seed and session helpers now pair only through the native click (`app/scripts/native-pair.ts`), so a regression fails every check.
 
 ```bash
 bash app/scripts/e2e-ui.sh sessions
@@ -90,7 +90,7 @@ bash app/scripts/e2e-ui.sh sessions
 - **Expected.** While results are unavailable, the status makes the inbox failure clear.
 - **Actual.** The page says **Live** beside the read error. Clearing the fault and clicking **Retry** restores the list without a reload.
 - **Evidence.** `app/.work/z4/503.png` and the `503` record in `app/.work/z4-faults.jsonl`. No page exception in that record.
-- **Status.** Open.
+- **Status.** Fixed on `ui/Z`: `showLive` now also requires `inbox.ok` (`app/ui/app.contract`), so a failed inbox read shows **Reconnecting** instead of **Live** while polls succeed. Regression guard in `app/scripts/check-web.ts` (the live status must read Reconnecting during the failure and Live after Retry); `ui-verify.sh` passes. Re-run through the fault proxy: every failing read scenario (500, 502, 503, 401, expired device, source refusal, rate limit, truncated/empty/HTML bodies, disconnect, 15 s latency) shows **Reconnecting**, the healthy ones show **Live** (`app/.work/z6-faults.jsonl`).
 
 ```bash
 bash app/scripts/e2e-ui.sh faults
@@ -102,8 +102,8 @@ bash app/scripts/e2e-ui.sh faults
 - **Steps.** Keep a decline draft open and add approvals through the live fixture’s HTTP and agent traffic.
 - **Expected.** New approvals appear within 5 seconds.
 - **Actual.** 10 of 16 arrivals on the replay took over 5 seconds. The measured range was 4,800–6,307 ms. The focused note and the order of retained rows survived these samples.
-- **Evidence.** `app/.work/z5-live-replay.jsonl`. The sustained run ended when U-008 stopped work.
-- **Status.** Open. The sample does not isolate a cause.
+- **Evidence.** `app/.work/z5-live-replay.jsonl` and the completed 20-minute run `app/.work/z6-live-20min.jsonl` (214 ticks).
+- **Status.** Open, cause isolated to the code. The events poll interval is `pollInterval = 5_000` ms (`app/ui/polling.ts`); the contract fires a tick every 1000 ms (`app/ui/app.contract` `every(1000, tickPoll)`) but `poll()` early-returns until `nextPoll = now + 5000`, and the inbox is refetched only when the event revision changes or on a forced poll. Measured over 20 minutes: min 4,800 ms, median 5,821 ms, max 6,333 ms, 141 of 214 arrivals over 5 s — exactly one 5 s interval plus fetch time, not jitter. Either the target must be "within one poll interval" or `pollInterval` must drop below 5 s.
 
 ```bash
 bash app/scripts/e2e-ui.sh live 90
@@ -115,9 +115,37 @@ bash app/scripts/e2e-ui.sh live 90
 - **Steps.** Run the live browser probe for 90 seconds. It files records, requests approvals and decides the prior generated approval while keeping the detail open.
 - **Expected.** Heap and DOM counts stay within the 20% growth checkpoint.
 - **Actual.** Across 17 iterations, Chrome’s used JavaScript heap rose from 6,320,264 to 7,877,672 bytes (+25%) and its DOM counter rose from 750 to 1,145 (+53%). No page exception occurred.
-- **Evidence.** `app/.work/order-5-published-live.log` records the start, every update and the end. It did not force garbage collection, and the 20-minute run did not finish, so the numbers do not establish persistent retention.
-- **Status.** Open.
+- **Evidence.** `app/.work/order-5-published-live.log`, the completed GC-forced 20-minute run `app/.work/z6-live-20min.jsonl`, and the bisect `app/.work/z6-retention.jsonl` (`e2e-ui.sh retention`).
+- **Status.** Open, confirmed as real retention, owned by the exact runtime. With `HeapProfiler.collectGarbage` forced before every sample, the 20-minute run still grew: detail page +79% heap / +691% DOM counter, plain inbox +96% heap / +515% DOM counter. The bisect separates the cause: the **live** DOM stays flat (225 → 230 nodes across ten add-and-decide cycles, 0% across idle polls and filter toggles) while the CDP node counter grows about 21 nodes per inbox change — detached nodes retained by the framework's DOM projection in `app/.exact` (pinned, outside UI ownership), with proportional heap. No fix landed in `app/ui`: no unbounded structure exists there, and the retention is not reachable from the contract.
 
 ```bash
 bash app/scripts/e2e-ui.sh live 90
+bash app/scripts/e2e-ui.sh live 1200
+bash app/scripts/e2e-ui.sh retention
+```
+
+### U-010 · P2 · Aged approvals are not surfaced first in the inbox
+
+- **Screen and viewport.** Overnight inbox, paired Chrome at 360 × 800 CSS px, five pending approvals aged by 90,000 s through `sqlite3` on the stopped daemon's temp home.
+- **Steps.** `UPDATE approvals SET created_at = created_at - 90000 …` on 5 pending rows, restart, open the inbox.
+- **Expected.** The reminders sort before newer approvals (order 5 wording).
+- **Actual.** The wording is correct ("1 d ago" on all five, each row at least 44 px and inside the viewport), but the five aged approvals sit at ranks 21–25 of 25: the daemon returns `needs-you` newest-first and the UI preserves that order exactly (verified row-by-row against the daemon in Z3).
+- **Evidence.** `app/.work/z6-aged.jsonl` (`e2e-ui.sh aged`).
+- **Status.** Open. The ordering is the daemon's; the UI deliberately shows the daemon's order. Daemon-owned or a deliberate product choice.
+
+```bash
+bash app/scripts/e2e-ui.sh aged
+```
+
+### U-011 · P3 · The spent pairing code stays in browser history
+
+- **Screen and viewport.** Pairing confirmation, real Chrome, any viewport.
+- **Steps.** Pair through the native form, then read `Page.getNavigationHistory`.
+- **Expected.** No secret in the URL after pairing, including history (Z6).
+- **Actual.** The current URL is clean after pairing, but the history still holds the `GET /pair?code=…` entry. The code is single-use (reuse returns 403) and expires after five minutes, so the exposure is bounded.
+- **Evidence.** `app/.work/z6-lifecycle.jsonl`, scenario "pair, back, bare root and cookie" (`hasSpentCodeInHistory: true`); the same run shows the code absent from the current URL, the page text, storage and the console.
+- **Status.** Open. The confirmation page is served by the daemon; it could replace the history entry (`history.replaceState`) or redirect to a code-less URL after the GET. Daemon-owned.
+
+```bash
+bash app/scripts/e2e-ui.sh lifecycle
 ```

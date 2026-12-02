@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium, type BrowserContext, type Page, type Response } from '../.exact/node_modules/playwright-core/index.mjs';
+import { chromium, type Page, type Response } from '../.exact/node_modules/playwright-core/index.mjs';
+import { pairForTest } from './native-pair';
 import { withWorld } from './world';
-
-async function pair(context: BrowserContext, link: string) {
-  const url = new URL(link);
-  const response = await context.request.post(new URL('/pair', url.origin).href, {
-    form: { code: url.searchParams.get('code')! }, headers: { Origin: url.origin }, maxRedirects: 0,
-  });
-  assert.equal(response.status(), 303);
-}
 
 const detail = (page: Page) => page.getByTestId('inbox-detail');
 const responseFor = (page: Page, path: string) => page.waitForResponse(response =>
@@ -24,8 +18,8 @@ await withWorld('overnight', async world => {
   try {
     const phone = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true });
     const desktop = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-    await Promise.all([pair(phone, world.pairLink('Phone fixture')), pair(desktop, world.pairLink('Desktop fixture'))]);
     const pages = [await phone.newPage(), await desktop.newPage()];
+    await Promise.all([pairForTest(pages[0], world.pairLink('Phone fixture')), pairForTest(pages[1], world.pairLink('Desktop fixture'))]);
     for (const page of pages) page.setDefaultTimeout(7500);
     const inbox = await world.owner('/v1/needs-you');
 
@@ -34,6 +28,20 @@ await withWorld('overnight', async world => {
         await page.goto(new URL('/app/needs/' + encodeURIComponent(key), world.url).href);
         await detail(page).getByRole('heading').waitFor();
       }));
+    }
+
+    async function reconcileDesktop() {
+      const current = await world.owner('/v1/needs-you');
+      const expected = [...current.approvals.map((row: { id: string }) => 'inbox-approval:' + row.id),
+        ...current.holds.map((row: { target: string }) => 'inbox-hold:' + row.target)];
+      const list = pages[1].getByTestId('inbox-list').getByRole('link');
+      let shown: (string | null)[] = [];
+      for (let attempt = 0; attempt < 20; attempt++) {
+        shown = await list.evaluateAll(items => items.map(item => item.getAttribute('data-testid')));
+        if (JSON.stringify(shown) === JSON.stringify(expected)) break;
+        await Bun.sleep(350);
+      }
+      assert.deepEqual(shown, expected, 'The desktop inbox must match daemon rows and their order');
     }
 
     async function race(approval: { id: string; step_id: string }, verb: 'Approve' | 'Reject') {
@@ -65,6 +73,7 @@ await withWorld('overnight', async world => {
       const decisions = events.filter((event: { result_json: string | null; kind: string }) =>
         /decision|decide/.test(event.kind) && JSON.parse(event.result_json || '{}').approval_id === approval.id);
       assert.equal(decisions.length, 1, 'The daemon must record exactly one decision');
+      await reconcileDesktop();
       console.log(JSON.stringify({ scenario: 'paired race', verb, status: result.map(r => r.status), decisions: decisions.length }));
     }
 
@@ -107,7 +116,51 @@ await withWorld('overnight', async world => {
     assert.equal((await staleReply.json()).error.code, 'summary_changed');
     assert((await world.owner('/v1/needs-you')).approvals.some((row: { id: string }) => row.id === stale.id));
     console.log(JSON.stringify({ scenario: 'stale hash', status: 409, stillPending: true }));
-    console.log('NOT RUN: live summary replacement through the public API');
+    await open('approval:' + stale.id);
+    const newSummary = 'Updated fixture evidence after the page opened';
+    const newHash = createHash('sha256').update(newSummary).digest('hex');
+    assert.match(stale.id, /^appr-[0-9a-f]+$/);
+    const changed = Bun.spawnSync(['sqlite3', '-cmd', '.timeout 3000', join(world.folder, 'default/board.db'),
+      `UPDATE approvals SET summary='${newSummary}', summary_hash='${newHash}' WHERE id='${stale.id}'; SELECT changes();`],
+    { stdout: 'pipe', stderr: 'pipe' });
+    assert.equal(changed.exitCode, 0, 'Fixture summary replacement failed');
+    assert.equal(changed.stdout.toString().trim(), '1');
+    const changedPath = new URL(staleUrl).pathname;
+    let staleSends = 0;
+    pages[0].on('request', request => {
+      if (new URL(request.url()).pathname === changedPath && request.method() === 'POST') staleSends++;
+    });
+    const replaced = responseFor(pages[0], changedPath);
+    await detail(pages[0]).getByRole('button', { name: 'Approve', exact: true }).click();
+    const conflict = await reply(await replaced);
+    if (conflict.status === 200) {
+      world.retainFixture = true;
+      throw new Error('P0: accepted a stale decision while replacement text was still absent');
+    }
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.error?.code, 'summary_changed');
+    await pages[0].getByText('This changed while you were reading it.', { exact: true }).waitFor();
+    await detail(pages[0]).getByText(newSummary, { exact: true }).waitFor();
+    assert.equal(staleSends, 1, 'The browser must not resubmit a decision after a stale conflict');
+    assert((await world.owner('/v1/needs-you')).approvals.some((row: { id: string }) => row.id === stale.id));
+    console.log(JSON.stringify({ scenario: 'live summary replacement', status: conflict.status, staleSends, newTextVisible: true }));
+
+    const keyboard = inbox.approvals[5];
+    await open('approval:' + keyboard.id);
+    const keyboardPath = '/v1/approvals/' + encodeURIComponent(keyboard.id) + '/decide';
+    let keyboardSends = 0;
+    pages[1].on('request', request => {
+      if (new URL(request.url()).pathname === keyboardPath && request.method() === 'POST') keyboardSends++;
+    });
+    const done = responseFor(pages[1], keyboardPath);
+    await detail(pages[1]).getByRole('button', { name: 'Approve', exact: true }).focus();
+    await pages[1].keyboard.down('Enter');
+    await pages[1].keyboard.down('Enter');
+    await pages[1].keyboard.up('Enter');
+    assert.equal((await done).status(), 200);
+    await reconcileDesktop();
+    assert.equal(keyboardSends, 1);
+    console.log(JSON.stringify({ scenario: 'keyboard Enter repeat', keyboardSends }));
 
     for (const [index, action] of ['release', 'reopen', 'withdraw'].entries()) {
       const hold = inbox.holds[index];
@@ -140,6 +193,7 @@ await withWorld('overnight', async world => {
         await pages[result.findIndex(row => row.status === 200)].screenshot({ path: join(evidence, action + '-hold.png') });
       }
       assert.equal(edits.length, 1, 'Expected one ' + action + ' event from the pair');
+      await reconcileDesktop();
       console.log(JSON.stringify({ scenario: 'hold race', action, statuses: result.map(r => r.status), changes: edits.length, remainsHeld, recordStatus: record.status }));
     }
   } finally {

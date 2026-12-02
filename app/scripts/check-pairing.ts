@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { pairForTest } from './native-pair';
 import type { Browser } from '../.exact/node_modules/playwright-core';
 
 export async function checkPairing(browser: Browser, origin: string, daemon: string, binary: string, demo: string) {
@@ -19,24 +20,11 @@ export async function checkPairing(browser: Browser, origin: string, daemon: str
   assert(Boolean(link), 'The CLI did not print a pairing link');
   const pair = new URL(link!);
   assert(pair.origin === new URL(daemon).origin && pair.pathname === '/pair', 'Unexpected pairing URL');
-  const code = pair.searchParams.get('code');
-  assert(Boolean(code), 'The CLI link did not contain a pairing code');
-
   const context = await browser.newContext();
   try {
-    const entry = await context.request.get(new URL(pair.pathname + pair.search, origin).href);
-    assert.equal(entry.status(), 200);
-    assert((await entry.text()).includes('Pair this device'));
-    const form = await context.request.post(new URL('/pair', origin).href, {
-      form: { code: code! }, headers: { Origin: new URL(origin).origin }, maxRedirects: 0,
-    });
-    assert.equal(form.status(), 303);
-    assert(new URL(form.headers().location, origin).pathname === '/app/', 'Unexpected pairing redirect');
-    assert((await context.cookies(origin)).some(cookie => cookie.name === 'hboard_ui' && cookie.httpOnly));
-
     const page = await context.newPage();
     page.setDefaultTimeout(7000);
-    await page.goto(new URL(form.headers().location, origin).href);
+    await pairForTest(page, pair.href, origin);
     await page.getByRole('link', { name: 'Board', exact: true }).click();
     await page.getByTestId('board-groups').getByText('Approve the demo item', { exact: true }).waitFor();
     await page.getByRole('link', { name: 'Devices', exact: true }).click();

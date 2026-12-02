@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium, type BrowserContext, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
+import { chromium, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
+import { sampleContrast } from './pixel-contrast';
+import { pairForTest } from './native-pair';
 import { withWorld, worlds, type WorldName } from './world';
 
 const widths = [
@@ -11,18 +13,12 @@ const widths = [
 const work = join(import.meta.dir, '../.work/z2');
 const name = process.argv[2] as WorldName;
 const widthFilter = Number(process.argv[3] || 0);
-const screenFilter = process.argv[4] || '';
+const screenFilter = process.argv[4]?.startsWith('--') ? '' : process.argv[4] || '';
+const remainingOnly = process.argv.includes('--remaining');
+const pixels = process.argv.includes('--pixels');
 const assertWidth = process.argv.includes('--assert-width');
 const widthViolations: string[] = [];
 assert(Object.hasOwn(worlds, name), 'Select a real fixture world');
-
-async function signIn(context: BrowserContext, link: string) {
-  const url = new URL(link);
-  const response = await context.request.post(new URL('/pair', url.origin).href, {
-    form: { code: url.searchParams.get('code')! }, headers: { Origin: url.origin }, maxRedirects: 0,
-  });
-  assert.equal(response.status(), 303);
-}
 
 async function inspectLayout(page: Page) {
   return page.evaluate(() => {
@@ -94,15 +90,18 @@ await withWorld(name, async world => {
   ];
   try {
     const signedIn = await browser.newContext();
-    await signIn(signedIn, world.pairLink('Layout test'));
+    await pairForTest(await signedIn.newPage(), world.pairLink('Layout test'));
     const state = await signedIn.storageState();
     await signedIn.close();
     for (const [width, height, touch] of widths) {
       if (widthFilter && width !== widthFilter) continue;
+      if (remainingOnly && name === 'overnight' && ![768, 844, 1280].includes(width)) continue;
       const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, storageState: state });
       const guest = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
       for (const screen of screens) {
         if (screenFilter && screen.name !== screenFilter) continue;
+        if (remainingOnly && name === 'overnight' && width === 844 && !['devices', 'legacy'].includes(screen.name)) continue;
+        if (pixels && !['inbox', 'approval', 'hold'].includes(screen.name)) continue;
         if (screen.path === undefined) {
           console.log(JSON.stringify({ world: name, width, height, screen: screen.name, notRun: 'fixture has no matching row' }));
           continue;
@@ -127,6 +126,7 @@ await withWorld(name, async world => {
           const screenshot = join(dir, `${screen.name}-${width}x${height}.png`);
           await page.screenshot({ path: screenshot, timeout: 5000 });
           const measured = await inspectLayout(page);
+          const pixelContrast = pixels ? await sampleContrast(page, screenshot.replace('.png', '-pixels')) : undefined;
           if (assertWidth && measured.scrollWidth > measured.viewport + 1) {
             widthViolations.push(`${screen.name} at ${width}px needs ${measured.scrollWidth}px`);
           }
@@ -143,7 +143,7 @@ await withWorld(name, async world => {
           }
           console.log(JSON.stringify({ world: name, screen: screen.name, width, height, touch, screenshot, ...measured,
             small: touch ? measured.sizes.filter(size => size.width < 44 || size.height < 44) : [],
-            tab, errors, network }));
+            tab, errors, network, pixelContrast }));
         } catch (error) {
           console.log(JSON.stringify({ world: name, width, height, screen: screen.name,
             notRun: error instanceof Error ? error.name : 'browser error', errors, network }));

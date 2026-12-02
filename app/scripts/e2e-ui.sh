@@ -10,10 +10,18 @@ fi
 
 case "${1:-}" in
     world) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/world.ts" "$@" ;;
+    lifecycle) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-session-lifecycle.ts" "$@" ;;
     sessions) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-sessions.ts" "$@" ;;
+    hiddentab) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-hidden-tab.ts" "$@" ;;
+    retention) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-retention.ts" "$@" ;;
     live) shift; timeout -k 15 1350 "$bun_bin" "$app_dir/scripts/check-live.ts" "$@" ;;
     faults) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-faults.ts" "$@" ;;
     decisions) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-decisions.ts" "$@" ;;
+    forms) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-forms.ts" "$@" ;;
+    speed) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-speed.ts" "$@" ;;
+    corpus) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-corpus.ts" "$@" ;;
+    aged) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-aged.ts" "$@" ;;
+    appearance) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-appearance.ts" "$@" ;;
     layout) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-layout.ts" "$@" ;;
-    *) echo 'Usage: e2e-ui.sh {world <name>|layout <name> [width] [screen]|decisions|faults|live [seconds]|sessions}' >&2; exit 2 ;;
+    *) echo 'Usage: e2e-ui.sh {world <name>|layout <name> [width] [screen]|decisions|faults|live [seconds]|sessions|lifecycle [--expiry]|appearance|aged|corpus|forms|speed|retention|hiddentab}' >&2; exit 2 ;;
 esac

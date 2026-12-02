@@ -30,6 +30,7 @@ class World {
   private session = '';
   private sequence = 0;
   private commit = '';
+  retainFixture = false;
 
   constructor(readonly folder: string, readonly binary: string, readonly name: WorldName, readonly projects: string[]) {}
 
@@ -137,6 +138,23 @@ class World {
     return url.href;
   }
 
+  async submitRecord(recordId: string, evidence: string) {
+    const { step_id } = await this.agent('claim_next', { record_id: recordId });
+    assert(typeof step_id === 'string', 'Fixture claim returned no step');
+    await this.agent('submit', { step_id, commit: this.commit, evidence });
+    return step_id;
+  }
+
+  async reviewer() {
+    const token = this.field(this.command(['token', 'create', '--role', 'reviewer', '--machine',
+      'world-reviewer', '--project', 'default']), 'token');
+    const { session_id } = (await this.json('/v1/call/join', {
+      harness: 'ui-world-review', model: 'gpt-test', role: 'reviewer', team: 'implementation',
+    }, token)).result;
+    return (step_id: string, note: string) => this.json('/v1/call/verify',
+      { session_id, step_id, decision: 'blocked', note }, token);
+  }
+
   async seed() {
     const [size, approvals, holds] = worlds[this.name];
     if (size === 0) return;
@@ -151,12 +169,7 @@ class World {
     assert.equal(git.exitCode, 0);
     this.commit = git.stdout.toString().trim();
 
-    const reviewer = this.name === 'overnight'
-      ? this.field(this.command(['token', 'create', '--role', 'reviewer', '--machine', 'world-reviewer', '--project', 'default']), 'token')
-      : '';
-    const reviewSession = reviewer ? (await this.json('/v1/call/join', {
-      harness: 'ui-world-review', model: 'gpt-test', role: 'reviewer', team: 'implementation',
-    }, reviewer)).result.session_id : '';
+    const review = this.name === 'overnight' ? await this.reviewer() : undefined;
     const corpus = this.name === 'hostile' ? hostile : this.name === 'multilingual' ? multilingual : [];
     for (let i = 0; i < size; i++) {
       const title = corpus.length ? `${i + 1} ${corpus[i % corpus.length]}` : `World record ${i + 1}`;
@@ -178,9 +191,8 @@ class World {
             decision: 'decline', summary_hash: gate.summary_hash, note: criterion,
           });
         } else {
-          await this.json('/v1/call/verify', {
-            session_id: reviewSession, step_id, decision: 'blocked', note: 'Waiting for replay evidence',
-          }, reviewer);
+          assert(review, 'The fixture needs an independent reviewer');
+          await review(step_id, 'Waiting for replay evidence');
         }
       } else {
         const summary = corpus.length ? corpus[i % corpus.length] : `Review evidence for record ${i + 1}`;
@@ -212,7 +224,7 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
     ? ['default', 'team-2', 'Team3', 'équipe', '東京', '2026', 'North', 'Broken'] : ['default'];
   const world = new World(folder, binary, name, projects);
   let cleanup: Promise<void> | undefined;
-  const dispose = () => cleanup ??= world.stop().finally(() => rm(folder, { recursive: true, force: true }));
+  const dispose = () => cleanup ??= world.stop().finally(() => world.retainFixture ? undefined : rm(folder, { recursive: true, force: true }));
   const terminate = () => { void dispose().finally(() => process.exit(143)); };
   process.on('SIGTERM', terminate);
   process.on('SIGINT', terminate);
@@ -253,7 +265,8 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
       process.off('SIGTERM', terminate);
       process.off('SIGINT', terminate);
     }
-    await assert.rejects(access(folder), { code: 'ENOENT' }, 'Fixture directory leaked');
+    if (world.retainFixture) console.log('Retained P0 fixture: ' + folder);
+    else await assert.rejects(access(folder), { code: 'ENOENT' }, 'Fixture directory leaked');
   }
 }
 
