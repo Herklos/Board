@@ -19,9 +19,11 @@ case "${1:-}" in
     decisions) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-decisions.ts" "$@" ;;
     forms) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-forms.ts" "$@" ;;
     speed) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-speed.ts" "$@" ;;
+    arrivals) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-arrivals.ts" "$@" ;;
+    nodes) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-node-growth.ts" "$@" ;;
     corpus) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-corpus.ts" "$@" ;;
     aged) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-aged.ts" "$@" ;;
     appearance) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-appearance.ts" "$@" ;;
     layout) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-layout.ts" "$@" ;;
-    *) echo 'Usage: e2e-ui.sh {world <name>|layout <name> [width] [screen]|decisions|faults|live [seconds]|sessions|lifecycle [--expiry]|appearance|aged|corpus|forms|speed|retention|hiddentab}' >&2; exit 2 ;;
+    *) echo 'Usage: e2e-ui.sh {world <name>|layout <name> [width] [screen]|decisions|faults|live [seconds]|sessions|lifecycle [--expiry]|appearance|aged|corpus|forms|speed|retention|hiddentab|arrivals|nodes}' >&2; exit 2 ;;
 esac
