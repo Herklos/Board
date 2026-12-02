@@ -9,7 +9,7 @@
 use hboard::JsonField;
 use hboard_core::engine::clock::{Clock, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
-use hboard_core::store::{Agent, Record, Step, Store};
+use hboard_core::store::{Agent, Hold, Record, Step, Store};
 use hboard_sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -170,6 +170,49 @@ fn reopen_and_withdraw() {
         .unwrap();
     let rec2 = store.get_record("default#1").unwrap();
     assert_eq!(rec2.status, "withdrawn");
+}
+
+#[test]
+fn reopen_and_withdraw_clear_holds() {
+    let (engine, store, _clock) = fixture();
+    store
+        .set_hold(&Hold {
+            target: "default#1".into(),
+            reason: "paused".into(),
+            who: "person".into(),
+            since: "1700000000".into(),
+        })
+        .unwrap();
+    let first = engine.reopen("default#1", "trunk moved", "r1").unwrap();
+    let second = engine.reopen("default#1", "ignored", "r1").unwrap();
+    assert_eq!(first, second, "the second reopen is the stored result");
+    assert!(store.get_hold("default#1").unwrap().is_none());
+    let events = store.list_events_since("default", 0).unwrap();
+    assert_eq!(events.iter().filter(|e| e.kind == "reopen").count(), 1);
+    let closed = events
+        .iter()
+        .find(|e| e.kind == "release")
+        .expect("release event");
+    assert!(closed.idempotency_key.is_none());
+    let body: serde_json::Value =
+        serde_json::from_str(closed.result_json.as_deref().unwrap()).unwrap();
+    assert_eq!(body.json_field("held"), false);
+    assert_eq!(body.json_field("target"), "default#1");
+    engine
+        .hold("default#1", "again", "person", "h-again")
+        .unwrap();
+    let withdrawn = engine
+        .withdraw("default#1", "done elsewhere", "w1")
+        .unwrap();
+    let withdrawn_again = engine.withdraw("default#1", "ignored", "w1").unwrap();
+    assert_eq!(withdrawn, withdrawn_again);
+    assert_eq!(store.get_record("default#1").unwrap().status, "withdrawn");
+    assert!(store.get_hold("default#1").unwrap().is_none());
+    let violations = hboard_core::testing::check_invariants(&*store, "default");
+    assert!(
+        violations.iter().all(|v| !v.starts_with("I11")),
+        "{violations:?}"
+    );
 }
 
 #[test]

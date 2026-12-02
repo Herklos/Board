@@ -529,5 +529,17 @@ pub fn check_invariants<S: Store>(store: &S, project: &str) -> Vec<String> {
             keys.len()
         ));
     }
+    // I11: a withdrawn record has no open hold on itself. Successor holds
+    // (predecessor_failed) live on the other record and stay.
+    if let Ok(holds) = store.list_holds() {
+        for rec in &records {
+            if rec.status == "withdrawn" && holds.iter().any(|h| h.target == rec.id) {
+                violations.push(format!(
+                    "I11: withdrawn record {} still has an open hold",
+                    rec.id
+                ));
+            }
+        }
+    }
     violations
 }

@@ -270,3 +270,9 @@ working tree. The work order 7 progress file had already been removed.
 FINDINGS_E2E.md retains open finding F-001. Git history retains the resolved
 F-002 entry and its closure at `checkpoint/W8-2`. WORK_ORDER_2.md remains
 the source for the standing operating rules.
+
+## DN-38 — W10-1: the hold-closing event does not reuse the caller's key
+
+- Question: reopen and withdraw must write the same closing event as release. Release stores the caller's idempotency key on that event, and reopen and withdraw already store that key on their own event.
+- Choice: the closing event is kind `release` with result `{"target","held":false}` and a null idempotency key. It is written in the same transaction, after withdraw has placed holds on successors. It does not reset `loop_base`.
+- Reason: one non-null key can belong to only one event, and invariant I4 counts keyed events against distinct keys. Reusing the caller's key would reject the insert or make a replay return the release payload instead of the reopen or withdraw result.

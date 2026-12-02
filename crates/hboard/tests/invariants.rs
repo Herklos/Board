@@ -7,7 +7,7 @@
 //! H4: a seeded invariant test. An in-tree xorshift generator (no rand crate)
 //! drives random sequences of operations over three builders, two reviewers
 //! of different families and two projects. After EVERY operation the
-//! invariants I1-I10 are checked on both stores; the first failure prints the
+//! invariants I1-I11 are checked on both stores; the first failure prints the
 //! seed and the operation trace.
 //!
 //! Defaults: 200 seeds (`HBOARD_SEEDS=n` overrides, `HBOARD_SEED=k` reruns one
@@ -441,8 +441,8 @@ fn all_events(store: &SqliteStore, project: &str) -> Vec<hboard_core::store::Eve
     out
 }
 
-/// Check I1-I10 on one project store. Returns violations.
-#[expect(clippy::too_many_lines, reason = "I1 through I10 are checked together")]
+/// Check I1-I11 on one project store. Returns violations.
+#[expect(clippy::too_many_lines, reason = "I1 through I11 are checked together")]
 fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<String> {
     let mut v = Vec::new();
     let steps = all_steps(store, project);
@@ -659,6 +659,16 @@ fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<
             v.push(format!(
                 "I10: resource {name} has {active} active leases > capacity {}",
                 def.capacity
+            ));
+        }
+    }
+
+    // I11 (W10-1): a withdrawn record has no open hold on itself.
+    for rec in &records {
+        if rec.status == "withdrawn" && holds.iter().any(|h| h.target == rec.id) {
+            v.push(format!(
+                "I11: withdrawn record {} still has an open hold",
+                rec.id
             ));
         }
     }

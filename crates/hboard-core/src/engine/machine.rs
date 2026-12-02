@@ -2464,6 +2464,29 @@ impl Engine {
         Ok(result)
     }
 
+    /// Remove `target`'s hold, if one exists, and append the same closing event
+    /// `release` writes (`{"target", "held": false}`). The event has no
+    /// idempotency key: keyed events are unique, and the caller's key stays on
+    /// the surrounding reopen or withdraw event.
+    fn close_hold(&self, store: &dyn Store, target: &str) -> Result<(), EngineError> {
+        if store.get_hold(target)?.is_none() {
+            return Ok(());
+        }
+        store.remove_hold(target)?;
+        let closed = serde_json::json!({ "target": target, "held": false });
+        self.log_event(
+            store,
+            &self.config.project,
+            Some(target),
+            None,
+            None,
+            "release",
+            None,
+            Some(&closed.to_string()),
+        )?;
+        Ok(())
+    }
+
     /// reopen: return a submitted/accepted-unlanded record to queued as a fresh run.
     ///
     /// # Errors
@@ -2508,6 +2531,9 @@ impl Engine {
         rec.version += 1;
         rec.updated_at = self.now();
         store.update_record(&rec)?;
+        // The hold closing event matches release (`held: false`) and stays in
+        // this transaction. No key: the caller's key belongs to the reopen event.
+        self.close_hold(store, record_id)?;
         let result =
             serde_json::json!({ "record_id": record_id, "run_id": run_id, "reason": reason });
         self.log_event(
@@ -2570,6 +2596,9 @@ impl Engine {
         self.release_resources_of_record(store, record_id)?;
         // N2: successors of a withdrawn record get a hold.
         Self::hold_successors_of_failed(store, &self.config.project, record_id, &rec.updated_at)?;
+        // Drop this record's own hold after successor holds are written, so a
+        // predecessor_failed hold on someone else is kept and this record is not.
+        self.close_hold(store, record_id)?;
         let result = serde_json::json!({ "record_id": record_id, "status": "withdrawn" });
         self.log_event(
             store,

@@ -306,6 +306,99 @@ async fn hold_forms_need_the_ui_cookie_and_act() {
     store_check_record(&d, "default#4", "withdrawn");
 }
 
+#[tokio::test]
+async fn reopen_and_withdraw_drop_the_hold_and_replay() {
+    let d = start().await;
+    let client = reqwest::Client::new();
+    let cookie = format!("hboard_ui={}", d.ui_secret);
+    let reopen = |target: &str| {
+        client
+            .post(format!(
+                "{}/v1/holds/{}/reopen",
+                d.base,
+                target.replace('#', "%23")
+            ))
+            .header("Cookie", cookie.clone())
+            .json(&serde_json::json!({ "reason": "rework" }))
+            .send()
+    };
+    let (left, right) = tokio::join!(reopen("default#2"), reopen("default#2"));
+    let left = left.unwrap();
+    let right = right.unwrap();
+    assert_eq!(left.status(), 200);
+    assert_eq!(right.status(), 200);
+    let left_body: serde_json::Value = left.json().await.unwrap();
+    let right_body: serde_json::Value = right.json().await.unwrap();
+    assert_eq!(
+        left_body, right_body,
+        "second client gets the stored reopen"
+    );
+    assert_eq!(left_body.json_field("ok"), true);
+    let events = d.store.list_events_since("default", 0).unwrap();
+    assert_eq!(events.iter().filter(|e| e.kind == "reopen").count(), 1);
+    assert!(events.iter().any(|e| {
+        e.kind == "release"
+            && e.record_id.as_deref() == Some("default#2")
+            && e.idempotency_key.is_none()
+    }));
+    assert!(d.store.get_hold("default#2").unwrap().is_none());
+
+    let withdrawn = client
+        .post(format!("{}/v1/holds/default%234/withdraw", d.base))
+        .header("Cookie", &cookie)
+        .json(&serde_json::json!({ "reason": "drop" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(withdrawn.status(), 200);
+    assert!(d.store.get_hold("default#4").unwrap().is_none());
+    store_check_record(&d, "default#2", "open");
+    store_check_record(&d, "default#4", "withdrawn");
+
+    let needs: serde_json::Value = client
+        .get(format!("{}/v1/needs-you", d.base))
+        .header("Cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let hold_targets: Vec<&str> = needs
+        .json_field("holds")
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h.json_field("target").as_str())
+        .collect();
+    assert!(!hold_targets.contains(&"default#2"));
+    assert!(!hold_targets.contains(&"default#4"));
+
+    let board: serde_json::Value = client
+        .get(format!("{}/v1/board", d.base))
+        .header("Cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rows = board.json_field("records").as_array().unwrap();
+    let count = |status: &str| {
+        rows.iter()
+            .filter(|r| r.json_field("status").as_str() == Some(status))
+            .count()
+    };
+    let stored = d
+        .store
+        .list_records(&hboard_core::store::RecordFilter::default())
+        .unwrap();
+    let stored_count = |status: &str| stored.iter().filter(|r| r.status == status).count();
+    assert_eq!(count("open"), stored_count("open"));
+    assert_eq!(count("withdrawn"), stored_count("withdrawn"));
+    assert_eq!(count("withdrawn"), 1);
+}
+
 fn store_check_record(d: &D, id: &str, status: &str) {
     assert_eq!(
         d.store.get_record(id).unwrap().status,
