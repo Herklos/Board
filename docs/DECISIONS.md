@@ -288,3 +288,9 @@ the source for the standing operating rules.
 - Question: the printed link has to keep working, and the confirmation page cannot run a script to strip the query.
 - Choice: `GET /pair?code=` answers 303 to `/pair` when the code is still valid, and sets `hboard_pair` (HttpOnly, SameSite=Strict, Path=/pair, Max-Age=300, Secure when the UI cookie is). The form keeps the code in a hidden field. Every `POST /pair` answer deletes that cookie. An invalid, used or expired code stays on the original URL and sets no cookie.
 - Reason: a redirect replaces the history entry without a script, and the cookie never has to be readable by the page. Clearing it on POST, including a refusal, drops the credential as soon as the browser submits the form.
+
+## DN-40: W12-1 pairing notice page
+
+- Question: a missing or refused pairing link was a bare paragraph, and the order does not name the title or how the forward link reaches 44 px.
+- Choice: `GET /pair` with no code (400) and the HTML 403 from `GET /pair` and from `POST /pair` (a form post, or `Accept` containing `text/html`) are one page. The head matches the confirmation page. The title and `h1` are "Pairing link". The link is `<nav><a href="/app/">Open HBoard</a>`, so the existing `nav a` rule in `TOUCH_TARGET_CSS` makes it 44 px. The command in the spent sentence is plain text. Unknown, used and expired codes share that sentence and do not echo the code or the label. A JSON `POST /pair` keeps the previous `bad_code` body. A rate-limited POST stays the previous JSON 429.
+- Reason: the owner on a phone needs one sentence and a way into the board. The status codes, the limiter, cookie clearing and the JSON contract stay.

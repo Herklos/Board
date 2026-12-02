@@ -246,6 +246,102 @@ async fn pair_get_page_never_consumes_the_code() {
     assert_eq!(status, 403);
 }
 
+/// W12-1: a missing or spent pairing link is a real page. Unknown, used and
+/// expired share one sentence. A JSON POST keeps the old body byte for byte.
+#[tokio::test]
+async fn pair_missing_and_spent_pages_and_json_post_unchanged() {
+    let (base, _state, clock) = serve_real().await;
+    let client = quiet_client();
+    let incomplete = "This pairing link is incomplete.";
+    let spent =
+        "This pairing link was already used or has expired. Ask for a new one with hboard pair.";
+    let bad_json = r#"{"error":{"code":"bad_code","next":"Run `hboard pair` again on the daemon host.","rule":"This pairing code is invalid, used or expired."},"ok":false}"#;
+
+    let missing = client.get(format!("{base}/pair")).send().await.unwrap();
+    assert_eq!(missing.status(), 400, "missing code stays 400");
+    let missing_body = missing.text().await.unwrap();
+    assert!(
+        missing_body.contains("<meta name='viewport'"),
+        "viewport: {missing_body}"
+    );
+    assert!(
+        missing_body.contains(incomplete),
+        "incomplete sentence: {missing_body}"
+    );
+    assert!(
+        missing_body.contains("href=\"/app/\""),
+        "forward link: {missing_body}"
+    );
+    assert!(
+        missing_body.contains(">Open HBoard</a>"),
+        "link text: {missing_body}"
+    );
+
+    let used = mint_code(&client, &base).await;
+    let (status, _) = pair_post(&client, &base, &used).await;
+    assert_eq!(status, 200, "first pair must succeed");
+    let used_page = client
+        .get(format!("{base}/pair?code={used}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(used_page.status(), 403, "spent link stays 403");
+    let used_body = used_page.text().await.unwrap();
+    assert!(used_body.contains(spent), "shared sentence: {used_body}");
+    assert!(
+        used_body.contains("<meta name='viewport'"),
+        "viewport: {used_body}"
+    );
+    assert!(
+        used_body.contains("href=\"/app/\""),
+        "forward link: {used_body}"
+    );
+    assert!(
+        !used_body.contains(&used),
+        "page must not print the code: {used_body}"
+    );
+
+    let unknown = client
+        .get(format!("{base}/pair?code=deadbeef"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 403, "unknown code stays 403");
+    let unknown_body = unknown.text().await.unwrap();
+    assert_eq!(unknown_body, used_body, "unknown and used share one page");
+
+    let expired = mint_code(&client, &base).await;
+    clock.advance(300);
+    let expired_page = client
+        .get(format!("{base}/pair?code={expired}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(expired_page.status(), 403, "expired code stays 403");
+    assert_eq!(
+        expired_page.text().await.unwrap(),
+        used_body,
+        "expired, used and unknown share one page"
+    );
+
+    for code in [&used, &expired, "deadbeef"] {
+        let (status, body) = pair_post(&client, &base, code).await;
+        assert_eq!(status, 403, "json post {code}: {body}");
+        assert_eq!(body, bad_json, "json body changed: {body}");
+    }
+
+    let form = client
+        .post(format!("{base}/pair"))
+        .header("Origin", &base)
+        .form(&[("code", used.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(form.status(), 403, "form post of a spent code stays 403");
+    let form_body = form.text().await.unwrap();
+    assert_eq!(form_body, used_body, "form post uses the shared page");
+}
+
 /// W8-3: the /pair confirmation control is a 44 px touch target — the page
 /// is confirmed with a thumb on the pairing phone.
 #[tokio::test]

@@ -2368,6 +2368,32 @@ fn finish_pair(state: &ApiState, mut response: Response) -> Response {
     response
 }
 
+/// Missing-code page. The three refusals share a different sentence (DN-40).
+const PAIR_LINK_INCOMPLETE: &str = "This pairing link is incomplete.";
+/// Unknown, used and expired codes. One sentence, so the body does not say which.
+const PAIR_LINK_SPENT: &str =
+    "This pairing link was already used or has expired. Ask for a new one with hboard pair.";
+
+/// Owner-facing pairing page: same head as the confirmation page, one sentence,
+/// and a 44 px link. `sentence` is a fixed string, never the code or the label.
+fn pair_notice(status: StatusCode, sentence: &str) -> Response {
+    let html = format!(
+        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Pairing link</title>{}</head><body>\
+         <h1>Pairing link</h1><p>{sentence}</p><nav><a href=\"/app/\">Open HBoard</a></nav></body></html>",
+        crate::web::TOUCH_TARGET_CSS
+    );
+    (status, Html(html)).into_response()
+}
+
+/// A browser form, or a client that asks for HTML, gets a page. JSON stays JSON.
+fn pair_wants_html(body: &UiBody, headers: &HeaderMap) -> bool {
+    body.is_form
+        || headers
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|a| a.contains("text/html"))
+}
+
 /// S5: GET /pair. A live `?code=` answers 303 to `/pair` (DN-39). The page
 /// never consumes the code and never logs it.
 async fn pair_page(
@@ -2385,11 +2411,7 @@ async fn pair_page(
         .or_else(|| cookie_value(&headers, "hboard_pair"))
         .unwrap_or_default();
     if code.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Html("<p>Missing pairing code.</p>".to_string()),
-        )
-            .into_response();
+        return pair_notice(StatusCode::BAD_REQUEST, PAIR_LINK_INCOMPLETE);
     }
     let hash = crate::tokens::hash_token(&code);
     let now = format_epoch(state.clock.now_epoch());
@@ -2415,11 +2437,7 @@ async fn pair_page(
             esc(&code)
         ))
         .into_response(),
-        Ok(None) => (
-            StatusCode::FORBIDDEN,
-            Html("<p>This pairing code is invalid, used or expired.</p>".to_string()),
-        )
-            .into_response(),
+        Ok(None) => pair_notice(StatusCode::FORBIDDEN, PAIR_LINK_SPENT),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": { "code": "device_store", "rule": format!("Could not read the pairing code: {e}") } })),
@@ -2493,6 +2511,9 @@ fn pair_submit_inner(
             )
                 .into_response();
         }
+        if pair_wants_html(body, headers) {
+            return pair_notice(StatusCode::FORBIDDEN, PAIR_LINK_SPENT);
+        }
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"ok":false,"error":{"code":"bad_code","rule":"This pairing code is invalid, used or expired.","next":"Run `hboard pair` again on the daemon host."}})),
@@ -2509,11 +2530,7 @@ fn pair_submit_inner(
         "device_paired",
         json!({ "device_id": dev.id, "label": dev.label })
     );
-    let wants_html = body.is_form
-        || headers
-            .get(header::ACCEPT)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|a| a.contains("text/html"));
+    let wants_html = pair_wants_html(body, headers);
     if wants_html {
         signed_in_redirect(device_cookie(state, &token))
     } else {
