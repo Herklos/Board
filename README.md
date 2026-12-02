@@ -205,7 +205,9 @@ hboard devices revoke dev-1a2b3c4d   # refuse that device on its next request
 ```
 
 A pairing code is valid for 5 minutes, works exactly once, and only its SHA-256
-hash is stored in `~/.hboard/devices.db` (mode 600). Logging in mints a device
+hash is stored in `~/.hboard/devices.db` (mode 600). Opening the printed link
+redirects to `/pair` and keeps the code in a short-lived cookie for that page
+only. The confirmation form posts the code, and the cookie is removed. Logging in mints a device
 session too: the browser cookie then carries a device token, never the file
 secret. The file secret itself is accepted from loopback only; any other peer
 gets `pair_required`. A device session expires after `device_idle_days` in

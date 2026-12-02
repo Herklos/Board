@@ -130,6 +130,57 @@ async fn mint_code(client: &reqwest::Client, base: &str) -> String {
     v.json_field("code").as_str().unwrap().to_string()
 }
 
+fn quiet_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+struct OpenedPair {
+    status: u16,
+    body: String,
+}
+
+/// GET the printed link without letting reqwest drop the pairing cookie.
+async fn open_pair_link(base: &str, code: &str) -> OpenedPair {
+    let client = quiet_client();
+    let link = format!("{base}/pair?code={code}");
+    let first = client.get(&link).send().await.unwrap();
+    if first.status() != reqwest::StatusCode::SEE_OTHER {
+        return OpenedPair {
+            status: first.status().as_u16(),
+            body: first.text().await.unwrap(),
+        };
+    }
+    let loc = first
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .to_string();
+    let cookie = first
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let page = format!("{base}{loc}");
+    let second = client
+        .get(&page)
+        .header(reqwest::header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap();
+    OpenedPair {
+        status: second.status().as_u16(),
+        body: second.text().await.unwrap(),
+    }
+}
+
 /// POST /pair with a code; returns (status, body text).
 async fn pair_post(client: &reqwest::Client, base: &str, code: &str) -> (u16, String) {
     let resp = client
@@ -164,13 +215,9 @@ async fn pair_code_valid_299s_refused_at_301() {
     let code = mint_code(&client, &base).await;
     let code2 = mint_code(&client, &base).await; // same t0, expires t0+300
                                                  // GET page works and does not consume.
-    let r = client
-        .get(format!("{base}/pair?code={code}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
-    assert!(r.text().await.unwrap().contains("phone"));
+    let page = open_pair_link(&base, &code).await;
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("phone"));
     clock.advance(299);
     let (status, body) = pair_post(&client, &base, &code).await;
     assert_eq!(status, 200, "code must be valid at 299 s: {body}");
@@ -186,23 +233,15 @@ async fn pair_get_page_never_consumes_the_code() {
     let client = reqwest::Client::new();
     let code = mint_code(&client, &base).await;
     for _ in 0..3 {
-        let r = client
-            .get(format!("{base}/pair?code={code}"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), 200);
+        let page = open_pair_link(&base, &code).await;
+        assert_eq!(page.status, 200);
     }
     // Still usable afterwards.
     let (status, _) = pair_post(&client, &base, &code).await;
     assert_eq!(status, 200);
     // And now consumed: the GET page says invalid/used, POST refuses.
-    let r = client
-        .get(format!("{base}/pair?code={code}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 403);
+    let page = open_pair_link(&base, &code).await;
+    assert_eq!(page.status, 403);
     let (status, _) = pair_post(&client, &base, &code).await;
     assert_eq!(status, 403);
 }
@@ -214,18 +253,90 @@ async fn pair_page_controls_are_at_least_44px() {
     let (base, _state, _clock) = serve_real().await;
     let client = reqwest::Client::new();
     let code = mint_code(&client, &base).await;
-    let r = client
-        .get(format!("{base}/pair?code={code}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
-    let body = r.text().await.unwrap();
+    let page = open_pair_link(&base, &code).await;
+    assert_eq!(page.status, 200);
+    let body = page.body;
     assert!(body.contains("<button"), "pair button present: {body}");
     assert!(
         body.contains("min-height:44px"),
         "44 px touch target CSS missing on /pair: {body}"
     );
+}
+
+/// W10-3: the printed link 303s to a code-less page. Later URLs, including
+/// the form POST, do not carry the code. Replaying the code is still refused.
+#[tokio::test]
+async fn pairing_link_drops_the_code_from_later_urls() {
+    let (base, _state, _clock) = serve_real().await;
+    let client = quiet_client();
+    let code = mint_code(&client, &base).await;
+    let link = format!("{base}/pair?code={code}");
+    let first = client.get(&link).send().await.unwrap();
+    assert_eq!(first.status(), 303);
+    let loc = first
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(loc, "/pair");
+    let set_cookie = first
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(set_cookie.starts_with(&format!("hboard_pair={code};")));
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("SameSite=Strict"));
+    assert!(set_cookie.contains("Path=/pair"));
+    assert!(set_cookie.contains("Max-Age=300"));
+    let page_url = format!("{base}{loc}");
+    let cookie = set_cookie.split(';').next().unwrap();
+    let page = client
+        .get(&page_url)
+        .header(reqwest::header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    let html = page.text().await.unwrap();
+    assert!(html.contains(&format!("value=\"{code}\"")));
+    let post_url = format!("{base}/pair");
+    let posted = client
+        .post(&post_url)
+        .header("Origin", &base)
+        .header(reqwest::header::COOKIE, cookie)
+        .form(&[("code", code.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(posted.status(), 303);
+    let posted_loc = posted
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(posted_loc, "/app/");
+    let cleared = posted
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.contains("hboard_pair=;") && v.contains("Max-Age=0"));
+    assert!(cleared, "POST must delete the pairing cookie");
+    for url in [loc, &page_url, &post_url, posted_loc] {
+        assert!(!url.contains(&code), "{url}");
+        assert!(!url.contains("code="), "{url}");
+    }
+    let (status, body) = pair_post(&client, &base, &code).await;
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("bad_code"));
+    let replay = client.get(&link).send().await.unwrap();
+    assert_eq!(replay.status(), 403);
+    assert!(replay.headers().get(reqwest::header::SET_COOKIE).is_none());
 }
 
 #[tokio::test]
@@ -873,12 +984,8 @@ async fn cli_pair_qr_sends_link_to_qrencode_stdin_not_argv_and_devices_roundtrip
 
     // Open the link on the "other device": GET page, then POST /pair.
     let client = reqwest::Client::new();
-    let r = client
-        .get(format!("{base}/pair?code={code}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 200);
+    let page = open_pair_link(&base, &code).await;
+    assert_eq!(page.status, 200);
     let r = client
         .post(format!("{base}/pair"))
         .header("Origin", &base)

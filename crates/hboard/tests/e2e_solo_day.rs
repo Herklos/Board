@@ -281,11 +281,40 @@ async fn native_form_pages_keep_same_origin_and_reject_null_origin() {
     let pair: Value = mint.json().await.unwrap();
     let code = pair.json_field("code").as_str().unwrap();
     let mut policies = Vec::new();
-    for (path, label) in [
-        (format!("/pair?code={code}"), "/pair"),
-        ("/login".into(), "/login"),
-        ("/legacy".into(), "/legacy"),
-    ] {
+    let quiet = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let pair_link = quiet
+        .get(format!("{}/pair?code={code}", fx.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pair_link.status(), 303);
+    let pair_loc = pair_link
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .unwrap();
+    assert!(!pair_loc.contains(code) && !pair_loc.contains("code="));
+    let pair_cookie = pair_link
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let pair_page = quiet
+        .get(format!("{}{pair_loc}", fx.base))
+        .header("Cookie", &pair_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pair_page.status(), 200, "/pair");
+    policies.push(("/pair", referrer_policy(&pair_page)));
+    for (path, label) in [("/login", "/login"), ("/legacy", "/legacy")] {
         let response = client
             .get(format!("{}{path}", fx.base))
             .header("Cookie", &cookie)

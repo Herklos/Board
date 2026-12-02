@@ -282,3 +282,9 @@ the source for the standing operating rules.
 - Question: reopen and withdraw must write the same closing event as release. Release stores the caller's idempotency key on that event, and reopen and withdraw already store that key on their own event.
 - Choice: the closing event is kind `release` with result `{"target","held":false}` and a null idempotency key. It is written in the same transaction, after withdraw has placed holds on successors. It does not reset `loop_base`.
 - Reason: one non-null key can belong to only one event, and invariant I4 counts keyed events against distinct keys. Reusing the caller's key would reject the insert or make a replay return the release payload instead of the reopen or withdraw result.
+
+## DN-39 — W10-3: the pairing code leaves the page URL in a cookie named hboard_pair
+
+- Question: the printed link has to keep working, and the confirmation page cannot run a script to strip the query.
+- Choice: `GET /pair?code=` answers 303 to `/pair` when the code is still valid, and sets `hboard_pair` (HttpOnly, SameSite=Strict, Path=/pair, Max-Age=300, Secure when the UI cookie is). The form keeps the code in a hidden field. Every `POST /pair` answer deletes that cookie. An invalid, used or expired code stays on the original URL and sets no cookie.
+- Reason: a redirect replaces the history entry without a script, and the cookie never has to be readable by the page. Clearing it on POST, including a refusal, drops the credential as soon as the browser submits the form.

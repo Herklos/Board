@@ -155,9 +155,9 @@ fn logs_never_contain_secrets() {
         assert_eq!(r.status(), 200);
         let body = r.text().await.unwrap();
         assert!(!body.contains(&enrolled), "list must not contain the token");
-        // S5: a pairing code and the device token it mints are credentials;
-        // neither the code, nor the token, nor the "?code=" query string may
-        // land in the log (the GET /pair page carries the code in the URL).
+        // S5: a pairing code and the device token it mints are credentials.
+        // Neither the code, nor the token, nor a "?code=" query string may
+        // land in the log. The link redirects before the confirmation page.
         let v: serde_json::Value = client
             .post(format!("{base}/v1/owner/pair-codes"))
             .header("Cookie", format!("hboard_ui={CANARY_SECRET}"))
@@ -165,10 +165,16 @@ fn logs_never_contain_secrets() {
             .send().await.unwrap().json().await.unwrap();
         assert_eq!(v.json_field("ok"), true);
         pair_code = v.json_field("code").as_str().unwrap().to_string();
-        let r = client
+        let quiet = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let r = quiet
             .get(format!("{base}/pair?code={pair_code}"))
             .send().await.unwrap();
-        assert_eq!(r.status(), 200);
+        assert_eq!(r.status(), 303);
+        let loc = r.headers().get("location").unwrap().to_str().unwrap();
+        assert!(!loc.contains(&pair_code) && !loc.contains("code="));
         let v: serde_json::Value = client
             .post(format!("{base}/pair"))
             .json(&serde_json::json!({"code": pair_code}))

@@ -2346,17 +2346,44 @@ async fn logout(
         .into_response()
 }
 
-/// S5: GET /pair?code=... — confirmation page only. It never consumes the
-/// code and never logs the query string (the code is a credential).
+fn pair_holding_cookie(state: &ApiState, code: &str) -> String {
+    let secure = if state.secure_cookie() {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!("hboard_pair={code}; HttpOnly; SameSite=Strict; Path=/pair; Max-Age=300{secure}")
+}
+
+/// Append a deletion of `hboard_pair`. A session cookie on the same response stays.
+fn finish_pair(state: &ApiState, mut response: Response) -> Response {
+    let clear = if state.secure_cookie() {
+        "hboard_pair=; HttpOnly; SameSite=Strict; Path=/pair; Max-Age=0; Secure"
+    } else {
+        "hboard_pair=; HttpOnly; SameSite=Strict; Path=/pair; Max-Age=0"
+    };
+    response
+        .headers_mut()
+        .append(header::SET_COOKIE, header::HeaderValue::from_static(clear));
+    response
+}
+
+/// S5: GET /pair. A live `?code=` answers 303 to `/pair` (DN-39). The page
+/// never consumes the code and never logs it.
 async fn pair_page(
     State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if !peer_allowed(peer.ip()) {
         return source_not_allowed();
     }
-    let code = q.get("code").cloned().unwrap_or_default();
+    let queried = q.get("code").cloned().filter(|code| !code.is_empty());
+    let code = queried
+        .clone()
+        .or_else(|| cookie_value(&headers, "hboard_pair"))
+        .unwrap_or_default();
     if code.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -2367,6 +2394,14 @@ async fn pair_page(
     let hash = crate::tokens::hash_token(&code);
     let now = format_epoch(state.clock.now_epoch());
     match state.devices.pair_code_label(&hash, &now) {
+        Ok(Some(_)) if queried.is_some() => (
+            StatusCode::SEE_OTHER,
+            [
+                (header::LOCATION, "/pair".to_string()),
+                (header::SET_COOKIE, pair_holding_cookie(&state, &code)),
+            ],
+        )
+            .into_response(),
         Ok(Some(label)) => Html(format!(
             "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Pair this device</title>{}</head><body>\
              <h1>Pair this device</h1>\
@@ -2395,12 +2430,23 @@ async fn pair_page(
 
 /// S5: POST /pair — consume the code exactly once (atomic), mint a device
 /// session, and answer with a session cookie (browser form) or the token
-/// once (JSON). Bad codes share the /login limiter.
+/// once (JSON). Bad codes share the /login limiter. Every answer clears
+/// `hboard_pair`.
 async fn pair_submit(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     body: UiBody,
+) -> Response {
+    let response = pair_submit_inner(&state, &headers, peer, &body);
+    finish_pair(&state, response)
+}
+
+fn pair_submit_inner(
+    state: &ApiState,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    body: &UiBody,
 ) -> Response {
     if !peer_allowed(peer.ip()) {
         return source_not_allowed();
@@ -2409,7 +2455,7 @@ async fn pair_submit(
         return wrong_credential();
     }
     // H8: a cross-site POST to /pair must not pair anything.
-    if !origin_ok(&state, &headers) {
+    if !origin_ok(state, headers) {
         return foreign_origin();
     }
     let code = body
@@ -2454,7 +2500,7 @@ async fn pair_submit(
             .into_response();
     }
     state.login_attempts.succeeded(peer.ip());
-    let (dev, token) = match create_device_session(&state, &label) {
+    let (dev, token) = match create_device_session(state, &label) {
         Ok(x) => x,
         Err(r) => return *r,
     };
@@ -2469,7 +2515,7 @@ async fn pair_submit(
             .and_then(|v| v.to_str().ok())
             .is_some_and(|a| a.contains("text/html"));
     if wants_html {
-        signed_in_redirect(device_cookie(&state, &token))
+        signed_in_redirect(device_cookie(state, &token))
     } else {
         // The token is shown exactly once, here.
         (
