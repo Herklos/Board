@@ -8,10 +8,11 @@ import { presentInbox, recordTitle } from './inbox';
 import { finishPoll, startPolling, type PollState } from './polling';
 import { relativeAge } from './time';
 import { ownerErrorCopy, signInMessage, strings } from './strings';
+import { takeWarm, warmTransport } from './warm';
 
 export const grants = 'net.fetch self';
 
-const api = createApi((path, options) => fetch(path, options));
+const api = createApi(warmTransport(takeWarm(), (path, options) => fetch(path, options)));
 
 const errorCopy = (error: ApiError) => ownerErrorCopy(error) ?? { rule: error.rule, next: error.next };
 const errorMessage = (error: ApiError) => {

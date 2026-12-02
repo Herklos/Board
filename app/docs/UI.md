@@ -66,3 +66,22 @@ The Rust gate includes a check for the embedded placeholder. Run
 `bash scripts/verify.sh` from a checkout without `app/dist/` for that
 test, then use the UI gate and direct-daemon scenario to check the built
 bundle.
+
+## Real-daemon stress checks
+
+Build the app and daemon with the pinned setup, then run the checks below from the repository root. They use the installed Chrome, a fresh loopback daemon and a temporary fixture directory for each world. The layout check writes images under `app/.work/z2/` and prints one JSON record per screen and viewport. World names are `empty`, `solo-day`, `overnight`, `crowded`, `hostile`, `multilingual`, `many-projects` and `degraded`.
+
+```bash
+bash app/scripts/e2e-ui.sh world crowded
+bash app/scripts/e2e-ui.sh layout solo-day
+bash app/scripts/e2e-ui.sh layout solo-day 160 record --assert-width
+```
+
+Order 5 adds these independent real-daemon probes. The session probe uses Chrome's native **Pair** button. It exits unsuccessfully when the daemon rejects the form.
+
+```bash
+bash app/scripts/e2e-ui.sh decisions
+bash app/scripts/e2e-ui.sh faults
+bash app/scripts/e2e-ui.sh live      # Twenty minutes, with a JSON sample every iteration
+bash app/scripts/e2e-ui.sh sessions
+```

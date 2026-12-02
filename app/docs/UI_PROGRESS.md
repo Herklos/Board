@@ -193,3 +193,26 @@ V7-2 makes the non-loopback peer and fish checks optional when their prerequisit
 V7-3 readiness checked at 2026-12-01T15:25:07Z after rebasing onto 9b793cc. W4-1 was absent from main, so V7-3 is waiting. The rebased V7-1 and V7-2 tree passed the claims check with 52 UI tests and 624 Rust tests. See [UI_REPORT_3.md](UI_REPORT_3.md).
 
 V7-3 resumed on 250a007 after W4-1 and W4-2 landed. The single-daemon guide covers loopback pairing, schema 7 and the pre-migration backup check. Both real-daemon modes passed mandatory wildcard pairing with and without a tailnet address supplied to the optional probe. The bare-address checklist addendum is waiting for W5-5.
+
+## UI order 4
+
+Started 2026-12-01T18:18:21Z on `origin/main` at `4bb5bd8584867f1edff1236bc07a20a34b4b57e5`. The [order](UI_ORDER_4.md) is saved verbatim.
+
+Z1 verified eight real worlds through CLI, MCP and HTTP. The daemon refused to start with an invalid eighth project. The renderable eight-project world uses a valid empty eighth project. Fresh approvals are dated by the daemon clock, so the five day-old rows and a fully omitted optional-field response remain unverified.
+
+Z2 stopped on U-002. The Rust-rendered /legacy board measured 172 px wide in a 160 px viewport in two real worlds. U-001 was fixed with a failing-then-passing Chrome width assertion. The partial coverage, findings and stop are recorded in [UI_REPORT_4.md](UI_REPORT_4.md).
+
+## Reprise Z3–Z9
+
+Rebase sur `da9d324517a1a716ece42fa887e2d27d007dc6ca`. La reprise suit [les consignes reçues](UI_ORDER_5.md).
+
+Order 5 stopped on U-008, a reproducible P1 in the daemon’s native Pair form. Z3, Z4 and Z5 yielded partial evidence. The exact continuation and coverage are recorded in [UI_REPORT_5.md](UI_REPORT_5.md).
+
+## UI order 6
+
+Wait started 2026-12-02T09:33:02Z. The first fetch saw `origin/main` at `0277c16` without W9-1. See [the order](UI_ORDER_6.md).
+W9-1 landed on `origin/main` (`27a9f09`, seen at 2026-12-02T09:53:09Z on `61be492`). `ui/Z` was already rebased on it; the daemon and UI bundle were rebuilt and `ui-verify.sh` passed 52 tests. The native Pair click, `/login` and both `/legacy` decision buttons now return 303 same-origin, and all seed helpers pair through the native click. The remaining Z1–Z9 work ran to completion; findings, coverage and measurements are in [UI_REPORT_6.md](UI_REPORT_6.md). U-006 fixed as FIX-006. New findings U-010 (aged approvals not first) and U-011 (spent code in history).
+
+## UI order 7
+
+Started on `ui/Z` at `0bcc01c` (not merged). See [the order](UI_ORDER_7.md) and [the report](UI_REPORT_7.md). Foreground poll is 3 s plus at most 300 ms of jitter. Forty arrivals: median 3,303 ms, none over 5 s, quiet events about 17/min. `warm.js` cut crowded usable time from 4,362 ms to 3,704 ms. Overnight usable stays about 3.09 s, roughly 90 ms over the 3 s budget, limited by the entry chunk. Detached CDP nodes rise by 21 on the first settled list edit and then stay flat. `ui-verify.sh` prints UI VERIFY OK 54 tests. U-002, U-003 and U-004 were remeasured closed on the W9-2 daemon, which is on `origin/main` and not in this branch.

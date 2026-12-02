@@ -294,12 +294,12 @@ component Ui
   state enteredAt = 0
   state lastSuccess = -1
   state slow = false
-  derive showLive = lastSuccess >= 0 and clock - lastSuccess < 15000
+  derive showLive = lastSuccess >= 0 and clock - lastSuccess < 15000 and inbox.ok
   derive showStale = (lastSuccess >= 0 ? clock - lastSuccess : clock - enteredAt) >= 30000
   task pollWhenVisible when session.signedIn and inboxRoute and page.visibilityState == "visible" key=session.project
     after(1, resumePolling)
   task pollTick when session.signedIn and inboxRoute and page.visibilityState == "visible" key=session.project
-    every(1000, tickPoll)
+    every(200, tickPoll)
   task slowRead when pending(inbox)
     after(3000, flagSlow)
   task lostSession when inbox.unauthorized or boardData.unauthorized or recordData.unauthorized
@@ -450,7 +450,7 @@ component Ui
               else
                 InboxView(data=inbox, labels=labels, selected=selected, wide=wide, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision)
             else if current.name == "record"
-              text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle
+              text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
               RecordView(data=recordData, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
             else if current.name == "board"
               text labels.board role="heading" aria-level=1 testId="page-title" class=PageTitle

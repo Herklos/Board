@@ -56,20 +56,47 @@ for (const [path, method, call] of endpoints) {
 
 test('the event poll backs off to 60 seconds and resets on success', async () => {
   const { startPolling, finishPoll, pollHealth } = await import('../ui/polling');
+  const noJitter = () => 0;
   let state = startPolling(0);
-  state = finishPoll(state, 0, 42);
-  expect(state).toMatchObject({ cursor: 42, nextPoll: 5000, delay: 5000, revision: 1 });
+  state = finishPoll(state, 0, 42, noJitter);
+  expect(state).toMatchObject({ cursor: 42, nextPoll: 3000, delay: 3000, revision: 1 });
   expect(pollHealth(state, 14999)).toEqual({ live: true, stale: false });
   expect(pollHealth(state, 15000)).toEqual({ live: false, stale: false });
   expect(pollHealth(state, 30000)).toEqual({ live: false, stale: true });
-  for (const delay of [10000, 20000, 40000, 60000, 60000]) {
+  for (const delay of [6000, 12000, 24000, 48000, 60000]) {
     const at = state.nextPoll;
-    state = finishPoll(state, at, null);
+    state = finishPoll(state, at, null, noJitter);
     expect(state.nextPoll).toBe(at + delay);
   }
-  state = finishPoll(state, state.nextPoll, 42);
+  state = finishPoll(state, state.nextPoll, 42, noJitter);
   expect(state.revision).toBe(1);
-  expect(state.delay).toBe(5000);
+  expect(state.delay).toBe(3000);
+});
+
+test('foreground poll jitter stays inside 300 ms', async () => {
+  const { finishPoll, foregroundDelay, pollInterval, pollJitterMs, startPolling } = await import('../ui/polling');
+  for (const unit of [0, 0.5, 0.999, 1]) {
+    expect(foregroundDelay(() => unit) - pollInterval).toBeLessThanOrEqual(pollJitterMs);
+    expect(foregroundDelay(() => unit)).toBeGreaterThanOrEqual(pollInterval);
+    const state = finishPoll(startPolling(0), 0, 7, () => unit);
+    expect(state.nextPoll - pollInterval).toBeLessThanOrEqual(pollJitterMs);
+    expect(state.delay).toBe(pollInterval);
+  }
+});
+
+test('the first status and needs-you reads reuse the entry-script promises', async () => {
+  const { takeWarm, warmTransport } = await import('../ui/warm');
+  const status = Promise.resolve(new Response('status'));
+  const inbox = Promise.resolve(new Response('inbox'));
+  (globalThis as { __hboardWarm?: unknown }).__hboardWarm = { project: 'default', status, inbox };
+  const warm = takeWarm();
+  expect((globalThis as { __hboardWarm?: unknown }).__hboardWarm).toBeUndefined();
+  const transport = warmTransport(warm, async () => new Response('network'));
+  expect(await (await transport('/v1/status', {})).text()).toBe('status');
+  expect(await (await transport('/v1/status', {})).text()).toBe('network');
+  expect(await (await transport('/v1/needs-you?project=default', {})).text()).toBe('inbox');
+  expect(await (await transport('/v1/needs-you?project=default', {})).text()).toBe('network');
+  expect(await (await transport('/v1/needs-you?project=other', {})).text()).toBe('network');
 });
 
 test('the mock covers each daemon route and documented error class', async () => {
