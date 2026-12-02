@@ -217,6 +217,7 @@ try {
   assert.equal((await get(recordURL)).record.status, 'withdrawn');
 
   phase = 'file';
+  await page.getByRole('link', { name: 'Board', exact: true }).click();
   await page.getByRole('link', { name: 'New item', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Filed through the UI integration test');
   await page.getByLabel('Criterion', { exact: true }).fill('The daemon reports the created record');

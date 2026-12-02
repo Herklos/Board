@@ -76,7 +76,8 @@ await withWorld('solo-day', async world => {
       await page.getByTestId('page-title').waitFor({ timeout: 7500 });
       await page.reload();
       await page.getByTestId('page-title').waitFor({ timeout: 7500 });
-      assert.equal(new URL(page.url()).pathname, path);
+      const landed = path === '/app/devices' ? '/app/settings/devices' : path;
+      assert.equal(new URL(page.url()).pathname, landed);
       const context = index % 2 ? guestPhone : guest;
       const guestPage = index % 2 ? signedOutPhone : signedOut;
       await context.clearCookies();
@@ -84,13 +85,14 @@ await withWorld('solo-day', async world => {
       await guestPage.waitForURL(url => url.pathname === '/app/signin', { timeout: 7500 });
       await guestPage.getByLabel('UI secret').fill(secret);
       await guestPage.getByRole('button', { name: 'Sign in', exact: true }).click();
-      await guestPage.waitForURL(url => url.pathname === path, { timeout: 7500 });
+      await guestPage.waitForURL(url => url.pathname === (path === '/app/devices' ? '/app/settings/devices' : path), { timeout: 7500 });
       await guestPage.getByTestId('page-title').waitFor({ timeout: 7500 });
     }
     console.log(JSON.stringify({ scenario: 'reload and sign-in return', paths: paths.length }));
 
     const tab = await desktop.newPage();
     await Promise.all([page.goto(world.url + '/app/board'), tab.goto(world.url + '/app/board')]);
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await page.waitForURL(url => url.pathname === '/app/signin', { timeout: 7500 });
     await tab.reload();

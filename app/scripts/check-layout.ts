@@ -85,7 +85,13 @@ await withWorld(name, async world => {
     { name: 'board', path: '/app/board' },
     { name: 'record', path: board.records[0] && '/app/board/' + encodeURIComponent(board.records[0].id) },
     { name: 'new', path: '/app/new' },
-    { name: 'devices', path: '/app/devices' },
+    { name: 'devices', path: '/app/settings/devices' },
+    { name: 'agents', path: '/app/agents' },
+    { name: 'settings-account', path: '/app/settings/account' },
+    { name: 'settings-projects', path: '/app/settings/projects' },
+    { name: 'settings-network', path: '/app/settings/network' },
+    { name: 'settings-timing', path: '/app/settings/timing' },
+    { name: 'settings-about', path: '/app/settings/about' },
   ];
   try {
     const signedIn = await browser.newContext();
