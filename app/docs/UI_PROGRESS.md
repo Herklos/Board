@@ -205,3 +205,5 @@ Z2 stopped on U-002. The Rust-rendered /legacy board measured 172 px wide in a 1
 ## Reprise Z3–Z9
 
 Rebase sur `da9d324517a1a716ece42fa887e2d27d007dc6ca`. La reprise suit [les consignes reçues](UI_ORDER_5.md).
+
+Order 5 stopped on U-008, a reproducible P1 in the daemon’s native Pair form. Z3, Z4 and Z5 yielded partial evidence. The exact continuation and coverage are recorded in [UI_REPORT_5.md](UI_REPORT_5.md).
