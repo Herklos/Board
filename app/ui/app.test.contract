@@ -1,2 +1,30 @@
 test "opens the HBoard shell"
   expect tree has "root"
+
+test "an old devices link opens Settings Devices"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  at "/devices?project=default"
+  clock settle
+  expect text "page-title" == "Devices"
+
+test "settings opens on Account"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  at "/settings?project=default"
+  clock settle
+  expect text "page-title" == "Account"
+  expect tree has "sign-out"
+
+test "the new item form stays on /new"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  at "/new?project=default"
+  clock settle
+  expect text "page-title" == "New item"
+
+test "a signed-out devices link comes back to Settings Devices"
+  answer source session with {"state":"signed_out","message":"","signedIn":false,"project":"","projects":[],"devices":false,"agents":false}
+  at "/devices?project=demo"
+  clock settle
+  expect text "page-title" == "Sign in"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"demo","projects":["demo"],"devices":true,"agents":true}
+  clock settle
+  expect text "page-title" == "Devices"

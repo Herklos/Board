@@ -238,5 +238,8 @@ export function createApi(transport: Transport) {
     devices: () => send<{ result: Device[] }>('/v1/owner/devices'),
     revoke: (id: string) => post<JsonObject>('/v1/owner/devices/' + encodeURIComponent(id) + '/revoke'),
     pairCode: () => post<PairCode>('/v1/owner/pair-codes'),
+    settings: () => send<JsonObject>('/v1/settings'),
+    about: () => send<JsonObject>('/v1/about'),
+    agents: (project: string) => send<JsonObject>(project ? scoped('/v1/agents', project) : '/v1/agents'),
   };
 }

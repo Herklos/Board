@@ -55,6 +55,14 @@ function call(name: string, args: object) {
 const { session_id } = call('join', {
   harness: 'ui-demo', model: 'claude-sonnet', role: 'builder', team: 'implementation',
 });
+const reviewerToken = value(command(['token', 'create', '--role', 'reviewer', '--machine', 'ui-demo-reviewer']), 'token');
+const reviewerReply = JSON.parse(command(['mcp'], {
+  input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'join', arguments: { harness: 'ui-demo-review', model: 'gpt-test', role: 'reviewer', team: 'implementation' } } }) + '\n',
+  token: reviewerToken,
+}));
+assert(!reviewerReply.result?.isError && typeof reviewerReply.result?.content?.[0]?.text === 'string',
+  'The demo reviewer could not join');
 const seen = new Set<string>();
 const items: { record: string; approval: string; title: string }[] = [];
 const commitProcess = Bun.spawnSync({

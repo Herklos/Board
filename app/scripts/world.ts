@@ -22,6 +22,47 @@ const hostile = [
   'Donaudampfschifffahrtsgesellschaftskapitän'.repeat(4),
 ];
 
+function clip(value: string) {
+  return Array.from(value).slice(0, 400).join('');
+}
+
+// JSON is valid YAML. Only the hostile and multilingual worlds replace the
+// example roles, and only with strings the daemon accepts (title and
+// description at most 400 characters). An omitted families list keeps the
+// built-in model families. Planner has no description in the hostile world
+// so the missing-description flag is real data.
+function fixtureRoles(name: WorldName): string | null {
+  if (name !== 'hostile' && name !== 'multilingual') return null;
+  const corpus = name === 'hostile' ? hostile : multilingual;
+  const mark = name === 'hostile' ? 'A'.repeat(400) : clip(corpus[6] ?? 'note');
+  const title = clip(corpus[0] ?? 'role');
+  const description = clip(corpus.join(' '));
+  const base = (skill: string) => ({
+    title,
+    skill,
+    tools: ['read', mark],
+    reads: [mark, clip(corpus[2] ?? 'task')],
+    writes: [clip(corpus[3] ?? 'task')],
+    check: skill === 'plan' ? 'hboard validate' : 'cargo test',
+  });
+  const builder = {
+    ...base('build'),
+    description,
+    tools: ['read', 'write', 'shell', mark],
+    worktree: true,
+    worktree_glob: '.hboard/worktrees/builder/**',
+  };
+  const reviewer = {
+    ...base('verify'),
+    description,
+    tools: ['read', 'test', mark],
+    writes: [] as string[],
+    independent_of: 'builder',
+  };
+  const planner = name === 'hostile' ? base('plan') : { ...base('plan'), description };
+  return JSON.stringify({ roles: { planner, builder, reviewer } });
+}
+
 class World {
   private daemon?: Bun.Subprocess;
   private origin = '';
@@ -165,6 +206,24 @@ class World {
     const detail = reply.result?.content?.[0]?.text;
     assert(!reply.result?.isError && detail, 'The fixture could not join through the MCP shim');
     this.session = JSON.parse(detail).session_id;
+    if (this.name === 'hostile' || this.name === 'multilingual') {
+      const corpus = this.name === 'hostile' ? hostile : multilingual;
+      const machine = this.name === 'hostile' ? 'hostile-machine' : 'multilingual-machine';
+      const token = this.field(this.command(['token', 'create', '--role', 'reviewer', '--machine', machine, '--project', 'default']), 'token');
+      await this.json('/v1/call/join', {
+        harness: corpus[0], model: corpus[1], role: 'reviewer', team: 'product', model_family: 'fixture-family',
+      }, token);
+    }
+    if (this.name === 'crowded') {
+      for (let i = 0; i < 5; i++) {
+        const token = this.field(this.command(['token', 'create', '--role', 'builder', '--machine', 'crowd-' + i, '--project', 'default']), 'token');
+        await this.json('/v1/call/join', {
+          harness: 'ui-world', model: 'claude-sonnet', role: 'builder', team: 'implementation',
+        }, token);
+      }
+      this.command(['token', 'create', '--role', 'planner', '--machine', 'crowd-revoked', '--project', 'default']);
+      this.command(['token', 'revoke', '--role', 'planner', '--machine', 'crowd-revoked']);
+    }
     const git = Bun.spawnSync(['git', '-C', this.project, 'rev-parse', 'HEAD']);
     assert.equal(git.exitCode, 0);
     this.commit = git.stdout.toString().trim();
@@ -245,6 +304,8 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
         await writeFile(join(path, '.hboard/workflows/world-gate.yaml'),
           'name: world-gate\napplies_to: task\nflow:\n  - step: builder.implement\n  - gate: human.approve\n    then: { status: approved }\n');
       }
+      const roles = fixtureRoles(name);
+      if (roles && project !== 'Broken') await writeFile(join(path, '.hboard/roles.yaml'), roles);
       configs.push({ name: project, repo_path: path, trunk: 'main', adapter: 'sqlite', db_path: join(path, 'board.db') });
     }
     // JSON is a subset of YAML. Raise the fixture's rate limit so bulk seeding
