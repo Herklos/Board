@@ -56,6 +56,9 @@ class World {
   }
 
   async start() {
+    this.origin = '';
+    await writeFile(join(this.folder, 'daemon-address.log'), '');
+    await writeFile(join(this.folder, 'daemon.log'), '');
     this.daemon = Bun.spawn([this.binary, 'daemon'], {
       cwd: this.project, env: { ...process.env, HOME: this.home, HBOARD_APP_DIR: join(app, 'dist') },
       stdout: Bun.file(join(this.folder, 'daemon-address.log')), stderr: Bun.file(join(this.folder, 'daemon.log')),
@@ -76,6 +79,14 @@ class World {
     assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(this.origin), 'Fixture daemon did not announce a loopback address: ' +
       this.origin + ' ' + await Bun.file(join(this.folder, 'daemon.log')).text());
     this.secret = (await Bun.file(join(this.home, '.hboard/ui-secret')).text()).trim();
+  }
+
+  async failureLog() {
+    return {
+      exitCode: this.daemon?.exitCode,
+      signalCode: this.daemon?.signalCode,
+      log: (await readFile(join(this.folder, 'daemon.log'), 'utf8').catch(() => '')).trim().split('\n').slice(-14),
+    };
   }
 
   async stop() {
@@ -232,6 +243,9 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
     await world.start();
     await world.seed();
     return await run(world);
+  } catch (error) {
+    console.error(JSON.stringify({ world: name, daemon: await world.failureLog() }));
+    throw error;
   } finally {
     try {
       await dispose();
