@@ -8,7 +8,7 @@ The local `ui/Z` branch was rebased onto the requested `da9d324` on 2026-12-02. 
 | --- | ---: | --- | --- |
 | P0 | 0 observed | | |
 | P1 | 1 | | U-008 |
-| P2 | 3 | | U-005, U-006, U-007 |
+| P2 | 4 | | U-005, U-006, U-007, U-009 |
 | P3 | 0 observed | | |
 
 On the daemon’s own pairing page, clicking **Pair** sends `Origin: null` and returns `403 foreign_origin`. U-008 stops a normal device onboarding flow. The [findings and Rust reproduction commands](UI_FINDINGS.md) contain the response, route and screenshot. U-005 is a daemon P2 and did not stop the work. U-001 remains fixed. U-002 through U-004 are tracked by the Rust work order.
@@ -20,6 +20,8 @@ On the daemon’s own pairing page, clicking **Pair** sends `Origin: null` and r
 | `c5d4332` | 2026-12-02T07:20:29Z | Tip after rebasing the published Order 4 work |
 | `1debf0c` | 2026-12-02T07:26:16Z | Saved the exact continuation |
 | `5158055` | 2026-12-02T07:27:59Z | Added the real-browser probes and pairing reproduction |
+| `36938b8` | 2026-12-02T07:29:01Z | Recorded the P1 stop and partial coverage |
+| `e7bf3e5` | 2026-12-02T07:29:01Z | Preserved the previous published tip as an ancestor of the rebased branch |
 
 ## Stages
 
@@ -141,6 +143,16 @@ Z4 kept the successful read and write paths attached to the real daemon. Most fa
 
 The first run also saw a refused connection at about one minute. The replay advanced through 16 ticks before being stopped for U-008. The first interruption was not reproduced as a daemon defect.
 
+The published replay completed a separate 91-second sample with 17 updates.
+
+| Published short replay | Start | End | Change |
+| --- | ---: | ---: | ---: |
+| JavaScript heap | 6,320,264 bytes | 7,877,672 bytes | +25% |
+| DOM nodes | 750 | 1,145 | +53% |
+| Requests observed in the previous 60 seconds | 7 during startup | 24 | Startup has no full comparison window |
+
+U-009 records the two threshold misses. The 20-minute comparison remains unverified.
+
 ## Z9 measurements
 
 | World | Usable inbox | Tap feedback | Scroll and long tasks | Throttled bundle transfer |
@@ -162,3 +174,6 @@ bash app/scripts/e2e-ui.sh sessions
 ```
 
 The last command is a failing reproduction on the recorded base. It prints `403 foreign_origin` and the `null` origin classification. The [findings](UI_FINDINGS.md) give the expected outcomes and the checkout-local artifact paths. The working tree ownership check covers only `app/` changes.
+
+
+On published commit `e7bf3e5`, the decision and fault probes exited successfully, the short live replay finished, and the pairing probe failed again with `403 foreign_origin` and `Origin: null`. Evidence is in `app/.work/order-5-published-*.log`. The branch was rebased locally and its previous published tip was retained in the ancestry, allowing a fast-forward push.
