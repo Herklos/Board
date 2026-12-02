@@ -437,7 +437,8 @@ Filing (the app and `hboard file`), hardening (crash tests, backup and restore, 
 limits, export, token lifecycle) and the first features (M5 pins, `after` ordering, shared
 resources with capacity) are built; see `docs/CONFORMANCE.md`. Next: the first real two-machine
 field test (`docs/FIELD_TEST.md`), then questions up a chain, landing on the exact tree, live
-notifications, capability tiers, workflow templates and stats — tracked in `docs/BACKLOG.md`.
+notifications, capability tiers, workflow templates and stats. `docs/BACKLOG.md` holds the written
+specifications (N3, N6, N7, N9, N13); the other items have no specification yet.
 
 ## Licence
 
