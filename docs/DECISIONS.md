@@ -318,3 +318,24 @@ with agents. Git history keeps everything, and the `checkpoint/*` tags stay.
 - Choice: the daemon accept loop uses `hyper::server::conn::http1::Builder` with `half_close(true)` and `max_headers(1024)`. Each accepted socket's address is inserted as `ConnectInfo`, the same extension `into_make_service_with_connect_info` used to insert (DN-24). In-process tests still use axum's `serve`. Before any handler, more than 100 header fields, or more than 64 cookie pairs across every `Cookie` header (empty segments do not count; a value that is not UTF-8 counts as a flood), is 431 `headers_too_large` with a short JSON body, the usual security headers, and `Connection: close`. That refusal does not call the login limiter.
 - Rejected: an IO wrapper that hides read EOF until a response byte is written (incomplete requests and a header read that never finishes); treating a 1000-pair flood as a login; relying on hyper's empty 431 (no JSON body, and it never reaches our handlers); enabling hyper-util `server-auto` or `http2` (that feature would turn HTTP/2 on for axum's hyper-util as well).
 - Limits: above 1024 header fields hyper still writes its empty 431. That response has a status line and `Connection: close`, and it never reaches the login limiter. A normal UI request carries one cookie. `hyper`, `hyper-util` (`tokio` only) and `tower-service` were already in the tree through axum; they are now direct dependencies so the daemon can set the builder. No HTTP/2.
+
+## DN-43 — WO-16 role metadata
+
+The optional role title and description share a 400-character Unicode limit and
+the E-CFG-045 validation code. Existing role files load without either field.
+Doctor warns when a role description is missing or blank.
+
+## DN-44 — WO-16 owner settings and about
+
+The owner API reports the bound listen address and an allow-list of settings and
+version fields. Paths are canonicalized at startup and project paths outside the
+daemon data directory are omitted. The device store contributes no fields.
+
+## DN-45 — WO-16 identity and session projection
+
+The selected project supplies configured roles and enrolled identities. Each
+identity has a machine list and one project membership today. Sessions inherit
+their role from that membership and display their model as declared. Sessions
+count as quiet after half the configured inactivity interval and as at risk
+when they reach the full interval. Revoked machines remain visible with zero
+live sessions.

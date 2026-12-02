@@ -2,6 +2,9 @@
 
 | Section 19 name | File | Status |
 |---|---|---|
+| role_metadata_is_optional_and_validates_unicode_length_and_type | crates/hboard-core/tests/config_errors.rs | pass |
+| owner_views_project_health_and_redact_credentials | crates/hboard/tests/owner_info.rs | pass |
+| settings_paths_omit_project_paths_outside_the_data_dir | crates/hboard/tests/owner_info.rs | pass |
 | two_families_accept_one_task | crates/hboard/tests/m1.rs | pass |
 | same_family_verifier_refused | crates/hboard/tests/m1.rs | pass |
 | builder_cannot_verify_own_work | crates/hboard/tests/m1.rs | pass |

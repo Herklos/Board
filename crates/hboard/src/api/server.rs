@@ -207,6 +207,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/board", &["GET"]),
     ("/v1/settings", &["GET"]),
     ("/v1/about", &["GET"]),
+    ("/v1/agents", &["GET"]),
     ("/v1/records", &["POST"]),
     ("/v1/records/{id}", &["GET"]),
     ("/v1/approvals/{id}/decide", &["POST"]),
@@ -235,6 +236,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/board", "GET") => get(board),
         ("/v1/settings", "GET") => get(owner_info::settings),
         ("/v1/about", "GET") => get(owner_info::about),
+        ("/v1/agents", "GET") => get(owner_info::agents),
         ("/v1/records", "POST") => post(create_record),
         ("/v1/records/{id}", "GET") => get(record_detail),
         ("/v1/approvals/{id}/decide", "POST") => post(decide_approval),
@@ -1516,7 +1518,7 @@ fn bad_cursor(endpoint: &str) -> Response {
     )
 }
 
-fn page_store_error() -> Response {
+pub(super) fn page_store_error() -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "ok": false, "error": { "code": "store", "rule": "Could not read the page." } })),

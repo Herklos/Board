@@ -3,7 +3,7 @@
 //! array. Works offline: it opens the project databases directly.
 
 use hboard_core::config::daemon::DaemonConfig;
-use hboard_core::config::validator::validate_dir;
+use hboard_core::config::{validator::validate, workflows::BoardConfig};
 use hboard_core::engine::clock::{format_epoch, parse_epoch};
 use hboard_core::store::devices::DeviceStore;
 use hboard_core::store::Store;
@@ -137,6 +137,40 @@ fn mode_of(p: &Path) -> Option<u32> {
 fn on_path(bin: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(bin).exists()))
+}
+
+fn check_board_roles(project: &str, board: &BoardConfig, out: &mut Vec<Check>) {
+    let problems = validate(board);
+    if problems.is_empty() {
+        out.push(Check::ok(format!("project {project}: .hboard validates")));
+    }
+    for problem in problems {
+        out.push(Check::fail(
+            format!(
+                "project {project}: {}:{}: {}",
+                problem.file, problem.line, problem.message
+            ),
+            "fix the config file named; see docs/CONFIG_ERRORS.md",
+        ));
+    }
+    let mut missing: Vec<_> = board
+        .roles
+        .roles
+        .iter()
+        .filter(|(_, role)| {
+            role.description
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty())
+        })
+        .map(|(name, _)| name)
+        .collect();
+    missing.sort_unstable();
+    for role in missing {
+        out.push(Check::warn(
+            format!("project {project}: role {role} has no description"),
+            "add a plain-text description in roles.yaml",
+        ));
+    }
 }
 
 fn projects_of(cfg: &DaemonConfig, home: &Path) -> Vec<hboard_core::config::daemon::ProjectConfig> {
@@ -329,18 +363,8 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         let name = &p.name;
         // Config validates (D1: config_dir override, else <repo_path>/.hboard/).
         let hb = crate::config_dir_of(p);
-        match validate_dir(&hb) {
-            Ok(problems) if problems.is_empty() => {
-                out.push(Check::ok(format!("project {name}: .hboard validates")));
-            }
-            Ok(problems) => {
-                for pr in &problems {
-                    out.push(Check::fail(
-                        format!("project {name}: {}:{}: {}", pr.file, pr.line, pr.message),
-                        "fix the config file named; see docs/CONFIG_ERRORS.md",
-                    ));
-                }
-            }
+        match BoardConfig::load(&hb) {
+            Ok(board) => check_board_roles(name, &board, &mut out),
             Err(e) => out.push(Check::fail(format!("project {name}: .hboard loads"), e)),
         }
         // Database file mode first (SqliteStore::open tightens it to 0600,

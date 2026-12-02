@@ -137,3 +137,13 @@ Project paths resolve to null when outside the daemon data directory or unavaila
 ```json
 {"versions":{"binary_version":"0.1.0","commit":"fixture","schema_version":7},"started_at":1780000000,"app_source":"placeholder"}
 ```
+
+## PL-02 · Agents directory
+
+`GET /v1/agents?project=default`
+
+```json
+{"project":"default","quiet_after_secs":1200,"roles":[{"name":"builder","title":"Builder","description":"Implements approved work.","tools":["read","write"],"reads":["task"],"writes":["task"],"independent_of":null,"teams":["implementation"],"live_session_count":1,"health":{"missing_description":false,"no_live_session":false}}],"identities":[{"id":"builder-workstation","live_session_count":1,"machines":[{"name":"workstation","created_at":"1780000000","last_seen_at":"2026-05-28T20:30:00Z","revoked_at":null}],"projects":[{"project":"default","role":"builder","unknown_role":false,"sessions":[{"id":"session-1","harness":"codex","model":"gpt","model_family":"openai","machine":"workstation","started_at":"2026-05-28T20:00:00Z","last_seen_at":"2026-05-28T20:30:00Z","health":"active"}]}]}]}
+```
+
+Project selection follows Board. Session health is `active`, `quiet`, or `at_risk`. Render role metadata and session declarations as plain text.

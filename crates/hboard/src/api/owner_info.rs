@@ -3,15 +3,19 @@
 use std::{collections::HashMap, net::SocketAddr, path::Path, sync::Arc};
 
 use axum::{
-    extract::{ConnectInfo, State},
+    extract::{ConnectInfo, Query, State},
     http::HeaderMap,
     response::{IntoResponse, Response},
     Json,
 };
-use hboard_core::config::daemon::ProjectConfig;
+use hboard_core::{
+    config::daemon::ProjectConfig,
+    engine::{clock::parse_epoch, machine::Engine},
+    store::{Session, StoreError},
+};
 use serde_json::{json, Value};
 
-use super::server::{gate, ApiState};
+use super::server::{gate, page_store_error, ApiState};
 
 /// Settings paths captured at startup. Project paths outside the data directory are omitted.
 #[derive(Debug, Default)]
@@ -107,4 +111,117 @@ pub(super) async fn settings(
         "versions": versions(),
     }))
     .into_response()
+}
+
+pub(super) async fn agents(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = gate(&state, &headers, peer.ip()) {
+        return response;
+    }
+    let engine = state.resolve_query(query.get("project").map(String::as_str));
+    match agent_directory(&engine, state.clock.now_epoch()) {
+        Ok(directory) => Json(directory).into_response(),
+        Err(_) => page_store_error(),
+    }
+}
+
+fn session_status(session: &Session, now: i64, inactivity_secs: i64) -> &'static str {
+    let elapsed = now.saturating_sub(parse_epoch(&session.last_call_at));
+    if elapsed >= inactivity_secs {
+        "at_risk"
+    } else if elapsed > inactivity_secs / 2 {
+        "quiet"
+    } else {
+        "active"
+    }
+}
+
+fn agent_directory(engine: &Engine, now: i64) -> Result<Value, StoreError> {
+    let board = &engine.config.board;
+    let project = &engine.config.project;
+    let inactivity_secs = engine.config.lease.inactivity_secs.max(1);
+    let mut sessions_by_identity: HashMap<_, Vec<_>> = HashMap::new();
+    for session in engine.store.list_sessions()? {
+        sessions_by_identity
+            .entry(session.agent_id.clone())
+            .or_default()
+            .push(session);
+    }
+
+    let mut session_counts = HashMap::new();
+    let mut identities = Vec::new();
+    for agent in engine.store.list_agents_with_revoked()? {
+        let sessions: Vec<_> = sessions_by_identity
+            .remove(&agent.id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|session| agent.revoked_at.is_none() && session.role == agent.role)
+            .map(|session| {
+                json!({
+                    "id": session.id,
+                    "harness": session.harness,
+                    "model": session.model,
+                    "model_family": session.model_family,
+                    "machine": session.machine,
+                    "started_at": session.joined_at,
+                    "last_seen_at": session.last_call_at,
+                    "health": session_status(&session, now, inactivity_secs),
+                })
+            })
+            .collect();
+        let count = sessions.len();
+        *session_counts.entry(agent.role.clone()).or_insert(0) += count;
+        identities.push(json!({
+            "id": agent.id,
+            "live_session_count": count,
+            "machines": [{
+                "name": agent.machine,
+                "created_at": agent.created_at,
+                "last_seen_at": agent.last_seen_at,
+                "revoked_at": agent.revoked_at,
+            }],
+            "projects": [{
+                "project": project,
+                "role": agent.role,
+                "unknown_role": !board.roles.roles.contains_key(&agent.role),
+                "sessions": sessions,
+            }],
+        }));
+    }
+
+    let mut role_names: Vec<_> = board.roles.roles.iter().collect();
+    role_names.sort_unstable_by_key(|(name, _)| *name);
+    let roles: Vec<_> = role_names.into_iter().map(|(name, role)| {
+        let mut teams: Vec<_> = board.teams.teams.iter()
+            .filter(|(_, team)| team.roles.contains(name))
+            .map(|(name, _)| name)
+            .collect();
+        teams.sort_unstable();
+        let count = session_counts.get(name).copied().unwrap_or_default();
+        json!({
+            "name": name,
+            "title": role.title.as_ref().unwrap_or(name),
+            "description": role.description,
+            "tools": role.tools,
+            "reads": role.reads,
+            "writes": role.writes,
+            "independent_of": role.independent_of,
+            "teams": teams,
+            "live_session_count": count,
+            "health": {
+                "missing_description": role.description.as_deref().is_none_or(|text| text.trim().is_empty()),
+                "no_live_session": count == 0,
+            },
+        })
+    }).collect();
+    Ok(json!({
+        "project": project,
+        "quiet_after_secs": inactivity_secs / 2,
+        "roles": roles,
+        "identities": identities,
+    }))
 }
