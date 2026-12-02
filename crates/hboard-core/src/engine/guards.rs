@@ -17,6 +17,16 @@ pub const HUMAN_APPROVE: &str = "human.approve";
 pub const VERIFIER_ACCEPT: &str = "verifier.accept";
 /// Guard: reject verdicts since `loop_base` are still under `max_loops`.
 pub const WITHIN_LOOP_LIMIT: &str = "within_loop_limit";
+/// Guard: every typed target and bare id on a project-management record exists.
+pub const LINKS_RESOLVE: &str = "links_resolve";
+/// Guard: `depends_on` links have no cycle.
+pub const NO_DEPENDENCY_CYCLE: &str = "no_dependency_cycle";
+/// Guard: a dependent date is on or after the dependency's date.
+pub const DATES_ORDERED: &str = "dates_ordered";
+/// Guard: an epic has a non-empty acceptance field.
+pub const EPIC_HAS_ACCEPTANCE: &str = "epic_has_acceptance";
+/// Guard: tasks that ship in a release, and epics that target it, are accepted.
+pub const RELEASE_CONTENT_DONE: &str = "release_content_done";
 
 /// All guard names.
 pub const ALL_GUARDS: &[&str] = &[
@@ -25,6 +35,11 @@ pub const ALL_GUARDS: &[&str] = &[
     HUMAN_APPROVE,
     VERIFIER_ACCEPT,
     WITHIN_LOOP_LIMIT,
+    LINKS_RESOLVE,
+    NO_DEPENDENCY_CYCLE,
+    DATES_ORDERED,
+    EPIC_HAS_ACCEPTANCE,
+    RELEASE_CONTENT_DONE,
 ];
 
 /// Check a guard name is valid.
@@ -253,6 +268,87 @@ pub fn evaluate(guard: &str, ctx: &GuardCtx) -> Result<(), GuardFailure> {
                 ))
             }
         }
+        LINKS_RESOLVE => match ctx.record {
+            None => Ok(()),
+            Some(rec) => match super::pm::links_resolve(ctx.store, rec) {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(failure)) => Err(GuardFailure::new(
+                    guard,
+                    &failure.code,
+                    failure.rule,
+                    &failure.next,
+                )),
+                Err(store_err) => Err(GuardFailure::new(
+                    guard,
+                    "link_target_missing",
+                    store_err.to_string(),
+                    "Retry the check.",
+                )),
+            },
+        },
+        NO_DEPENDENCY_CYCLE => {
+            if ctx.record.is_none() {
+                Ok(())
+            } else {
+                match super::pm::dependency_cycle(ctx.store) {
+                    Ok(false) => Ok(()),
+                    Ok(true) => Err(GuardFailure::new(
+                        guard,
+                        "dependency_cycle",
+                        "depends_on links contain a cycle.".to_string(),
+                        "Remove a depends_on link so the graph is a DAG.",
+                    )),
+                    Err(store_err) => Err(GuardFailure::new(
+                        guard,
+                        "dependency_cycle",
+                        store_err.to_string(),
+                        "Retry the check.",
+                    )),
+                }
+            }
+        }
+        DATES_ORDERED => match ctx.record {
+            None => Ok(()),
+            Some(rec) => match super::pm::dates_ordered(ctx.store, rec) {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(failure)) => Err(GuardFailure::new(
+                    guard,
+                    &failure.code,
+                    failure.rule,
+                    &failure.next,
+                )),
+                Err(store_err) => Err(GuardFailure::new(
+                    guard,
+                    "dates_unordered",
+                    store_err.to_string(),
+                    "Retry the check.",
+                )),
+            },
+        },
+        EPIC_HAS_ACCEPTANCE => match super::pm::epic_has_acceptance(ctx.record) {
+            Ok(()) => Ok(()),
+            Err(failure) => Err(GuardFailure::new(
+                guard,
+                &failure.code,
+                failure.rule,
+                &failure.next,
+            )),
+        },
+        RELEASE_CONTENT_DONE => match super::pm::release_content_done(ctx.store, ctx.record) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(failure)) => Err(GuardFailure::new(
+                guard,
+                &failure.code,
+                failure.rule,
+                &failure.next,
+            )),
+            Err(store_err) => Err(GuardFailure::new(
+                guard,
+                "release_content_not_done",
+                store_err.to_string(),
+                "Retry the check.",
+            )),
+        },
         _ => Err(GuardFailure::new(
             guard,
             "unknown_guard",

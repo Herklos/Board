@@ -1,0 +1,10 @@
+# Guardrail for role 'roadmapper', not a security boundary.
+# Checked 2026-12-02 (developers.openai.com/codex/config-reference): sandbox_mode read-only is the write restriction Codex can express. Codex has no Bash(check) allow-list, so the role check command is not enforced by this file.
+sandbox_mode = "read-only"
+
+[mcp_servers.hboard]
+command = "hboard"
+args = ["mcp"]
+env_vars = ["HBOARD_TOKEN", "HBOARD_URL", "HBOARD_PROJECT"]
+enabled_tools = ["join", "claim_next", "heartbeat", "request_approval", "record_learning", "read_item", "list_items", "add_fact"]
+

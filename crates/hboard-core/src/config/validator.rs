@@ -155,7 +155,10 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                             problems.push(Problem {
                                 file: file.clone(),
                                 line,
-                                message: format!("E-CFG-019: unknown guard '{g}'"),
+                                message: format!(
+                                    "E-CFG-019: unknown guard '{g}' (known: {})",
+                                    guards::ALL_GUARDS.join(", ")
+                                ),
                             });
                         }
                     }
@@ -347,7 +350,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
                     // the entry's kind, and that workflow belongs to a team.
                     match cfg.workflows.iter().find(|w| w.name == f.file.into) {
                         Some(target) => {
-                            if target.applies_to != f.file.kind {
+                            if !crate::engine::pm::kind_covered(&target.applies_to, &f.file.kind) {
                                 problems.push(Problem {
                                     file: file.clone(),
                                     line,

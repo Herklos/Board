@@ -1071,6 +1071,66 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
             c.engine.decide_approval(&id, "approve", None, "k")
         }),
     );
+    add(
+        "file_owner_proposal",
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
+        Box::new(|c| {
+            c.engine
+                .file_owner_proposal(&hboard_core::engine::pm::OwnerFile {
+                    kind: "epic".into(),
+                    workflow: "roadmap-change".into(),
+                    title: "Plan the release".into(),
+                    criterion: "The notes list every epic.".into(),
+                    fields: None,
+                    links: None,
+                    key: "k".into(),
+                })
+        }),
+    );
+    add(
+        "propose_record_change",
+        std::rc::Rc::new(|c: &Ctx| {
+            c.sqlite
+                .create_record(&Record {
+                    id: "default#epic".into(),
+                    project: "default".into(),
+                    kind: "epic".into(),
+                    status: "open".into(),
+                    fields_json: serde_json::json!({
+                        "goal": "Plan",
+                        "scope_in": "Plan",
+                        "scope_out": "",
+                        "acceptance": "Listed",
+                        "size": "M",
+                        "phase": ""
+                    })
+                    .to_string(),
+                    links_json: "[]".into(),
+                    team: None,
+                    workflow: None,
+                    run_id: None,
+                    frozen_digest: None,
+                    hold_json: None,
+                    version: 1,
+                    created_at: "2026-11-30T00:00:00Z".into(),
+                    updated_at: "2026-11-30T00:00:00Z".into(),
+                })
+                .unwrap();
+        }),
+        Box::new(|c| {
+            c.engine
+                .propose_record_change(&hboard_core::engine::pm::RecordChange {
+                    record_id: "default#epic".into(),
+                    workflow: "roadmap-change".into(),
+                    title: "Plan the release".into(),
+                    criterion: "The notes list every epic.".into(),
+                    fields: None,
+                    links: None,
+                    restore_revision: None,
+                    key: "k".into(),
+                })
+        }),
+    );
     v
 }
 

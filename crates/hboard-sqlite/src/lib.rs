@@ -737,6 +737,30 @@ impl Store for SqliteStore {
         SqliteStore::schema_version(self)
     }
 
+    fn stage_content_proposal(
+        &self,
+        approval_id: &str,
+        adapter: &str,
+        revision: &hboard_core::store::content::Revision,
+    ) -> Result<(), StoreError> {
+        let conn = self.lock()?;
+        content::stage(&conn, approval_id, adapter, revision)
+    }
+
+    fn read_approved_revision(
+        &self,
+        doc_id: &str,
+        revision_id: &str,
+    ) -> Result<hboard_core::store::content::Revision, StoreError> {
+        let conn = self.lock()?;
+        content::read_approved(&conn, doc_id, revision_id)
+    }
+
+    fn content_pointer_verifies(&self, doc_id: &str) -> Result<bool, StoreError> {
+        let conn = self.lock()?;
+        content::pointer_verifies(&conn, doc_id)
+    }
+
     fn create_record(&self, rec: &Record) -> Result<(), StoreError> {
         let c = self.lock()?;
         create_record(&c, rec)
@@ -2062,6 +2086,27 @@ unsafe impl Sync for TxView<'_> {}
 impl Store for TxView<'_> {
     fn promote_approval_content(&self, approval_id: &str, now: i64) -> Result<bool, StoreError> {
         content::promote(self.0, approval_id, now)
+    }
+
+    fn stage_content_proposal(
+        &self,
+        approval_id: &str,
+        adapter: &str,
+        revision: &hboard_core::store::content::Revision,
+    ) -> Result<(), StoreError> {
+        content::stage(self.0, approval_id, adapter, revision)
+    }
+
+    fn read_approved_revision(
+        &self,
+        doc_id: &str,
+        revision_id: &str,
+    ) -> Result<hboard_core::store::content::Revision, StoreError> {
+        content::read_approved(self.0, doc_id, revision_id)
+    }
+
+    fn content_pointer_verifies(&self, doc_id: &str) -> Result<bool, StoreError> {
+        content::pointer_verifies(self.0, doc_id)
     }
 
     fn create_record(&self, rec: &Record) -> Result<(), StoreError> {

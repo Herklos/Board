@@ -7,7 +7,7 @@
 //! H4: a seeded invariant test. An in-tree xorshift generator (no rand crate)
 //! drives random sequences of operations over three builders, two reviewers
 //! of different families and two projects. After EVERY operation the
-//! invariants I1-I12 are checked on both stores; the first failure prints the
+//! invariants I1-I14 are checked on both stores; the first failure prints the
 //! seed and the operation trace.
 //!
 //! Defaults: 200 seeds (`HBOARD_SEEDS=n` overrides, `HBOARD_SEED=k` reruns one
@@ -17,6 +17,7 @@ use hboard::JsonField;
 use hboard_core::config::workflows::{BoardConfig, FlowEntry, ResourceDef};
 use hboard_core::engine::clock::{format_epoch, parse_epoch, Clock, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::engine::pm::{self, LinkItem};
 use hboard_core::store::{Agent, Event, RecordFilter, Session, Store};
 use hboard_sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
@@ -580,8 +581,8 @@ fn i12_older_reserved_waiter(
     violations
 }
 
-/// Check I1-I12 on one project store. Returns violations.
-#[expect(clippy::too_many_lines, reason = "I1 through I12 are checked together")]
+/// Check I1-I14 on one project store. Returns violations.
+#[expect(clippy::too_many_lines, reason = "I1 through I14 are checked together")]
 fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<String> {
     let mut v = Vec::new();
     let steps = all_steps(store, project);
@@ -815,6 +816,30 @@ fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<
     v.extend(i12_older_reserved_waiter(
         store, engine, project, now, &sessions, &events,
     ));
+
+    // I13 (PL-20): every stored ships_in target is a record.
+    for rec in &records {
+        for link in pm::parse_links(&rec.links_json) {
+            let LinkItem::Typed { link_type, target } = link else {
+                continue;
+            };
+            if link_type == "ships_in" && !records.iter().any(|other| other.id == target) {
+                v.push(format!("I13: {} ships_in missing target {target}", rec.id));
+            }
+        }
+    }
+
+    // I14 (PL-23): an approved revision still matches the pointer.
+    for rec in &records {
+        match store.content_pointer_verifies(&rec.id) {
+            Ok(true) => {}
+            Ok(false) => v.push(format!(
+                "I14: approved revision of {} does not verify",
+                rec.id
+            )),
+            Err(error) => v.push(format!("I14: pointer check failed for {}: {error}", rec.id)),
+        }
+    }
     v
 }
 

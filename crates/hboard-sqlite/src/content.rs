@@ -160,27 +160,8 @@ impl SqliteStore {
         adapter: &str,
         revision: &Revision,
     ) -> Result<(), StoreError> {
-        revision.verify_digest(&revision.digest)?;
-        if adapter.is_empty() {
-            return Err(StoreError::Conflict("content_adapter_missing".into()));
-        }
-        let json = serde_json::to_string(revision)?;
-        let inserted = self
-            .lock()?
-            .execute(
-                "INSERT INTO content_proposals
-             SELECT a.id,?2,?3 FROM approvals a
-             JOIN steps s ON s.id=a.step_id JOIN records r ON r.id=s.record_id
-             WHERE a.id=?1 AND a.state='pending' AND s.name GLOB 'gate:*'
-               AND r.id=?4 AND r.kind=?5
-             ON CONFLICT(approval_id) DO NOTHING",
-                params![approval_id, adapter, json, revision.doc_id, revision.kind],
-            )
-            .map_err(sql_err)?;
-        if inserted == 0 {
-            return Err(StoreError::Conflict("content_gate_unavailable".into()));
-        }
-        Ok(())
+        let conn = self.lock()?;
+        stage(&conn, approval_id, adapter, revision)
     }
 
     /// Return the current content pointer for an engine record, if set.
@@ -633,6 +614,66 @@ fn due_jobs(conn: &Connection, now: i64) -> Result<Vec<DueJob>, StoreError> {
         });
     }
     Ok(jobs)
+}
+
+pub(super) fn stage(
+    conn: &Connection,
+    approval_id: &str,
+    adapter: &str,
+    revision: &Revision,
+) -> Result<(), StoreError> {
+    revision.verify_digest(&revision.digest)?;
+    if adapter.is_empty() {
+        return Err(StoreError::Conflict("content_adapter_missing".into()));
+    }
+    let json = serde_json::to_string(revision)?;
+    let inserted = conn
+        .execute(
+            "INSERT INTO content_proposals
+             SELECT a.id,?2,?3 FROM approvals a
+             JOIN steps s ON s.id=a.step_id JOIN records r ON r.id=s.record_id
+             WHERE a.id=?1 AND a.state='pending' AND s.name GLOB 'gate:*'
+               AND r.id=?4 AND r.kind=?5
+             ON CONFLICT(approval_id) DO NOTHING",
+            params![approval_id, adapter, json, revision.doc_id, revision.kind],
+        )
+        .map_err(sql_err)?;
+    if inserted == 0 {
+        return Err(StoreError::Conflict("content_gate_unavailable".into()));
+    }
+    Ok(())
+}
+
+pub(super) fn read_approved(
+    conn: &Connection,
+    doc_id: &str,
+    revision_id: &str,
+) -> Result<Revision, StoreError> {
+    load_revision(conn, READ_APPROVED, doc_id, revision_id)
+}
+
+pub(super) fn pointer_verifies(conn: &Connection, doc_id: &str) -> Result<bool, StoreError> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT current_revision, current_digest FROM records
+             WHERE id=?1 AND current_revision IS NOT NULL",
+            [doc_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    let Some((revision_id, digest)) = row else {
+        return Ok(true);
+    };
+    match load_revision(conn, READ_APPROVED, doc_id, &revision_id) {
+        Ok(revision) => match revision.verify_digest(&digest) {
+            Ok(()) => Ok(true),
+            Err(StoreError::Conflict(_)) => Ok(false),
+            Err(other) => Err(other),
+        },
+        Err(StoreError::NotFound(_) | StoreError::Conflict(_)) => Ok(false),
+        Err(other) => Err(other),
+    }
 }
 
 pub(super) fn promote(conn: &Connection, approval_id: &str, now: i64) -> Result<bool, StoreError> {

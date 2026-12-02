@@ -175,3 +175,37 @@ Project selection follows Board. Session health is `active`, `quiet`, or `at_ris
 ```
 
 `type` is `dir` or `command`. Times are Unix seconds, or null when that target has not succeeded or failed. The browser does not receive a path, a command argv, or the last error string. Show the target name and type only.
+
+## PL-25 · Roadmap and releases
+
+Owner credential only, same as `GET /v1/board`. `Cache-Control: no-store` is the existing middleware. Pagination is `limit` and `after`. Without those parameters the body omits `next_after`. A cursor is `roadmap:<hex project>:<id>` or `releases:<hex project>:<id>`. A malformed or wrong-project cursor is 400. A missing release is 404.
+
+Before, these paths were not registered.
+
+After, `GET /v1/roadmap?project=default`:
+
+```json
+{"now":[{"id":"phase-now","goal":"Ship the notes","horizon":"now","order":0,"epics":[{"id":"epic-1","goal":"Publish the notes","status":"open","done":false,"progress":{"done":0,"total":1},"blockers":[{"id":"epic-2","kind":"epic"}]}]}],"next":[],"later":[]}
+```
+
+After, the same project at `GET /v1/roadmap?project=default&limit=1` when another phase remains:
+
+```json
+{"now":[{"id":"phase-now","goal":"Ship the notes","horizon":"now","order":0,"epics":[{"id":"epic-1","goal":"Publish the notes","status":"open","done":false,"progress":{"done":0,"total":1},"blockers":[]}]}],"next":[],"later":[],"next_after":"roadmap:64656661756c74:phase-now"}
+```
+
+`64656661756c74` is the hex of `default`. Phases are grouped by `horizon` (`now`, `next`, otherwise `later`). An epic is under a phase when it has a typed `part_of` to that phase, or `fields.phase` names the phase id. `progress` counts tasks with a typed `part_of` to the epic. `done` is true only when that evaluation says the epic is done. `blockers` are `depends_on` targets that are not accepted. When pagination is omitted, epics with no phase are an extra `later` phase whose `id` is null.
+
+After, `GET /v1/releases?project=default`:
+
+```json
+{"releases":[{"id":"rel-1","version":"2.0.0","state":"planned","target_date":"2026-12-31","notes_ref":"","checklist":{"done":0,"total":0},"content":{"tasks":[{"id":"task-1","status":"done"}],"epics":[{"id":"epic-1","status":"approved"}]}}]}
+```
+
+After, `GET /v1/releases/rel-1?project=default`:
+
+```json
+{"release":{"id":"rel-1","version":"2.0.0","state":"planned","target_date":"2026-12-31","notes_ref":"","checklist":{"done":0,"total":0},"content":{"tasks":[{"id":"task-1","status":"done"}],"epics":[{"id":"epic-1","status":"approved"}]}}}
+```
+
+`content.tasks` are records with a typed `ships_in` to the release. `content.epics` are records with a typed `targets` to the release. `state` is the record status when that status is `frozen` or `released`, and `fields.state` otherwise. `notes_ref` is the notes draft reference. Checklist progress counts `{done: true}` entries in `fields.checklist`. When that array is absent and `checklist_ref` names a record, the progress is 1/1 if that record is `done` or `approved`, and 0/1 otherwise. With neither, it is 0/0. A paged release list adds `next_after` the same way the roadmap does.

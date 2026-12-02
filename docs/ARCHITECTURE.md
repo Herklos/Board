@@ -56,6 +56,8 @@ The claim is structured and auditable, and the independent verifier still
 re-runs the check — that re-run, not the submitted JSON, is what authorizes
 acceptance.
 
+Project-management guards use the same table. `links_resolve` refuses a missing target on the new kinds and on a phase (`link_target_missing`). `no_dependency_cycle` walks `depends_on` iteratively and refuses a cycle (`dependency_cycle`). `dates_ordered` refuses a dependent `YYYY-MM-DD` earlier than its dependency (`dates_unordered`). `epic_has_acceptance` refuses an epic with an empty acceptance field (`epic_acceptance_missing`). `release_content_done` refuses a release until every task that `ships_in` it, and every epic that `targets` it, is done and accepted (`release_content_not_done`). A task is accepted when its status is `done` or `approved` and at least one step is `accepted`. An epic counts only when its status is `approved` or `done`, it has at least one `part_of` task, and every such task is accepted. DN-61.
+
 ## Who writes what
 
 Only the daemon writes engine state, each move in one SQLite transaction with an

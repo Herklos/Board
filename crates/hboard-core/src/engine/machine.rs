@@ -1807,6 +1807,15 @@ impl Engine {
             .as_ref()
             .and_then(|f| self.verification_entry(&f.flow, step.flow_index))
             .map(|se| se.step.split('.').next().unwrap_or("").to_string());
+        if let Some(role) = &ver_role {
+            if role != &sess.role {
+                return Err(err(
+                    "wrong_role",
+                    "Only the verification role can give a verdict on this step.",
+                    "Use the role named on the verification entry.",
+                ));
+            }
+        }
         let need_independence = self.config.independent_roles.contains(&sess.role)
             || ver_role.as_ref().is_some_and(|r| {
                 self.config
@@ -2136,6 +2145,9 @@ impl Engine {
             )
         })?;
         let now = self.now();
+        if decision == "approve" && step.name.starts_with("gate:") {
+            self.stage_pm_gate(store, &step, &appr.id)?;
+        }
         appr.state = if decision == "approve" {
             "approved".into()
         } else {
@@ -2179,6 +2191,7 @@ impl Engine {
                     Some(&result.to_string()),
                 )?;
                 self.advance_run(store, &step)?;
+                self.file_epic_tasks(store, &step)?;
                 return Ok(result);
             }
             let reason = format!("approval_rejected:{}", note.unwrap_or(""));
@@ -2677,6 +2690,491 @@ impl Engine {
 
     // ---- M4: file handoff and landing ----
 
+    /// File a project-management record for the owner and enter after the draft step.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the fields, links, or check guards refuse
+    /// the proposal, and [`EngineError::Store`] when a write fails. A refusal
+    /// rolls the record back.
+    pub fn file_owner_proposal(
+        &self,
+        file: &super::pm::OwnerFile,
+    ) -> Result<CallResult, EngineError> {
+        self.run_tx(|store| self.file_owner_proposal_inner(store, file))
+    }
+
+    /// Propose a change, or a restore, of an existing record. The approved
+    /// pointer stays put until the new gate is approved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when a proposal is already pending or the
+    /// fields are refused, and [`EngineError::Store`] when a write fails.
+    pub fn propose_record_change(
+        &self,
+        change: &super::pm::RecordChange,
+    ) -> Result<CallResult, EngineError> {
+        self.run_tx(|store| self.propose_record_change_inner(store, change))
+    }
+
+    fn file_owner_proposal_inner(
+        &self,
+        store: &dyn Store,
+        file: &super::pm::OwnerFile,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(stored) = Self::check_idem(store, &file.key)? {
+            return Ok(stored);
+        }
+        let kind = super::pm::normalize_kind(&file.kind);
+        if !super::pm::is_pm_content_kind(&kind) {
+            return Err(err(
+                "pm_field_type",
+                "The owner proposal path is for project-management kinds.",
+                "File a task with the task workflow.",
+            ));
+        }
+        self.limit_title(&file.title)?;
+        Self::limit_bytes(
+            &file.criterion,
+            self.config.limits.max_criterion_bytes,
+            "criterion",
+        )?;
+        let title = sanitize_text(&file.title);
+        let criterion = sanitize_text(&file.criterion);
+        let fields = super::pm::merge_file_fields(&kind, &title, &criterion, file.fields.as_ref())
+            .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
+        if kind == "epic"
+            && (fields.get("done").and_then(serde_json::Value::as_bool) == Some(true)
+                || fields.get("status").and_then(serde_json::Value::as_str) == Some("done"))
+        {
+            return Err(err(
+                "epic_done_by_guard",
+                "An epic is done only when every task under it is done.",
+                "Finish the tasks. Do not set done on the epic.",
+            ));
+        }
+        let links_json = file
+            .links
+            .clone()
+            .unwrap_or_else(|| serde_json::json!([]))
+            .to_string();
+        let links = super::pm::parse_links(&links_json);
+        super::pm::validate_links(store, &kind, &links)
+            .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
+        let now = self.now();
+        let id = format!("{}#{}", self.config.project, self.uid("rec"));
+        let workflow = self.pm_workflow(store, &kind, &file.workflow, "")?;
+        let rec = Record {
+            id: id.clone(),
+            project: self.config.project.clone(),
+            kind,
+            status: "open".into(),
+            fields_json: fields.to_string(),
+            links_json,
+            team: None,
+            workflow: Some(workflow.clone()),
+            run_id: None,
+            frozen_digest: None,
+            hold_json: None,
+            version: 1,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        store.create_record(&rec)?;
+        let started =
+            self.start_run_inner(store, &id, &workflow, &format!("{}:start", file.key))?;
+        let result = self.enter_after_draft(store, &id, &started)?;
+        self.log_event(
+            store,
+            &self.config.project,
+            Some(&id),
+            None,
+            None,
+            "file",
+            Some(&file.key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    fn propose_record_change_inner(
+        &self,
+        store: &dyn Store,
+        change: &super::pm::RecordChange,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(stored) = Self::check_idem(store, &change.key)? {
+            return Ok(stored);
+        }
+        let mut rec = store
+            .get_record(&change.record_id)
+            .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
+        if let Some(run_id) = &rec.run_id {
+            if let Ok(run) = store.get_run(run_id) {
+                if run.state != "done" && run.state != "failed" {
+                    return Err(err(
+                        "proposal_pending",
+                        "An approved revision is unchanged while a proposal is pending.",
+                        "Finish or fail the open run before filing another change.",
+                    ));
+                }
+            }
+        }
+        let (fields, links_value) = if let Some(revision_id) = &change.restore_revision {
+            let revision = store
+                .read_approved_revision(&rec.id, revision_id)
+                .map_err(|_err| {
+                    err(
+                        "no_revision",
+                        "That approved revision is not in the mirror.",
+                        "Restore a revision id from the approved history.",
+                    )
+                })?;
+            (revision.fields, revision.links)
+        } else {
+            let title = if change.title.is_empty() {
+                "change".to_string()
+            } else {
+                sanitize_text(&change.title)
+            };
+            let criterion = if change.criterion.is_empty() {
+                "change".to_string()
+            } else {
+                sanitize_text(&change.criterion)
+            };
+            let fields =
+                super::pm::merge_file_fields(&rec.kind, &title, &criterion, change.fields.as_ref())
+                    .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
+            let links_value = change
+                .links
+                .clone()
+                .unwrap_or_else(|| serde_json::json!([]));
+            (fields, links_value)
+        };
+        if rec.kind == "epic" {
+            let marking_done = fields.get("done").and_then(serde_json::Value::as_bool)
+                == Some(true)
+                || fields.get("status").and_then(serde_json::Value::as_str) == Some("done");
+            if marking_done && !super::pm::epic_is_done(store, &rec.id)? {
+                return Err(err(
+                    "epic_done_by_guard",
+                    "An epic is done only when every task under it is done.",
+                    "Finish the tasks. The read API reports epic progress.",
+                ));
+            }
+        }
+        let links = super::pm::parse_links(&links_value.to_string());
+        super::pm::validate_links(store, &rec.kind, &links)
+            .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
+        let workflow = if change.workflow.is_empty() {
+            rec.workflow.clone().unwrap_or_default()
+        } else {
+            change.workflow.clone()
+        };
+        rec.fields_json = fields.to_string();
+        rec.links_json = links_value.to_string();
+        rec.updated_at = self.now();
+        rec.version += 1;
+        store.update_record(&rec)?;
+        let started =
+            self.start_run_inner(store, &rec.id, &workflow, &format!("{}:start", change.key))?;
+        let result = self.enter_after_draft(store, &rec.id, &started)?;
+        self.log_event(
+            store,
+            &self.config.project,
+            Some(&rec.id),
+            None,
+            None,
+            "propose",
+            Some(&change.key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// Accept the draft step and leave the next producing step for review.
+    fn enter_after_draft(
+        &self,
+        store: &dyn Store,
+        record_id: &str,
+        started: &CallResult,
+    ) -> Result<CallResult, EngineError> {
+        let draft_id = started
+            .get("step_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let run_id = started
+            .get("run_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut draft = store.get_step(&draft_id)?;
+        draft.state = "accepted".into();
+        draft.commit_sha = Some("owner".into());
+        draft.payload_json = Some(serde_json::json!({"submitter": "owner"}).to_string());
+        store.update_step(&draft)?;
+        self.advance_run(store, &draft)?;
+        let steps = store.list_steps_for_record(record_id)?;
+        let check = steps.into_iter().find(|step| step.state == "queued");
+        let Some(mut check) = check else {
+            return Ok(serde_json::json!({
+                "record_id": record_id,
+                "workflow": started.get("workflow").and_then(serde_json::Value::as_str).unwrap_or(""),
+                "run_id": run_id,
+                "step_id": draft_id,
+                "entered_after": "draft",
+            }));
+        };
+        let rec = store.get_record(record_id)?;
+        let flow = Self::flow_of_run(store, &check.run_id);
+        if let Some(flow) = &flow {
+            if let Some(crate::config::workflows::FlowEntry::Step(entry)) =
+                nth(&flow.flow, check.flow_index)
+            {
+                for guard in &entry.requires {
+                    let ctx = super::guards::GuardCtx {
+                        record: Some(&rec),
+                        step: Some(&check),
+                        ..super::guards::GuardCtx::empty(store, &self.config.project)
+                    };
+                    if let Err(failure) = super::guards::evaluate(guard, &ctx) {
+                        return Err(err(&failure.code, &failure.rule, &failure.next));
+                    }
+                }
+            }
+        }
+        let has_verification = flow.as_ref().is_some_and(|flow| {
+            self.verification_entry(&flow.flow, check.flow_index)
+                .is_some()
+        });
+        if has_verification {
+            check.state = "verifying".into();
+            check.commit_sha = Some("owner".into());
+            check.payload_json = Some(serde_json::json!({"submitter": "owner"}).to_string());
+            store.update_step(&check)?;
+        }
+        Ok(serde_json::json!({
+            "record_id": record_id,
+            "workflow": started.get("workflow").and_then(|v| v.as_str()).unwrap_or(""),
+            "run_id": run_id,
+            "step_id": check.id,
+            "entered_after": "draft",
+        }))
+    }
+
+    fn pm_workflow(
+        &self,
+        store: &dyn Store,
+        kind: &str,
+        requested: &str,
+        source_record: &str,
+    ) -> Result<String, EngineError> {
+        if !requested.is_empty() {
+            return Ok(requested.to_string());
+        }
+        let src_team = store
+            .get_record(source_record)
+            .ok()
+            .and_then(|rec| rec.team);
+        let candidates: Vec<&crate::config::workflows::WorkflowFile> = self
+            .config
+            .board
+            .workflows
+            .iter()
+            .filter(|workflow| {
+                super::pm::kind_covered(&workflow.applies_to, kind)
+                    && workflow.trigger == "created"
+                    && src_team.as_ref().is_none_or(|team| {
+                        self.config
+                            .board
+                            .teams
+                            .teams
+                            .get(team)
+                            .is_none_or(|row| row.workflows.contains(&workflow.name))
+                    })
+            })
+            .collect();
+        if let [only] = candidates.as_slice() {
+            Ok(only.name.clone())
+        } else {
+            let names: Vec<&str> = candidates
+                .iter()
+                .map(|workflow| workflow.name.as_str())
+                .collect();
+            Err(err(
+                "ambiguous_workflow",
+                &format!(
+                    "No unique created-trigger workflow for kind '{kind}' (candidates: {})",
+                    names.join(", ")
+                ),
+                "Pass the workflow name explicitly.",
+            ))
+        }
+    }
+
+    fn filed_body(
+        store: &dyn Store,
+        kind: &str,
+        title: &str,
+        criterion: &str,
+        cited: &[String],
+        source_record: &str,
+        after: &[String],
+    ) -> Result<(String, String), EngineError> {
+        if kind == "task" {
+            if let Ok(src) = store.get_record(source_record) {
+                if src.kind == "epic" && src.status != "approved" {
+                    return Err(err(
+                        "epic_not_approved",
+                        "No task may be filed for an epic that is not approved.",
+                        "Approve the epic first.",
+                    ));
+                }
+            }
+        }
+        let mut fields = if super::pm::is_new_pm_kind(kind) {
+            let mapped = super::pm::fields_for_file(kind, title, criterion);
+            super::pm::validate_fields(kind, &mapped)
+                .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
+            mapped
+        } else {
+            serde_json::json!({
+                "title": title, "criterion": criterion, "cited": cited,
+            })
+        };
+        if !after.is_empty() {
+            if let Some(obj) = fields.as_object_mut() {
+                obj.insert("after".into(), serde_json::json!(after));
+            }
+        }
+        let links_json = if kind == "task"
+            && store
+                .get_record(source_record)
+                .is_ok_and(|src| src.kind == "epic")
+        {
+            serde_json::json!([source_record, {"type": "part_of", "target": source_record}])
+                .to_string()
+        } else if super::pm::is_new_pm_kind(kind) {
+            "[]".to_string()
+        } else {
+            serde_json::json!([source_record]).to_string()
+        };
+        Ok((fields.to_string(), links_json))
+    }
+
+    fn stage_pm_gate(
+        &self,
+        store: &dyn Store,
+        step: &Step,
+        approval_id: &str,
+    ) -> Result<(), EngineError> {
+        let mut rec = store.get_record(&step.record_id)?;
+        if !super::pm::is_pm_content_kind(&rec.kind) {
+            return Ok(());
+        }
+        let run = store.get_run(&step.run_id).ok();
+        let workflow = run.as_ref().map_or("", |row| row.workflow.as_str());
+        if rec.kind == "release" {
+            let flow = Self::flow_of_run(store, &step.run_id);
+            let last_gate = flow.as_ref().is_some_and(|flow| {
+                !flow
+                    .flow
+                    .iter()
+                    .skip(usize::try_from(step.flow_index).unwrap_or(0) + 1)
+                    .any(|entry| matches!(entry, crate::config::workflows::FlowEntry::Gate(_)))
+            });
+            let next_state = if workflow == "release-prepare" {
+                Some("frozen")
+            } else if workflow == "release-run" && last_gate {
+                Some("released")
+            } else {
+                None
+            };
+            if let Some(state) = next_state {
+                let mut fields: serde_json::Value = serde_json::from_str(&rec.fields_json)
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(obj) = fields.as_object_mut() {
+                    obj.insert("state".into(), serde_json::json!(state));
+                }
+                rec.fields_json = fields.to_string();
+                rec.updated_at = self.now();
+                store.update_record(&rec)?;
+            }
+        }
+        let fields: serde_json::Value =
+            serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::Value::Null);
+        let links: serde_json::Value =
+            serde_json::from_str(&rec.links_json).unwrap_or_else(|_| serde_json::json!([]));
+        let body = super::pm::body_of(&fields, &rec.kind);
+        let (revision_id, digest) = super::pm::proposal_ids(&body, &fields);
+        let revision = crate::store::content::Revision {
+            doc_id: rec.id.clone(),
+            revision_id,
+            digest,
+            kind: rec.kind,
+            body,
+            fields,
+            links,
+            author: "owner".into(),
+            created_at: self.now(),
+        };
+        store.stage_content_proposal(approval_id, "sqlite", &revision)?;
+        Ok(())
+    }
+
+    fn file_epic_tasks(&self, store: &dyn Store, step: &Step) -> Result<(), EngineError> {
+        let rec = store.get_record(&step.record_id)?;
+        if rec.kind != "epic" || rec.status != "approved" {
+            return Ok(());
+        }
+        let fields: serde_json::Value =
+            serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::Value::Null);
+        let Some(tasks) = fields
+            .get("brief")
+            .and_then(|brief| brief.get("tasks"))
+            .and_then(serde_json::Value::as_array)
+        else {
+            return Ok(());
+        };
+        for (index, item) in tasks.iter().enumerate() {
+            let title = item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let criterion = item
+                .get("criterion")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let key = format!("decompose:{}:{index}", rec.id);
+            let filed = self.file_record_inner(
+                store,
+                "task",
+                "coding-task",
+                title,
+                criterion,
+                &[],
+                &rec.id,
+                &[],
+                &key,
+                None,
+                &[],
+            )?;
+            let Some(task_id) = filed.get("record_id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let mut task = store.get_record(task_id)?;
+            task.links_json = serde_json::json!([
+                rec.id,
+                {"type": "part_of", "target": rec.id}
+            ])
+            .to_string();
+            task.updated_at = self.now();
+            store.update_record(&task)?;
+        }
+        Ok(())
+    }
+
     /// file: create a record of `kind` governed by workflow `into`, enqueue its first step.
     ///
     /// # Errors
@@ -3012,21 +3510,15 @@ impl Engine {
         let id = pre_id.unwrap_or_else(|| format!("{}#{}", self.config.project, self.uid("rec")));
         // N2: validate after (unknown ids, cycles) before writing anything.
         Self::check_after_cycle(store, &id, after, batch)?;
-        let mut fields = serde_json::json!({
-            "title": title, "criterion": criterion, "cited": cited,
-        });
-        if !after.is_empty() {
-            if let Some(obj) = fields.as_object_mut() {
-                obj.insert("after".into(), serde_json::json!(after));
-            }
-        }
+        let (fields_json, links_json) =
+            Self::filed_body(store, kind, &title, &criterion, cited, source_record, after)?;
         let rec = Record {
             id: id.clone(),
             project: self.config.project.clone(),
             kind: kind.to_string(),
             status: "open".into(),
-            fields_json: fields.to_string(),
-            links_json: serde_json::json!([source_record]).to_string(),
+            fields_json,
+            links_json,
             team: None,
             workflow: Some(into.to_string()),
             run_id: None,
@@ -3049,7 +3541,7 @@ impl Engine {
                 .workflows
                 .iter()
                 .filter(|w| {
-                    w.applies_to == kind
+                    super::pm::kind_covered(&w.applies_to, kind)
                         && w.trigger == "created"
                         && src_team.as_ref().is_none_or(|t| {
                             self.config
@@ -3139,7 +3631,7 @@ impl Engine {
         let mut rec = store
             .get_record(record_id)
             .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
-        if wf.applies_to != rec.kind {
+        if !super::pm::kind_covered(&wf.applies_to, &rec.kind) {
             return Err(err(
                 "workflow_kind_mismatch",
                 &format!(
@@ -3703,14 +4195,28 @@ impl Engine {
                         .iter()
                         .find(|w| w.name == workflow_name);
                     let target = wf.and_then(|w| {
-                        let mut recs = tx
-                            .list_records(&RecordFilter {
+                        let mut recs = if w.applies_to.contains(',') {
+                            let mut all = tx
+                                .list_records(&RecordFilter {
+                                    kind: None,
+                                    status: Some("open".into()),
+                                    team: None,
+                                    limit: None,
+                                })
+                                .ok()?;
+                            all.retain(|rec| {
+                                super::pm::kind_covered(&w.applies_to, &rec.kind)
+                            });
+                            all
+                        } else {
+                            tx.list_records(&RecordFilter {
                                 kind: Some(w.applies_to.clone()),
                                 status: Some("open".into()),
                                 team: None,
                                 limit: None,
                             })
-                            .ok()?;
+                            .ok()?
+                        };
                         recs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
                         recs.into_iter().next()
                     });

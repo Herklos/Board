@@ -325,3 +325,21 @@
 | work_loop_settings_are_checked | crates/hboard-core/tests/config_errors.rs | pass |
 | session_loops_upgrade_from_schema_9_and_reopen | crates/hboard-sqlite/tests/migrations.rs | pass |
 | decision core unit tests | crates/hboard-core/src/engine/work_loop.rs | pass |
+
+## Work order 20
+
+| Test | File | Status |
+|---|---|---|
+| kinds_accept_valid_revisions_and_refuse_bad_fields | crates/hboard/tests/pl20_pm.rs | pass |
+| links_refuse_each_violation_and_keep_legacy_phase_ids | crates/hboard/tests/pl20_pm.rs | pass |
+| guards_refuse_and_accept | crates/hboard/tests/pl20_pm.rs | pass |
+| dependency_cycles_cover_a_diamond_and_a_10000_node_chain | crates/hboard/tests/pl20_pm.rs | pass |
+| pm_roles_keep_independence_for_roadmapper_and_releaser | crates/hboard/tests/pl20_pm.rs | pass |
+| release_prepare_refuses_unfinished_work_and_release_run_files | crates/hboard/tests/pl20_pm.rs | pass |
+| owner_proposal_leaves_the_approved_revision_unchanged_while_pending | crates/hboard/tests/pl20_pm.rs | pass |
+| approved_revision_bytes_are_immutable | crates/hboard/tests/pl20_pm.rs | pass |
+| epic_is_done_only_by_its_tasks_and_decomposition_files_them | crates/hboard/tests/pl20_pm.rs | pass |
+| adapter_outage_keeps_the_approval_and_publishes_once | crates/hboard/tests/pl20_pm.rs | pass |
+| doctor_warns_when_pm_kinds_have_no_drafter | crates/hboard/tests/pl20_pm.rs | pass |
+| roadmap_and_releases_reads_follow_the_board | crates/hboard/tests/pl20_pm.rs | pass |
+| I13 every ships_in target exists; I14 approved revision matches the pointer | crates/hboard/tests/invariants.rs | pass |

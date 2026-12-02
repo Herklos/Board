@@ -1,0 +1,20 @@
+{
+  "_comment": "Checked 2026-12-02 at code.claude.com/docs/en/permissions: deny Edit with no Edit allow blocks edits in the permission dialog. This file does not set sandbox.enabled, so it is not an OS sandbox.",
+  "permissions": {
+    "allow": [
+      "Read",
+      "Bash(hboard validate)",
+      "mcp__hboard__join",
+      "mcp__hboard__claim_next",
+      "mcp__hboard__heartbeat",
+      "mcp__hboard__request_approval",
+      "mcp__hboard__record_learning",
+      "mcp__hboard__read_item",
+      "mcp__hboard__list_items",
+      "mcp__hboard__add_fact"
+    ],
+    "deny": [
+      "Edit"
+    ]
+  }
+}

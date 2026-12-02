@@ -2,6 +2,9 @@ roles:
   planner:  { description: "Drafts specifications and plans for implementation.", skill: plan,   tools: [read, spec],        reads: [spec_row, roadmap_phase, task, decision], writes: [spec_row, roadmap_phase, decision], check: "hboard validate" }
   builder:  { description: "Implements approved work and reports test evidence.", skill: build,  tools: [read, write, shell], reads: [spec_row, task], writes: [task], worktree: true, worktree_glob: ".hboard/worktrees/builder/**", check: "cargo test" }
   reviewer: { description: "Independently checks the implementation and reproduces its evidence.", skill: verify, tools: [read, test],         reads: [spec_row, task], writes: [], independent_of: builder, check: "cargo test" }
+  roadmapper: { title: Roadmapper, description: "Drafts and revises phases, epics, milestones, risks and ideas.", skill: plan, tools: [read, spec], reads: [roadmap_phase, epic, release, milestone, risk, idea, decision, task], writes: [roadmap_phase, epic, milestone, risk, idea], check: "hboard validate" }
+  releaser: { title: Releaser, description: "Assembles a release from finished work and runs the checklist.", skill: plan, tools: [read, spec], reads: [roadmap_phase, epic, release, milestone, task, decision], writes: [release], check: "hboard validate" }
+  challenger: { title: Challenger, description: "Reviews project-management revisions against the frozen bar.", skill: verify, tools: [read, test], reads: [roadmap_phase, epic, release, milestone, risk, idea, decision, task], writes: [], independent_of: roadmapper, check: "hboard validate" }
 families:
   - { contains: claude, family: anthropic }
   - { contains: gpt,    family: openai }

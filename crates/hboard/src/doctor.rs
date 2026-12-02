@@ -171,6 +171,30 @@ fn check_board_roles(project: &str, dir: &Path, board: &BoardConfig, out: &mut V
             "add a plain-text description in roles.yaml",
         ));
     }
+    let mut undrafted = std::collections::BTreeSet::new();
+    for workflow in &board.workflows {
+        for raw in workflow.applies_to.split(',') {
+            let kind = raw.trim();
+            if !matches!(kind, "epic" | "release" | "milestone" | "risk" | "idea") {
+                continue;
+            }
+            let drafted = board
+                .roles
+                .roles
+                .values()
+                .any(|role| role.writes.iter().any(|write| write == kind));
+            if !drafted {
+                undrafted.insert(kind.to_string());
+            }
+        }
+    }
+    if !undrafted.is_empty() {
+        let kinds = undrafted.into_iter().collect::<Vec<_>>().join(", ");
+        out.push(Check::warn(
+            format!("project {project}: PM items have no drafter ({kinds})"),
+            "add a role that writes each project-management kind",
+        ));
+    }
 }
 
 fn projects_of(cfg: &DaemonConfig, home: &Path) -> Vec<hboard_core::config::daemon::ProjectConfig> {

@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use hboard_core::engine::clock::{format_epoch, parse_epoch, SharedClock};
 use hboard_core::engine::machine::{Engine, EngineError};
-use hboard_core::store::{Approval, Record, RecordFilter, Step, StoreError};
+use hboard_core::engine::pm::{self, LinkItem};
+use hboard_core::store::{Approval, Record, RecordFilter, Step, Store, StoreError};
 
 use crate::hlog;
 
@@ -221,6 +222,10 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/records", &["POST"]),
     ("/v1/records/{id}", &["GET"]),
     ("/v1/documents/{id}/drift", &["POST"]),
+    ("/v1/records/{id}/proposals", &["POST"]),
+    ("/v1/roadmap", &["GET"]),
+    ("/v1/releases", &["GET"]),
+    ("/v1/releases/{id}", &["GET"]),
     ("/v1/approvals/{id}/decide", &["POST"]),
     ("/v1/holds/{target}/release", &["POST"]),
     ("/v1/holds/{target}/reopen", &["POST"]),
@@ -251,6 +256,10 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/records", "POST") => post(create_record),
         ("/v1/records/{id}", "GET") => get(record_detail),
         ("/v1/documents/{id}/drift", "POST") => post(choose_drift),
+        ("/v1/records/{id}/proposals", "POST") => post(propose_record),
+        ("/v1/roadmap", "GET") => get(roadmap),
+        ("/v1/releases", "GET") => get(releases),
+        ("/v1/releases/{id}", "GET") => get(release_detail),
         ("/v1/approvals/{id}/decide", "POST") => post(decide_approval),
         ("/v1/holds/{target}/release", "POST") => post(hold_release),
         ("/v1/holds/{target}/reopen", "POST") => post(hold_reopen),
@@ -2183,12 +2192,10 @@ async fn create_record(
         }
     };
     let get = |k: &str| fields.get(k).cloned().unwrap_or_default();
-    let kind = get("kind");
-    let kind = if kind.is_empty() {
-        "task".to_string()
-    } else {
-        kind
-    };
+    let mut kind = get("kind");
+    if kind.is_empty() {
+        kind = "task".to_string();
+    }
     let title = get("title");
     let criterion = get("criterion");
     if title.is_empty() || criterion.is_empty() {
@@ -2213,15 +2220,34 @@ async fn create_record(
             || format!("ui-file:{}", rand::random::<u64>()),
             std::string::ToString::to_string,
         );
-    match engine.file_record(
-        &kind,
-        &get("workflow"),
-        &title,
-        &criterion,
-        &cited,
-        &get("source"),
-        &key,
-    ) {
+    let normalized = pm::normalize_kind(&kind);
+    let filed = if pm::is_pm_content_kind(&normalized) {
+        let file = pm::OwnerFile {
+            kind: normalized,
+            workflow: get("workflow"),
+            title,
+            criterion,
+            fields: body
+                .json
+                .get("fields")
+                .filter(|value| value.is_object())
+                .cloned(),
+            links: body.json.get("links").cloned(),
+            key,
+        };
+        engine.file_owner_proposal(&file)
+    } else {
+        engine.file_record(
+            &kind,
+            &get("workflow"),
+            &title,
+            &criterion,
+            &cited,
+            &get("source"),
+            &key,
+        )
+    };
+    match filed {
         Ok(result) => {
             state.work_wake.notify_waiters();
             (
@@ -2324,6 +2350,484 @@ async fn choose_drift(
             Json(json!({"ok": false, "error": {"code": "store", "rule": error.to_string()}})),
         )
             .into_response(),
+    }
+}
+
+/// POST /v1/records/{id}/proposals — an owner change or restore. It enters
+/// after the draft step. A missing record is 404. A refused proposal is 409.
+async fn propose_record(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(q): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+    body: UiBody,
+) -> Response {
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
+    }
+    if !origin_ok(&state, &headers) {
+        return foreign_origin();
+    }
+    let engine = state.resolve_query(q.get("project").map(String::as_str));
+    if engine.store.get_record(&id).is_err() {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response();
+    }
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map_or_else(
+            || format!("ui-propose:{}", rand::random::<u64>()),
+            ToString::to_string,
+        );
+    let text = |key: &str| {
+        body.json
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let change = pm::RecordChange {
+        record_id: id,
+        workflow: text("workflow"),
+        title: text("title"),
+        criterion: text("criterion"),
+        fields: body
+            .json
+            .get("fields")
+            .filter(|value| value.is_object())
+            .cloned(),
+        links: body.json.get("links").cloned(),
+        restore_revision: body
+            .json
+            .get("restore")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        key,
+    };
+    match engine.propose_record_change(&change) {
+        Ok(result) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "result": result })),
+        )
+            .into_response(),
+        Err(EngineError::Tool(t)) => (
+            StatusCode::CONFLICT,
+            Json(
+                json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } }),
+            ),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok":false,"error":{"code":"store","rule":format!("{e:?}")}})),
+        )
+            .into_response(),
+    }
+}
+
+fn field_text(fields: &Value, key: &str) -> String {
+    fields
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn parsed_fields(rec: &Record) -> Value {
+    serde_json::from_str(&rec.fields_json).unwrap_or(Value::Null)
+}
+
+fn project_records(store: &dyn Store, project: &str) -> Vec<Record> {
+    store
+        .list_records(&RecordFilter::default())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|rec| rec.project == project)
+        .collect()
+}
+
+fn typed_target(rec: &Record, link_type: &str) -> Option<String> {
+    pm::parse_links(&rec.links_json)
+        .into_iter()
+        .find_map(|link| match link {
+            LinkItem::Typed {
+                link_type: found,
+                target,
+            } if found == link_type => Some(target),
+            LinkItem::Typed { .. } | LinkItem::Bare(_) => None,
+        })
+}
+
+fn has_typed(rec: &Record, link_type: &str, target: &str) -> bool {
+    pm::parse_links(&rec.links_json)
+        .iter()
+        .any(|link| match link {
+            LinkItem::Typed {
+                link_type: found,
+                target: id,
+            } => found == link_type && id == target,
+            LinkItem::Bare(_) => false,
+        })
+}
+
+fn target_settled(store: &dyn Store, rec: &Record) -> bool {
+    if rec.kind == "task" {
+        return pm::task_accepted(store, rec).unwrap_or(false);
+    }
+    rec.status == "approved" || rec.status == "done"
+}
+
+fn epic_blockers(store: &dyn Store, epic: &Record, by_id: &HashMap<String, &Record>) -> Vec<Value> {
+    let mut out = Vec::new();
+    for link in pm::parse_links(&epic.links_json) {
+        let LinkItem::Typed { link_type, target } = link else {
+            continue;
+        };
+        if link_type != "depends_on" {
+            continue;
+        }
+        let blocked = match by_id.get(&target) {
+            Some(rec) => !target_settled(store, rec),
+            None => true,
+        };
+        if blocked {
+            let kind = by_id.get(&target).map_or("", |rec| rec.kind.as_str());
+            out.push(json!({ "id": target, "kind": kind }));
+        }
+    }
+    out
+}
+
+fn epic_progress(store: &dyn Store, epic_id: &str, records: &[Record]) -> (i64, i64) {
+    let mut done = 0_i64;
+    let mut total = 0_i64;
+    for rec in records {
+        if rec.kind == "task" && has_typed(rec, "part_of", epic_id) {
+            total += 1;
+            if pm::task_accepted(store, rec).unwrap_or(false) {
+                done += 1;
+            }
+        }
+    }
+    (done, total)
+}
+
+fn epic_phase_id(epic: &Record, phases: &HashMap<String, &Record>) -> Option<String> {
+    if let Some(target) = typed_target(epic, "part_of") {
+        if phases.contains_key(&target) {
+            return Some(target);
+        }
+    }
+    let named = field_text(&parsed_fields(epic), "phase");
+    phases.contains_key(&named).then_some(named)
+}
+
+fn epic_json(
+    store: &dyn Store,
+    epic: &Record,
+    records: &[Record],
+    by_id: &HashMap<String, &Record>,
+) -> Value {
+    let fields = parsed_fields(epic);
+    let (done, total) = epic_progress(store, &epic.id, records);
+    let finished = pm::epic_is_done(store, &epic.id).unwrap_or(false);
+    json!({
+        "id": epic.id,
+        "goal": field_text(&fields, "goal"),
+        "status": epic.status,
+        "done": finished,
+        "progress": { "done": done, "total": total },
+        "blockers": epic_blockers(store, epic, by_id),
+    })
+}
+
+fn phase_json(
+    store: &dyn Store,
+    phase: &Record,
+    records: &[Record],
+    by_id: &HashMap<String, &Record>,
+    phases: &HashMap<String, &Record>,
+) -> Value {
+    let fields = parsed_fields(phase);
+    let mut epics: Vec<Value> = records
+        .iter()
+        .filter(|rec| epic_phase_id(rec, phases).as_deref() == Some(phase.id.as_str()))
+        .map(|rec| epic_json(store, rec, records, by_id))
+        .collect();
+    epics.sort_by(|left, right| {
+        left.get("id")
+            .and_then(Value::as_str)
+            .cmp(&right.get("id").and_then(Value::as_str))
+    });
+    json!({
+        "id": phase.id,
+        "goal": field_text(&fields, "goal"),
+        "horizon": field_text(&fields, "horizon"),
+        "order": fields.get("order").cloned().unwrap_or_else(|| json!(0)),
+        "epics": epics,
+    })
+}
+
+fn cursor_id<'a>(cursor: &'a str, prefix: &str, project: &str) -> Result<&'a str, Box<Response>> {
+    let endpoint = prefix.trim_end_matches(':');
+    let Some(rest) = cursor.strip_prefix(prefix) else {
+        return Err(Box::new(bad_cursor(endpoint)));
+    };
+    let Some((owner, id)) = rest.split_once(':') else {
+        return Err(Box::new(bad_cursor(endpoint)));
+    };
+    let Ok(owner) = hex::decode(owner) else {
+        return Err(Box::new(bad_cursor(endpoint)));
+    };
+    if id.is_empty() {
+        return Err(Box::new(bad_cursor(endpoint)));
+    }
+    if owner.as_slice() != project.as_bytes() {
+        return Err(Box::new(pagination_error(
+            "wrong_project_cursor",
+            "The cursor belongs to a different project.",
+            "Use a cursor issued for this project.",
+        )));
+    }
+    Ok(id)
+}
+
+fn page_records(
+    mut rows: Vec<Record>,
+    pagination: &Pagination<'_>,
+    prefix: &str,
+    project: &str,
+) -> Result<(Vec<Record>, Option<String>), Box<Response>> {
+    rows.sort_by(|left, right| (&left.created_at, &left.id).cmp(&(&right.created_at, &right.id)));
+    if let Some(cursor) = pagination.after {
+        let id = cursor_id(cursor, prefix, project)?;
+        let Some(pos) = rows.iter().position(|rec| rec.id == id) else {
+            return Err(Box::new(bad_cursor(prefix.trim_end_matches(':'))));
+        };
+        rows = rows.split_off(pos.saturating_add(1));
+    }
+    let next_after = if let Some(limit) = pagination.limit.and_then(|n| usize::try_from(n).ok()) {
+        if rows.len() > limit {
+            rows.truncate(limit);
+            rows.last()
+                .map(|rec| format!("{prefix}{}:{}", hex::encode(project.as_bytes()), rec.id))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok((rows, next_after))
+}
+
+fn grouped_roadmap(
+    store: &dyn Store,
+    phases: &[Record],
+    records: &[Record],
+    include_orphans: bool,
+) -> Value {
+    let by_id: HashMap<String, &Record> = records.iter().map(|rec| (rec.id.clone(), rec)).collect();
+    let all_phases: HashMap<String, &Record> = records
+        .iter()
+        .filter(|rec| rec.kind == pm::PHASE_KIND)
+        .map(|rec| (rec.id.clone(), rec))
+        .collect();
+    let mut now = Vec::new();
+    let mut next = Vec::new();
+    let mut later = Vec::new();
+    let mut ordered = phases.to_vec();
+    ordered.sort_by(|left, right| {
+        let left_order = parsed_fields(left)
+            .get("order")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let right_order = parsed_fields(right)
+            .get("order")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        (left_order, &left.id).cmp(&(right_order, &right.id))
+    });
+    for phase in &ordered {
+        let view = phase_json(store, phase, records, &by_id, &all_phases);
+        match field_text(&parsed_fields(phase), "horizon").as_str() {
+            "now" => now.push(view),
+            "next" => next.push(view),
+            _ => later.push(view),
+        }
+    }
+    if include_orphans {
+        let mut orphans: Vec<Value> = records
+            .iter()
+            .filter(|rec| rec.kind == "epic" && epic_phase_id(rec, &all_phases).is_none())
+            .map(|rec| epic_json(store, rec, records, &by_id))
+            .collect();
+        if !orphans.is_empty() {
+            orphans.sort_by(|left, right| {
+                left.get("id")
+                    .and_then(Value::as_str)
+                    .cmp(&right.get("id").and_then(Value::as_str))
+            });
+            later.push(json!({
+                "id": Value::Null,
+                "goal": "",
+                "horizon": "later",
+                "order": 0,
+                "epics": orphans,
+            }));
+        }
+    }
+    json!({ "now": now, "next": next, "later": later })
+}
+
+async fn roadmap(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
+    }
+    let pagination = match Pagination::parse(&q) {
+        Ok(pagination) => pagination,
+        Err(r) => return *r,
+    };
+    let engine = state.resolve_query(q.get("project").map(String::as_str));
+    let project = engine.config.project.clone();
+    let records = project_records(engine.store.as_ref(), &project);
+    let phases: Vec<Record> = records
+        .iter()
+        .filter(|rec| rec.kind == pm::PHASE_KIND)
+        .cloned()
+        .collect();
+    let (page, next_after) = match page_records(phases, &pagination, "roadmap:", &project) {
+        Ok(page) => page,
+        Err(r) => return *r,
+    };
+    let mut body = grouped_roadmap(
+        engine.store.as_ref(),
+        &page,
+        &records,
+        !pagination.is_requested(),
+    );
+    if pagination.is_requested() {
+        insert_field(&mut body, "next_after", json!(next_after));
+    }
+    Json(body).into_response()
+}
+
+fn checklist_progress(store: &dyn Store, fields: &Value) -> (i64, i64) {
+    if let Some(items) = fields.get("checklist").and_then(Value::as_array) {
+        let total = i64::try_from(items.len()).unwrap_or(i64::MAX);
+        let done = items
+            .iter()
+            .filter(|item| item.get("done").and_then(Value::as_bool) == Some(true))
+            .count();
+        return (i64::try_from(done).unwrap_or(total), total);
+    }
+    let Some(reference) = fields
+        .get("checklist_ref")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+    else {
+        return (0, 0);
+    };
+    match store.get_record(reference) {
+        Ok(rec) if rec.status == "done" || rec.status == "approved" => (1, 1),
+        Ok(_) | Err(_) => (0, 1),
+    }
+}
+
+fn release_state(rec: &Record, fields: &Value) -> String {
+    if rec.status == "frozen" || rec.status == "released" {
+        rec.status.clone()
+    } else {
+        field_text(fields, "state")
+    }
+}
+
+fn release_json(store: &dyn Store, rec: &Record, records: &[Record]) -> Value {
+    let fields = parsed_fields(rec);
+    let tasks: Vec<Value> = records
+        .iter()
+        .filter(|item| item.kind == "task" && has_typed(item, "ships_in", &rec.id))
+        .map(|item| json!({ "id": item.id, "status": item.status }))
+        .collect();
+    let epics: Vec<Value> = records
+        .iter()
+        .filter(|item| item.kind == "epic" && has_typed(item, "targets", &rec.id))
+        .map(|item| json!({ "id": item.id, "status": item.status }))
+        .collect();
+    let (done, total) = checklist_progress(store, &fields);
+    json!({
+        "id": rec.id,
+        "version": field_text(&fields, "version"),
+        "state": release_state(rec, &fields),
+        "target_date": field_text(&fields, "target_date"),
+        "notes_ref": field_text(&fields, "notes_ref"),
+        "checklist": { "done": done, "total": total },
+        "content": { "tasks": tasks, "epics": epics },
+    })
+}
+
+async fn releases(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
+    }
+    let pagination = match Pagination::parse(&q) {
+        Ok(pagination) => pagination,
+        Err(r) => return *r,
+    };
+    let engine = state.resolve_query(q.get("project").map(String::as_str));
+    let project = engine.config.project.clone();
+    let records = project_records(engine.store.as_ref(), &project);
+    let rows: Vec<Record> = records
+        .iter()
+        .filter(|rec| rec.kind == "release")
+        .cloned()
+        .collect();
+    let (page, next_after) = match page_records(rows, &pagination, "releases:", &project) {
+        Ok(page) => page,
+        Err(r) => return *r,
+    };
+    let body_rows: Vec<Value> = page
+        .iter()
+        .map(|rec| release_json(engine.store.as_ref(), rec, &records))
+        .collect();
+    let mut body = json!({ "releases": body_rows });
+    if pagination.is_requested() {
+        insert_field(&mut body, "next_after", json!(next_after));
+    }
+    Json(body).into_response()
+}
+
+async fn release_detail(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(q): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Some(r) = gate(&state, &headers, peer.ip()) {
+        return r;
+    }
+    let engine = state.resolve_query(q.get("project").map(String::as_str));
+    let project = &engine.config.project;
+    match engine.store.get_record(&id) {
+        Ok(rec) if rec.kind == "release" && &rec.project == project => {
+            let records = project_records(engine.store.as_ref(), project);
+            Json(json!({ "release": release_json(engine.store.as_ref(), &rec, &records) }))
+                .into_response()
+        }
+        Ok(_) | Err(_) => {
+            (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
+        }
     }
 }
 

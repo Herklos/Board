@@ -1,0 +1,12 @@
+name: release-prepare
+applies_to: release
+flow:
+  - step: releaser.draft
+  - step: releaser.check
+    requires: [links_resolve, no_dependency_cycle, dates_ordered, release_content_done]
+  - step: challenger.review
+    on_reject: releaser.check
+    max_loops: 3
+    on_exhausted: human
+  - gate: human.approve
+    then: { status: approved }

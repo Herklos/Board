@@ -1,3 +1,4 @@
 teams:
   product:        { roles: [planner, reviewer], workflows: [roadmap-planning, spec-change, roadmap-review] }
   implementation: { roles: [builder, reviewer], workflows: [coding-task] }
+  planning: { roles: [roadmapper, releaser, challenger], workflows: [roadmap-change, release-prepare, release-run] }

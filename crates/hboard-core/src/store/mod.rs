@@ -344,6 +344,45 @@ pub trait Store: Send + Sync {
         Ok(false)
     }
 
+    /// Bind a revision to a pending gate. The default does nothing so test
+    /// fakes keep compiling. SQLite stages inside the open transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the gate cannot take the proposal.
+    fn stage_content_proposal(
+        &self,
+        _approval_id: &str,
+        _adapter: &str,
+        _revision: &content::Revision,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Read one approved revision. The default reports it missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns `NotFound` when the adapter has no such revision.
+    fn read_approved_revision(
+        &self,
+        doc_id: &str,
+        revision_id: &str,
+    ) -> Result<content::Revision, StoreError> {
+        let _ = (doc_id, revision_id);
+        Err(StoreError::NotFound("revision".into()))
+    }
+
+    /// True when a missing pointer is absent, or the approved mirror still
+    /// matches the pointer digest. False when the approved bytes were altered.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the pointer cannot be read.
+    fn content_pointer_verifies(&self, _doc_id: &str) -> Result<bool, StoreError> {
+        Ok(true)
+    }
+
     // Records
     /// Insert `rec`. The id must be new to the store.
     ///

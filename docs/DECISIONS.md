@@ -502,3 +502,53 @@ idempotent. Canon can read the verified approved mirror during an outage.
 - Choice: migration 11 adds `session_loops` (session id, continues without progress, idle seconds used, state, reason, progress sequence). `tasks_submitted` is the count of `submit` events, not a column. A commit does not change `idle_used_secs`. Progress is the maximum event sequence of `claim`, `submit`, `verify`, or `heartbeat`. `GET /v1/agents` adds `loop` on each session: state, reason, tasks, continues, idle_used_secs. A stop for `no_progress` or `task_limit` writes a `loop_stop` event that carries ids only. Migration 9 is the membership column. Migration 10 is content drift and is not rewritten here. Session loops are 11, the next free number after that fetch. The applier runs any version that is not already recorded.
 - Rejected: resetting the counters when the harness process restarts; storing the token in the session file; a column that `claim_next` would have to increment inside `machine.rs`.
 - Limits: a missing `session_loops` row reads as working, with empty reason, zero continues, and zero idle. The submit count still comes from events.
+
+## DN-59: phase extends roadmap_phase
+
+- Question: plan 04 names a kind `phase`. The shipped kind is `roadmap_phase`, and the shipped workflows `roadmap-planning` and `roadmap-review` already apply to it.
+- Choice: extend. The stored kind stays `roadmap_phase`. An input kind `phase` normalizes to that name. Existing records and workflows keep working. New fields are validated only when a revision is proposed. The link vocabulary applies to `epic`, `release`, `milestone`, `risk`, and `idea`, and to object-shaped links on a phase. A legacy bare-id array on a phase, a task, or a spec row stays valid and is not vocabulary-checked.
+- Rejected: renaming `roadmap_phase` and migrating existing records. That would break the shipped workflows and every stored phase.
+- Limits: `hboard file` of a phase with an empty workflow is ambiguous, because both `roadmap-planning` and `roadmap-change` apply. Callers pass `--workflow`.
+
+## DN-60: independent_of stays one role
+
+- Question: the challenger must be independent of both the roadmapper and the releaser. The config grammar takes one role in `independent_of`.
+- Choice: do not change the grammar. The challenger has `independent_of: roadmapper`. The existing D5 `same_family` check compares the verifier with the session that actually submitted the step, so a roadmapper drafter and a releaser drafter are both refused when the challenger shares that family. Golden files and existing YAML stay byte-identical for the roles that did not change. There is no grammar change for a sibling work order to rebase.
+- Rejected: extending `independent_of` to a list. The one-role form already covers both drafters through the submitter check, and a list would be a grammar change this order does not need.
+- Limits: the independence rule is not weakened. A challenger of the drafter's model family is refused. The submitting drafter cannot give the verdict (`self_verify`). A second session of the drafting role cannot give it either (`wrong_role`). The owner submitter has no model family, so `same_family` does not fire on an owner proposal unless a session has claimed the verifying step.
+
+## DN-61: accepted, for release_content_done
+
+- A task is done and accepted when its status is `done` or `approved` and at least one of its steps is `accepted`.
+- An epic that `targets` a release counts only when its status is `approved` or `done`, every task with a typed `part_of` link to that epic is accepted, and there is at least one such task.
+- `release_content_done` reads other records: tasks whose links contain `ships_in` this release, and epics whose links contain `targets` this release. It fails when none exist, or when any of them is not accepted. It does not read links stored on the release itself.
+- Dates: when both ends of a `depends_on` have a `YYYY-MM-DD` (a release `target_date`, or a milestone `date_or_condition` only when it parses), the dependent's date must be greater than or equal to the dependency's. Zero-padded ISO dates compare as strings. The guard checks this record's outgoing `depends_on`. Any cycle in the project's `depends_on` graph fails `no_dependency_cycle`. Cycle detection is iterative.
+
+## DN-62: no new migration
+
+- Kinds and links live in `fields_json` and `links_json`, plus the existing content revision tables. This order adds no migration. Schema remains 11 because work order 22 registered migration 11 (session_loops). Migrations 8, 9, 10, and 11 are unchanged.
+
+## DN-63: epic done is evaluated, and filing checks approval
+
+- An epic is `done` only when every task under it is done, evaluated by code on the task's acceptance. A client edit cannot set that. A proposal that sets `done: true` or `status: "done"` is refused with `epic_done_by_guard` unless the tasks already make the epic done. The read API reports `done` from that evaluation.
+- The check is at filing, not a sixth guard. A task whose source is an unapproved epic is refused with `epic_not_approved`.
+- Decomposition: after the gate approves an epic, the engine reads `fields.brief.tasks` as `{title, criterion}` objects and files each into `coding-task` with `part_of` pointing at the epic. The existing bare-id behavior of other file entries stays.
+
+## DN-64: an owner proposal enters after draft
+
+- The owner can file a project-management change from the UI cookie routes. It becomes a proposed revision that enters the workflow after the `draft` step, still runs `check` and `review`, and still needs the owner's gate. There is no save-and-approve shortcut.
+- The approved revision does not change while a proposal is pending. A second proposal returns `proposal_pending`. The test reads the approved pointer before the proposal, while it is pending, and after it is approved.
+- Restoring an earlier revision copies that revision's body, fields, and links into a new proposal and starts the same after-draft flow. Restore does not re-validate the copied fields, so a frozen release can be proposed again. The gate sets `frozen` or `released` again when that proposal is approved.
+- The skip-draft move is one transaction. A guard failure rolls the file back. If the step after draft is a gate, no queued check step is created. If the next step is `check` with a verification entry, the required guards run and the step is left `verifying` for the challenger.
+
+## DN-65: applies_to stays a string
+
+- `applies_to` stays a string. `roadmap-change` lists `roadmap_phase,epic,milestone,risk,idea`. A value with no comma matches one kind exactly, as existing workflow files do. A comma-separated list matches any trimmed item. `release-prepare` and `release-run` both use `applies_to: release`.
+- A reject loop returns to the check step. `E-CFG-023` forbids skipping back to draft.
+- The schedule filter splits commas and does not pass the whole string as `RecordFilter.kind`.
+
+## DN-66: release gates set fields.state
+
+- Release gates keep `then.status: approved`. The record status stays `approved`.
+- When `release-prepare` is approved, the engine sets `fields.state` to `frozen`. The last gate of `release-run` sets `fields.state` to `released`.
+- A client field edit cannot set `frozen` or `released` (`pm_field_enum`). HBoard does not push tags.
