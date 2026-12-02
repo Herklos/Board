@@ -1,7 +1,7 @@
 //! hboard: the `HBoard` v0 binary. Subcommands: daemon, mcp, init, validate, token, grants, status.
 
 use hboard::api;
-use hboard::cli::{Cli, Commands, DevicesAction, TokenAction};
+use hboard::cli::{Cli, Commands, DevicesAction, MirrorAction, TokenAction};
 
 mod questions;
 mod session_cmd;
@@ -202,21 +202,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Restore {
             project,
             from,
+            from_mirror,
             force,
-        } => {
-            let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-                .map_err(|e| format!("daemon.yaml: {e}"))?;
-            let p = daemon_projects(&cfg)
-                .into_iter()
-                .find(|p| p.name == project)
-                .ok_or_else(|| format!("no project '{project}' in daemon.yaml"))?;
-            hboard_sqlite::restore(
-                std::path::Path::new(&p.db_path),
-                std::path::Path::new(&from),
-                force,
-            )?;
-            stdout_println(format_args!("restored {} from {}", p.db_path, from));
-        }
+        } => cmd_restore(&project, from.as_deref(), from_mirror.as_deref(), force)?,
+        Commands::Mirror { action } => cmd_mirror(&action)?,
     }
     Ok(())
 }
@@ -618,19 +607,106 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|cfg| cfg.roles_library.as_deref());
     let board = config::workflows::BoardConfig::load_with_library(&dir, library)?;
     let problems = hboard::first_run::qualify_problems(&dir, config::validator::validate(&board));
-    let daemon_err = daemon
-        .and_then(|cfg| config::validator::validate_daemon(&cfg))
-        .err();
-    if problems.is_empty() && daemon_err.is_none() {
+    let daemon_err = match daemon.as_ref() {
+        Err(error) => Some(error.clone()),
+        Ok(cfg) => config::validator::validate_daemon(cfg).err(),
+    };
+    let routing = daemon.as_ref().map_or_else(
+        |_| Vec::new(),
+        |cfg| {
+            let text = std::fs::read_to_string(&daemon_path).unwrap_or_default();
+            config::routing::validate_routing(
+                &daemon_path.display().to_string(),
+                &text,
+                cfg,
+                &config::routing::AdapterCatalog::builtin(),
+            )
+        },
+    );
+    if problems.is_empty() && daemon_err.is_none() && routing.is_empty() {
         stdout_println(format_args!("OK"));
     } else {
         for p in problems {
+            eprintln!("{}:{}: {}", p.file, p.line, p.message);
+        }
+        for p in routing {
             eprintln!("{}:{}: {}", p.file, p.line, p.message);
         }
         if let Some(e) = daemon_err {
             eprintln!("{}: {}", daemon_path.display(), e);
         }
         std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn cmd_restore(
+    project: &str,
+    from: Option<&str>,
+    from_mirror: Option<&str>,
+    force: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
+        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let p = daemon_projects(&cfg)
+        .into_iter()
+        .find(|p| p.name == project)
+        .ok_or_else(|| format!("no project '{project}' in daemon.yaml"))?;
+    match (from, from_mirror) {
+        (Some(from), None) => {
+            hboard_sqlite::restore(
+                std::path::Path::new(&p.db_path),
+                std::path::Path::new(from),
+                force,
+            )?;
+            stdout_println(format_args!("restored {} from {from}", p.db_path));
+        }
+        (None, Some(target)) => {
+            hboard::mirror::restore_from_mirror(
+                &home_dir().join(".hboard"),
+                project,
+                target,
+                std::path::Path::new(&p.db_path),
+                force,
+            )?;
+            stdout_println(format_args!("restored {} from mirror {target}", p.db_path));
+        }
+        _ => return Err("restore needs exactly one of --from or --from-mirror".into()),
+    }
+    Ok(())
+}
+
+fn cmd_mirror(action: &MirrorAction) -> Result<(), Box<dyn std::error::Error>> {
+    let home = home_dir();
+    let data_dir = home.join(".hboard");
+    let cfg = config::DaemonConfig::load(&data_dir.join("daemon.yaml"))
+        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let projects = daemon_projects(&cfg);
+    let dbs: Vec<hboard::mirror::ProjectDb> = projects
+        .iter()
+        .map(|project| hboard::mirror::ProjectDb {
+            name: project.name.clone(),
+            db_path: project.db_path.clone(),
+        })
+        .collect();
+    let now = hboard_core::engine::clock::real_clock().now_epoch();
+    let request = hboard::mirror::MirrorRequest {
+        data_dir: &data_dir,
+        home: &home,
+        projects: &dbs,
+        backup: &cfg.backup,
+        token_store: &cfg.token_store,
+        now,
+    };
+    match action {
+        MirrorAction::Status => {
+            stdout_println(format_args!(
+                "{}",
+                hboard::mirror::status_text(&data_dir, &cfg.backup, now)
+            ));
+        }
+        MirrorAction::Run => hboard::mirror::run_mirror(&request)?,
+        MirrorAction::Verify => hboard::mirror::verify_mirror(&data_dir)?,
     }
     Ok(())
 }
@@ -1716,9 +1792,35 @@ fn daemon_projects(cfg: &config::DaemonConfig) -> Vec<config::daemon::ProjectCon
             adapter: "sqlite".into(),
             db_path: format!("{}/.hboard/default/board.db", home_dir().display()),
             config_dir: None,
+            content: std::collections::BTreeMap::new(),
         }]
     } else {
         cfg.projects.clone()
+    }
+}
+
+fn sweep_project_content(store: &SqliteStore, now: i64) {
+    use hboard_core::store::content::ContentStore;
+    let route = |name: &str| -> Option<&dyn ContentStore> {
+        if name == "sqlite" {
+            Some(store)
+        } else {
+            None
+        }
+    };
+    if let Err(error) = store.sweep_content(now, route) {
+        hlog!(
+            Warn,
+            "content_sweep",
+            serde_json::json!({ "err": error.to_string() })
+        );
+    }
+    if let Err(error) = store.reconcile_with(now, route) {
+        hlog!(
+            Warn,
+            "content_drift",
+            serde_json::json!({ "err": error.to_string() })
+        );
     }
 }
 
@@ -1734,6 +1836,20 @@ async fn run_daemon(
     // S4: validate daemon.yaml itself (public_url shape) with B3-style codes.
     if let Err(e) = config::validator::validate_daemon(&cfg) {
         eprint!("{e}");
+        std::process::exit(2);
+    }
+    let daemon_path = home_dir().join(".hboard/daemon.yaml");
+    let daemon_text = std::fs::read_to_string(&daemon_path).unwrap_or_default();
+    let routing = config::routing::validate_routing(
+        &daemon_path.display().to_string(),
+        &daemon_text,
+        &cfg,
+        &config::routing::AdapterCatalog::builtin(),
+    );
+    if !routing.is_empty() {
+        for problem in routing {
+            eprintln!("{}:{}: {}", problem.file, problem.line, problem.message);
+        }
         std::process::exit(2);
     }
     // S4: the listen rule is decided BEFORE binding; a refusal binds nothing.
@@ -1840,13 +1956,20 @@ async fn run_daemon(
     let sweeping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let last_sweep = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let sweeper_engines = engines.clone();
+    let sweeper_stores = stores.clone();
+    let sweeper_projects: Vec<(String, String)> = projects
+        .iter()
+        .map(|project| (project.name.clone(), project.db_path.clone()))
+        .collect();
+    let sweeper_backup = cfg.backup.clone();
+    let sweeper_token_store = cfg.token_store.clone();
+    let sweeper_home = home_dir();
     let sweeper_flag = Arc::clone(&sweeping);
     let sweeper_last = Arc::clone(&last_sweep);
     let sweeper_clock = Arc::clone(&clock);
+    let sweep_every = cfg.sweep_interval_secs.max(1);
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
-            cfg.sweep_interval_secs.max(1),
-        ));
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(sweep_every));
         loop {
             interval.tick().await;
             sweeper_flag.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1859,10 +1982,30 @@ async fn run_daemon(
                     );
                 }
             }
-            sweeper_last.store(
-                sweeper_clock.now_epoch(),
-                std::sync::atomic::Ordering::SeqCst,
-            );
+            let now = sweeper_clock.now_epoch();
+            for store in &sweeper_stores {
+                sweep_project_content(store, now);
+            }
+            let project_dbs: Vec<hboard::mirror::ProjectDb> = sweeper_projects
+                .iter()
+                .map(|(name, db_path)| hboard::mirror::ProjectDb {
+                    name: name.clone(),
+                    db_path: db_path.clone(),
+                })
+                .collect();
+            let data_dir = sweeper_home.join(".hboard");
+            let request = hboard::mirror::MirrorRequest {
+                data_dir: &data_dir,
+                home: &sweeper_home,
+                projects: &project_dbs,
+                backup: &sweeper_backup,
+                token_store: &sweeper_token_store,
+                now,
+            };
+            if let Err(error) = hboard::mirror::on_sweep(&request) {
+                hlog!(Warn, "mirror_sweep", serde_json::json!({ "err": error }));
+            }
+            sweeper_last.store(now, std::sync::atomic::Ordering::SeqCst);
             sweeper_flag.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     });
@@ -1947,6 +2090,7 @@ async fn run_daemon(
         devices: std::sync::Arc::new(devices_db),
         active_devices,
         device_idle_secs,
+        daemon_config: cfg.clone(),
     });
     let app = api::server::router(state);
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();

@@ -147,3 +147,31 @@ Project paths resolve to null when outside the daemon data directory or unavaila
 ```
 
 Project selection follows Board. Session health is `active`, `quiet`, or `at_risk`. Render role metadata and session declarations as plain text.
+
+## PL-12 · Content routing on settings
+
+`GET /v1/settings` keeps every existing field. Each project object includes `content_routing` in addition to `engine_adapter` and `content_adapters`. A project with no `content:` section is one row: group `default`, adapter `sqlite`.
+
+```json
+{"group":"default","adapter":"sqlite","capabilities":["durable_write","markdown_body","typed_links","revision_history"]}
+```
+
+`content_adapters` is the sorted names of those adapters. SQLite does not report `external_edit_detection`.
+
+## PL-13 · Drift on the record and on Needs you
+
+`GET /v1/records/{id}` adds `drifted` (boolean) beside `record`, `verdicts`, and `steps`. The handler reconciles that document first. Existing fields stay.
+
+`GET /v1/needs-you` adds `drift` after `waiting_spec_rows`. Each item is `doc_id`, `external_digest`, `detected_at`, and `choices` of `adopt` and `overwrite`. An empty list is `[]`. A later questions array, if one is added, appends after `drift`.
+
+`POST /v1/documents/{id}/drift` with `{"choice":"adopt"}` or `{"choice":"overwrite"}`. Same cookie and origin checks as the other owner posts. `200` and `{"ok":true,"doc_id","choice"}` on success. `400` `bad_choice` when `choice` is missing or anything else. `404` `not_found` when no open item exists. `409` when the store returns `drift_already_chosen` or `nested_transaction`. `500` `store` for other store errors. Adopt and overwrite do not change approved content. The UI for the two choices is a later order.
+
+## PL-15 · Backup block
+
+`GET /v1/settings` adds a read-only `backup` object. The historical settings example above stays as it was. This block is additive.
+
+```json
+{"targets":[{"name":"disk","type":"dir","last_success":null,"last_failure":null}],"newest_set_age_seconds":null,"newest_set_bytes":null}
+```
+
+`type` is `dir` or `command`. Times are Unix seconds, or null when that target has not succeeded or failed. The browser does not receive a path, a command argv, or the last error string. Show the target name and type only.

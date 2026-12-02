@@ -6,6 +6,62 @@ use sha2::{Digest, Sha256};
 
 use super::StoreError;
 
+/// Capabilities the built-in SQLite content store reports.
+///
+/// Structured fields, external edit detection, and list filtering stay off:
+/// routing must not require them, or the default store would be refused.
+#[must_use]
+pub fn sqlite_content_capabilities() -> ContentCapabilities {
+    ContentCapabilities {
+        durable_write: true,
+        markdown_body: true,
+        typed_links: true,
+        revision_history: true,
+        ..ContentCapabilities::default()
+    }
+}
+
+/// Names of the capabilities that are set, in catalogue order.
+#[must_use]
+pub fn capability_names(caps: ContentCapabilities) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if caps.durable_write {
+        names.push("durable_write");
+    }
+    if caps.markdown_body {
+        names.push("markdown_body");
+    }
+    if caps.structured_fields {
+        names.push("structured_fields");
+    }
+    if caps.typed_links {
+        names.push("typed_links");
+    }
+    if caps.revision_history {
+        names.push("revision_history");
+    }
+    if caps.external_edit_detection {
+        names.push("external_edit_detection");
+    }
+    if caps.list_filter {
+        names.push("list_filter");
+    }
+    names
+}
+
+/// Canon selection stub: a drifted document is not canon.
+#[must_use]
+pub fn select_canon(
+    doc_ids: &[String],
+    drifted: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    doc_ids
+        .iter()
+        .filter(|id| !drifted.contains(id.as_str()))
+        .cloned()
+        .collect()
+}
+
 /// Optional guarantees advertised by a content adapter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[expect(
@@ -140,6 +196,18 @@ pub trait ContentStore: Send + Sync {
         _expected_digest: &str,
     ) -> Result<Revision, StoreError> {
         Err(StoreError::Backend("content_read_not_supported".into()))
+    }
+
+    /// Read a revision without checking it against the approved digest.
+    ///
+    /// Drift detection uses this. A digest mismatch is data, not an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the adapter cannot observe revisions, or the
+    /// revision is missing.
+    fn observe_revision(&self, _doc_id: &str, _revision_id: &str) -> Result<Revision, StoreError> {
+        Err(StoreError::Backend("content_observe_not_supported".into()))
     }
 }
 

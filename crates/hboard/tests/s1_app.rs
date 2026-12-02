@@ -575,37 +575,20 @@ async fn real_app_root_redirects_allowed_peers() {
 
 #[tokio::test]
 async fn root_without_override_follows_the_embedded_bundle_source() {
-    let (home, addr, mut child) = app_daemon(None, "127.0.0.1:0").await;
+    let (_home, addr, mut child) = app_daemon(None, "127.0.0.1:0").await;
     let url = format!("http://{addr}/?project=default");
     let client = client();
     let response = client.get(&url).send().await.unwrap();
     assert_eq!(response.status(), 303);
-    if env!("HB_APP_SOURCE") == "placeholder" {
-        assert_eq!(
-            response.headers().get("location").expect("header"),
-            "/login"
-        );
-        let secret = std::fs::read_to_string(home.join(".hboard/ui-secret")).unwrap();
-        let response = client
-            .get(&url)
-            .header("Cookie", format!("hboard_ui={}", secret.trim()))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
-        let html = response.text().await.unwrap();
-        assert!(html.contains("<h2>Needs you</h2>"));
-        assert!(html.contains("action='/v1/records?project=default'"));
-    } else {
-        assert_eq!(
-            response.headers().get("location").expect("header"),
-            "/app/?project=default"
-        );
-        assert_eq!(
-            response.headers().get("cache-control").expect("header"),
-            "no-store"
-        );
-    }
+    // DN-41: every build, including the placeholder bundle, redirects to /app/.
+    assert_eq!(
+        response.headers().get("location").expect("header"),
+        "/app/?project=default"
+    );
+    assert_eq!(
+        response.headers().get("cache-control").expect("header"),
+        "no-store"
+    );
     child.kill().await.unwrap();
 }
 

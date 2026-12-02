@@ -423,3 +423,42 @@ idempotent. Canon can read the verified approved mirror during an outage.
 - Choice: acquiring a step's resources stays all-or-nothing. It also refuses when an older queued step, or an older verifying step that does not already hold a lease, wants any of the same resources and is still reserved. Older means a smaller `steps.rowid`. A waiter is reserved while a session of its role and team exists. A waiter with no such session is reserved only until its record `created_at` plus that resource's `lease_minutes`. Past that, a newer step may take the resource. The refusal is the existing `resource_busy`, and no partial lease is written. No new table and no new resources.yaml field.
 - Rejected: a fairness table or a new migration (`rowid` and `created_at` already order the wait); a new reservation key in resources.yaml (the resource lease length is already the bound); preemption of a live lease (heartbeat, submit, verdict, hold, withdraw, and the sweeper stay as they are); letting a targeted `claim_next` skip an older waiter.
 - Limits: the reservation is measured from the record's `created_at`, not from the moment the resource became free. Two records filed in the same second are ordered by `rowid`. A claimable waiter keeps its place with no timeout. Lease expiry and the sweeper are unchanged.
+
+## DN-53: Routing and validation codes
+
+- `~/.hboard/daemon.yaml` gains `adapters:` and, per project, `content:`. A content key is `default`, a group (`roadmap`, `product`), or one kind those groups contain. The value is an adapter name. A project with no `content:` section uses the SQLite content store for every kind, which is the previous behavior.
+- Unknown adapter name is E-CFG-050. A kind group routed to an adapter that lacks a required capability is E-CFG-051. An engine adapter that does not report transactions is E-CFG-052. A credential written in the file (`api_key`, `token`, `password`, `secret`, `credential`) is E-CFG-053. `api_key_env` is a variable name and is allowed. A content key that is not a group or a content kind is E-CFG-054. An adapter type that is not built is E-CFG-055. Engine kinds `task` and `spec_row` are not content kinds.
+- `hboard validate` prints each problem as `file:line: message` and exits 1. Daemon startup exits 2. `hboard doctor` fails on the same text. The messages are fixtures in `crates/hboard-core/tests/routing_config.rs`.
+
+## DN-54: Capability requirements, SQLite only
+
+- A content route requires `durable_write`, `markdown_body`, and `typed_links`, in that order. `revision_history` is not required. An engine adapter must report transactions.
+- Only the `sqlite` type is built. It reports those three capabilities and `revision_history`. It does not report `external_edit_detection`. Tests register other type names on `AdapterCatalog`. Registering the name `sqlite` does not replace the built-in profile.
+- `GET /v1/settings` keeps `content_adapters` and adds `engine_adapter` plus `content_routing` (group, adapter, capability names) on each project. A project missing from daemon.yaml is one row, `default` to `sqlite`.
+
+## DN-55: Drift does not change approved content
+
+- Migration 10 adds `content_drift` (`doc_id`, `external_digest`, `external_json`, `detected_at`, `choice`). `choice` NULL means the Needs-you item is open. This does not rewrite migration 8 or migration 9.
+- Reconcile runs in the daemon sweeper after the publish sweep, and on read of `GET /v1/records/{id}`. It marks drift only when the routed adapter reports `external_edit_detection` and the observed digest differs from the approved digest. A backend error or an adapter that cannot observe is not drift. Matching digests delete the row.
+- A drifted document is excluded from canon selection. `GET /v1/records/{id}` adds `drifted`. `GET /v1/needs-you` adds `drift` after `waiting_spec_rows`, with `doc_id`, `external_digest`, `detected_at`, and `choices` `adopt` and `overwrite`. A later questions array appends after `drift`.
+- `POST /v1/documents/{id}/drift` with `{"choice":"adopt"}` or `"overwrite"` is the choice. Adopt stages a proposed revision and a pending gate approval. It does not change `current_revision`, `current_digest`, or `approved_revisions`. Overwrite republishes the approved revision through the routed adapter and deletes the open drift row. Neither choice writes approved content directly. The flag stays until the digests match or overwrite clears the row.
+- Reconcile does not enqueue another outbox row. A publish that fails once still publishes exactly once after it becomes due.
+
+## DN-56: Backup sets, dir and command targets
+
+- A set is a `VACUUM INTO` snapshot of one project database, an NDJSON tail in the `hboard export` format for events strictly after that snapshot's last event id, and `manifest.json` (project, schema version, binary version, last event id, file hashes, row counts). The tail is empty at snapshot time. No compression. The snapshot is the raw SQLite file.
+- Targets are `dir` (a path) and `command` (an `argv` list). The daemon runs `command` with `Command`, not a shell. The child environment is cleared and then contains only `HBOARD_BACKUP_DIR` (the set directory) and `PATH`. A metacharacter in a path is one argument. A target failure is recorded with its time and does not fail the snapshot or the other targets.
+- Files are mode 0600 and directories are mode 0700. The local staging directory is `{data_dir}/mirror/sets/{set_id}/`. `include` defaults to `projects`. `devices` and `tokens` are opt-in. A file named `ui-secret` is never copied.
+- The sweeper drives `schedule` and `tail_every_minutes` with the injected clock. The first sweep that sees a schedule only records the next snapshot time. `hboard mirror run` snapshots immediately and does not reset that time. A tail refresh updates the local set and `dir` copies. It does not run `command` targets again.
+
+## DN-57: Retention and verify
+
+- `keep.daily` and `keep.weekly` count distinct UTC days and ISO weeks. The mirror deletes sets outside that budget. It never deletes the newest set, and it never deletes the newest verified set.
+- `hboard mirror verify` restores the newest set into a temporary directory, runs the integrity and schema checks, compares row counts with the manifest, and then marks every delivery of that set id verified. A flipped byte fails with `backup_hash_mismatch` before restore.
+- `hboard restore --project <p> --from-mirror <target>` uses the same guards as `hboard restore`: refuse a database a daemon holds, a newer schema, and a corrupt file. It also checks the manifest hashes. Exactly one of `--from` and `--from-mirror` is required.
+
+## DN-58: Settings and doctor visibility
+
+- `GET /v1/settings` adds a read-only `backup` object: `targets` (name, type, `last_success`, `last_failure`), `newest_set_age_seconds`, and `newest_set_bytes`. The browser does not receive a path, a command argv, or `last_error`.
+- `hboard mirror status` may print a `dir` path and `last_error`. It never prints command argv.
+- `hboard doctor` prints one info line per distinct adapter, `adapter {name} capabilities: {names}`. That line does not change the exit code. When `backup.schedule` is set and at least one target is configured, doctor warns `no verified backup set` until one is verified, or `newest verified backup set is older than twice the snapshot schedule` when the newest verified set is older than that. No schedule, or no targets, produces no mirror warning.

@@ -1,7 +1,7 @@
 # CONFIG ERRORS — stable codes
 
 Every configuration error starts with a stable `E-CFG-nnn` code. The codes in
-`crates/hboard-core/src/config/{validator,workflows,daemon}.rs` and this table
+`crates/hboard-core/src/config/{validator,workflows,daemon,routing}.rs` and this table
 are checked to be the same set by `every_error_code_is_documented`
 (crates/hboard-core/tests/config_errors.rs).
 
@@ -49,3 +49,9 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-047 | Project references an unknown library role | Use a name from the shared roles.yaml |
 | E-CFG-048 | Project uses a shared role without an existing library directory | Set roles_library in daemon.yaml to the library directory |
 | E-CFG-049 | Shared role is missing a nonblank description | Add a description to the library role |
+| E-CFG-050 | A content route or the engine names an adapter that `adapters:` does not define, and the name is not `sqlite` | Name the adapter under `adapters:` or use `sqlite` |
+| E-CFG-051 | A content group is routed to an adapter that lacks `durable_write`, `markdown_body`, or `typed_links` | Route that group to an adapter that reports the missing capability |
+| E-CFG-052 | The engine adapter does not report transactions | Use an adapter that reports transactions, or `sqlite` |
+| E-CFG-053 | A credential (`api_key`, `token`, `password`, `secret`, or `credential`) is written in the file | Name an environment variable instead, for example `api_key_env` |
+| E-CFG-054 | A `content:` key is not `default`, `roadmap`, `product`, or a content kind those groups contain | Use a known group or kind |
+| E-CFG-055 | An adapter's `type` is not built into this binary | Use `type: sqlite`. No other type is built |

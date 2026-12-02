@@ -335,6 +335,7 @@ fn every_error_code_is_documented() {
         "crates/hboard-core/src/config/validator.rs",
         "crates/hboard-core/src/config/workflows.rs",
         "crates/hboard-core/src/config/daemon.rs",
+        "crates/hboard-core/src/config/routing.rs",
         // S1: the daemon-side startup error (HBOARD_APP_DIR) lives in hboard.
         "crates/hboard/src/app.rs",
         // S4: the listen refusal (E-CFG-043) lives in the API server.

@@ -148,6 +148,7 @@ async fn start_projects(three: bool) -> Daemon {
             std::sync::Mutex::new(std::collections::HashMap::new()),
         ), // S5
         device_idle_secs: 90 * 86_400, // S5
+        daemon_config: hboard_core::config::DaemonConfig::default(),
     };
     let app = router(Arc::new(state));
     tokio::spawn(async move {

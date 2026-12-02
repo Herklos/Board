@@ -64,6 +64,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("/v1/agents", "GET"),
     ("/v1/records", "POST"),
     ("/v1/records/default%231", "GET"),
+    ("/v1/documents/default%231/drift", "POST"),
     ("/v1/approvals/a1/decide", "POST"),
     ("/v1/holds/default%231/release", "POST"),
     ("/v1/holds/default%231/reopen", "POST"),

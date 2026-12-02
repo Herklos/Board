@@ -68,6 +68,8 @@ pub struct ApiState {
     pub active_devices: Arc<std::sync::Mutex<HashMap<String, (String, i64)>>>,
     /// S5: idle expiry for device sessions (daemon.yaml `device_idle_days`).
     pub device_idle_secs: i64,
+    /// Daemon configuration captured at startup, for settings and routing.
+    pub daemon_config: hboard_core::config::daemon::DaemonConfig,
 }
 
 impl std::fmt::Debug for ApiState {
@@ -122,6 +124,7 @@ impl ApiState {
             },
             active_devices: Arc::new(std::sync::Mutex::new(HashMap::new())),
             device_idle_secs: 90 * 86_400,
+            daemon_config: hboard_core::config::daemon::DaemonConfig::default(),
         }
     }
 
@@ -210,6 +213,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/agents", &["GET"]),
     ("/v1/records", &["POST"]),
     ("/v1/records/{id}", &["GET"]),
+    ("/v1/documents/{id}/drift", &["POST"]),
     ("/v1/approvals/{id}/decide", &["POST"]),
     ("/v1/holds/{target}/release", &["POST"]),
     ("/v1/holds/{target}/reopen", &["POST"]),
@@ -239,6 +243,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/agents", "GET") => get(owner_info::agents),
         ("/v1/records", "POST") => post(create_record),
         ("/v1/records/{id}", "GET") => get(record_detail),
+        ("/v1/documents/{id}/drift", "POST") => post(choose_drift),
         ("/v1/approvals/{id}/decide", "POST") => post(decide_approval),
         ("/v1/holds/{target}/release", "POST") => post(hold_release),
         ("/v1/holds/{target}/reopen", "POST") => post(hold_reopen),
@@ -1164,6 +1169,7 @@ struct NeedsYouResponse<'a> {
     needs_check: Vec<Step>,
     holds: Vec<Value>,
     waiting_spec_rows: Vec<Record>,
+    drift: Vec<Value>,
 }
 
 /// Inbox approval. Field order matches `serde_json::Value` (sorted keys).
@@ -1230,43 +1236,7 @@ async fn needs_you(
         .store
         .list_steps_by_state(&project, "needs_check")
         .unwrap_or_default();
-    // C9: holds of this project (record ids carry the project prefix).
-    // G3: a record hold expands with the record identified by the project and
-    // ID in target; team holds and unresolved targets omit "record" and keep
-    // the original target for hold actions.
-    let prefix = format!("{project}#");
-    let holds_all = engine
-        .store
-        .list_holds()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|h| h.target.starts_with(&prefix) || h.target.starts_with("team:"))
-        .collect::<Vec<_>>();
-    // W8-1: expand record targets with one batched query, not one get_record
-    // per hold. Record ids carry the project prefix, so the target IS the id.
-    let hold_record_ids: Vec<String> = holds_all
-        .iter()
-        .filter(|h| h.target.starts_with(&prefix))
-        .map(|h| h.target.clone())
-        .collect();
-    let hold_records = engine
-        .store
-        .list_records_by_ids(&hold_record_ids)
-        .unwrap_or_default();
-    let hold_record_by_id: HashMap<&str, &Record> =
-        hold_records.iter().map(|r| (r.id.as_str(), r)).collect();
-    let holds: Vec<Value> = holds_all
-        .iter()
-        .map(|h| {
-            let mut v = serde_json::to_value(h).unwrap_or_else(|_| json!({}));
-            if let Some(rec) = hold_record_by_id.get(h.target.as_str()) {
-                if rec.project == project {
-                    insert_field(&mut v, "record", slim_record(rec));
-                }
-            }
-            v
-        })
-        .collect::<Vec<_>>();
+    let holds = hold_items(engine.store.as_ref(), &project);
     // Spec rows waiting for approval (not yet approved).
     let waiting_spec = engine
         .store
@@ -1311,10 +1281,67 @@ async fn needs_you(
         .iter()
         .map(|approval| project_approval(approval, &project, &step_by_id, &record_by_id, &titles))
         .collect();
-    match write_needs_you_body(&approval_rows, &needs_check, &holds, &waiting_spec) {
+    let drift = drift_items(engine.store.as_ref());
+    match write_needs_you_body(&approval_rows, &needs_check, &holds, &waiting_spec, &drift) {
         Ok(bytes) => json_bytes(bytes),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// C9: holds of this project (record ids carry the project prefix).
+/// G3: a record hold expands with the record identified by the project and
+/// ID in target; team holds and unresolved targets omit "record" and keep
+/// the original target for hold actions.
+fn hold_items(store: &dyn hboard_core::store::Store, project: &str) -> Vec<Value> {
+    let prefix = format!("{project}#");
+    let holds_all = store
+        .list_holds()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|hold| hold.target.starts_with(&prefix) || hold.target.starts_with("team:"))
+        .collect::<Vec<_>>();
+    // W8-1: expand record targets with one batched query, not one get_record
+    // per hold. Record ids carry the project prefix, so the target IS the id.
+    let hold_record_ids: Vec<String> = holds_all
+        .iter()
+        .filter(|hold| hold.target.starts_with(&prefix))
+        .map(|hold| hold.target.clone())
+        .collect();
+    let hold_records = store
+        .list_records_by_ids(&hold_record_ids)
+        .unwrap_or_default();
+    let hold_record_by_id: HashMap<&str, &Record> = hold_records
+        .iter()
+        .map(|rec| (rec.id.as_str(), rec))
+        .collect();
+    holds_all
+        .iter()
+        .map(|hold| {
+            let mut value = serde_json::to_value(hold).unwrap_or_else(|_| json!({}));
+            if let Some(rec) = hold_record_by_id.get(hold.target.as_str()) {
+                if rec.project == project {
+                    insert_field(&mut value, "record", slim_record(rec));
+                }
+            }
+            value
+        })
+        .collect()
+}
+
+fn drift_items(store: &dyn hboard_core::store::Store) -> Vec<Value> {
+    store
+        .list_open_drift()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| {
+            json!({
+                "doc_id": item.doc_id,
+                "external_digest": item.external_digest,
+                "detected_at": item.detected_at,
+                "choices": ["adopt", "overwrite"],
+            })
+        })
+        .collect()
 }
 
 /// `application/json` body. Same header `Json` would set.
@@ -1543,13 +1570,14 @@ fn write_approval(out: &mut Vec<u8>, row: &NeedsYouApproval<'_>) {
 
 /// Inbox JSON. Approval rows are written directly. The other sections use
 /// serde so their field order stays the struct order. The keys are
-/// `approvals`, `needs_check`, `holds`, then `waiting_spec_rows`.
-/// A later questions array appends after `waiting_spec_rows`.
+/// `approvals`, `needs_check`, `holds`, `waiting_spec_rows`, then `drift`.
+/// A later questions array appends after `drift`.
 fn write_needs_you_body(
     approvals: &[NeedsYouApproval<'_>],
     needs_check: &[Step],
     holds: &[Value],
     waiting_spec_rows: &[Record],
+    drift: &[Value],
 ) -> Result<Vec<u8>, serde_json::Error> {
     let mut out = Vec::with_capacity(approvals.len().saturating_mul(384).saturating_add(256));
     out.extend_from_slice(br#"{"approvals":["#);
@@ -1565,6 +1593,8 @@ fn write_needs_you_body(
     serde_json::to_writer(&mut out, holds)?;
     out.extend_from_slice(br#","waiting_spec_rows":"#);
     serde_json::to_writer(&mut out, waiting_spec_rows)?;
+    out.extend_from_slice(br#","drift":"#);
+    serde_json::to_writer(&mut out, drift)?;
     out.push(b'}');
     Ok(out)
 }
@@ -2067,9 +2097,65 @@ async fn record_detail(
             // G4: the record's steps in run/flow order; [] when none exist.
             // The record, verdicts and missing-record responses are unchanged.
             let steps = engine.store.list_steps_for_record(&id).unwrap_or_default();
-            Json(json!({ "record": rec, "verdicts": verdicts, "steps": steps })).into_response()
+            let _ = engine
+                .store
+                .reconcile_document(&id, state.clock.now_epoch());
+            let drifted = engine.store.document_drifted(&id).unwrap_or(false);
+            Json(json!({ "record": rec, "verdicts": verdicts, "steps": steps, "drifted": drifted }))
+                .into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, Json(json!({"error":"not found"}))).into_response(),
+    }
+}
+
+/// POST /v1/documents/{id}/drift — adopt or overwrite an open drift item.
+async fn choose_drift(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(q): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+    body: UiBody,
+) -> Response {
+    if let Some(response) = gate(&state, &headers, peer.ip()) {
+        return response;
+    }
+    if !origin_ok(&state, &headers) {
+        return foreign_origin();
+    }
+    let choice = body
+        .json
+        .get("choice")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if choice != "adopt" && choice != "overwrite" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": { "code": "bad_choice", "rule": "choice must be adopt or overwrite.", "next": "Send adopt or overwrite." } })),
+        )
+            .into_response();
+    }
+    let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
+    match engine
+        .store
+        .choose_drift(&id, choice, state.clock.now_epoch())
+    {
+        Ok(()) => Json(json!({ "ok": true, "doc_id": id, "choice": choice })).into_response(),
+        Err(StoreError::NotFound(_)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"ok": false, "error": {"code": "not_found", "rule": "No open drift item for this document.", "next": "Refresh the needs-you list."}})),
+        )
+            .into_response(),
+        Err(StoreError::Conflict(code)) => (
+            StatusCode::CONFLICT,
+            Json(json!({"ok": false, "error": {"code": code, "rule": "The drift choice was refused.", "next": "Refresh the needs-you list."}})),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": {"code": "store", "rule": error.to_string()}})),
+        )
+            .into_response(),
     }
 }
 
@@ -3293,11 +3379,13 @@ mod needs_you_order {
         let needs_check = vec![step("nc", "rec", "check")];
         let holds = vec![json!({"reason": "h", "target": "default#x"})];
         let waiting = vec![record("spec", "default", "{}", None)];
+        let drift = vec![json!({"choices": ["adopt", "overwrite"], "doc_id": "default#1"})];
         let hand = super::write_needs_you_body(
             std::slice::from_ref(&view),
             &needs_check,
             &holds,
             &waiting,
+            &drift,
         )
         .unwrap();
         let expected = serde_json::to_vec(&super::NeedsYouResponse {
@@ -3305,15 +3393,17 @@ mod needs_you_order {
             needs_check,
             holds,
             waiting_spec_rows: waiting,
+            drift,
         })
         .unwrap();
         assert_eq!(hand, expected, "hand-written inbox diverged from serde");
-        let empty = super::write_needs_you_body(&[], &[], &[], &[]).unwrap();
+        let empty = super::write_needs_you_body(&[], &[], &[], &[], &[]).unwrap();
         let empty_expected = serde_json::to_vec(&super::NeedsYouResponse {
             approvals: vec![],
             needs_check: vec![],
             holds: vec![],
             waiting_spec_rows: vec![],
+            drift: vec![],
         })
         .unwrap();
         assert_eq!(empty, empty_expected, "empty inbox diverged from serde");

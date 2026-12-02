@@ -8,6 +8,7 @@ pub mod export;
 pub mod first_run;
 pub mod grants;
 pub mod log;
+pub mod mirror;
 pub mod store;
 pub mod tokens;
 pub mod up;

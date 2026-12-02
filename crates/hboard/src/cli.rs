@@ -190,10 +190,19 @@ pub enum Commands {
         project: String,
         /// Path of the backup file to restore.
         #[arg(long)]
-        from: String,
+        from: Option<String>,
+        /// Target name whose newest mirror set is restored.
+        #[arg(long)]
+        from_mirror: Option<String>,
         /// Restore even when a daemon holds the database lock.
         #[arg(long)]
         force: bool,
+    },
+    /// Backup mirror status, a manual snapshot, or a verify.
+    Mirror {
+        /// Status, run, or verify.
+        #[command(subcommand)]
+        action: MirrorAction,
     },
     /// H7: health checks on the daemon home and project databases.
     Doctor {
@@ -250,6 +259,17 @@ pub enum Commands {
         #[arg(long, global = true)]
         url: Option<String>,
     },
+}
+
+/// `mirror` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum MirrorAction {
+    /// Print each target's name, type, and the newest set.
+    Status,
+    /// Snapshot every project database now.
+    Run,
+    /// Restore the newest set into a temporary directory and check it.
+    Verify,
 }
 
 /// `devices` subcommands: list paired devices, or revoke one.

@@ -282,3 +282,32 @@
 | daemon_check_names_projects_and_an_empty_list | crates/hboard/tests/w13_first_run.rs | pass |
 | enroll_prints_bash_and_fish_and_launch_hides_the_token | crates/hboard/tests/w13_first_run.rs | pass |
 | reverse_harness_pairing_accepted_and_same_family_refused | crates/hboard/tests/w13_first_run.rs | pass |
+
+## Work order 19
+
+| Requirement | Test | Status |
+|---|---|---|
+| PL-12 missing content section uses sqlite | crates/hboard-core/tests/routing_config.rs `missing_content_section_uses_sqlite` | pass |
+| PL-12 E-CFG-050 unknown adapter | `unknown_adapter_name` | pass |
+| PL-12 E-CFG-051 capability refusal | `capability_refusal` | pass |
+| PL-12 E-CFG-052 engine without transactions | `engine_adapter_without_transactions` | pass |
+| PL-12 E-CFG-053 credential in the file, env name allowed | `credential_written_in_the_file`, `environment_variable_name_is_allowed` | pass |
+| PL-12 E-CFG-054 unknown content kind | `content_group_names_an_unknown_kind` | pass |
+| PL-12 E-CFG-055 type not built | `adapter_type_is_not_built` | pass |
+| PL-12 codes match CONFIG_ERRORS.md | crates/hboard-core/tests/config_errors.rs `every_error_code_is_documented` | pass |
+| PL-13 outside edit drifts and canon excludes it | crates/hboard/tests/pl13_drift.rs `outside_edit_drifts_and_canon_excludes_it` | pass |
+| PL-13 adopt leaves approved content | `adopt_proposes_the_outside_text_and_leaves_approved_content` | pass |
+| PL-13 overwrite republishes and clears the flag | `overwrite_republishes_the_approved_revision_and_clears_the_flag` | pass |
+| PL-13 no detection means no drift | `adapter_without_edit_detection_never_marks_drift` | pass |
+| PL-13 outbox publishes once after drift | `outbox_publishes_once_after_drift_handling` | pass |
+| PL-14 restore and doctor integrity | crates/hboard/tests/pl14_mirror.rs `snapshot_restores_and_doctor_has_no_integrity_failure` | pass |
+| PL-14 flipped byte refused | `flipped_byte_is_refused` | pass |
+| PL-14 restore refuses a live database | `restore_refuses_a_database_a_daemon_holds` | pass |
+| PL-14 retention with an injected clock | `retention_keeps_newest_verified_and_the_budget` and `mirror::tests::retention_keeps_newest_verified_and_the_budget` | pass |
+| PL-14 failing command recorded, dir still succeeds, no shell | `failing_command_is_recorded_and_dir_still_succeeds` | pass |
+| PL-14 snapshot while a writer runs | `snapshot_during_writes_verifies` | pass |
+| PL-14 tail plus snapshot matches live counts | `tail_plus_snapshot_matches_live_counts` | pass |
+| PL-14 devices and tokens opt-in, ui-secret absent | `devices_and_tokens_are_opt_in_and_the_ui_secret_is_absent` | pass |
+| PL-15 doctor age warning and adapter capabilities | `doctor_warns_when_the_verified_set_is_old_and_lists_adapter_capabilities` | pass |
+| PL-14 mirror and restore CLI parse | `mirror_commands_parse` | pass |
+| PL-14 ISO week and stale schedule | `mirror::tests::iso_week_of_2024_01_01_is_week_1`, `daily_schedule_is_stale_after_two_intervals` | pass |

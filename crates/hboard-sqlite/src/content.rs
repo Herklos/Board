@@ -1,12 +1,22 @@
 //! SQLite revision storage, approved mirror, and publish outbox.
 
 use hboard_core::store::{
-    content::{ContentCapabilities, ContentStore, Revision},
-    StoreError,
+    content::{content_digest, ContentCapabilities, ContentStore, Revision},
+    Approval, ContentDrift, Step, StoreError,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{sql_err, SqliteStore};
+
+pub(super) const DRIFT_MIGRATION: &str = "
+CREATE TABLE content_drift (
+  doc_id TEXT PRIMARY KEY,
+  external_digest TEXT NOT NULL,
+  external_json TEXT NOT NULL,
+  detected_at TEXT NOT NULL,
+  choice TEXT
+);
+";
 
 pub(super) const MIGRATION: &str = "
 ALTER TABLE records ADD COLUMN current_revision TEXT;
@@ -112,13 +122,12 @@ fn insert_revision(
 
 impl ContentStore for SqliteStore {
     fn content_capabilities(&self) -> ContentCapabilities {
-        ContentCapabilities {
-            durable_write: true,
-            markdown_body: true,
-            typed_links: true,
-            revision_history: true,
-            ..ContentCapabilities::default()
-        }
+        hboard_core::store::content::sqlite_content_capabilities()
+    }
+
+    fn observe_revision(&self, doc_id: &str, revision_id: &str) -> Result<Revision, StoreError> {
+        let conn = self.lock()?;
+        load_revision(&conn, READ_PUBLISHED, doc_id, revision_id)
     }
 
     fn put_revision(&self, revision: &Revision) -> Result<(), StoreError> {
@@ -263,6 +272,339 @@ impl SqliteStore {
         }
         Ok(completed)
     }
+
+    /// Compare every approved document with the adapter that claims edit detection.
+    ///
+    /// An adapter that does not report `external_edit_detection` is skipped.
+    /// A read error is not drift. This does not write the publish outbox.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the drift table cannot be read or written.
+    pub fn reconcile_with<'a>(
+        &self,
+        now: i64,
+        adapter_for: impl Fn(&str) -> Option<&'a dyn ContentStore>,
+    ) -> Result<usize, StoreError> {
+        let rows = {
+            let conn = self.lock()?;
+            approved_pointers(&conn)?
+        };
+        let mut marked = 0;
+        for row in rows {
+            let Some(adapter) = adapter_for(&row.adapter) else {
+                continue;
+            };
+            if !adapter.content_capabilities().external_edit_detection {
+                continue;
+            }
+            let Ok(observed) = adapter.observe_revision(&row.doc_id, &row.revision_id) else {
+                continue;
+            };
+            if note_observation(self, &row, &observed, now)? {
+                marked += 1;
+            }
+        }
+        Ok(marked)
+    }
+
+    /// On-read check against this store. SQLite does not detect external edits,
+    /// so this returns without writing a drift row.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the pointer cannot be read.
+    pub fn reconcile_self(&self, doc_id: &str, now: i64) -> Result<(), StoreError> {
+        if !self.content_capabilities().external_edit_detection {
+            return Ok(());
+        }
+        let _ = (doc_id, now);
+        Ok(())
+    }
+
+    /// Whether a drift row exists for `doc_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the read fails.
+    pub fn drift_flag(&self, doc_id: &str) -> Result<bool, StoreError> {
+        let conn = self.lock()?;
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM content_drift WHERE doc_id=?1",
+                [doc_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        Ok(found.is_some())
+    }
+
+    /// Drift rows that still offer adopt and overwrite.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the read fails.
+    pub fn open_drift(&self) -> Result<Vec<ContentDrift>, StoreError> {
+        let conn = self.lock()?;
+        let mut statement = conn
+            .prepare(
+                "SELECT doc_id, external_digest, detected_at FROM content_drift
+                 WHERE choice IS NULL ORDER BY detected_at, doc_id",
+            )
+            .map_err(sql_err)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(ContentDrift {
+                    doc_id: row.get(0)?,
+                    external_digest: row.get(1)?,
+                    detected_at: row.get(2)?,
+                })
+            })
+            .map_err(sql_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(sql_err)?);
+        }
+        Ok(out)
+    }
+
+    /// Apply `adopt` or `overwrite` to an open drift row.
+    ///
+    /// Overwrite republishes the approved revision through this store.
+    /// Neither choice updates the approved mirror.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the choice is unknown, the row is missing,
+    /// or the proposal cannot be staged.
+    pub fn choose_open_drift(
+        &self,
+        doc_id: &str,
+        choice: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        match choice {
+            "adopt" => self.adopt_open_drift(doc_id, now),
+            "overwrite" => self.overwrite_with(doc_id, self),
+            _ => Err(StoreError::Conflict("bad_choice".into())),
+        }
+    }
+
+    /// Republish the approved revision through `adapter` and clear the flag.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the row is not open, the approved revision
+    /// is missing, or the adapter refuses the write. A refused write leaves
+    /// the flag set.
+    pub fn overwrite_with(
+        &self,
+        doc_id: &str,
+        adapter: &dyn ContentStore,
+    ) -> Result<(), StoreError> {
+        let revision = {
+            let conn = self.lock()?;
+            ensure_open(&conn, doc_id)?;
+            let (revision_id, digest) = conn
+                .query_row(
+                    "SELECT current_revision, current_digest FROM records
+                     WHERE id=?1 AND current_revision IS NOT NULL",
+                    [doc_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(sql_err)?
+                .ok_or_else(|| StoreError::NotFound(format!("approved content {doc_id}")))?;
+            load_revision(&conn, READ_APPROVED, doc_id, &revision_id).and_then(|revision| {
+                revision.verify_digest(&digest)?;
+                Ok(revision)
+            })?
+        };
+        adapter.put_revision(&revision)?;
+        self.lock()?
+            .execute(
+                "DELETE FROM content_drift WHERE doc_id=?1 AND choice IS NULL",
+                [doc_id],
+            )
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    fn adopt_open_drift(&self, doc_id: &str, now: i64) -> Result<(), StoreError> {
+        let conn = self.lock()?;
+        if self.in_tx.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.in_tx.store(false, std::sync::atomic::Ordering::SeqCst);
+            return Err(StoreError::Conflict("nested_transaction".into()));
+        }
+        let result = (|| {
+            conn.execute_batch("BEGIN IMMEDIATE;").map_err(sql_err)?;
+            let outcome = adopt_in_tx(&conn, doc_id, now);
+            match &outcome {
+                Ok(()) => conn.execute_batch("COMMIT;").map_err(sql_err)?,
+                Err(_) => {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                }
+            }
+            outcome
+        })();
+        self.in_tx.store(false, std::sync::atomic::Ordering::SeqCst);
+        result
+    }
+}
+
+struct ApprovedPointer {
+    doc_id: String,
+    revision_id: String,
+    digest: String,
+    adapter: String,
+}
+
+fn approved_pointers(conn: &Connection) -> Result<Vec<ApprovedPointer>, StoreError> {
+    let mut statement = conn
+        .prepare(
+            "SELECT id, current_revision, current_digest, content_adapter FROM records
+             WHERE current_revision IS NOT NULL AND content_adapter IS NOT NULL
+             ORDER BY id",
+        )
+        .map_err(sql_err)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(ApprovedPointer {
+                doc_id: row.get(0)?,
+                revision_id: row.get(1)?,
+                digest: row.get(2)?,
+                adapter: row.get(3)?,
+            })
+        })
+        .map_err(sql_err)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+fn note_observation(
+    store: &SqliteStore,
+    pointer: &ApprovedPointer,
+    observed: &Revision,
+    now: i64,
+) -> Result<bool, StoreError> {
+    let mismatch = observed.digest != pointer.digest
+        || observed.digest != content_digest(&observed.body, &observed.fields);
+    let conn = store.lock()?;
+    if !mismatch {
+        conn.execute(
+            "DELETE FROM content_drift WHERE doc_id=?1",
+            [&pointer.doc_id],
+        )
+        .map_err(sql_err)?;
+        return Ok(false);
+    }
+    let json = serde_json::to_string(observed)?;
+    conn.execute(
+        "INSERT INTO content_drift (doc_id, external_digest, external_json, detected_at, choice)
+         VALUES (?1, ?2, ?3, ?4, NULL)
+         ON CONFLICT(doc_id) DO UPDATE SET
+           external_digest=excluded.external_digest,
+           external_json=excluded.external_json,
+           detected_at=excluded.detected_at
+         WHERE content_drift.choice IS NULL",
+        params![pointer.doc_id, observed.digest, json, now.to_string()],
+    )
+    .map_err(sql_err)?;
+    Ok(true)
+}
+
+fn ensure_open(conn: &Connection, doc_id: &str) -> Result<(), StoreError> {
+    let choice: Option<Option<String>> = conn
+        .query_row(
+            "SELECT choice FROM content_drift WHERE doc_id=?1",
+            [doc_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    match choice {
+        None => Err(StoreError::NotFound(format!("drift {doc_id}"))),
+        Some(Some(_)) => Err(StoreError::Conflict("drift_already_chosen".into())),
+        Some(None) => Ok(()),
+    }
+}
+
+fn adopt_in_tx(conn: &Connection, doc_id: &str, now: i64) -> Result<(), StoreError> {
+    ensure_open(conn, doc_id)?;
+    let (kind, json): (String, String) = conn
+        .query_row(
+            "SELECT r.kind, d.external_json FROM content_drift d
+             JOIN records r ON r.id=d.doc_id WHERE d.doc_id=?1",
+            [doc_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(sql_err)?;
+    let mut revision: Revision = serde_json::from_str(&json)?;
+    revision.kind = kind;
+    revision.revision_id = format!("{}-outside-{now}", revision.revision_id);
+    revision.verify_digest(&revision.digest)?;
+    let step_id = format!("drift-gate-{now}-{doc_id}");
+    let approval_id = format!("drift-adopt-{now}-{doc_id}");
+    crate::create_step(
+        conn,
+        &Step {
+            id: step_id.clone(),
+            run_id: format!("drift-run-{now}-{doc_id}"),
+            record_id: doc_id.to_string(),
+            flow_index: 0,
+            name: "gate:adopt".into(),
+            role: "person".into(),
+            team: "product".into(),
+            state: "awaiting_approval".into(),
+            attempt: 0,
+            max_attempts: 1,
+            lease_owner: None,
+            lease_expires_at: None,
+            last_activity_at: None,
+            next_run_at: None,
+            commit_sha: None,
+            payload_json: None,
+        },
+    )?;
+    crate::create_approval(
+        conn,
+        &Approval {
+            id: approval_id.clone(),
+            step_id,
+            summary: "Outside edit of an approved document".into(),
+            summary_hash: "drift-adopt".into(),
+            state: "pending".into(),
+            decided_by: None,
+            decided_at: None,
+            note: None,
+            created_at: Some(now.to_string()),
+        },
+    )?;
+    let stored = serde_json::to_string(&revision)?;
+    let inserted = conn
+        .execute(
+            "INSERT INTO content_proposals
+             SELECT a.id, r.content_adapter, ?2 FROM approvals a
+             JOIN steps s ON s.id=a.step_id JOIN records r ON r.id=s.record_id
+             WHERE a.id=?1 AND a.state='pending' AND s.name GLOB 'gate:*'
+               AND r.id=?3 AND r.kind=?4
+             ON CONFLICT(approval_id) DO NOTHING",
+            params![approval_id, stored, revision.doc_id, revision.kind],
+        )
+        .map_err(sql_err)?;
+    if inserted == 0 {
+        return Err(StoreError::Conflict("content_gate_unavailable".into()));
+    }
+    conn.execute(
+        "UPDATE content_drift SET choice='adopt' WHERE doc_id=?1 AND choice IS NULL",
+        [doc_id],
+    )
+    .map_err(sql_err)?;
+    Ok(())
 }
 
 fn due_jobs(conn: &Connection, now: i64) -> Result<Vec<DueJob>, StoreError> {

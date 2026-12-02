@@ -865,6 +865,58 @@ pub trait Store: Send + Sync {
             "resource leases not supported by this adapter".into(),
         ))
     }
+
+    /// Whether `doc_id` is marked drifted. Adapters without drift return false.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the read fails.
+    fn document_drifted(&self, doc_id: &str) -> Result<bool, StoreError> {
+        let _ = doc_id;
+        Ok(false)
+    }
+
+    /// Open drift items (no choice yet).
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the read fails.
+    fn list_open_drift(&self) -> Result<Vec<ContentDrift>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    /// Record the owner's adopt or overwrite choice for an open drift item.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter does not support drift,
+    /// `StoreError::NotFound` when no open item exists, and
+    /// `StoreError::Conflict` when the choice is not `adopt` or `overwrite`.
+    fn choose_drift(&self, doc_id: &str, choice: &str, now: i64) -> Result<(), StoreError> {
+        let _ = (doc_id, choice, now);
+        Err(StoreError::Backend("drift_not_supported".into()))
+    }
+
+    /// Compare one document with its content adapter. The default does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the comparison cannot be stored.
+    fn reconcile_document(&self, doc_id: &str, now: i64) -> Result<(), StoreError> {
+        let _ = (doc_id, now);
+        Ok(())
+    }
+}
+
+/// An open or remembered outside edit of one content document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentDrift {
+    /// Engine record id.
+    pub doc_id: String,
+    /// Digest of the object read from the content adapter.
+    pub external_digest: String,
+    /// When the mismatch was stored, as decimal Unix seconds.
+    pub detected_at: String,
 }
 
 /// An N4 resource lease held by a step.

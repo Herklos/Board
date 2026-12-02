@@ -183,6 +183,7 @@ fn projects_of(cfg: &DaemonConfig, home: &Path) -> Vec<hboard_core::config::daem
             adapter: "sqlite".into(),
             db_path: format!("{}/.hboard/default/board.db", home.display()),
             config_dir: None,
+            content: std::collections::BTreeMap::new(),
         }]
     } else {
         cfg.projects.clone()
@@ -259,6 +260,18 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
     if let Err(e) = hboard_core::config::validator::validate_daemon(&cfg) {
         out.push(Check::fail("daemon.yaml public_url", e));
     }
+    let daemon_text = std::fs::read_to_string(&daemon_yaml).unwrap_or_default();
+    for problem in hboard_core::config::routing::validate_routing(
+        &daemon_yaml.display().to_string(),
+        &daemon_text,
+        &cfg,
+        &hboard_core::config::routing::AdapterCatalog::builtin(),
+    ) {
+        out.push(Check::fail(
+            format!("{}:{}: {}", problem.file, problem.line, problem.message),
+            "fix the content routing in daemon.yaml",
+        ));
+    }
 
     // UI secret mode (created on first daemon start / login).
     let secret = home.join(".hboard/ui-secret");
@@ -327,6 +340,10 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
             "fix the machine clock; leases and cron depend on it",
         ));
     }
+    for (subject, remedy) in crate::mirror::mirror_warnings(&home.join(".hboard"), &cfg.backup, now)
+    {
+        out.push(Check::warn(subject, remedy));
+    }
 
     // Harnesses on PATH (info); hboard itself must be (warn if not).
     for h in ["claude", "codex"] {
@@ -358,6 +375,18 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
             "add it under projects: or drop --project",
         ));
         return out;
+    }
+    let mut reported_adapters = std::collections::BTreeSet::new();
+    for project_cfg in &selected {
+        for view in hboard_core::config::routing::route_views(project_cfg, &cfg) {
+            if reported_adapters.insert(view.adapter.clone()) {
+                out.push(Check::info(format!(
+                    "adapter {} capabilities: {}",
+                    view.adapter,
+                    view.capabilities.join(", ")
+                )));
+            }
+        }
     }
     for p in &selected {
         let name = &p.name;

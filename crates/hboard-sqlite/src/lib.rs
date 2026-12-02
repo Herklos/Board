@@ -6,8 +6,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
 use hboard_core::store::{
-    Agent, Approval, Event, Fact, Hold, LandingLease, Record, RecordFilter, ResourceLease, Run,
-    Schedule, Session, Step, Store, StoreError, Verdict,
+    Agent, Approval, ContentDrift, Event, Fact, Hold, LandingLease, Record, RecordFilter,
+    ResourceLease, Run, Schedule, Session, Step, Store, StoreError, Verdict,
 };
 
 /// Convert any backend error into a `StoreError`.
@@ -104,10 +104,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     ),
     (8, "approved content and publish outbox", content::MIGRATION),
     (9, "agents.memberships", "ALTER TABLE agents ADD COLUMN memberships TEXT;"),
+    (10, "content drift", content::DRIFT_MIGRATION),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -642,6 +643,69 @@ pub fn restore(
     Ok(())
 }
 
+/// Point-in-time facts read from a database file without migrating it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbInspection {
+    /// Highest applied `schema_migrations` version.
+    pub schema_version: i64,
+    /// `PRAGMA integrity_check` result. `ok` is a clean file.
+    pub integrity: String,
+    /// `MAX(events.seq)`, or 0 when the table is empty.
+    pub last_event_id: i64,
+    /// Row counts for the exported tables.
+    pub counts: std::collections::BTreeMap<String, i64>,
+}
+
+const INSPECT_TABLES: &[&str] = &[
+    "records",
+    "runs",
+    "steps",
+    "verdicts",
+    "approvals",
+    "facts",
+    "sessions",
+    "events",
+];
+
+/// Open `path` read-only and collect integrity, schema, and row counts.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be opened or a count query fails.
+pub fn inspect_database(path: &std::path::Path) -> Result<DbInspection, String> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check;", [], |row| row.get(0))
+        .map_err(|e| format!("integrity_check: {e}"))?;
+    let schema_version: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version),0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let last_event_id: i64 = conn
+        .query_row("SELECT COALESCE(MAX(seq),0) FROM events", [], |row| {
+            row.get(0)
+        })
+        .unwrap_or(0);
+    let mut counts = std::collections::BTreeMap::new();
+    for table in INSPECT_TABLES {
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        let count: i64 = conn
+            .query_row(&sql, [], |row| row.get(0))
+            .map_err(|e| format!("count {table}: {e}"))?;
+        counts.insert((*table).to_string(), count);
+    }
+    Ok(DbInspection {
+        schema_version,
+        integrity,
+        last_event_id,
+        counts,
+    })
+}
+
 impl Store for SqliteStore {
     fn schema_version(&self) -> Result<i64, StoreError> {
         SqliteStore::schema_version(self)
@@ -1001,6 +1065,22 @@ impl Store for SqliteStore {
         }));
         self.in_tx.store(false, std::sync::atomic::Ordering::SeqCst);
         result.unwrap_or_else(|p| std::panic::resume_unwind(p))
+    }
+
+    fn document_drifted(&self, doc_id: &str) -> Result<bool, StoreError> {
+        self.drift_flag(doc_id)
+    }
+
+    fn list_open_drift(&self) -> Result<Vec<ContentDrift>, StoreError> {
+        self.open_drift()
+    }
+
+    fn choose_drift(&self, doc_id: &str, choice: &str, now: i64) -> Result<(), StoreError> {
+        self.choose_open_drift(doc_id, choice, now)
+    }
+
+    fn reconcile_document(&self, doc_id: &str, now: i64) -> Result<(), StoreError> {
+        self.reconcile_self(doc_id, now)
     }
 }
 

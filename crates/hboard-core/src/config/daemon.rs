@@ -1,6 +1,7 @@
 //! Daemon configuration: ~/.hboard/daemon.yaml
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Daemon configuration.
@@ -46,6 +47,12 @@ pub struct DaemonConfig {
     /// H1: sweeper interval in seconds (default 60). Tests set it to 1.
     #[serde(default = "default_sweep_interval_secs")]
     pub sweep_interval_secs: u64,
+    /// Named content adapters. `sqlite` is available when the map omits it.
+    #[serde(default)]
+    pub adapters: BTreeMap<String, AdapterConfig>,
+    /// Scheduled backup mirror. Empty targets disable it.
+    #[serde(default)]
+    pub backup: BackupConfig,
 }
 
 fn default_sweep_interval_secs() -> u64 {
@@ -78,6 +85,8 @@ impl Default for DaemonConfig {
             public_url: None,
             listen_all_interfaces: false,
             device_idle_days: default_device_idle_days(),
+            adapters: BTreeMap::new(),
+            backup: BackupConfig::default(),
         }
     }
 }
@@ -141,6 +150,109 @@ pub struct ProjectConfig {
     /// <`repo_path>/.hboard`/.
     #[serde(default)]
     pub config_dir: Option<String>,
+    /// Kind group or kind name to content adapter name. Absent means SQLite
+    /// for every content kind.
+    #[serde(default)]
+    pub content: BTreeMap<String, String>,
+}
+
+/// One named content adapter in `daemon.yaml`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AdapterConfig {
+    /// Adapter type, such as `sqlite`. Written as `type` in YAML.
+    #[serde(rename = "type", default)]
+    pub type_name: String,
+    /// Base URL for a remote adapter.
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Remote space or workspace id.
+    #[serde(default)]
+    pub space: Option<String>,
+    /// Environment variable that holds the credential. The value is a name, not a secret.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// Remote API version string.
+    #[serde(default)]
+    pub api_version: Option<String>,
+    /// Unrecognised keys. A credential written here is refused.
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+/// Backup mirror configuration under `backup:`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupConfig {
+    /// Destinations. One failure does not cancel the others.
+    pub targets: Vec<BackupTarget>,
+    /// Cron expression for snapshots, UTC, five fields. Absent means manual only.
+    pub schedule: Option<String>,
+    /// Minutes between NDJSON tail refreshes. 0 disables the tail schedule.
+    pub tail_every_minutes: i64,
+    /// How many daily and weekly sets to keep.
+    pub keep: BackupKeep,
+    /// `projects` is always snapshotted. `devices` and `tokens` are opt-in.
+    #[serde(default = "default_backup_include")]
+    pub include: Vec<String>,
+}
+
+fn default_backup_include() -> Vec<String> {
+    vec!["projects".into()]
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self {
+            targets: Vec::new(),
+            schedule: None,
+            tail_every_minutes: 0,
+            keep: BackupKeep::default(),
+            include: default_backup_include(),
+        }
+    }
+}
+
+impl BackupConfig {
+    /// Whether `name` is listed in `include`.
+    #[must_use]
+    pub fn includes(&self, name: &str) -> bool {
+        self.include.iter().any(|item| item == name)
+    }
+}
+
+/// One backup destination. `command` takes `argv`, not a shell string.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupTarget {
+    /// Name shown in status and settings.
+    pub name: String,
+    /// `dir` or `command`. Written as `type` in YAML.
+    #[serde(rename = "type")]
+    pub type_name: String,
+    /// Directory for a `dir` target.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Argument vector for a `command` target. The daemon does not pass it through a shell.
+    #[serde(default)]
+    pub argv: Vec<String>,
+}
+
+/// Retention counts. The newest set and the newest verified set are always kept.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupKeep {
+    /// Newest set of each of this many distinct UTC days.
+    pub daily: u32,
+    /// Newest set of each of this many distinct ISO weeks.
+    pub weekly: u32,
+}
+
+impl Default for BackupKeep {
+    fn default() -> Self {
+        Self {
+            daily: 7,
+            weekly: 4,
+        }
+    }
 }
 
 impl DaemonConfig {

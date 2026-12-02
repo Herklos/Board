@@ -1,6 +1,7 @@
 //! Configuration loading and validation.
 
 pub mod daemon;
+pub mod routing;
 pub mod validator;
 pub mod workflows;
 

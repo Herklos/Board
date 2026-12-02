@@ -10,7 +10,9 @@ use axum::{
 };
 use hboard_core::{
     config::daemon::ProjectConfig,
+    config::routing::{route_views, routed_adapter_names},
     engine::{clock::parse_epoch, machine::Engine},
+    store::content::{capability_names, sqlite_content_capabilities},
     store::{Session, StoreError},
 };
 use serde_json::{json, Value};
@@ -50,6 +52,12 @@ impl SettingsPaths {
                 .filter_map(|p| Some((p.name.clone(), within_root(Path::new(&p.db_path))?)))
                 .collect(),
         }
+    }
+
+    /// Canonical data directory, when it could be resolved.
+    #[must_use]
+    pub fn data_dir(&self) -> Option<&str> {
+        self.data_dir.as_deref()
     }
 }
 
@@ -91,15 +99,30 @@ pub(super) async fn settings(
         .iter()
         .map(|engine| {
             let name = &engine.config.project;
+            let (engine_adapter, content_adapters, content_routing) =
+                project_routing(&state.daemon_config, name);
             json!({
                 "name": name,
-                "engine_adapter": "sqlite",
-                "content_adapters": ["sqlite"],
+                "engine_adapter": engine_adapter,
+                "content_adapters": content_adapters,
+                "content_routing": content_routing,
                 "config_dir": paths.config_dirs.get(name),
                 "db_path": paths.databases.get(name),
             })
         })
         .collect();
+    let backup = match paths.data_dir() {
+        Some(dir) => crate::mirror::backup_settings(
+            Path::new(dir),
+            &state.daemon_config.backup,
+            state.clock.now_epoch(),
+        ),
+        None => crate::mirror::backup_settings(
+            Path::new(""),
+            &state.daemon_config.backup,
+            state.clock.now_epoch(),
+        ),
+    };
     Json(json!({
         "editable": false,
         "listen": state.own_addr,
@@ -108,9 +131,43 @@ pub(super) async fn settings(
         "data_dir": paths.data_dir,
         "daemon_config": paths.daemon_config,
         "projects": projects,
+        "backup": backup,
         "versions": versions(),
     }))
     .into_response()
+}
+
+fn project_routing(
+    cfg: &hboard_core::config::DaemonConfig,
+    name: &str,
+) -> (String, Vec<String>, Vec<Value>) {
+    if let Some(project) = cfg.projects.iter().find(|project| project.name == name) {
+        let routing = route_views(project, cfg)
+            .into_iter()
+            .map(|view| {
+                json!({
+                    "group": view.group,
+                    "adapter": view.adapter,
+                    "capabilities": view.capabilities,
+                })
+            })
+            .collect();
+        return (
+            project.adapter.clone(),
+            routed_adapter_names(project, cfg),
+            routing,
+        );
+    }
+    let capabilities = capability_names(sqlite_content_capabilities());
+    (
+        "sqlite".into(),
+        vec!["sqlite".into()],
+        vec![json!({
+            "group": "default",
+            "adapter": "sqlite",
+            "capabilities": capabilities,
+        })],
+    )
 }
 
 pub(super) async fn agents(
