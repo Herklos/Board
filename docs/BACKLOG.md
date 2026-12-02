@@ -19,3 +19,5 @@ Locked items
 - N7, packaging without CI: scripts/release.fish and .sh, an install script, example systemd and launchd units. Acceptance: on a fresh machine it installs, hboard doctor is clean, and the daemon starts under its service manager.
 - N9, a phone-friendly web UI. Acceptance: the needs-you list and the approval page pass a 390 pixel wide layout check. Needs N8.
 - N13, fixes from docs/FIELD_NOTES.md. Needs the notes the owner returns after the field test. Each recorded failure gets a numbered entry in docs/KNOWN_GAPS.md, a test that reproduces it where possible, and a fix in its own commit.
+
+New plans (settings, agents view, storage through adapters with a backup mirror, project management, product documents) are written in the plans folder next to this file and ordered in ROADMAP.md. They use their own ids (PL-nn) and do not replace the items above. The owner agreed on 2026-12-02 to re-scope N6 to a GitHub content adapter (PL-17); the N6 entry above stays as written until that work lands.

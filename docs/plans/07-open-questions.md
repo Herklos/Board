@@ -1,0 +1,46 @@
+# 07. Open questions
+
+Status: four answered on 2026-12-02 (marked Decided), the rest waiting for the owner. Each question has a proposed default, so an agent can start the parts that do not depend on the answer. An answer is recorded as a DN entry in `docs/DECISIONS.md` by the agent that lands the work.
+
+| # | Question | Proposed default | Blocks |
+| --- | --- | --- | --- |
+| 1 | Settings: read-only first, or editable from the app from the start? | Read-only (PL-03), then an allow-list of editable keys (PL-06), each change an event | PL-06 |
+| 2 | **Decided: no.** Owner edits have no "Save and approve" shortcut | The owner proposes, the flow runs (check, review), the owner approves | PL-23 |
+| 3 | **Decided: yes.** Role names `roadmapper`, `releaser`, `challenger` and `strategist`, `designer`, `critic` | Defaults in `hboard init`; roles stay free per project | PL-22, PL-31 |
+| 4 | Where does Sign out live? | In Settings, with the device list | PL-04 |
+| 5 | Phone navigation | Needs you, Board, Roadmap, More (Product, Agents, Settings under More) | PL-04, PL-26 |
+| 6 | Typed link format | The vocabulary in plan 04, stored in `links_json` | PL-20 |
+| 7 | Anytype: can the API run with no desktop app (a headless host)? Rate limits? How is last-edited time exposed? How long does an API key live? | Unknown. The adapter stays experimental until an agent has checked the current documentation and a real instance | PL-16 |
+| 8 | Anytype API version pinning | Pin the version in the adapter config and refuse a mismatch with a clear error | PL-16 |
+| 9 | **Decided: yes.** N6 is re-scoped to a GitHub content adapter, as in plan 03 | The agent that lands PL-17 updates the N6 entry in `docs/BACKLOG.md` | PL-17 |
+| 10 | **Decided: yes if needed.** Shared HTTP client dependency for Anytype, GitHub and a future S3 target | Added only when an adapter needs it, once, in one crate, with a line in `docs/DEPENDENCIES.md`. The owner notes that Anytype also has an MCP server; see the note below before choosing | PL-16, PL-17, PL-42 |
+| 11 | Canon budget and always-on rules | 4,000 tokens; the vision's principles and non-goals always on; per-project override | PL-32 |
+| 12 | Contrast rule for design tokens | WCAG AA, 4.5 for normal text | PL-31 |
+| 13 | Token format | HBoard schema first, export to the W3C design tokens format and CSS variables after checking the current specification | PL-34 |
+| 14 | Backup targets in v1 | `dir` and `command` only | PL-14 |
+| 15 | Backup contents | Project databases by default. The device and token stores are opt-in and should then go to an encrypted target | PL-14 |
+| 16 | Backup retention and schedule | Nightly snapshot, tail every 15 minutes, keep 7 daily and 4 weekly | PL-14 |
+| 17 | Release checklist template: one per project, or one per release type? | One per project at first | PL-22 |
+| 18 | Does HBoard ever push tags or publish packages itself? | No. Steps hold evidence supplied by a person or a build agent | PL-22 |
+| 19 | Notifications on approvals and mirror failures | Later (PL-40); the first version only shows them in Needs you and Settings | PL-40 |
+| 20 | Several projects: one portfolio view? | Later (PL-41). Needs you across projects comes sooner (PL-56) | PL-41 |
+| 21 | Library roles: may a project widen a role, or only narrow it? | Narrow only. Widening is refused at config load | PL-52 |
+| 22 | Identity storage: replicate the hash in each project database, or a central identity store? | Replicate (smaller change). A central store stays possible later | PL-50 |
+| 23 | Which kinds can be inherited, and whole kinds or single documents? | Whole content kinds in the config; single-document selection later | PL-53 |
+| 24 | Can a project override an inherited document? | Yes, by its own document with an approved `overrides` link | PL-53 |
+| 25 | Does the shared project need a conventional name? | No. Any hosted project can be a source. `org` is only a suggestion | PL-53 |
+| 26 | Session limit across projects | Keep per project; the agents view shows the total | PL-50 |
+
+## Anytype through its MCP server instead of its REST API
+
+The owner pointed out that Anytype has an MCP server. It is a separate program that wraps the same REST API, so it does not remove the need for the Anytype app or its API key. For the PL-16 agent to weigh before building:
+
+- Through the REST API, the daemon needs an HTTP client (one dependency, or a loopback-only client over the standard library for a local Anytype).
+- Through the MCP server, the daemon would need an MCP client and would have to start and supervise another process (probably a Node one). That adds a runtime and a failure mode, and tool results meant for a model are a poor fit for exact digests and typed fields.
+- Recommendation: REST API from the daemon. Use the MCP server for people and agents who want to browse Anytype, not for the publish path. This was not tested; the agent re-checks both against the current documentation.
+
+## Things I could not verify from here
+
+- Anytype's REST API details are from its public documentation as read on 2026-12-02. Behaviour with no desktop app, rate limits and drift signals were not confirmed.
+- The W3C design tokens format is still a community group specification; check the published state before relying on field names.
+- The fit of `roadmap_phase` and its two workflows with the new `phase` kind has not been checked against the shipped example files. The first agent on PL-20 reads them before choosing between extending and migrating.

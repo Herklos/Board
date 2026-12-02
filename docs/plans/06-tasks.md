@@ -1,0 +1,84 @@
+# 06. Tasks
+
+Status: planned. Task ids here are `PL-nn` so they never collide with work-order numbers (WO), UI orders, N items or DN entries. Whoever lands one takes the next free WO or UI order number and writes it next to the id.
+
+Agent column: **R** is a Rust agent (`crates/`), **U** is the UI agent (`app/`). The UI agent never edits `crates/`; a daemon change it needs goes into `app/docs/UI_API_REQUESTS.md` first.
+
+Size is S (under a day), M (one to three days), L (more than three days) of agent work. Every task also lands its rows in `docs/CONFORMANCE.md` and `docs/TEST_MATRIX.md`, passes `bash scripts/verify.sh`, and is not done on the agent's word alone: a different agent or the owner reruns the acceptance.
+
+## Wave A: navigation, settings, agents (no storage change)
+
+| Id | Agent | Size | Depends on | What | Acceptance (testable) |
+| --- | --- | --- | --- | --- | --- |
+| PL-01 | R | S | none | `title` and `description` (at most 400 characters) in `.hboard/roles.yaml`, validated, with an error code | Longer description refused; roles without them still load; fixture in `examples/` updated |
+| PL-02 | R | M | PL-01 | `GET /v1/agents`: one row per identity with its projects and roles, live sessions per project and in total, enrolled machines, health flags; project filter; no secret in any response | Contract test; a grep test proves no token or hash in the body; flags for stale session and unused role |
+| PL-03 | R | S | none | `GET /v1/settings` (read-only: listen, public URL, paths, adapters, versions) and `GET /v1/about` | Secrets redacted by a test that sets a fake token and looks for it in the body |
+| PL-04 | U | M | PL-03 | Settings screen with sections; Devices moves to `/settings/devices`, old `/devices` redirects; New item becomes a button on the Board, `/new` kept; navigation per plan 01 | Browser checks at phone and desktop widths; no route removed; the redirect works; the lifecycle script passes |
+| PL-05 | U | M | PL-02 | Agents view: identities with projects and roles, descriptions, sessions, machines, flags, project filter, read only | Browser check with a fixture world; no token visible in the DOM |
+| PL-06 | R | M | PL-03 | Phase 2 of settings: an allow-list of settings the owner may change from the app, each change an event, restart-required ones say so | Changing a non-listed key is refused; the change appears in the event log |
+
+## Wave B: storage foundation
+
+| Id | Agent | Size | Depends on | What | Acceptance |
+| --- | --- | --- | --- | --- | --- |
+| PL-10 | R | L | none | `ContentStore` trait, capabilities, revision model, digest, content conformance suite in `hboard-core` (`testing` feature) | Suite compiles with no adapter; core still has no tokio, axum, reqwest or rusqlite |
+| PL-11 | R | L | PL-10 | SQLite content store, migration with fixture upgrade test, publish outbox, content mirror of approved revisions | Existing tests unchanged; suite passes on SQLite; schema bump has the pre-upgrade copy |
+| PL-12 | R | M | PL-11 | Routing config, validation codes in `docs/CONFIG_ERRORS.md`, doctor output of capabilities | Each invalid routing case has a code and a test; no `content:` section behaves as today |
+| PL-13 | R | M | PL-11 | Drift detection and the Needs-you item (adopt or overwrite) | Fake adapter edited outside: document becomes `drifted`, canon excludes it |
+| PL-14 | R | L | PL-11 | Backup mirror: snapshot, NDJSON tail, manifest, retention, `dir` and `command` targets, `hboard mirror status/run/verify`, `hboard restore --from-mirror` | A set restores to a clean directory and doctor is clean; a flipped byte is refused; restore refuses a live database |
+| PL-15 | R | S | PL-14 | Doctor warning when the newest set is older than twice the schedule; Settings shows mirror status | Time-injected test, no sleep |
+| PL-16 | R | L | PL-10 (HTTP client allowed if needed) | Anytype adapter behind an experimental flag, types and properties created if missing, recorded-server tests | Passes the content suite against a recorded or fake server; no test needs a running Anytype; open points of plan 03 verified and written in the adapter's doc |
+| PL-17 | R | L | PL-10 (N6 re-scope agreed) | GitHub content adapter (files with front matter; releases and milestones mapping) | Passes the content suite; token only from the environment |
+
+## Wave C: project management
+
+| Id | Agent | Size | Depends on | What | Acceptance |
+| --- | --- | --- | --- | --- | --- |
+| PL-20 | R | M | PL-11 | Kinds `epic`, `release`, `milestone` (and `risk`, `idea` if room), `phase` extends `roadmap_phase`; typed link vocabulary and validation | Unknown link type refused; existing `roadmap_phase` records still load |
+| PL-21 | R | M | PL-20 | Guards `links_resolve`, `no_dependency_cycle`, `dates_ordered`, `epic_has_acceptance`, `release_content_done` | One test per guard, each refusing and accepting |
+| PL-22 | R | M | PL-20, PL-21 | Workflows `roadmap-change`, `release-prepare`, `release-run`, shipped as examples, and the PM role trio in `hboard init` | Role independence enforced as for dev; a reviewer of the drafter's family is refused |
+| PL-23 | R | M | PL-22 | Owner-authored proposals enter after `draft`; restore of a previous revision is a proposal | Approved revision unchanged while pending |
+| PL-24 | R | M | PL-22 | Epic decomposition brief feeds the planner; no task before an approved epic; epic done by guard | End-to-end test with the fake agents |
+| PL-25 | R | S | PL-20 | `GET /v1/roadmap`, `GET /v1/releases`, `GET /v1/releases/:id` | Contract tests |
+| PL-26 | U | L | PL-25 | Roadmap view, Releases list and page, milestones and dependencies list, proposal forms, PM diffs in Needs you | Browser checks; a proposal appears in Needs you with its diff |
+
+## Wave D: product documents
+
+| Id | Agent | Size | Depends on | What | Acceptance |
+| --- | --- | --- | --- | --- | --- |
+| PL-30 | R | M | PL-11 | Kinds `vision`, `persona`, `design`, `experience`; `decision` gains `supersedes` and the accepted/superseded states | Superseded decision is readable and excluded from canon |
+| PL-31 | R | M | PL-30 | Workflow `product-change`, product trio in `hboard init`, token schema and the deterministic checks (parse, contrast, orphan tokens) | Failing contrast pair refused before review |
+| PL-32 | R | L | PL-30 | Canon: deterministic selection, budget, recorded with the frozen bar, `GET /v1/canon/preview`, read-only for builders | Reproducibility property test; truncation recorded; builder write refused on route and on MCP |
+| PL-33 | R | S | PL-30 | Document read API and revisions with diffs | Contract tests |
+| PL-34 | R | S | PL-31 | Token export (HBoard JSON; DTCG JSON and CSS variables after the format is verified against the current specification) | Export is deterministic and byte-stable |
+| PL-35 | U | L | PL-33 | Product area: lists, document page, history and diffs, propose a change | Browser checks; drifted and pending states visible |
+| PL-36 | U | M | PL-33, PL-34 | Theme page with preview and current-versus-proposed diff, client side only | Visual check on light and dark; no network call for the preview |
+
+## Wave F: several projects and the organization level (plan 08)
+
+| Id | Agent | Size | Depends on | What | Acceptance |
+| --- | --- | --- | --- | --- | --- |
+| PL-50 | R | M | none | One token for several projects with a role per project: create, show, revoke; same hash in each project database; rollback on partial failure; doctor consistency check | Joins in each listed project, `wrong_project` in another; revoke refuses it everywhere on the next call; failure in the second project leaves nothing valid in the first |
+| PL-51 | R | S | PL-50 | `hboard enroll` with several `--project` flags writes one MCP entry per project with one token variable | Generated claude-code and codex files are golden-tested; the token itself is never written |
+| PL-52 | R | M | none | Roles library in `daemon.yaml`, `use:` in `roles.yaml`, narrow-only validation with codes | Widening refused with its code; no library behaves as today; descriptions inherited |
+| PL-53 | R | L | PL-32, PL-52 | `inherits` config with cycle and kind validation, read-only cross-project lookup, canon from inherited documents, canon snapshots at claim, `overrides` link, impact list for the shared project's approvals | Every acceptance line of plan 08 section 3; no write path from a consuming project |
+| PL-54 | R | S | PL-53 | Doctor: unresolved inherited source, token present in only some listed projects, snapshot store size | One test per warning |
+| PL-55 | U | M | PL-02, PL-53 | Project-aware Settings and Agents (inheritance, library, one row per identity); inheriting projects shown on a shared document | Browser checks with a two-project fixture world |
+| PL-56 | R, U | M | PL-50 | Needs you across projects: read-only aggregate, each item opens in its own project | Aggregate equals the union of the per-project lists; acting on an item uses its project |
+
+## Wave E: later
+
+| Id | Agent | Size | What |
+| --- | --- | --- | --- |
+| PL-40 | R | M | Notifications for approvals and mirror failures (timing decided with the owner) |
+| PL-41 | R, U | L | Portfolio view across projects |
+| PL-42 | R | M | Native S3-compatible mirror target, after the shared HTTP client decision |
+| PL-43 | R | M | Built-in encryption for mirror sets |
+
+## Suggested order and parallelism
+
+- Wave A can start now and runs in parallel with the first half of wave B. PL-04 and PL-05 wait for their APIs; they can start from fixtures.
+- Wave B is the critical path. Nothing in C or D can start before PL-11.
+- C and D are independent of each other after PL-11 and can run with two Rust agents and the UI agent.
+- Wave F: PL-50, PL-51 and PL-52 are independent of storage and can start with wave A. PL-53 waits for canon (PL-32). PL-56 is the most useful early item for daily use once there are several projects.
+- Anytype (PL-16) and GitHub (PL-17) do not block C and D: the SQLite content store is the default.

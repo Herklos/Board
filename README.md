@@ -46,7 +46,7 @@ provider credentials. **You open the sessions; they pull work.**
   injected failpoints.
 
 > **Status: v0, under active development.** The engine, the shim, the daemon and the web app
-> (served under `/app/`, installable on a phone) are tested, including with a real Chrome. It has
+> (served under `/app/`, reachable from a phone browser) are tested, including with a real Chrome. It has
 > **not yet been driven by a real Claude Code or Codex session on two machines**: that field
 > test is the next milestone (`docs/FIELD_TEST.md`). Open gaps are listed in
 > `docs/KNOWN_GAPS.md` and planned work in `docs/BACKLOG.md`. Treat it as a serious prototype.
@@ -397,6 +397,7 @@ An adapter must pass it unchanged.
 | `docs/DECISIONS.md` | Design choices and their reasons |
 | `docs/KNOWN_GAPS.md` | Findings and open gaps |
 | `docs/BACKLOG.md` | Planned work that is not started |
+| `docs/ROADMAP.md` | Order of work, and the plans for settings, agents, project management and product documents |
 | `docs/THREAT_MODEL.md` | What the daemon defends against, and what it does not |
 | `app/README.md` | Building, serving and testing the web app |
 | `docs/FIELD_TEST.md` | The checklist for the first real two-machine run |
