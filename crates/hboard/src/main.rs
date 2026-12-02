@@ -1850,6 +1850,8 @@ async fn run_daemon(
             .map(|p| (p.name.clone(), p.db_path.clone()))
             .collect(),
         own_addr: addr.to_string(),
+        listen_all_interfaces: cfg.listen_all_interfaces,
+        settings_paths: api::SettingsPaths::new(&home.join(".hboard"), &projects),
         app: app_info,
         app_dir,
         public_url: cfg.public_url.clone(),

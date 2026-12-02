@@ -19,6 +19,8 @@ use hboard_core::store::{Record, RecordFilter, Step, StoreError};
 
 use crate::hlog;
 
+use super::owner_info;
+
 /// Shared API state. `engine` is the default (first) project; `engines` holds
 /// every hosted project in config order (C8).
 pub struct ApiState {
@@ -45,6 +47,10 @@ pub struct ApiState {
     /// H8: the daemon's own bound address ("host:port"); every UI POST must
     /// carry an Origin (or, absent that, a Host) matching it, else 403.
     pub own_addr: String,
+    /// Whether daemon configuration allows binding to all interfaces.
+    pub listen_all_interfaces: bool,
+    /// Owner-visible paths, limited to the daemon data directory.
+    pub settings_paths: super::SettingsPaths,
     /// S1: the /app/ bundle info reported by /v1/status.
     pub app: crate::app::AppInfo,
     /// S1: `HBOARD_APP_DIR` override folder, read from disk per request.
@@ -104,6 +110,8 @@ impl ApiState {
             last_sweep: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             db_paths: HashMap::new(),
             own_addr: "127.0.0.1:7878".into(),
+            listen_all_interfaces: false,
+            settings_paths: super::SettingsPaths::default(),
             app: crate::app::AppInfo::embedded(),
             app_dir: None,
             public_url: None,
@@ -197,6 +205,8 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/logout", &["POST"]),
     ("/v1/needs-you", &["GET"]),
     ("/v1/board", &["GET"]),
+    ("/v1/settings", &["GET"]),
+    ("/v1/about", &["GET"]),
     ("/v1/records", &["POST"]),
     ("/v1/records/{id}", &["GET"]),
     ("/v1/approvals/{id}/decide", &["POST"]),
@@ -223,6 +233,8 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/logout", "POST") => post(logout),
         ("/v1/needs-you", "GET") => get(needs_you),
         ("/v1/board", "GET") => get(board),
+        ("/v1/settings", "GET") => get(owner_info::settings),
+        ("/v1/about", "GET") => get(owner_info::about),
         ("/v1/records", "POST") => post(create_record),
         ("/v1/records/{id}", "GET") => get(record_detail),
         ("/v1/approvals/{id}/decide", "POST") => post(decide_approval),
@@ -693,7 +705,7 @@ fn source_not_allowed() -> Response {
 /// `source_not_allowed`, a role token gets 403 `wrong_credential`, a revoked or
 /// idle-expired device gets 403 `device_expired`, no credential gets 401
 /// `no_ui_cookie`. Checked in this order (DN-21).
-fn gate(state: &ApiState, headers: &HeaderMap, peer: IpAddr) -> Option<Response> {
+pub(super) fn gate(state: &ApiState, headers: &HeaderMap, peer: IpAddr) -> Option<Response> {
     if !peer_allowed(peer) {
         return Some(source_not_allowed());
     }

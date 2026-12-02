@@ -119,3 +119,21 @@ After, `GET /v1/events?project=default&since=40&limit=1`
 - Passing `after=events-41` with the same project and `since=40` returns event 42 as the next entry. Event pages stay in ascending `seq` order.
 - Board cursors use a stable order with a unique tie breaker. Paging an unchanged project returns each record once. Reject malformed or wrong-project cursors with 400.
 - UI fallback shows 200 board records initially, reveals more on request and polls events with `since` only.
+
+## PL-03 · Daemon settings
+
+`GET /v1/settings`
+
+```json
+{"editable":false,"listen":"127.0.0.1:7878","public_url":null,"listen_all_interfaces":false,"data_dir":"/home/owner/.hboard","daemon_config":"/home/owner/.hboard/daemon.yaml","projects":[{"name":"default","engine_adapter":"sqlite","content_adapters":["sqlite"],"config_dir":null,"db_path":"/home/owner/.hboard/board.db"}],"versions":{"binary_version":"0.1.0","commit":"fixture","schema_version":7}}
+```
+
+Project paths resolve to null when outside the daemon data directory or unavailable.
+
+## PL-03 · Daemon about
+
+`GET /v1/about`
+
+```json
+{"versions":{"binary_version":"0.1.0","commit":"fixture","schema_version":7},"started_at":1780000000,"app_source":"placeholder"}
+```

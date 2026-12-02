@@ -122,6 +122,8 @@ async fn start_two_projects() -> Daemon {
         started_at: 1_700_000_000,
         last_sweep: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
         db_paths: std::collections::HashMap::new(),
+        listen_all_interfaces: false,
+        settings_paths: hboard::api::SettingsPaths::default(),
         own_addr: addr.to_string(), // H8: Origin/Host check target
         app: hboard::app::AppInfo::embedded(), // S1
         app_dir: None,              // S1
