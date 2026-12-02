@@ -211,3 +211,4 @@ Order 5 stopped on U-008, a reproducible P1 in the daemon’s native Pair form. 
 ## UI order 6
 
 Wait started 2026-12-02T09:33:02Z. The first fetch saw `origin/main` at `0277c16` without W9-1. See [the order](UI_ORDER_6.md).
+W9-1 landed on `origin/main` (`27a9f09`, seen at 2026-12-02T09:53:09Z on `61be492`). `ui/Z` was already rebased on it; the daemon and UI bundle were rebuilt and `ui-verify.sh` passed 52 tests. The native Pair click, `/login` and both `/legacy` decision buttons now return 303 same-origin, and all seed helpers pair through the native click. The remaining Z1–Z9 work ran to completion; findings, coverage and measurements are in [UI_REPORT_6.md](UI_REPORT_6.md). U-006 fixed as FIX-006. New findings U-010 (aged approvals not first) and U-011 (spent code in history).
