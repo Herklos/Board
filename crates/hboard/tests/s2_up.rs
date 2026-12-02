@@ -358,13 +358,25 @@ async fn up_exit_3_on_foreign_listener() {
 
 #[test]
 fn up_exit_1_on_corrupt_daemon_yaml() {
+    // A corrupt file has no listen, so resolution would fall through to
+    // 127.0.0.1:7878. Aim the probe at a port nothing owns. `up` has no
+    // --url flag; Fixture::command strips HBOARD_URL, so set it after.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
     let fixture = Fixture::new("corrupt");
     std::fs::write(
         fixture.home.join(".hboard/daemon.yaml"),
         "listen: [unclosed\n",
     )
     .unwrap();
-    let out = fixture.up(&[]);
+    let url = format!("http://127.0.0.1:{port}");
+    let out = fixture
+        .command(env!("CARGO_BIN_EXE_hboard"))
+        .arg("up")
+        .env("HBOARD_URL", &url)
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(1), "status: {:?}", out.status);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
