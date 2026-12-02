@@ -359,3 +359,30 @@
 | PL-34 export is deterministic and a pending revision is never exported | `export_is_deterministic_and_a_pending_design_is_not_exported` and `exports_are_deterministic` | pass |
 | PL-34 adapter outage at approval, then one publish | `approval_stands_when_the_adapter_is_down_and_publishes_once` | pass |
 | A project with no product documents is unchanged | `a_project_without_product_documents_is_unchanged` | pass |
+
+## N3 questions
+
+Workspace count below is `cargo test --workspace` from scripts/verify.sh: 496 passed. VERIFY OK 924 is that count plus the failpoint pass (428). `ask_mid` ran inside that failpoint pass.
+
+| Test | File | Status |
+|---|---|---|
+| ask_reaches_coordinator_first | crates/hboard/tests/n3_questions.rs | pass |
+| pass_up_reaches_person_inbox | crates/hboard/tests/n3_questions.rs | pass |
+| ask_without_coordinator_goes_to_person | crates/hboard/tests/n3_questions.rs | pass |
+| answer_visible_in_read_item | crates/hboard/tests/n3_questions.rs | pass |
+| non_coordinator_cannot_answer | crates/hboard/tests/n3_questions.rs | pass |
+| person_answer_requires_cookie | crates/hboard/tests/n3_questions.rs | pass |
+| question_calls_are_idempotent | crates/hboard/tests/n3_questions.rs | pass |
+| person_answer_replay_returns_the_first_answer | crates/hboard/tests/n3_questions.rs | pass |
+| question_and_answer_byte_limits | crates/hboard/tests/n3_questions.rs | pass |
+| pass_up_note_is_limited | crates/hboard/tests/n3_questions.rs | pass |
+| unanswered_cap_counts_open_and_passed | crates/hboard/tests/n3_questions.rs | pass |
+| non_holder_cannot_ask | crates/hboard/tests/n3_questions.rs | pass |
+| submit_and_approval_and_reopen_withdraw_questions | crates/hboard/tests/n3_questions.rs | pass |
+| inactivity_does_not_sweep_open_or_passed_questions | crates/hboard/tests/n3_questions.rs | pass |
+| lease_expiry_still_sweeps_and_withdraws_questions | crates/hboard/tests/n3_questions.rs | pass |
+| answered_and_withdrawn_question_invariant | crates/hboard/tests/n3_questions.rs | pass |
+| questions_cli_lists_and_answers | crates/hboard/tests/n3_questions.rs | pass |
+| questions_cli_daemon_down_exits_2 | crates/hboard/tests/n3_questions.rs | pass |
+| schema_9_database_keeps_its_row_and_writes_pre_v9_backup | crates/hboard-sqlite/tests/migrations.rs | pass |
+| ask_mid inside crash_matrix | crates/hboard/tests/h1_crash.rs (feature failpoints) | pass |

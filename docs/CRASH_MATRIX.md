@@ -23,6 +23,7 @@ a random delay and the same assertions.
 | `file_mid` | file_record_inner, after create_record | tx rolled back: no record, no run, no step | crash_matrix |
 | `start_run_mid` | start_run_inner, after create_step | tx rolled back: no record/run/step | crash_matrix |
 | `claim_next_mid` | claim_next_inner, after update_step | tx rolled back: step still queued, no freeze | crash_matrix |
+| `ask_mid` | ask_inner, after create_question | tx rolled back: no question row; retry of the same key writes one ask | crash_matrix |
 | `submit_mid` | submit_inner, after update_step | tx rolled back: step still leased | crash_matrix |
 | `request_approval_mid` | request_approval_inner, after create_approval | tx rolled back: no approval, step still leased | crash_matrix |
 | `decide_mid` | decide_approval_inner, after update_approval | tx rolled back: approval still pending | crash_matrix |

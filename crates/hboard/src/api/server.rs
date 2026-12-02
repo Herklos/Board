@@ -245,6 +245,8 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/owner/pair-codes", &["POST"]),
     ("/v1/owner/devices", &["GET"]),
     ("/v1/owner/devices/{id}/revoke", &["POST"]),
+    ("/v1/owner/questions", &["GET"]),
+    ("/v1/owner/questions/answer", &["POST"]),
 ];
 
 /// The `MethodRouter` for one (path, method) entry of `OWNER_ROUTES`.
@@ -283,6 +285,8 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/owner/pair-codes", "POST") => post(owner_create_pair_code),
         ("/v1/owner/devices", "GET") => get(owner_list_devices),
         ("/v1/owner/devices/{id}/revoke", "POST") => post(owner_revoke_device),
+        ("/v1/owner/questions", "GET") => get(owner_list_questions),
+        ("/v1/owner/questions/answer", "POST") => post(owner_answer_question),
         other => unreachable!("OWNER_ROUTES entry without a handler: {:?}", other),
     }
 }
@@ -1217,6 +1221,10 @@ fn wrong_credential() -> Response {
     (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "error": { "code": "wrong_credential", "rule": "That credential is not valid on this endpoint.", "next": "Use the right credential type for the endpoint." } }))).into_response()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "tool dispatch is one match arm per tool"
+)]
 fn dispatch(
     engine: &Engine,
     tool: &str,
@@ -1284,6 +1292,28 @@ fn dispatch(
             body.get("supersedes").and_then(|v| v.as_str()),
             key,
         ),
+        "ask" => engine.ask(
+            sid,
+            body.get("step_id").and_then(|v| v.as_str()).unwrap_or(""),
+            body.get("question").and_then(|v| v.as_str()).unwrap_or(""),
+            key,
+        ),
+        "answer_question" => engine.answer_question(
+            sid,
+            body.get("question_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            body.get("answer").and_then(|v| v.as_str()).unwrap_or(""),
+            key,
+        ),
+        "pass_up" => engine.pass_up(
+            sid,
+            body.get("question_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            body.get("note").and_then(|v| v.as_str()).unwrap_or(""),
+            key,
+        ),
         "read_item" => engine.read_item(
             sid,
             body.get("record_id").and_then(|v| v.as_str()).unwrap_or(""),
@@ -1328,6 +1358,17 @@ fn insert_field(value: &mut Value, key: &str, field: Value) {
     }
 }
 
+/// Step context for a passed question. Same fields as an approval's slim step.
+fn slim_step(step: &Step) -> Value {
+    json!({
+        "id": step.id,
+        "name": step.name,
+        "role": step.role,
+        "flow_index": step.flow_index,
+        "state": step.state,
+    })
+}
+
 /// Record context for the inbox. Omit title and workflow when unavailable.
 fn slim_record(rec: &Record) -> Value {
     let mut v = json!({ "id": rec.id, "kind": rec.kind, "status": rec.status });
@@ -1352,6 +1393,7 @@ struct NeedsYouResponse<'a> {
     holds: Vec<Value>,
     waiting_spec_rows: Vec<Record>,
     drift: Vec<Value>,
+    questions: Vec<Value>,
 }
 
 /// Inbox approval. Field order matches `serde_json::Value` (sorted keys).
@@ -1464,7 +1506,15 @@ async fn needs_you(
         .map(|approval| project_approval(approval, &project, &step_by_id, &record_by_id, &titles))
         .collect();
     let drift = drift_items(engine.store.as_ref());
-    match write_needs_you_body(&approval_rows, &needs_check, &holds, &waiting_spec, &drift) {
+    let questions = passed_question_items(&engine).unwrap_or_default();
+    match write_needs_you_body(
+        &approval_rows,
+        &needs_check,
+        &holds,
+        &waiting_spec,
+        &drift,
+        &questions,
+    ) {
         Ok(bytes) => json_bytes(bytes),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -1535,6 +1585,43 @@ fn json_bytes(bytes: Vec<u8>) -> Response {
         Ok(response) => response,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// Passed questions for the inbox, oldest `created_at` then id.
+/// One questions query, then at most one steps batch and one records batch.
+fn passed_question_items(engine: &Engine) -> Result<Vec<Value>, StoreError> {
+    let project = engine.config.project.clone();
+    let questions = engine.store.list_questions_by_state(&project, "passed")?;
+    let step_ids: Vec<String> = questions.iter().map(|q| q.step_id.clone()).collect();
+    let steps = engine.store.list_steps_by_ids(&step_ids)?;
+    let step_by_id: HashMap<&str, &Step> = steps.iter().map(|s| (s.id.as_str(), s)).collect();
+    let record_ids: Vec<String> = questions.iter().map(|q| q.record_id.clone()).collect();
+    let records = engine.store.list_records_by_ids(&record_ids)?;
+    let record_by_id: HashMap<&str, &Record> = records.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut items = Vec::with_capacity(questions.len());
+    for q in questions {
+        let mut item = json!({
+            "id": q.id,
+            "kind": "question",
+            "project": q.project,
+            "record_id": q.record_id,
+            "step_id": q.step_id,
+            "state": "passed",
+            "question": q.question,
+            "asked_by_session": q.asked_by_session,
+            "created_at": q.created_at,
+        });
+        if let Some(step) = step_by_id.get(q.step_id.as_str()) {
+            insert_field(&mut item, "step", slim_step(step));
+        }
+        if let Some(rec) = record_by_id.get(q.record_id.as_str()) {
+            if rec.project == project {
+                insert_field(&mut item, "record", slim_record(rec));
+            }
+        }
+        items.push(item);
+    }
+    Ok(items)
 }
 
 /// Epoch seconds of an approval row. `0` means missing or unparseable.
@@ -1752,14 +1839,14 @@ fn write_approval(out: &mut Vec<u8>, row: &NeedsYouApproval<'_>) {
 
 /// Inbox JSON. Approval rows are written directly. The other sections use
 /// serde so their field order stays the struct order. The keys are
-/// `approvals`, `needs_check`, `holds`, `waiting_spec_rows`, then `drift`.
-/// A later questions array appends after `drift`.
+/// `approvals`, `needs_check`, `holds`, `waiting_spec_rows`, `drift`, then `questions`.
 fn write_needs_you_body(
     approvals: &[NeedsYouApproval<'_>],
     needs_check: &[Step],
     holds: &[Value],
     waiting_spec_rows: &[Record],
     drift: &[Value],
+    questions: &[Value],
 ) -> Result<Vec<u8>, serde_json::Error> {
     let mut out = Vec::with_capacity(approvals.len().saturating_mul(384).saturating_add(256));
     out.extend_from_slice(br#"{"approvals":["#);
@@ -1777,6 +1864,8 @@ fn write_needs_you_body(
     serde_json::to_writer(&mut out, waiting_spec_rows)?;
     out.extend_from_slice(br#","drift":"#);
     serde_json::to_writer(&mut out, drift)?;
+    out.extend_from_slice(br#","questions":"#);
+    serde_json::to_writer(&mut out, questions)?;
     out.push(b'}');
     Ok(out)
 }
@@ -2969,6 +3058,85 @@ fn owner_gate(
     None
 }
 
+/// GET /v1/owner/questions. Passed questions only, oldest first.
+async fn owner_list_questions(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(r) = owner_gate(&state, &headers, peer.ip(), false) {
+        return r;
+    }
+    let engine = state.resolve_query(q.get("project").map(String::as_str));
+    match passed_question_items(&engine) {
+        Ok(questions) => Json(json!({"ok": true, "questions": questions})).into_response(),
+        Err(_) => question_store_error(),
+    }
+}
+
+/// POST /v1/owner/questions/answer. UI secret or device cookie only.
+/// The gate runs before a bad JSON body is rejected.
+async fn owner_answer_question(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(q): Query<HashMap<String, String>>,
+    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Some(r) = owner_gate(&state, &headers, peer.ip(), true) {
+        return r;
+    }
+    let Ok(Json(body)) = body else {
+        return question_tool_error(
+            "bad_answer",
+            "The answer is empty.",
+            "Write the answer and retry.",
+        );
+    };
+    let question_id = body
+        .get("question_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let answer = body.get("answer").and_then(Value::as_str).unwrap_or("");
+    let engine = state.resolve_query(q.get("project").map(String::as_str));
+    match engine.answer_question_as_person(question_id, answer) {
+        Ok(result) => {
+            let mut out = json!({"ok": true});
+            if let (Some(obj), Some(src)) = (out.as_object_mut(), result.as_object()) {
+                for (key, value) in src {
+                    obj.insert(key.clone(), value.clone());
+                }
+            }
+            Json(out).into_response()
+        }
+        Err(EngineError::Tool(t)) => question_tool_error(&t.code, &t.rule, &t.next),
+        Err(EngineError::Store(_)) => question_store_error(),
+    }
+}
+
+fn question_tool_error(code: &str, rule: &str, next: &str) -> Response {
+    let status = match code {
+        "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
+        "no_question" => StatusCode::NOT_FOUND,
+        "wrong_state" => StatusCode::CONFLICT,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (
+        status,
+        Json(json!({"ok": false, "error": {"code": code, "rule": rule, "next": next}})),
+    )
+        .into_response()
+}
+
+fn question_store_error() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"ok": false, "error": {"code": "store", "rule": "The store failed.", "next": "Check daemon logs."}})),
+    )
+        .into_response()
+}
+
 fn token_err(e: &crate::tokens::TokenError) -> Response {
     let status = match e.code() {
         "exists" => StatusCode::CONFLICT,
@@ -4068,12 +4236,14 @@ mod needs_you_order {
         let holds = vec![json!({"reason": "h", "target": "default#x"})];
         let waiting = vec![record("spec", "default", "{}", None)];
         let drift = vec![json!({"choices": ["adopt", "overwrite"], "doc_id": "default#1"})];
+        let questions = vec![json!({"id": "q1", "kind": "question", "state": "passed"})];
         let hand = super::write_needs_you_body(
             std::slice::from_ref(&view),
             &needs_check,
             &holds,
             &waiting,
             &drift,
+            &questions,
         )
         .unwrap();
         let expected = serde_json::to_vec(&super::NeedsYouResponse {
@@ -4082,16 +4252,18 @@ mod needs_you_order {
             holds,
             waiting_spec_rows: waiting,
             drift,
+            questions,
         })
         .unwrap();
         assert_eq!(hand, expected, "hand-written inbox diverged from serde");
-        let empty = super::write_needs_you_body(&[], &[], &[], &[], &[]).unwrap();
+        let empty = super::write_needs_you_body(&[], &[], &[], &[], &[], &[]).unwrap();
         let empty_expected = serde_json::to_vec(&super::NeedsYouResponse {
             approvals: vec![],
             needs_check: vec![],
             holds: vec![],
             waiting_spec_rows: vec![],
             drift: vec![],
+            questions: vec![],
         })
         .unwrap();
         assert_eq!(empty, empty_expected, "empty inbox diverged from serde");

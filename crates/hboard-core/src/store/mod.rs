@@ -171,6 +171,33 @@ pub struct Approval {
     pub created_at: Option<String>,
 }
 
+/// A question asked from a leased step (N3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Question {
+    /// Primary key of the question.
+    pub id: String,
+    /// Project the question belongs to.
+    pub project: String,
+    /// Record the asking step is working on.
+    pub record_id: String,
+    /// Step that asked. The step stays leased while the question is open.
+    pub step_id: String,
+    /// Session that asked.
+    pub asked_by_session: String,
+    /// `open`, `passed`, `answered`, or `withdrawn`.
+    pub state: String,
+    /// The question text. At most 2 KiB after the caller's limit check.
+    pub question: String,
+    /// The answer text. None until the question is answered.
+    pub answer: Option<String>,
+    /// Who answered: a session id, or `person` for the owner route.
+    pub answered_by: Option<String>,
+    /// When the question was asked, RFC 3339 UTC from the daemon clock.
+    pub created_at: String,
+    /// When the question was answered, RFC 3339 UTC. None until then.
+    pub answered_at: Option<String>,
+}
+
 /// A registered agent (role token).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Agent {
@@ -1036,6 +1063,75 @@ pub trait Store: Send + Sync {
     fn reconcile_document(&self, doc_id: &str, now: i64) -> Result<(), StoreError> {
         let _ = (doc_id, now);
         Ok(())
+    }
+
+    // N3: questions. Adapters without the table return an empty list or the
+    // unsupported error; the SQLite adapter implements all of them.
+    /// Questions in `project`, oldest `created_at` then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
+    /// The default implementation returns an empty list.
+    fn list_questions(&self, project: &str) -> Result<Vec<Question>, StoreError> {
+        let _ = project;
+        Ok(vec![])
+    }
+    /// Questions on `step_id`, oldest `created_at` then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
+    /// The default implementation returns an empty list.
+    fn list_questions_for_step(&self, step_id: &str) -> Result<Vec<Question>, StoreError> {
+        let _ = step_id;
+        Ok(vec![])
+    }
+    /// Questions in `project` with this `state`, oldest `created_at` then id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
+    /// The default implementation returns an empty list.
+    fn list_questions_by_state(
+        &self,
+        project: &str,
+        state: &str,
+    ) -> Result<Vec<Question>, StoreError> {
+        let _ = (project, state);
+        Ok(vec![])
+    }
+    /// Load one question by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::NotFound` when no question has this id, and
+    /// `StoreError::Backend` when the adapter cannot read it.
+    fn get_question(&self, id: &str) -> Result<Question, StoreError> {
+        let _ = id;
+        Err(StoreError::NotFound(format!("question {id}")))
+    }
+    /// Insert a question.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
+    fn create_question(&self, q: &Question) -> Result<(), StoreError> {
+        let _ = q;
+        Err(StoreError::Backend(
+            "questions not supported by this adapter".into(),
+        ))
+    }
+    /// Replace the stored row for this question's id.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write the row.
+    fn update_question(&self, q: &Question) -> Result<(), StoreError> {
+        let _ = q;
+        Err(StoreError::Backend(
+            "questions not supported by this adapter".into(),
+        ))
     }
 }
 

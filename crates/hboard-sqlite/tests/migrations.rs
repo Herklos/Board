@@ -427,3 +427,48 @@ fn session_loops_upgrade_from_schema_9_and_reopen() {
     assert_eq!(row.progress_seq, 4, "progress seq survives reopen");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+#[test]
+fn schema_9_database_keeps_its_row_and_writes_pre_v9_backup() {
+    let (path, conn) = database_at("v9-questions", 9);
+    conn.execute(
+        "INSERT INTO records (id, project, kind, status, fields_json, links_json, version, created_at, updated_at) VALUES ('default#9','default','task','open','{\"title\":\"kept\"}','[]',1,'t','t')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(schema_version(&store), SCHEMA_VERSION);
+    let rec = store.get_record("default#9").unwrap();
+    assert!(rec.fields_json.contains("kept"));
+    assert!(store.list_questions("default").unwrap().is_empty());
+    let bak = std::path::PathBuf::from(format!("{}.pre-v9.bak", path.display()));
+    assert_eq!(store.pre_migration_backup(), Some(bak.as_path()));
+    assert!(bak.exists(), "{}", bak.display());
+    let snapshot = rusqlite::Connection::open(&bak).unwrap();
+    let version: i64 = snapshot
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(version, 9, "backup is the pre-questions image");
+    let n: i64 = snapshot
+        .query_row(
+            "SELECT count(*) FROM records WHERE id='default#9'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1, "backup carries the schema-9 row");
+    let questions: i64 = snapshot
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='questions'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(questions, 0, "schema 9 has no questions table");
+    drop(snapshot);
+    drop(store);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

@@ -6,9 +6,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
 use hboard_core::store::{
-    Agent, Approval, ContentDrift, DocumentPointer, Event, Fact, Hold, LandingLease, Record,
-    RecordFilter, ResourceLease, Run, Schedule, Session, SessionLoop, Step, Store, StoreError,
-    Verdict,
+    Agent, Approval, ContentDrift, DocumentPointer, Event, Fact, Hold, LandingLease, Question,
+    Record, RecordFilter, ResourceLease, Run, Schedule, Session, SessionLoop, Step, Store,
+    StoreError, Verdict,
 };
 
 /// Convert any backend error into a `StoreError`.
@@ -119,10 +119,31 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
             progress_seq INTEGER NOT NULL DEFAULT 0
         );",
     ),
+    // 12 is the next free number after session_loops. Questions do not reuse 10 or 11.
+    (
+        12,
+        "questions",
+        "CREATE TABLE questions (
+            id TEXT PRIMARY KEY,
+            project TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            step_id TEXT NOT NULL,
+            asked_by_session TEXT NOT NULL,
+            state TEXT NOT NULL,
+            question TEXT NOT NULL,
+            answer TEXT,
+            answered_by TEXT,
+            created_at TEXT NOT NULL,
+            answered_at TEXT
+         );
+         CREATE INDEX questions_project_state_created ON questions(project, state, created_at, id);
+         CREATE INDEX questions_step_created ON questions(step_id, created_at, id);
+         CREATE INDEX questions_record ON questions(record_id);",
+    ),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -1103,6 +1124,40 @@ impl Store for SqliteStore {
         list_facts_for_record(&c, record_id)
     }
 
+    fn list_questions(&self, project: &str) -> Result<Vec<Question>, StoreError> {
+        let c = self.lock()?;
+        list_questions(&c, project)
+    }
+
+    fn list_questions_for_step(&self, step_id: &str) -> Result<Vec<Question>, StoreError> {
+        let c = self.lock()?;
+        list_questions_for_step(&c, step_id)
+    }
+
+    fn list_questions_by_state(
+        &self,
+        project: &str,
+        state: &str,
+    ) -> Result<Vec<Question>, StoreError> {
+        let c = self.lock()?;
+        list_questions_by_state(&c, project, state)
+    }
+
+    fn get_question(&self, id: &str) -> Result<Question, StoreError> {
+        let c = self.lock()?;
+        get_question(&c, id)
+    }
+
+    fn create_question(&self, q: &Question) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        create_question(&c, q)
+    }
+
+    fn update_question(&self, q: &Question) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        update_question(&c, q)
+    }
+
     fn get_landing_lease(
         &self,
         project: &str,
@@ -1971,6 +2026,139 @@ pub(crate) fn list_holds(c: &Connection) -> Result<Vec<Hold>, StoreError> {
     Ok(out)
 }
 
+fn row_to_question(r: &rusqlite::Row<'_>) -> rusqlite::Result<Question> {
+    Ok(Question {
+        id: r.get(0)?,
+        project: r.get(1)?,
+        record_id: r.get(2)?,
+        step_id: r.get(3)?,
+        asked_by_session: r.get(4)?,
+        state: r.get(5)?,
+        question: r.get(6)?,
+        answer: r.get(7)?,
+        answered_by: r.get(8)?,
+        created_at: r.get(9)?,
+        answered_at: r.get(10)?,
+    })
+}
+
+const QUESTION_COLS: &str = "id, project, record_id, step_id, asked_by_session, state, question, answer, answered_by, created_at, answered_at";
+
+pub(crate) fn list_questions(c: &Connection, project: &str) -> Result<Vec<Question>, StoreError> {
+    let mut stmt = c
+        .prepare(&format!(
+            "SELECT {QUESTION_COLS} FROM questions WHERE project=?1 ORDER BY created_at ASC, id ASC"
+        ))
+        .map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![project], row_to_question)
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn list_questions_for_step(
+    c: &Connection,
+    step_id: &str,
+) -> Result<Vec<Question>, StoreError> {
+    let mut stmt = c
+        .prepare(&format!(
+            "SELECT {QUESTION_COLS} FROM questions WHERE step_id=?1 ORDER BY created_at ASC, id ASC"
+        ))
+        .map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![step_id], row_to_question)
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn list_questions_by_state(
+    c: &Connection,
+    project: &str,
+    state: &str,
+) -> Result<Vec<Question>, StoreError> {
+    let mut stmt = c
+        .prepare(&format!(
+            "SELECT {QUESTION_COLS} FROM questions WHERE project=?1 AND state=?2 ORDER BY created_at ASC, id ASC"
+        ))
+        .map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![project, state], row_to_question)
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "every rusqlite error except a missing row is a backend failure"
+)]
+pub(crate) fn get_question(c: &Connection, id: &str) -> Result<Question, StoreError> {
+    c.query_row(
+        &format!("SELECT {QUESTION_COLS} FROM questions WHERE id=?1"),
+        params![id],
+        row_to_question,
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("question {id}")),
+        other => StoreError::Backend(other.to_string()),
+    })
+}
+
+pub(crate) fn create_question(c: &Connection, q: &Question) -> Result<(), StoreError> {
+    c.execute(
+        &format!(
+            "INSERT INTO questions ({QUESTION_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+        ),
+        params![
+            q.id,
+            q.project,
+            q.record_id,
+            q.step_id,
+            q.asked_by_session,
+            q.state,
+            q.question,
+            q.answer,
+            q.answered_by,
+            q.created_at,
+            q.answered_at
+        ],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn update_question(c: &Connection, q: &Question) -> Result<(), StoreError> {
+    c.execute(
+        "UPDATE questions SET project=?2, record_id=?3, step_id=?4, asked_by_session=?5, state=?6, question=?7, answer=?8, answered_by=?9, created_at=?10, answered_at=?11 WHERE id=?1",
+        params![
+            q.id,
+            q.project,
+            q.record_id,
+            q.step_id,
+            q.asked_by_session,
+            q.state,
+            q.question,
+            q.answer,
+            q.answered_by,
+            q.created_at,
+            q.answered_at
+        ],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
 pub(crate) fn create_fact(c: &Connection, f: &Fact) -> Result<(), StoreError> {
     c.execute(
             "INSERT INTO facts (id, record_id, kind, author_session, text, supersedes, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -2402,6 +2590,34 @@ impl Store for TxView<'_> {
 
     fn list_facts_for_record(&self, record_id: &str) -> Result<Vec<Fact>, StoreError> {
         list_facts_for_record(self.0, record_id)
+    }
+
+    fn list_questions(&self, project: &str) -> Result<Vec<Question>, StoreError> {
+        list_questions(self.0, project)
+    }
+
+    fn list_questions_for_step(&self, step_id: &str) -> Result<Vec<Question>, StoreError> {
+        list_questions_for_step(self.0, step_id)
+    }
+
+    fn list_questions_by_state(
+        &self,
+        project: &str,
+        state: &str,
+    ) -> Result<Vec<Question>, StoreError> {
+        list_questions_by_state(self.0, project, state)
+    }
+
+    fn get_question(&self, id: &str) -> Result<Question, StoreError> {
+        get_question(self.0, id)
+    }
+
+    fn create_question(&self, q: &Question) -> Result<(), StoreError> {
+        create_question(self.0, q)
+    }
+
+    fn update_question(&self, q: &Question) -> Result<(), StoreError> {
+        update_question(self.0, q)
     }
 
     fn get_landing_lease(

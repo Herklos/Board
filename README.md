@@ -306,7 +306,7 @@ the newer ones, newest first. Holds stay in their previous order.
 ### 6. Operate the daemon
 
 ```sh
-hboard --version        # version, commit hash and schema version, e.g. "hboard 0.1.0 (f415694, schema 7)"
+hboard --version        # version, commit hash and schema version, e.g. "hboard 0.1.0 (f415694, schema 12)"
 hboard status           # one screen: version, uptime, per-project records per state, open approvals,
                         # active holds and leases, last sweeper run, db size, schema version
 hboard status --json    # the same object as JSON; exit 0 when healthy, 2 when the daemon is unreachable
@@ -392,7 +392,8 @@ that claim, but it is the independent verifier re-running the check that actuall
 
 The shim exposes 10 MCP tools by default: `join`, `claim_next`, `heartbeat`, `request_approval`,
 `record_learning`, `read_item`, `list_items`, `add_fact`, `submit`, `verify`.
-`HBOARD_EXPERIMENTAL=1` adds the landing tools.
+`HBOARD_EXPERIMENTAL=1` adds `ask`, `answer_question`, `pass_up`, and the landing tools.
+`ask` is granted to every role. `answer_question` and `pass_up` are granted only when a role's tools list contains `coordinate`. The shipped examples do not list it. The inbox shape is `docs/N3_UI_CONTRACT.md`.
 
 ## Configuration at a glance
 

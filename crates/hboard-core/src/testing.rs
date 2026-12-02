@@ -439,7 +439,7 @@ pub fn run_transaction_conformance<S: Store>(store: &S) -> Result<(), String> {
     Ok(())
 }
 
-/// H1/H4 board invariants, checked against any Store after a crash or a
+/// H1/H4 board invariants I1 through I4, I11, and I15, checked against any Store after a crash or a
 /// random sequence of calls. Returns one string per violated invariant.
 #[expect(
     clippy::too_many_lines,
@@ -566,6 +566,36 @@ pub fn check_invariants<S: Store>(store: &S, project: &str) -> Vec<String> {
                 ));
             }
         }
+    }
+    // I15: an answered question has an answer and an answerer. A withdrawn
+    // question is not sitting on a leased step that still has a lease owner.
+    // A verifying step may still carry lease_owner; that is not a holder.
+    // I13 is ships_in and I14 is the content pointer; those live in the seeded checker.
+    match store.list_questions(project) {
+        Ok(questions) => {
+            for q in questions {
+                let answered = q.state == "answered";
+                let has_answer = q.answer.as_ref().is_some_and(|s| !s.is_empty());
+                let has_answerer = q.answered_by.as_ref().is_some_and(|s| !s.is_empty());
+                if answered && !(has_answer && has_answerer) {
+                    violations.push(format!(
+                        "I15: answered question {} has no answer or answerer",
+                        q.id
+                    ));
+                }
+                if q.state == "withdrawn" {
+                    if let Ok(step) = store.get_step(&q.step_id) {
+                        if step.state == "leased" && step.lease_owner.is_some() {
+                            violations.push(format!(
+                                "I15: withdrawn question {} is on leased step {}",
+                                q.id, step.id
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Err(e) => violations.push(format!("list_questions: {e}")),
     }
     violations
 }

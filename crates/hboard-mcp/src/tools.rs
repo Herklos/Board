@@ -78,7 +78,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "read_item",
         gate: ToolGate::All,
-        description: "Read one record with its verdicts.",
+        description: "Read one record with its verdicts and questions.",
         experimental: false,
     },
     ToolSpec {
@@ -92,6 +92,24 @@ pub const TOOLS: &[ToolSpec] = &[
         gate: ToolGate::All,
         description: "Record a typed judgement fact on a record.",
         experimental: false,
+    },
+    ToolSpec {
+        name: "ask",
+        gate: ToolGate::All,
+        description: "Ask a question about the step you hold. It stays leased.",
+        experimental: true,
+    },
+    ToolSpec {
+        name: "answer_question",
+        gate: ToolGate::Coordinate,
+        description: "Answer an open question. Requires the coordinate grant.",
+        experimental: true,
+    },
+    ToolSpec {
+        name: "pass_up",
+        gate: ToolGate::Coordinate,
+        description: "Pass an open question to the person. Requires the coordinate grant.",
+        experimental: true,
     },
     ToolSpec {
         name: "submit",
@@ -201,6 +219,18 @@ pub fn board_tool_definitions(include_experimental: bool) -> Vec<Value> {
             "add_fact" => props(&json!({
                 "session_id": {"type":"string"}, "record_id": {"type":"string"},
                 "kind": {"type":"string"}, "text": {"type":"string"}, "supersedes": {"type":"string"}
+            })),
+            "ask" => props(&json!({
+                "session_id": {"type":"string"}, "step_id": {"type":"string"},
+                "question": {"type":"string"}
+            })),
+            "answer_question" => props(&json!({
+                "session_id": {"type":"string"}, "question_id": {"type":"string"},
+                "answer": {"type":"string"}
+            })),
+            "pass_up" => props(&json!({
+                "session_id": {"type":"string"}, "question_id": {"type":"string"},
+                "note": {"type":"string"}
             })),
             "list_items" => props(&json!({
                 "session_id": {"type":"string"}, "kind": {"type":"string"}, "status": {"type":"string"},

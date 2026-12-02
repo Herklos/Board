@@ -20,12 +20,12 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | 11 MCP tools | done | shim negotiates protocol revisions, shared TOOLS table with grants (W9/W10) — tests/f1_shim.rs, f2_shim_protocol.rs, w9_tools.rs |
 | 12 Web UI / API / credentials | done | login page, needs-you shows holds/gate approvals/needs_check/waiting spec rows with action forms, gate decide with summary hash, New item form + POST /v1/records (UI cookie only) for filing, hboard file CLI — tests/f1_login.rs, c9_web.rs, c11_web.rs |
 | 13 Verification and approvals | done | frozen bar, verdicts, independence, gate approvals via UI only — tests/m1.rs, f1_boundary.rs, c7_entries.rs |
-| 14 Leases, sweeper, crash safety | partial | sweeper idempotent, cron schedules fire through start_run (C4), real daemon process driven over HTTP on port 0 (C10, tests/daemon_process.rs); kill-mid-move crash matrix is H1, not built |
+| 14 Leases, sweeper, crash safety | done | sweeper idempotent, cron schedules fire through start_run (C4), real daemon process driven over HTTP on port 0 (C10, tests/daemon_process.rs). The kill-mid-move crash matrix is H1 (tests/h1_crash.rs). scripts/verify.sh failpoint pass was 428, including ask_mid. |
 | 15 Session hygiene | done | hold/release/reopen/withdraw/refreeze — tests/m3.rs; grants from roles.yaml (F1.2, F2.7) |
 | 16 Teams, handoffs, landing (M4) | done (beyond scope, experimental) | tests/m4.rs |
 | 17 Records and checks (M5) | done (beyond scope, experimental); N1 pinned | tests/m5.rs: reject_can_cite_a_rule_id (doctrine rule id in failing_clause), failing_sentinel_files_exactly_one_open_item (sentinel), add_fact_typed_thread (typed thread), judgement_fact_only_from_holder_or_coordinator (judgement facts: holder or coordinator only, judgement_not_allowed) |
 | 18 Storage adapter | done | Store trait + SQLite + conformance suite (W6); tests use it directly |
-| 19 Testing and acceptance | done | 151 tests pass (`cargo test --workspace`); every section 19 name present — docs/TEST_MATRIX.md |
+| 19 Testing and acceptance | done | 496 tests pass (`cargo test --workspace` inside scripts/verify.sh). VERIFY OK 924 is that workspace count plus the failpoint pass (428). Section 19 names are in docs/TEST_MATRIX.md. |
 | 20 Skills | missing | no SKILL.md shipped (F2.2) |
 | 21 Later items | done | not built |
 | 22 Work and report | partial | final report lacked Decisions/Deviations |
@@ -62,7 +62,7 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | H5 JSON-lines logging, no secrets | done | crates/hboard/src/log.rs (tracing removed); tests/h5_logging.rs logs_never_contain_secrets (7bd1893) |
 | H3 graceful shutdown + single daemon per db | done | SIGTERM drain + WAL checkpoint + <db>.lock; tests/h3_shutdown.rs, 4 real-process tests (b7e83ae) |
 | B7 concurrency stress | done | tests/b7_concurrency.rs; fixed nested_transaction race in sqlite transact() and per-request decide keys (e586497) |
-| H1 crash safety | done | failpoints feature + 9 failpoints; tests/h1_crash.rs crash_matrix + sigkill_at_random_times; h1_nofailpoints.rs proves the default binary has no failpoint path; docs/CRASH_MATRIX.md |
+| H1 crash safety | done | failpoints feature + 10 failpoints; tests/h1_crash.rs crash_matrix (includes ask_mid) + sigkill_at_random_times; h1_nofailpoints.rs proves the default binary has no failpoint path; docs/CRASH_MATRIX.md |
 | H4 seeded invariant test I1-I9 | done | tests/invariants.rs; 200 seeds in 12.8s, 2000 seeds in 127s (run once), all held; found and fixed: request_approval kept a lease owner while awaiting_approval (I2) |
 | H10 NDJSON export | done | hboard export --project --out [--since]; crates/hboard/src/export.rs; tests/h10_export.rs (4 tests incl. real binary) |
 | H6 backup/restore (VACUUM INTO) | done | hboard backup/restore --project; hboard-sqlite backup()/restore(); tests/h6_backup.rs + hboard-sqlite/tests/h6_restore_schema.rs |
@@ -149,3 +149,9 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | PL-31 product-change, roles, guards | done | Example workflow `examples/hboard/workflows/product-change.yaml`. Roles strategist, designer, and critic. Critic is `independent_of` strategist only. The design team lists the workflow. Guards `schema_valid`, `references_resolve`, `tokens_valid`, `contrast_ok`, and `no_orphan_tokens`. DN-70, DN-71. |
 | PL-33 document read API | done | Owner `GET /v1/documents`, `GET /v1/documents/{id}`, and `GET /v1/documents/{id}/revisions`. Status is current, pending, drifted, or superseded. The approved body stays while an edit is pending. A line diff is computed in process. DN-74. |
 | PL-34 token export | done | `hboard tokens export` of the approved revision in json, css, and dtcg. Pending revisions are not exported. DTCG matches Design Tokens Format Module 2025.10. DN-72. `docs/DESIGN_TOKENS.md`. |
+
+## Questions (N3)
+
+| Step | Status | Evidence |
+|---|---|---|
+| Ask, answer, and pass up | done (daemon); UI pending | Experimental tools `ask`, `answer_question`, and `pass_up`. Migration 12 adds `questions`. `SCHEMA_VERSION` is 12. Migrations 8 through 11 are not rewritten. DN-47, DN-48, DN-49. Invariant I15 (I12 stays DN-92, I13 stays ships_in, I14 stays the content pointer). Needs-you appends `questions` after `drift`. Approval bytes stay hand-written. tests/n3_questions.rs (18), `schema_9_database_keeps_its_row_and_writes_pre_v9_backup`, and `ask_mid` inside `crash_matrix`. scripts/verify.sh: workspace 496 passed, VERIFY OK 924 (default 496 + failpoint 428). `docs/N3_UI_CONTRACT.md`. |

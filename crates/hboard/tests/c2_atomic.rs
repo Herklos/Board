@@ -146,6 +146,10 @@ impl Store for FailingStore {
         self.inner.list_steps_by_state(project, state)
     }
 
+    fn list_resource_waiters(&self, project: &str) -> Result<Vec<Step>, StoreError> {
+        self.inner.list_resource_waiters(project)
+    }
+
     fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
         self.inner.list_steps_for_record(record_id)
     }
@@ -373,6 +377,40 @@ impl Store for FailingStore {
             return Err(StoreError::Backend("injected failure".into()));
         }
         self.inner.delete_expired_resource_leases(now)
+    }
+
+    fn list_questions(&self, project: &str) -> Result<Vec<Question>, StoreError> {
+        self.inner.list_questions(project)
+    }
+
+    fn list_questions_for_step(&self, step_id: &str) -> Result<Vec<Question>, StoreError> {
+        self.inner.list_questions_for_step(step_id)
+    }
+
+    fn list_questions_by_state(
+        &self,
+        project: &str,
+        state: &str,
+    ) -> Result<Vec<Question>, StoreError> {
+        self.inner.list_questions_by_state(project, state)
+    }
+
+    fn get_question(&self, id: &str) -> Result<Question, StoreError> {
+        self.inner.get_question(id)
+    }
+
+    fn create_question(&self, q: &Question) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_question(q)
+    }
+
+    fn update_question(&self, q: &Question) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_question(q)
     }
 }
 
@@ -455,6 +493,10 @@ impl Store for FailingView<'_> {
         self.inner.list_steps_by_state(project, state)
     }
 
+    fn list_resource_waiters(&self, project: &str) -> Result<Vec<Step>, StoreError> {
+        self.inner.list_resource_waiters(project)
+    }
+
     fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
         self.inner.list_steps_for_record(record_id)
     }
@@ -683,6 +725,40 @@ impl Store for FailingView<'_> {
         }
         self.inner.delete_expired_resource_leases(now)
     }
+
+    fn list_questions(&self, project: &str) -> Result<Vec<Question>, StoreError> {
+        self.inner.list_questions(project)
+    }
+
+    fn list_questions_for_step(&self, step_id: &str) -> Result<Vec<Question>, StoreError> {
+        self.inner.list_questions_for_step(step_id)
+    }
+
+    fn list_questions_by_state(
+        &self,
+        project: &str,
+        state: &str,
+    ) -> Result<Vec<Question>, StoreError> {
+        self.inner.list_questions_by_state(project, state)
+    }
+
+    fn get_question(&self, id: &str) -> Result<Question, StoreError> {
+        self.inner.get_question(id)
+    }
+
+    fn create_question(&self, q: &Question) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.create_question(q)
+    }
+
+    fn update_question(&self, q: &Question) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.update_question(q)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -751,11 +827,21 @@ fn ctx() -> Ctx {
             .join("examples/hboard"),
     )
     .unwrap();
-    let cfg = EngineConfig {
+    let mut cfg = EngineConfig {
         board,
         project: "default".into(),
         ..EngineConfig::default()
     };
+    // A lead can answer and pass questions. Shipped examples still omit coordinate.
+    cfg.role_tools.insert(
+        "lead".into(),
+        vec![
+            "join".into(),
+            "read_item".into(),
+            "answer_question".into(),
+            "pass_up".into(),
+        ],
+    );
     let engine = Engine::new(
         std::sync::Arc::<FailingStore>::clone(&failing),
         std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
@@ -764,6 +850,7 @@ fn ctx() -> Ctx {
     for (id, token, role) in [
         ("builder-laptop", "builder-token", "builder"),
         ("reviewer-laptop", "reviewer-token", "reviewer"),
+        ("lead-laptop", "lead-token", "lead"),
     ] {
         sqlite
             .create_agent(&Agent {
@@ -794,7 +881,7 @@ fn ctx() -> Ctx {
 
 fn snapshot(s: &dyn Store) -> String {
     format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         s.list_records(&RecordFilter::default()),
         s.list_steps_by_state("default", "queued"),
         s.list_steps_by_state("default", "leased"),
@@ -802,6 +889,7 @@ fn snapshot(s: &dyn Store) -> String {
         s.list_verdicts_for_record("default#1"),
         s.list_events_since("default", 0),
         s.list_sessions(),
+        s.list_questions("default"),
     )
 }
 
@@ -1028,6 +1116,73 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
         }),
     );
     add(
+        "ask",
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&claim_b),
+        Box::new(|c| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine.ask(&b, "step-build", "which file?", "k")
+        }),
+    );
+    let asked: Prep = std::rc::Rc::new(|c: &Ctx| {
+        let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+        c.engine.claim_next(&b, None, "pre-claim").unwrap();
+        let asked = c
+            .engine
+            .ask(&b, "step-build", "which file?", "pre-ask")
+            .unwrap();
+        *c.last_approval.borrow_mut() = Some(
+            asked
+                .json_field("question_id")
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+        join(&c.engine, "lead-token", "claude-sonnet", "lead");
+    });
+    add(
+        "answer_question",
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&asked),
+        Box::new(|c| {
+            let lead = join(&c.engine, "lead-token", "claude-sonnet", "lead");
+            let id = c.last_approval.borrow().clone().unwrap();
+            c.engine.answer_question(&lead, &id, "src/lib.rs", "k")
+        }),
+    );
+    add(
+        "pass_up",
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&asked),
+        Box::new(|c| {
+            let lead = join(&c.engine, "lead-token", "claude-sonnet", "lead");
+            let id = c.last_approval.borrow().clone().unwrap();
+            c.engine.pass_up(&lead, &id, "see the person", "k")
+        }),
+    );
+    add(
+        "answer_question_as_person",
+        std::rc::Rc::new(|c: &Ctx| {
+            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            c.engine.claim_next(&b, None, "pre-claim").unwrap();
+            let asked = c
+                .engine
+                .ask(&b, "step-build", "which file?", "pre-ask")
+                .unwrap();
+            let id = asked
+                .json_field("question_id")
+                .as_str()
+                .unwrap()
+                .to_string();
+            let lead = join(&c.engine, "lead-token", "claude-sonnet", "lead");
+            c.engine
+                .pass_up(&lead, &id, "see the person", "pre-pass")
+                .unwrap();
+            *c.last_approval.borrow_mut() = Some(id);
+        }),
+        Box::new(|c| {
+            let id = c.last_approval.borrow().clone().unwrap();
+            c.engine.answer_question_as_person(&id, "src/lib.rs")
+        }),
+    );
+    add(
         "file_sentinel_failure",
         std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| {
@@ -1220,6 +1375,10 @@ fn failed_call_leaves_store_unchanged_and_retry_succeeds_once() {
                             && e.idempotency_key.as_deref().is_some_and(|k| {
                                 k.starts_with("sweep:") || k.starts_with("sched:")
                             }))
+                        || (name == "answer_question_as_person"
+                            && e.idempotency_key
+                                .as_deref()
+                                .is_some_and(|k| k.starts_with("owner-answer:")))
                 })
                 .count();
             if name == "ensure_schedules" {

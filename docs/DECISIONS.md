@@ -348,6 +348,25 @@ are sorted recursively and array order is preserved. Document and revision
 IDs address immutable revision records. Equal bodies and fields share a
 digest even across revision IDs. Links and authorship are revision metadata.
 
+## DN-47 — Coordinate stays off the shipped examples
+
+- Shipped examples do not list `coordinate` under a role's tools. `ask` is experimental and its gate is All, so every role's generated grant includes it, and the default tools/list omits it.
+- `answer_question` and `pass_up` are granted only when that role's tools list contains the word `coordinate`, and only under `HBOARD_EXPERIMENTAL=1`.
+- The default tools/list scan for the substring "answer" does not see `answer_question`, because that name is absent from the default list.
+
+## DN-48 — A waiting question blocks the inactivity sweep
+
+- Inactivity does not sweep a leased step that has an open or passed question.
+- Lease expiry still sweeps that step and withdraws those questions in the same transaction, before `tick_mid`.
+- Answering a question does not end the lease.
+
+## DN-49 — Question size, the unanswered cap, and what an event stores
+
+- A question is at most 2 KiB, an answer at most 8 KiB, and a pass-up note at most 2 KiB. The note is checked and not stored.
+- A step may have at most 5 questions in `open` or `passed`. Over the cap and over the byte limit both return `too_large`.
+- Events and log lines carry ids and state only. A replayed answer reads the answer text back from the row.
+- The questions table is migration 12. Migration 10 is content drift and migration 11 is session_loops. Those rows are not rewritten. `SCHEMA_VERSION` is 12. The question invariant is I15. I12 stays the resource waiter (DN-92), I13 stays ships_in, and I14 stays the content pointer.
+
 ## DN-50 — Proposed: enroll stores the role token for launch
 
 Status: proposed. Not accepted. The owner reviews this before it is treated as a decision.

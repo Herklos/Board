@@ -6,12 +6,12 @@ sandbox_mode = "workspace-write"
 command = "hboard"
 args = ["mcp"]
 env_vars = ["HBOARD_TOKEN", "HBOARD_URL"]
-enabled_tools = ["join", "claim_next", "heartbeat", "request_approval", "record_learning", "read_item", "list_items", "add_fact", "submit"]
+enabled_tools = ["join", "claim_next", "heartbeat", "request_approval", "record_learning", "read_item", "list_items", "add_fact", "ask", "submit"]
 env = { HBOARD_PROJECT = "alpha" }
 
 [mcp_servers.hboard-beta]
 command = "hboard"
 args = ["mcp"]
 env_vars = ["HBOARD_TOKEN", "HBOARD_URL"]
-enabled_tools = ["join", "claim_next", "heartbeat", "request_approval", "record_learning", "read_item", "list_items", "add_fact", "submit"]
+enabled_tools = ["join", "claim_next", "heartbeat", "request_approval", "record_learning", "read_item", "list_items", "add_fact", "ask", "submit"]
 env = { HBOARD_PROJECT = "beta" }

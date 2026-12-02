@@ -35,6 +35,12 @@ Keep a changelog layout. The project is pre-release: `0.1.0-dev`.
 - `hboard --version` / `hboard-mcp --version` print semver, short git sha
   (dirty flag) and schema version (H11).
 
+### Questions (N3)
+
+- A leased step can ask a question. With a role that lists `coordinate`, the question stays open for that role. Otherwise it is passed straight to the person.
+- The person lists and answers passed questions with `hboard questions` or POST `/v1/owner/questions/answer`. The inbox lists them under `questions` (`docs/N3_UI_CONTRACT.md`).
+- Schema 12 adds the questions table. Migrations 10 and 11 stay content drift and session loops. A schema 9 database upgrades and keeps its rows.
+
 ### Known gaps
 
 See docs/KNOWN_GAPS.md (KC12 open). The field test with real harnesses remains

@@ -34,6 +34,7 @@ const FAILPOINTS: &[&str] = &[
     "file_mid",
     "start_run_mid",
     "claim_next_mid",
+    "ask_mid",
     "submit_mid",
     "request_approval_mid",
     "decide_mid",
@@ -445,6 +446,20 @@ async fn drive_until_abort(
         let st = wait_abort(d, 20000);
         assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
         return ("tick".into(), "sweep".into(), serde_json::json!({}), None);
+    }
+    if fp == "ask_mid" {
+        let ask_body = serde_json::json!({
+            "session_id": sid_b,
+            "step_id": step_id,
+            "question": "which file?"
+        });
+        let asked = call_maybe(client, &base, "ask", b_tok, "ask1", ask_body.clone()).await;
+        if asked.is_none() || !alive(d) {
+            let st = wait_abort(d, 5000);
+            assert!(st.code().is_none(), "expected abort by signal, got {st:?}");
+            return ("ask".into(), "ask1".into(), ask_body, None);
+        }
+        panic!("ask_mid did not abort the daemon");
     }
     // 4. request_approval (holder of the leased step)
     let ra = call_maybe(

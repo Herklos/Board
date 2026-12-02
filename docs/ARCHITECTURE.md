@@ -45,6 +45,8 @@ record per submitted item and starts its run, `land` sets the run to
 awaiting_landing (C7). Every move is one SQLite transaction (C2) with an
 events row carrying the idempotency key.
 
+A leased step may carry questions. The holder asks with `ask`. When some role lists `coordinate`, the question stays `open` until that role answers or passes it up. With no such role, `ask` stores it as `passed`. The person answers a passed question with POST `/v1/owner/questions/answer` or `hboard questions answer`. Answering does not release the lease. Inactivity does not move a step that has an open or passed question. Lease expiry still does, and withdraws those questions in the same transaction. A question is also withdrawn when its step leaves `leased`, or when the record is withdrawn or reopened. The inbox shape is `docs/N3_UI_CONTRACT.md`.
+
 ## Guards and evidence
 
 Guards are a fixed table in hboard-core (`guards::ALL_GUARDS`), evaluated by

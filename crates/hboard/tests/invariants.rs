@@ -7,7 +7,7 @@
 //! H4: a seeded invariant test. An in-tree xorshift generator (no rand crate)
 //! drives random sequences of operations over three builders, two reviewers
 //! of different families and two projects. After EVERY operation the
-//! invariants I1-I14 are checked on both stores; the first failure prints the
+//! invariants I1-I15 are checked on both stores; the first failure prints the
 //! seed and the operation trace.
 //!
 //! Defaults: 200 seeds (`HBOARD_SEEDS=n` overrides, `HBOARD_SEED=k` reruns one
@@ -581,8 +581,8 @@ fn i12_older_reserved_waiter(
     violations
 }
 
-/// Check I1-I14 on one project store. Returns violations.
-#[expect(clippy::too_many_lines, reason = "I1 through I14 are checked together")]
+/// Check I1-I15 on one project store. Returns violations.
+#[expect(clippy::too_many_lines, reason = "I1 through I15 are checked together")]
 fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<String> {
     let mut v = Vec::new();
     let steps = all_steps(store, project);
@@ -816,7 +816,6 @@ fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<
     v.extend(i12_older_reserved_waiter(
         store, engine, project, now, &sessions, &events,
     ));
-
     // I13 (PL-20): every stored ships_in target is a record.
     for rec in &records {
         for link in pm::parse_links(&rec.links_json) {
@@ -839,6 +838,35 @@ fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<
             )),
             Err(error) => v.push(format!("I14: pointer check failed for {}: {error}", rec.id)),
         }
+    }
+
+    // I15: an answered question has an answer and an answerer. A withdrawn
+    // question is not on a leased step that still has a lease owner.
+    // I12 is the resource-waiter reservation (DN-92). I13 is ships_in. I14 is the pointer.
+    match store.list_questions(project) {
+        Ok(questions) => {
+            for q in questions {
+                let has_answer = q.answer.as_ref().is_some_and(|s| !s.is_empty());
+                let has_answerer = q.answered_by.as_ref().is_some_and(|s| !s.is_empty());
+                if q.state == "answered" && !(has_answer && has_answerer) {
+                    v.push(format!(
+                        "I15: answered question {} has no answer or answerer",
+                        q.id
+                    ));
+                }
+                if q.state == "withdrawn" {
+                    if let Ok(step) = store.get_step(&q.step_id) {
+                        if step.state == "leased" && step.lease_owner.is_some() {
+                            v.push(format!(
+                                "I15: withdrawn question {} is on leased step {}",
+                                q.id, step.id
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Err(e) => v.push(format!("list_questions: {e}")),
     }
     v
 }

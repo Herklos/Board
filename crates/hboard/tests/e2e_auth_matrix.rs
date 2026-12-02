@@ -86,6 +86,8 @@ const ROUTES: &[(&str, &str)] = &[
     ("/v1/owner/pair-codes", "POST"),
     ("/v1/owner/devices", "GET"),
     ("/v1/owner/devices/d1/revoke", "POST"),
+    ("/v1/owner/questions", "GET"),
+    ("/v1/owner/questions/answer", "POST"),
     ("/pair", "POST"),
     ("/v1/call/join", "POST"),
 ];

@@ -48,4 +48,44 @@ if grep -q '"id":3' $out; and grep -q '"tools"' $out
 else
     echo "FAIL tools/list answered with tools"
 end
+
+function count_names
+    set -l line (grep '"id":3' $argv[1])
+    set -l names (string match -a -r '"name":"[^"]*"' -- $line)
+    echo (count $names)
+end
+
+set -l names (count_names $out)
+if test "$names" -eq 11
+    and grep -q '"name":"propose_document"' $out
+    and not grep -q '"name":"ask"' $out
+    and not grep -q '"name":"answer_question"' $out
+    and not grep -q '"name":"pass_up"' $out
+    and not grep -q '"name":"peek_work"' $out
+    and not grep -q '"name":"wait_for_work"' $out
+    and not grep -q '"name":"landing_acquire"' $out
+    echo "PASS default tools/list has 11 names and hides question tools"
+else
+    echo "FAIL default tools/list has 11 names and hides question tools (got $names)"
+end
+rm -f $out
+
+set -l out (mktemp /tmp/hboard-probe-XXXXXX)
+for l in $lines
+    echo $l
+end | HBOARD_TOKEN=probe-token HBOARD_PROJECT=probe-project HBOARD_EXPERIMENTAL=1 $bin mcp >$out 2>/dev/null
+set names (count_names $out)
+if test "$names" -eq 18
+    and grep -q '"name":"ask"' $out
+    and grep -q '"name":"answer_question"' $out
+    and grep -q '"name":"pass_up"' $out
+    and grep -q '"name":"propose_document"' $out
+    and grep -q '"name":"peek_work"' $out
+    and grep -q '"name":"wait_for_work"' $out
+    and grep -q '"name":"landing_acquire"' $out
+    and grep -q '"name":"landing_record"' $out
+    echo "PASS experimental tools/list has 18 names including question tools"
+else
+    echo "FAIL experimental tools/list has 18 names including question tools (got $names)"
+end
 rm -f $out

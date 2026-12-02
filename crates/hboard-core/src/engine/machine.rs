@@ -7,11 +7,20 @@ use std::sync::Arc;
 use super::clock::SharedClock;
 use super::lease::LeaseConfig;
 use crate::store::{
-    Record, RecordFilter, ResourceLease, Session, Step, Store, StoreError, Verdict,
+    Question, Record, RecordFilter, ResourceLease, Session, Step, Store, StoreError, Verdict,
 };
 
 #[path = "documents.rs"]
 mod documents;
+
+/// N3: question text, before sanitizing.
+const QUESTION_MAX_BYTES: usize = 2 * 1024;
+/// N3: answer text, before sanitizing.
+const ANSWER_MAX_BYTES: usize = 8 * 1024;
+/// N3: `pass_up` note, before sanitizing. The note is not stored.
+const PASS_NOTE_MAX_BYTES: usize = 2 * 1024;
+/// N3: open and passed questions on one step.
+const MAX_UNANSWERED_QUESTIONS: usize = 5;
 
 /// A structured refusal: code, rule, next.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1716,6 +1725,9 @@ impl Engine {
         store.update_step(&step)?;
         // N4: submitting releases the step's resource leases.
         store.delete_resource_leases_for_step(&step.id)?;
+        // N3: leaving `leased` withdraws questions. The leftover lease_owner
+        // on a verifying step is not a lease holder (I15 checks state).
+        self.withdraw_live_questions(store, &step.id)?;
         crate::failpoint!("submit_mid");
         let result =
             serde_json::json!({ "step_id": step.id, "state": new_state, "commit": commit });
@@ -2010,6 +2022,8 @@ impl Engine {
         store.update_step(&step)?;
         // N4: a verdict ends the verification hold on resources.
         store.delete_resource_leases_for_step(&step.id)?;
+        // N3: the step has left `leased` (it was verifying).
+        self.withdraw_live_questions(store, &step.id)?;
         let result = serde_json::json!({
             "step_id": step.id, "state": new_state, "verdict_id": verdict.id, "decision": decision,
         });
@@ -2081,6 +2095,9 @@ impl Engine {
         step.lease_owner = None;
         step.lease_expires_at = None;
         store.update_step(&step)?;
+        // N3: the failpoint stays before the state change. Withdraw after the
+        // lease is cleared, in the same transaction.
+        self.withdraw_live_questions(store, &step.id)?;
         let result = serde_json::json!({ "approval_id": approval.id, "step_id": step.id, "state": "awaiting_approval" });
         self.log_event(
             store,
@@ -2355,9 +2372,15 @@ impl Engine {
             .get_record(record_id)
             .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
         let verdicts = store.list_verdicts_for_record(record_id)?;
+        let questions = store.list_questions(&self.config.project)?;
+        let questions: Vec<Question> = questions
+            .into_iter()
+            .filter(|q| q.record_id == record_id)
+            .collect();
         Ok(serde_json::json!({
             "record": rec,
             "verdicts": verdicts,
+            "questions": questions,
         }))
     }
 
@@ -2596,6 +2619,8 @@ impl Engine {
         // The hold closing event matches release (`held: false`) and stays in
         // this transaction. No key: the caller's key belongs to the reopen event.
         self.close_hold(store, record_id)?;
+        // N3: a still-leased step that has a live question ends as needs_check.
+        self.withdraw_questions_of_record(store, record_id)?;
         let result =
             serde_json::json!({ "record_id": record_id, "run_id": run_id, "reason": reason });
         self.log_event(
@@ -2661,6 +2686,8 @@ impl Engine {
         // Drop this record's own hold after successor holds are written, so a
         // predecessor_failed hold on someone else is kept and this record is not.
         self.close_hold(store, record_id)?;
+        // N3: a still-leased step that has a live question ends as needs_check.
+        self.withdraw_questions_of_record(store, record_id)?;
         let result = serde_json::json!({ "record_id": record_id, "status": "withdrawn" });
         self.log_event(
             store,
@@ -4157,7 +4184,484 @@ impl Engine {
         Ok(result)
     }
 
-    /// tick: the sweeper pass. Moves expired/inactive leases to `needs_check`, fires schedules.
+    /// A role coordinates when its grants include `answer_question` or `pass_up`.
+    fn role_coordinates(&self, role: &str) -> bool {
+        self.config.role_tools.get(role).is_some_and(|tools| {
+            tools
+                .iter()
+                .any(|t| t == "answer_question" || t == "pass_up")
+        })
+    }
+
+    /// True when any configured role can answer or pass a question.
+    fn any_coordinator(&self) -> bool {
+        self.config.role_tools.values().any(|tools| {
+            tools
+                .iter()
+                .any(|t| t == "answer_question" || t == "pass_up")
+        })
+    }
+
+    fn question_is_live(state: &str) -> bool {
+        state == "open" || state == "passed"
+    }
+
+    fn question_awaits_human(store: &dyn Store, step_id: &str) -> Result<bool, EngineError> {
+        let questions = store.list_questions_for_step(step_id)?;
+        Ok(questions.iter().any(|q| Self::question_is_live(&q.state)))
+    }
+
+    /// Withdraw open and passed questions on one step. Does not change the step.
+    fn withdraw_live_questions(&self, store: &dyn Store, step_id: &str) -> Result<(), EngineError> {
+        let questions = store.list_questions_for_step(step_id)?;
+        for mut q in questions {
+            if !Self::question_is_live(&q.state) {
+                continue;
+            }
+            q.state = "withdrawn".into();
+            store.update_question(&q)?;
+            let body = serde_json::json!({
+                "question_id": q.id,
+                "step_id": q.step_id,
+                "record_id": q.record_id,
+                "state": "withdrawn",
+            });
+            self.log_event(
+                store,
+                &self.config.project,
+                Some(&q.record_id),
+                Some(&q.step_id),
+                None,
+                "question_withdrawn",
+                None,
+                Some(&body.to_string()),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Withdraw the record's live questions. A still-leased step that had one
+    /// moves to `needs_check` with its lease cleared. Steps with no live
+    /// question are left as they are.
+    fn withdraw_questions_of_record(
+        &self,
+        store: &dyn Store,
+        record_id: &str,
+    ) -> Result<(), EngineError> {
+        let questions = store.list_questions(&self.config.project)?;
+        let mut end_steps: Vec<String> = Vec::new();
+        for mut q in questions {
+            if q.record_id != record_id || !Self::question_is_live(&q.state) {
+                continue;
+            }
+            if let Ok(st) = store.get_step(&q.step_id) {
+                if st.state == "leased" && !end_steps.iter().any(|id| id == &st.id) {
+                    end_steps.push(st.id);
+                }
+            }
+            q.state = "withdrawn".into();
+            store.update_question(&q)?;
+            let body = serde_json::json!({
+                "question_id": q.id,
+                "step_id": q.step_id,
+                "record_id": q.record_id,
+                "state": "withdrawn",
+            });
+            self.log_event(
+                store,
+                &self.config.project,
+                Some(&q.record_id),
+                Some(&q.step_id),
+                None,
+                "question_withdrawn",
+                None,
+                Some(&body.to_string()),
+            )?;
+        }
+        for step_id in end_steps {
+            let mut st = store.get_step(&step_id)?;
+            if st.state != "leased" {
+                continue;
+            }
+            st.state = "needs_check".into();
+            st.lease_owner = None;
+            st.lease_expires_at = None;
+            store.update_step(&st)?;
+            store.delete_resource_leases_for_step(&step_id)?;
+        }
+        Ok(())
+    }
+
+    fn answered_body(q: &Question) -> CallResult {
+        let mut body = serde_json::json!({
+            "question_id": q.id,
+            "step_id": q.step_id,
+            "record_id": q.record_id,
+            "state": "answered",
+            "answered_by": q.answered_by,
+        });
+        if let Some(obj) = body.as_object_mut() {
+            if let Some(answer) = &q.answer {
+                obj.insert("answer".into(), serde_json::json!(answer));
+            }
+            if let Some(at) = &q.answered_at {
+                obj.insert("answered_at".into(), serde_json::json!(at));
+            }
+        }
+        body
+    }
+
+    /// Replay stores ids and state. The answer is read from the row.
+    fn attach_answer(store: &dyn Store, value: &mut CallResult) {
+        let Some(id) = value.get("question_id").and_then(|v| v.as_str()) else {
+            return;
+        };
+        let Ok(q) = store.get_question(id) else {
+            return;
+        };
+        let Some(obj) = value.as_object_mut() else {
+            return;
+        };
+        if let Some(answer) = q.answer {
+            obj.insert("answer".into(), serde_json::json!(answer));
+        }
+        if let Some(at) = q.answered_at {
+            obj.insert("answered_at".into(), serde_json::json!(at));
+        }
+        if let Some(who) = q.answered_by {
+            obj.insert("answered_by".into(), serde_json::json!(who));
+        }
+    }
+
+    fn bad_question() -> EngineError {
+        err(
+            "bad_question",
+            "The question is empty.",
+            "Write the question and retry.",
+        )
+    }
+
+    fn bad_answer() -> EngineError {
+        err(
+            "bad_answer",
+            "The answer is empty.",
+            "Write the answer and retry.",
+        )
+    }
+
+    fn not_coordinator() -> EngineError {
+        err(
+            "not_coordinator",
+            "Only a role with coordinate can answer or pass a question.",
+            "Ask a coordinator, or pass the question to the person.",
+        )
+    }
+
+    fn no_question() -> EngineError {
+        err(
+            "no_question",
+            "No question with that id.",
+            "Check the question id.",
+        )
+    }
+
+    fn wrong_state(state: &str) -> EngineError {
+        err(
+            "wrong_state",
+            &format!("This question is {state}."),
+            "Answer an open question, or pass a passed question to the person.",
+        )
+    }
+
+    /// `ask`: the holder asks. With no coordinator the question is `passed`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
+    pub fn ask(
+        &self,
+        session_id: &str,
+        step_id: &str,
+        question: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        self.run_tx(|store| self.ask_inner(store, session_id, step_id, question, key))
+    }
+
+    fn ask_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        step_id: &str,
+        question: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = Self::check_idem(store, key)? {
+            return Ok(r);
+        }
+        let _sess = self.session(store, session_id)?;
+        self.renew_leases(store, session_id)?;
+        let step = store
+            .get_step(step_id)
+            .map_err(|_err| err("no_step", "No such step.", "Check the step id."))?;
+        if step.state != "leased" || step.lease_owner.as_deref() != Some(session_id) {
+            return Err(err(
+                "not_holder",
+                "Only the lease holder can ask.",
+                "Claim the step first.",
+            ));
+        }
+        Self::limit_bytes(question, QUESTION_MAX_BYTES, "question")?;
+        let question = sanitize_text(question);
+        if question.is_empty() {
+            return Err(Self::bad_question());
+        }
+        let existing = store.list_questions_for_step(step_id)?;
+        let unanswered = existing
+            .iter()
+            .filter(|q| Self::question_is_live(&q.state))
+            .count();
+        if unanswered >= MAX_UNANSWERED_QUESTIONS {
+            return Err(err(
+                "too_large",
+                "A step can have at most 5 unanswered questions.",
+                "Answer or withdraw one before asking another.",
+            ));
+        }
+        let state = if self.any_coordinator() {
+            "open"
+        } else {
+            "passed"
+        };
+        let row = Question {
+            id: self.uid("q"),
+            project: self.config.project.clone(),
+            record_id: step.record_id.clone(),
+            step_id: step.id,
+            asked_by_session: session_id.to_string(),
+            state: state.to_string(),
+            question,
+            answer: None,
+            answered_by: None,
+            created_at: self.now(),
+            answered_at: None,
+        };
+        store.create_question(&row)?;
+        crate::failpoint!("ask_mid");
+        let result = serde_json::json!({
+            "question_id": row.id,
+            "step_id": row.step_id,
+            "record_id": row.record_id,
+            "state": state,
+        });
+        self.log_event(
+            store,
+            &self.config.project,
+            Some(&row.record_id),
+            Some(&row.step_id),
+            Some(session_id),
+            "ask",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// `answer_question`: a coordinator answers an `open` question.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
+    pub fn answer_question(
+        &self,
+        session_id: &str,
+        question_id: &str,
+        answer: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        self.run_tx(|store| self.answer_question_inner(store, session_id, question_id, answer, key))
+    }
+
+    fn answer_question_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        question_id: &str,
+        answer: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(mut r) = Self::check_idem(store, key)? {
+            Self::attach_answer(store, &mut r);
+            return Ok(r);
+        }
+        let sess = self.session(store, session_id)?;
+        if !self.role_coordinates(&sess.role) {
+            return Err(Self::not_coordinator());
+        }
+        self.renew_leases(store, session_id)?;
+        self.finish_answer(
+            store,
+            question_id,
+            answer,
+            "open",
+            session_id,
+            Some(session_id),
+            key,
+        )
+    }
+
+    /// The person answers a `passed` question. The key is stable per question.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
+    pub fn answer_question_as_person(
+        &self,
+        question_id: &str,
+        answer: &str,
+    ) -> Result<CallResult, EngineError> {
+        let key = format!("owner-answer:{question_id}");
+        self.run_tx(|store| {
+            if question_id.is_empty() && answer.is_empty() {
+                return Err(Self::bad_answer());
+            }
+            if question_id.is_empty() {
+                return Err(Self::no_question());
+            }
+            if let Some(mut r) = Self::check_idem(store, &key)? {
+                Self::attach_answer(store, &mut r);
+                return Ok(r);
+            }
+            self.finish_answer(store, question_id, answer, "passed", "person", None, &key)
+        })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
+    fn finish_answer(
+        &self,
+        store: &dyn Store,
+        question_id: &str,
+        answer: &str,
+        allowed: &str,
+        who: &str,
+        session_id: Option<&str>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        let mut q = store
+            .get_question(question_id)
+            .map_err(|_err| Self::no_question())?;
+        if q.state == "answered" {
+            return Ok(Self::answered_body(&q));
+        }
+        Self::limit_bytes(answer, ANSWER_MAX_BYTES, "answer")?;
+        let answer = sanitize_text(answer);
+        if answer.is_empty() {
+            return Err(Self::bad_answer());
+        }
+        if q.state != allowed {
+            return Err(Self::wrong_state(&q.state));
+        }
+        q.state = "answered".into();
+        q.answer = Some(answer);
+        q.answered_by = Some(who.to_string());
+        q.answered_at = Some(self.now());
+        store.update_question(&q)?;
+        let stored = serde_json::json!({
+            "question_id": q.id,
+            "step_id": q.step_id,
+            "record_id": q.record_id,
+            "state": "answered",
+            "answered_by": who,
+        });
+        self.log_event(
+            store,
+            &self.config.project,
+            Some(&q.record_id),
+            Some(&q.step_id),
+            session_id,
+            "answer_question",
+            Some(key),
+            Some(&stored.to_string()),
+        )?;
+        Ok(Self::answered_body(&q))
+    }
+
+    /// `pass_up`: a coordinator marks an `open` question `passed`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
+    pub fn pass_up(
+        &self,
+        session_id: &str,
+        question_id: &str,
+        note: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        self.run_tx(|store| self.pass_up_inner(store, session_id, question_id, note, key))
+    }
+
+    fn pass_up_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        question_id: &str,
+        note: &str,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = Self::check_idem(store, key)? {
+            return Ok(r);
+        }
+        let sess = self.session(store, session_id)?;
+        if !self.role_coordinates(&sess.role) {
+            return Err(Self::not_coordinator());
+        }
+        self.renew_leases(store, session_id)?;
+        let mut q = store
+            .get_question(question_id)
+            .map_err(|_err| Self::no_question())?;
+        if q.state == "passed" {
+            return Ok(serde_json::json!({
+                "question_id": q.id,
+                "step_id": q.step_id,
+                "record_id": q.record_id,
+                "state": "passed",
+            }));
+        }
+        if q.state != "open" {
+            return Err(Self::wrong_state(&q.state));
+        }
+        Self::limit_bytes(note, PASS_NOTE_MAX_BYTES, "note")?;
+        q.state = "passed".into();
+        store.update_question(&q)?;
+        let result = serde_json::json!({
+            "question_id": q.id,
+            "step_id": q.step_id,
+            "record_id": q.record_id,
+            "state": "passed",
+        });
+        self.log_event(
+            store,
+            &self.config.project,
+            Some(&q.record_id),
+            Some(&q.step_id),
+            Some(session_id),
+            "pass_up",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    /// tick: the sweeper pass. Moves expired leases, and inactive leases that
+    /// are not waiting on a person, to `needs_check`. Fires schedules.
     ///
     /// # Errors
     ///
@@ -4181,24 +4685,45 @@ impl Engine {
                 .as_deref()
                 .is_some_and(|e| e <= now.as_str());
             let inactive = step.last_activity_at.as_deref().is_some_and(|a| {
-                // Compare via string is fine for our ISO format, but use epoch for safety:
-                parse_epoch(a).is_some_and(|t| now_ep - t >= self.config.lease.inactivity_secs)
+                parse_epoch(a)
+                    .is_some_and(|t| now_ep.saturating_sub(t) >= self.config.lease.inactivity_secs)
             });
-            if expired || inactive {
+            // A step waiting on an open or passed question is not swept for
+            // inactivity. The lease maximum still applies, and then its
+            // questions are withdrawn.
+            let waiting = Self::question_awaits_human(store, &step.id)?;
+            if expired || (inactive && !waiting) {
                 let key = format!("sweep:{}:{}:needs_check", step.id, step.attempt);
                 if store.get_event_by_key(&key)?.is_none() {
-                    // One transaction per swept item.
                     let step_id = step.id.clone();
                     let rec_id = step.record_id;
                     let project = self.config.project.clone();
-                    self.run_tx(|tx| {
-                        let mut st = tx.get_step(&step_id)?;
+                    let inactivity_secs = self.config.lease.inactivity_secs;
+                    let outcome = self.run_tx(|tx| {
+                        let Ok(mut st) = tx.get_step(&step_id) else {
+                            return Ok(serde_json::json!({"skipped": true}));
+                        };
+                        if st.state != "leased" {
+                            return Ok(serde_json::json!({"skipped": true}));
+                        }
+                        let still_expired = st
+                            .lease_expires_at
+                            .as_deref()
+                            .is_some_and(|e| e <= now.as_str());
+                        let still_inactive = st.last_activity_at.as_deref().is_some_and(|a| {
+                            parse_epoch(a)
+                                .is_some_and(|t| now_ep.saturating_sub(t) >= inactivity_secs)
+                        });
+                        let still_waiting = Self::question_awaits_human(tx, &step_id)?;
+                        if !(still_expired || (still_inactive && !still_waiting)) {
+                            return Ok(serde_json::json!({"skipped": true}));
+                        }
                         st.state = "needs_check".into();
                         st.lease_owner = None;
                         st.lease_expires_at = None;
                         tx.update_step(&st)?;
-                        // N4: sweeping a step releases its resource leases.
                         tx.delete_resource_leases_for_step(&step_id)?;
+                        self.withdraw_live_questions(tx, &step_id)?;
                         crate::failpoint!("tick_mid");
                         self.log_event(
                             tx,
@@ -4212,7 +4737,9 @@ impl Engine {
                         )?;
                         Ok(serde_json::json!({"swept": step_id}))
                     })?;
-                    moved += 1;
+                    if outcome.get("swept").is_some() {
+                        moved += 1;
+                    }
                 }
             }
         }

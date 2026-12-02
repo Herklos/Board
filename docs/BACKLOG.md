@@ -12,6 +12,7 @@ N3 specification:
 - Limits from H2 apply (question 2 KiB, answer 8 KiB, at most 5 open questions per step).
 - Tests: ask_reaches_coordinator_first, pass_up_reaches_person_inbox, ask_without_coordinator_goes_to_person, answer_visible_in_read_item, non_coordinator_cannot_answer, person_answer_requires_cookie.
 
+N3 status: N3 done (daemon side); UI pending
 
 Locked items
 

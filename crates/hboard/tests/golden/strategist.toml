@@ -6,4 +6,4 @@ sandbox_mode = "workspace-write"
 command = "hboard"
 args = ["mcp"]
 env_vars = ["HBOARD_TOKEN", "HBOARD_URL", "HBOARD_PROJECT"]
-enabled_tools = ["join", "claim_next", "heartbeat", "request_approval", "record_learning", "read_item", "list_items", "add_fact", "submit", "propose_document"]
+enabled_tools = ["join", "claim_next", "heartbeat", "request_approval", "record_learning", "read_item", "list_items", "add_fact", "ask", "submit", "propose_document"]
