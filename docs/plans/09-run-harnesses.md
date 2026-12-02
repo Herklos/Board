@@ -1,6 +1,6 @@
 # 09. Starting Claude Code, Codex and other harnesses from the CLI
 
-Status: exploration with a proposed design. Rust agents only for the first version. Written on 2026-12-02 after the owner asked whether `hboard` could start `claude`, `codex` or others in interactive mode to improve the developer experience, with no risk of an account ban.
+Status: on hold (the owner set it aside on 2026-12-02 in favour of plan 10). Exploration with a proposed design. Rust agents only for the first version. Written on 2026-12-02 after the owner asked whether `hboard` could start `claude`, `codex` or others in interactive mode to improve the developer experience, with no risk of an account ban.
 
 ## The question and the honest framing
 

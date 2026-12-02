@@ -13,7 +13,8 @@ Files:
 | [05-product-documents.md](05-product-documents.md) | Vision, decisions, personas, design and theme, experience; a product agent trio; approved documents given to builders as canon |
 | [06-tasks.md](06-tasks.md) | The task list: id, owner agent, dependencies, size, testable acceptance |
 | [07-open-questions.md](07-open-questions.md) | What still needs the owner |
-| [09-run-harnesses.md](09-run-harnesses.md) | Starting Claude Code, Codex and others from the CLI in interactive mode, what is safe with respect to the providers' terms, and what is refused |
+| [10-autonomous-work-loop.md](10-autonomous-work-loop.md) | A session keeps claiming and working items until the queue is empty, through the harness's own Stop hook, with limits and visibility |
+| [09-run-harnesses.md](09-run-harnesses.md) | (On hold.) Starting Claude Code, Codex and others from the CLI in interactive mode, what is safe with respect to the providers' terms, and what is refused |
 | [08-multi-project-agents.md](08-multi-project-agents.md) | One agent identity across projects, a shared roles library, organization-level documents inherited by projects |
 
 See also `docs/ROADMAP.md` for the order of work.

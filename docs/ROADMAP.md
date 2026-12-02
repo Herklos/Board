@@ -23,9 +23,10 @@ Independent of each other once the SQLite content store lands.
 - Wave D (plan 05): vision, decisions, personas, design and theme with tokens and preview, experience, the product agent trio, canon given to builders and reviewers.
 - Wave F, second half (plan 08): organization-level documents that projects inherit, Needs you across projects.
 
-## Also planned: starting harnesses from the CLI
+## Also planned: the autonomous work loop
 
-- Wave G (plan 09): `hboard run <role>` to start Claude Code or Codex interactively with the right configuration, after work order 13. The headless runner is optional and guarded.
+- Wave H (plan 10): sessions keep claiming and working items until the queue is empty, through the harness's Stop hook, with limits. PL-70, 71, 73, 74 and 75 are independent of work order 13; PL-72 (enroll writes the hooks) waits for it.
+- Wave G (plan 09, `hboard run`) is on hold.
 
 ## Later
 

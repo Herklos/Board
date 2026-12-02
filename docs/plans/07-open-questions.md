@@ -35,6 +35,10 @@ Status: four answered on 2026-12-02 (marked Decided), the rest waiting for the o
 | 29 | Headless runs on a Claude subscription | Refused by default; API key required. Your decision after reading the grey zone in plan 09 | PL-65 |
 | 30 | Tmux layout for `--all` | Yes when tmux is present, printed commands otherwise | PL-62 |
 | 31 | Initial prompt text for a started role | A short fixed text per role from `roles.yaml` (title and description), no free-form instructions from the daemon | PL-60 |
+| 32 | Loop defaults: 20 tasks per session, 3 rounds without progress, stop at an empty queue | As in plan 10; tune after the field test | PL-70 |
+| 33 | Idle waiting (a reviewer staying alive for new work) | Off by default, opt in per role | PL-73 |
+| 34 | How far to push unattended loops on a subscription, given the grey zone described in plans 09 and 10 | Keep the conservative defaults; use an API key for long unattended work | PL-70 |
+| 35 | Where hooks are written (user level or project level) | The role's own directory created by enroll, so nothing global changes | PL-72 |
 
 ## Anytype through its MCP server instead of its REST API
 

@@ -66,7 +66,7 @@ Size is S (under a day), M (one to three days), L (more than three days) of agen
 | PL-55 | U | M | PL-02, PL-53 | Project-aware Settings and Agents (inheritance, library, one row per identity); inheriting projects shown on a shared document | Browser checks with a two-project fixture world |
 | PL-56 | R, U | M | PL-50 | Needs you across projects: read-only aggregate, each item opens in its own project | Aggregate equals the union of the per-project lists; acting on an item uses its project |
 
-## Wave G: start harnesses from the CLI (plan 09), after work order 13
+## Wave G: start harnesses from the CLI (plan 09), ON HOLD
 
 | Id | Agent | Size | Depends on | What | Acceptance |
 | --- | --- | --- | --- | --- | --- |
@@ -76,6 +76,18 @@ Size is S (under a day), M (one to three days), L (more than three days) of agen
 | PL-63 | R | M | PL-60 | Generic harness entry in configuration (binary, argument template, environment) | A fake harness started through it receives the expected arguments and environment |
 | PL-64 | U | S | PL-02 | Agents view shows the exact command to start a role, copy only | Browser check; nothing in the app starts a process |
 | PL-65 | R | M | PL-60 | Optional headless runner with the API-key guard for Claude and an explicit choice for Codex | Refusal without a key with explanation; one bounded task then exit |
+
+## Wave H: the autonomous work loop (plan 10)
+
+| Id | Agent | Size | Depends on | What | Acceptance |
+| --- | --- | --- | --- | --- | --- |
+| PL-70 | R | M | none | Tool `peek_work` sharing the eligibility code of `claim_next`; per-session loop counters on the daemon; loop settings in `roles.yaml` with validation codes | Property test: `claimable > 0` exactly when `claim_next` would return a step; settings out of range refused |
+| PL-71 | R | M | PL-70 | `hboard hook stop` and `hboard hook session-start`: stdin JSON in, decision out, short timeout, fail open, no secret in output | The decision table of plan 10, with a fake harness; canary test; daemon down allows the stop |
+| PL-72 | R | S | PL-71, WO 13 landed | `hboard enroll` writes the hook configuration for claude-code and codex and prints the one start line; Codex trust step explained | Golden files for both harnesses; existing output otherwise unchanged; verified against the installed binaries |
+| PL-73 | R | M | PL-70 | Tool `wait_for_work`, bounded long-poll | Returns early on new work, never exceeds its maximum, time injected |
+| PL-74 | R | S | PL-70 | `queue` and `next` fields in `submit` and `verify` results | Present when work remains; absent keys do not break existing tests |
+| PL-75 | R | S | PL-71 | Update the shipped skills (build, verify, plan) with the loop and idle rules and one shared standing text used by the session-start hook | Skill text and hook text come from one source (test) |
+| PL-76 | U | S | PL-02, PL-70 | Agents view shows loop state and reason for stopping; Needs you shows a stuck session | Browser check with a fixture world |
 
 ## Wave E: later
 
