@@ -558,13 +558,14 @@ pub fn content_conformance(
 ) -> Result<(), StoreError> {
     use crate::store::content::{content_digest, Revision};
 
+    let fields = serde_json::json!({"rank": 1, "decimal": 8.971_135_692_166_839e-150});
     let mut revision = Revision {
         doc_id: "content-suite-doc".into(),
         revision_id: "first".into(),
-        digest: content_digest("hello", &serde_json::json!({"rank": 1})),
+        digest: content_digest("hello", &fields),
         kind: "fixture".into(),
         body: "hello".into(),
-        fields: serde_json::json!({"rank": 1}),
+        fields,
         links: serde_json::json!([{"kind": "cites", "target": "other"}]),
         author: "author".into(),
         created_at: "2026-12-02T00:00:00Z".into(),
