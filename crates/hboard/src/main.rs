@@ -504,6 +504,20 @@ fn read_ui_secret() -> Result<String, Box<dyn std::error::Error>> {
     Ok(std::fs::read_to_string(&secret_path)?.trim().to_string())
 }
 
+/// W8-2: the one documented "no daemon" exit — exit 2 with the start hint,
+/// whether the pre-check or the request itself found nothing listening.
+fn exit_no_daemon(url: &str) -> ! {
+    eprintln!("no daemon answers at {url}; start it with: hboard up");
+    std::process::exit(2);
+}
+
+/// W8-2: same exit when the request fails because the daemon vanished
+/// between the pre-check and the send.
+fn exit_no_daemon_err(url: &str, err: &reqwest::Error) -> ! {
+    eprintln!("no daemon answers at {url} ({err}); start it with: hboard up");
+    std::process::exit(2);
+}
+
 /// One owner-route POST with the UI cookie.
 async fn owner_post(
     client: &reqwest::Client,
@@ -907,8 +921,7 @@ struct EnrollArgs {
 async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
     let url = hboard::up::resolve_url(None);
     if !hboard::up::url_answers(&url) {
-        eprintln!("no daemon answers at {url} — start it with: hboard up");
-        return Ok(2);
+        exit_no_daemon(&url);
     }
     let secret = read_ui_secret()?;
     let client = reqwest::Client::new();
@@ -916,7 +929,7 @@ async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
     let body = serde_json::json!({"role": a.role, "machine": a.machine, "project": a.project});
     let resp = match owner_post(&client, &url, &cookie, "/v1/owner/tokens", &body).await {
         Ok(r) => r,
-        Err(e) => return Err(format!("daemon at {url} unreachable: {e}").into()),
+        Err(e) => exit_no_daemon_err(&url, &e),
     };
     let status = resp.status();
     let v: serde_json::Value = resp.json().await?;
@@ -934,7 +947,11 @@ async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
                 .to_string(),
         )
     } else if status == 409 && a.rotate {
-        let resp = owner_post(&client, &url, &cookie, "/v1/owner/tokens/rotate", &body).await?;
+        let resp = match owner_post(&client, &url, &cookie, "/v1/owner/tokens/rotate", &body).await
+        {
+            Ok(r) => r,
+            Err(e) => exit_no_daemon_err(&url, &e),
+        };
         let v: serde_json::Value = resp.json().await?;
         if v.json_field("ok").as_bool() == Some(true) {
             (
@@ -1224,6 +1241,10 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
     let secret = std::fs::read_to_string(&secret_path)?.trim().to_string();
     // S2: shared resolution order (--url, HBOARD_URL, daemon.addr, listen, default).
     let base = hboard::up::resolve_url(url);
+    // W8-2: documented exit 2 when no daemon answers (F-002).
+    if !hboard::up::url_answers(&base) {
+        exit_no_daemon(&base);
+    }
     let mut link = format!("{base}/v1/records");
     if let Some(p) = project {
         link.push_str("?project=");
@@ -1238,12 +1259,16 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
         "source": source,
     });
     let client = reqwest::Client::new();
-    let resp = client
+    let resp = match client
         .post(&link)
         .header("Cookie", format!("hboard_ui={secret}"))
         .json(&body)
         .send()
-        .await?;
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => exit_no_daemon_err(&base, &e),
+    };
     let v: serde_json::Value = resp.json().await?;
     if v.json_field("ok").as_bool() == Some(true) {
         let r = v.json_field("result");
@@ -1417,12 +1442,11 @@ async fn cmd_pair(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let resolved = hboard::up::resolve_url(url);
     if !hboard::up::url_answers(&resolved) {
-        eprintln!("no daemon answers at {resolved}; start it with: hboard up");
-        std::process::exit(2);
+        exit_no_daemon(&resolved);
     }
     let secret = read_ui_secret()?;
     let client = reqwest::Client::new();
-    let resp = owner_post(
+    let resp = match owner_post(
         &client,
         &resolved,
         &format!("hboard_ui={secret}"),
@@ -1430,7 +1454,10 @@ async fn cmd_pair(
         &serde_json::json!({ "label": label.unwrap_or_else(|| "device".to_string()) }),
     )
     .await
-    .map_err(|e| format!("daemon unreachable at {resolved}: {e}"))?;
+    {
+        Ok(r) => r,
+        Err(e) => exit_no_daemon_err(&resolved, &e),
+    };
     if resp.status() != reqwest::StatusCode::OK {
         eprintln!(
             "daemon refused to mint a pairing code: HTTP {}",
@@ -1486,24 +1513,30 @@ fn render_qr(link: &str) -> Option<String> {
 
 /// S5: `hboard devices list|revoke <target>` — a client of the daemon's
 /// owner routes, UI secret as cookie. `list` never prints a secret.
+#[expect(
+    clippy::too_many_lines,
+    reason = "list/revoke prints one line per device from a single payload"
+)]
 async fn cmd_devices(
     action: DevicesAction,
     url: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let resolved = hboard::up::resolve_url(url);
     if !hboard::up::url_answers(&resolved) {
-        eprintln!("no daemon answers at {resolved}; start it with: hboard up");
-        std::process::exit(2);
+        exit_no_daemon(&resolved);
     }
     let secret = read_ui_secret()?;
     let cookie = format!("hboard_ui={secret}");
     let client = reqwest::Client::new();
-    let resp = client
+    let resp = match client
         .get(format!("{resolved}/v1/owner/devices"))
         .header(reqwest::header::COOKIE, &cookie)
         .send()
         .await
-        .map_err(|e| format!("daemon unreachable at {resolved}: {e}"))?;
+    {
+        Ok(r) => r,
+        Err(e) => exit_no_daemon_err(&resolved, &e),
+    };
     if resp.status() != reqwest::StatusCode::OK {
         eprintln!("daemon refused the device list: HTTP {}", resp.status());
         std::process::exit(1);

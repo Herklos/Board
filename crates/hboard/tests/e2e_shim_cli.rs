@@ -304,32 +304,46 @@ fn e8_cli_misuse_exit_codes_no_daemon() {
         .unwrap();
     }
     let dead = &[("HBOARD_URL", "http://127.0.0.1:1")];
-    // commands that need a running daemon (export/backup read the local db
-    // directly and are covered by h6/h10 tests): exit 1/2 with a message
+    // Commands that need a running daemon (export/backup read the local db
+    // directly and are covered by h6/h10 tests): the documented exit 2 with
+    // the start hint, for every one of them (W8-2 closed F-002: `file` used
+    // to exit 1 with the raw reqwest error). `token` is not in this list on
+    // purpose: with no daemon it falls back to the direct database, as
+    // documented.
     for args in [
         vec!["status"],
         vec!["status", "--json"],
         vec!["file", "--title", "t", "--criterion", "c"],
         vec!["pair", "--no-qr"],
         vec!["devices", "list"],
+        vec![
+            "enroll",
+            "builder",
+            "--machine",
+            "w8-m1",
+            "--harness",
+            "none",
+        ],
     ] {
         let out = cli(&home, &project, &args, dead);
-        // F-002 (P2): `hboard file` against a dead URL exits 1 with the raw
-        // reqwest error, not the documented exit 2 "no daemon"; accepted here.
-        assert!(
-            out.status.code() == Some(1) || out.status.code() == Some(2),
-            "hboard {:?} exit: {:?} ({})",
-            args,
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "hboard {args:?} must exit 2 when no daemon answers: {:?} ({})",
             out.status,
             String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("start it with: hboard up"),
+            "start hint missing for {args:?}: {stderr}"
         );
         let all = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        // every failure prints a message and never panics (F-002: `file`
-        // prints the raw reqwest error instead of the "no daemon" hint)
+        // every failure prints a message and never panics
         assert!(
             !all.is_empty() && !all.contains("panicked"),
             "message for {args:?}: {all}"

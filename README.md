@@ -172,7 +172,9 @@ hboard file --kind task --title 'Ping endpoint' --criterion '[test] GET /ping re
 This posts to the daemon's `POST /v1/records` with the UI secret from
 `~/.hboard/ui-secret` (role tokens are refused on that endpoint). The same
 action is the **New item** form on the board page after logging in. `--url` or
-`HBOARD_URL` selects a non-default daemon.
+`HBOARD_URL` selects a non-default daemon. When no daemon answers, `file`
+exits 2 and prints `start it with: hboard up`, like the other daemon-needing
+subcommands (`status`, `pair`, `devices`, `enroll`).
 
 The generated files are a **guardrail, not a security boundary** (for example, the reviewer
 cannot edit files, but use the harness sandbox for real isolation).
