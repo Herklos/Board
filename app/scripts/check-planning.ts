@@ -1,0 +1,240 @@
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
+import { chromium, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
+import type { Approval } from '../ui/api';
+import { documentTemplates } from '../ui/product';
+import { pairForTest } from './native-pair';
+import { withWorld } from './world';
+
+async function fits(page: Page) {
+  for (const width of [160, 320, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForFunction(wide => {
+      const nav = document.querySelector('[role="navigation"]');
+      return nav && getComputedStyle(nav).flexDirection === (wide ? 'column' : 'row');
+    }, width >= 1024);
+    const measured = await page.evaluate(() => document.documentElement.scrollWidth);
+    assert(measured <= width + 1, new URL(page.url()).pathname + ' scrolls to ' + measured + ' at ' + width);
+  }
+}
+
+async function submit(page: Page, endpoint: RegExp) {
+  const response = page.waitForResponse(item =>
+    endpoint.test(new URL(item.url()).pathname) && item.request().method() === 'POST');
+  await page.getByRole('button', { name: 'File proposal' }).click();
+  const reply = await response;
+  const payload = await reply.json();
+  assert(reply.ok() && payload.ok, JSON.stringify(payload));
+  await page.getByText('Proposal filed for review.', { exact: true }).waitFor();
+  return String(payload.result.record_id);
+}
+
+await withWorld('empty', async world => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(7500);
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const trace: string[] = [];
+  page.on('response', reply => {
+    const path = new URL(reply.url()).pathname;
+    if (path.startsWith('/v1/')) trace.push(path + ' ' + reply.status());
+  });
+  page.on('console', message => { if (message.type() === 'error') trace.push(message.text()); });
+  try {
+    await pairForTest(page, world.pairLink('Planning fixture'));
+    const nav = page.getByRole('navigation');
+    const title = page.getByTestId('page-title');
+    async function open(path: string) {
+      await page.goto(world.url + '/app/' + path + '?project=default');
+    }
+    const navLink = (name: string) => nav.getByRole('link', { name, exact: true });
+    const approvalFor = async (id: string) => {
+      const { approvals } = await world.owner('/v1/needs-you?project=default') as { approvals: Approval[] };
+      const approval = approvals.find(item => item.record?.id === id);
+      assert(approval, 'Real owner gate missing for ' + id);
+      return approval;
+    };
+    const approve = async (id: string) => {
+      const approval = await approvalFor(id);
+      await world.owner('/v1/approvals/' + encodeURIComponent(approval.id) + '/decide?project=default',
+        { decision: 'approve', summary_hash: approval.summary_hash });
+    };
+    const critic = await world.joinRole('critic', 'design');
+    const challenger = await world.joinRole('challenger', 'planning');
+    type Reviewer = typeof critic;
+    const review = async (actor: Reviewer, id: string) => {
+      const result = await actor('claim_next', { record_id: id });
+      assert(result?.step_id, 'Review claim missing for ' + id + ' ' + JSON.stringify(result));
+      await actor('verify', { step_id: result.step_id, decision: 'accept', note: 'Checked in the UI fixture.' });
+    };
+
+    await navLink('Roadmap').click();
+    await page.getByText('No phases or epics yet.').waitFor();
+    await fits(page);
+    await navLink('Releases').click();
+    await page.getByText('No releases yet.').waitFor();
+    await navLink('Product').click();
+    await page.getByText('No product documents yet.').waitFor();
+
+    const longName = 'Plan' + 'LongName'.repeat(12);
+    const phase = await world.owner('/v1/records?project=default', {
+      kind: 'phase', workflow: 'roadmap-change', title: longName, criterion: 'Complete the work',
+    });
+    const milestone = await world.owner('/v1/records?project=default', {
+      kind: 'milestone', workflow: 'roadmap-change', title: 'Review checkpoint', criterion: '2026-12-10',
+    });
+
+    await navLink('Releases').click();
+    await page.getByRole('link', { name: 'Propose a release' }).click();
+    await page.getByLabel('Version').fill('2.4.0');
+    await page.getByLabel('Target date (YYYY-MM-DD)').fill('2026-12-19');
+    await page.getByLabel('Workflow').fill('release-run');
+    await page.getByRole('button', { name: 'Planning fields and links' }).click();
+    await page.getByLabel('Fields (JSON)').fill(JSON.stringify({ notes_ref: 'notes-draft', checklist: [{ done: true }, { done: false }] }));
+    await page.getByLabel('Links (JSON)').fill(JSON.stringify([{ type: 'depends_on', target: milestone.result.record_id }]));
+    const releaseId = await submit(page, /^\/v1\/records$/);
+
+    await world.owner('/v1/records?project=default', {
+      kind: 'epic', workflow: 'roadmap-change', title: 'Ship the planning views', criterion: 'Verify linked work',
+      links: [
+        { type: 'part_of', target: phase.result.record_id },
+        { type: 'targets', target: releaseId },
+        { type: 'depends_on', target: milestone.result.record_id },
+      ],
+    });
+    await navLink('Releases').click();
+    await page.getByRole('link', { name: /2\.4\.0/ }).click();
+    await page.getByText('Checklist 1/2 complete').waitFor();
+    await page.getByText('notes-draft', { exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Ship the planning views', exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Review checkpoint', exact: true }).waitFor();
+    await fits(page);
+
+    await navLink('Roadmap').click();
+    await page.getByRole('heading', { name: longName, exact: true }).waitFor();
+    await page.getByLabel('Filter by release').selectOption(releaseId);
+    await page.getByText('0/0 tasks complete', { exact: true }).waitFor();
+    await page.getByText('Blocked by', { exact: true }).waitFor();
+    await fits(page);
+    await page.getByRole('link', { name: 'Propose an item' }).click();
+    await page.getByLabel('Planning item type').selectOption('milestone');
+    await page.getByLabel('Owner note').fill('Browser checkpoint');
+    await page.getByLabel('Date or condition').fill('2026-12-14');
+    const checkpoint = await submit(page, /^\/v1\/records$/);
+    await page.getByRole('link', { name: 'Open Needs you' }).click();
+    await page.getByTestId('inbox-list').waitFor();
+    await review(challenger, checkpoint);
+    const approval = await approvalFor(checkpoint);
+    const approvalLink = page.getByTestId('inbox-approval:' + approval.id);
+    await approvalLink.click({ timeout: 15000 });
+    await page.getByText('Agent notes', { exact: true }).waitFor();
+    await approve(checkpoint);
+    await open('roadmap/change/' + encodeURIComponent(checkpoint));
+    const pmFields = page.getByLabel('Fields (JSON)');
+    await pmFields.waitFor();
+    const previous = JSON.parse(await pmFields.inputValue());
+    assert.equal(previous.owner_note, 'Browser checkpoint');
+    await pmFields.fill(JSON.stringify({ ...previous, owner_note: 'Revised browser checkpoint' }));
+    assert.equal(await submit(page, /\/proposals$/), checkpoint);
+
+    await navLink('Product').click();
+    await page.getByRole('link', { name: 'Propose a document' }).click();
+    await page.getByLabel('Document type').selectOption('design');
+    await page.getByLabel('Document text').fill('Initial design.');
+    const fields = { ...documentTemplates.design, title: 'Theme' + 'LongName'.repeat(32) };
+    const documentFields = page.getByLabel('Fields (JSON)');
+    await documentFields.fill('[]');
+    await page.getByRole('button', { name: 'File proposal' }).click();
+    await page.getByText('Fields must be a JSON object.', { exact: true }).waitFor();
+    await documentFields.fill(JSON.stringify(fields));
+    const designId = await submit(page, /^\/v1\/documents$/);
+    await page.getByRole('link', { name: 'Open document' }).click();
+    await page.getByText(/^pending$/i).waitFor();
+    await page.getByRole('link', { name: 'Theme preview' }).click();
+    await page.getByText('No approved theme tokens to preview.').waitFor();
+
+    await review(critic, designId);
+    await approve(designId);
+    await navLink('Product').click();
+    await page.getByRole('link', { name: /ThemeLongName/ }).click();
+    await page.getByText('Initial design.', { exact: true }).waitFor();
+    await fits(page);
+    await page.getByRole('link', { name: 'Propose changes' }).click();
+    assert.equal(await page.getByLabel('Document text').inputValue(), 'Initial design.');
+    await page.getByLabel('Document text').fill('Approved revision two.');
+    const revisionFields = JSON.parse(await documentFields.inputValue());
+    revisionFields.tokens.color.light.background = '#e5e7eb';
+    await documentFields.fill(JSON.stringify(revisionFields));
+    assert.equal(await submit(page, /^\/v1\/documents$/), designId);
+    await page.getByRole('link', { name: 'Open document' }).click();
+    await page.getByText(/^pending$/i).waitFor();
+    await page.getByText('Initial design.', { exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Theme preview' }).click();
+    const preview = page.getByTestId('theme-preview');
+    await preview.waitFor();
+    assert.equal(await preview.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+    await page.getByRole('link', { name: 'Back to design document' }).click();
+    await page.getByText('Initial design.', { exact: true }).waitFor();
+    await review(critic, designId);
+    await approve(designId);
+    await page.getByText('Approved revision two.', { exact: true }).waitFor({ timeout: 15000 });
+    await page.getByText(/\+Approved revision two\./).waitFor();
+
+    const previewRequests: string[] = [];
+    await page.getByRole('link', { name: 'Theme preview' }).click();
+    await preview.waitFor();
+    assert.equal(await preview.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(229, 231, 235)');
+    const recordRequest = (request: { url: () => string }) => previewRequests.push(request.url());
+    page.on('request', recordRequest);
+    await page.getByRole('button', { name: 'Dark', exact: true }).click();
+    assert.equal(await preview.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(17, 17, 17)');
+    await page.getByRole('button', { name: 'Light', exact: true }).click();
+    assert.equal(await preview.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(229, 231, 235)');
+    await fits(page);
+    page.off('request', recordRequest);
+    assert.deepEqual(previewRequests, [], 'Theme mode switches must not send requests');
+
+    // Simulate an external content digest in this temporary database only.
+    const approved = await world.owner('/v1/documents/' + encodeURIComponent(designId) + '?project=default');
+    const db = new Database(join(world.folder, 'default', 'board.db'));
+    try {
+      const update = db.run(
+        `INSERT INTO content_revisions (doc_id, revision_id, digest, revision_json)
+         SELECT doc_id, revision_id, ?, revision_json
+         FROM approved_revisions WHERE doc_id = ? AND revision_id = ?
+         ON CONFLICT(doc_id, revision_id) DO UPDATE SET digest = excluded.digest`,
+        ['fixture-external-digest', designId, approved.revision_id],
+      );
+      assert.equal(update.changes, 1);
+    } finally {
+      db.close();
+    }
+    await page.getByRole('link', { name: 'Back to design document' }).click();
+    await page.getByText(/^drifted$/i).waitFor();
+    await fits(page);
+
+    await open('releases/missing');
+    await page.getByText('This release could not be found.').waitFor();
+    await fits(page);
+    await open('product/document/missing');
+    await page.getByText('This document could not be found.').waitFor();
+    await fits(page);
+    await page.route('**/v1/roadmap?*', route => route.fulfill({ status: 503, json: { ok: false } }));
+    await navLink('Roadmap').click();
+    await page.getByText('Could not load this page.').waitFor();
+    await fits(page);
+    await page.unroute('**/v1/roadmap?*');
+    await page.getByRole('button', { name: 'Retry' }).click();
+    assert.equal(await title.innerText(), 'Roadmap');
+    await page.getByRole('heading', { name: longName, exact: true }).waitFor();
+    assert.deepEqual(errors, [], 'Uncaught browser errors');
+    console.log('Planning, Releases, Product and Theme browser flows passed against a temporary daemon.');
+  } catch (error) {
+    console.error(new URL(page.url()).pathname, await page.locator('main').innerText({ timeout: 1000 }).catch(() => ''), errors, trace.slice(-30));
+    throw error;
+  } finally {
+    await browser.close();
+  }
+});

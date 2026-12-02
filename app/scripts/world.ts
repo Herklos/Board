@@ -186,14 +186,19 @@ class World {
     return step_id;
   }
 
-  async reviewer() {
-    const token = this.field(this.command(['token', 'create', '--role', 'reviewer', '--machine',
-      'world-reviewer', '--project', 'default']), 'token');
+  async joinRole(role: string, team: string) {
+    const token = this.field(this.command(['token', 'create', '--role', role, '--machine',
+      'world-' + role, '--project', 'default']), 'token');
     const { session_id } = (await this.json('/v1/call/join', {
-      harness: 'ui-world-review', model: 'gpt-test', role: 'reviewer', team: 'implementation',
+      harness: 'ui-world-review', model: 'gpt-test', role, team,
     }, token)).result;
-    return (step_id: string, note: string) => this.json('/v1/call/verify',
-      { session_id, step_id, decision: 'blocked', note }, token);
+    return async (name: string, args: object) =>
+      (await this.json('/v1/call/' + name, { session_id, ...args }, token)).result;
+  }
+
+  async reviewer() {
+    const call = await this.joinRole('reviewer', 'implementation');
+    return (step_id: string, note: string) => call('verify', { step_id, decision: 'blocked', note });
   }
 
   async seed() {

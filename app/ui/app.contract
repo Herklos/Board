@@ -382,6 +382,188 @@ shape AgentsView
   roles: AgentRole[]
   identities: AgentIdentity[]
 
+shape Epic
+  id: string
+  goal: string
+  status: string
+  size: string
+  progress: string
+  releaseIds: string[]
+  blockers: PlanningLink[]
+
+shape PlanningLink
+  id: string
+
+shape Phase
+  key: string
+  id: string
+  goal: string
+  epics: Epic[]
+
+shape Horizon
+  id: string
+  label: string
+  phases: Phase[]
+
+shape Milestone
+  id: string
+  title: string
+  when: string
+  status: string
+
+shape Dependency
+  key: string
+  from: string
+  to: string
+  title: string
+  target: string
+
+shape Roadmap
+  ok: bool
+  missing: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  horizons: Horizon[]
+  releases: Release[]
+  empty: bool
+  milestones: Milestone[]
+  dependencies: Dependency[]
+  contextError: string
+  releasesError: string
+
+shape Release
+  id: string
+  version: string
+  state: string
+  date: string
+  checklist: string
+
+shape Releases
+  ok: bool
+  missing: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  rows: Release[]
+
+shape ShippedRecord
+  id: string
+  title: string
+  status: string
+
+shape ReleaseDetail
+  ok: bool
+  missing: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  id: string
+  version: string
+  state: string
+  date: string
+  checklist: string
+  notes: string
+  tasks: ShippedRecord[]
+  epics: ShippedRecord[]
+  dependencies: Dependency[]
+  contextError: string
+
+shape DocumentRow
+  id: string
+  title: string
+  status: string
+
+shape DocumentGroup
+  id: string
+  label: string
+  rows: DocumentRow[]
+
+shape Documents
+  ok: bool
+  missing: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  groups: DocumentGroup[]
+  empty: bool
+
+shape Revision
+  id: string
+  when: string
+  author: string
+  diff: string
+
+shape ProductDocument
+  ok: bool
+  missing: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  id: string
+  kind: string
+  approved: bool
+  immutable: bool
+  status: string
+  title: string
+  body: string
+  fields: string
+  historyError: string
+  revisions: Revision[]
+
+shape Swatch
+  name: string
+  value: string
+
+shape ThemeMode
+  id: string
+  background: string
+  ink: string
+  surface: string
+  accent: string
+  colors: Swatch[]
+
+shape Theme
+  ok: bool
+  missing: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  id: string
+  title: string
+  status: string
+  family: string
+  bodySize: number
+  titleSize: number
+  spacing: number
+  radius: number
+  elevation: number
+  modes: ThemeMode[]
+
+shape PlanningDraft
+  ok: bool
+  missing: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  id: string
+  kind: string
+  title: string
+  fields: string
+  links: string
+  workflow: string
+
+shape ProposalFiled
+  ok: bool
+  rule: string
+  next: string
+  unauthorized: bool
+  recordId: string
+  proposalKey: string
+
+shape DocumentTemplate
+  fields: string
+
 routes nav
   tab home "/"
     needsItem "/needs/:id"
@@ -389,6 +571,16 @@ routes nav
     record "/board/:id"
     newItem "/new"
     devices "/devices"
+    roadmap "/roadmap"
+    pmNew "/roadmap/propose"
+    pmEdit "/roadmap/change/:id"
+    releases "/releases"
+    release "/releases/:id"
+    product "/product"
+    productNew "/product/propose"
+    productPage "/product/document/:id"
+    productEdit "/product/change/:id"
+    theme "/product/theme/:id"
     agents "/agents"
     settings "/settings"
     settingsAccount "/settings/account"
@@ -426,6 +618,25 @@ component Ui
   resource viewport = exactViewport() as shape Viewport
   derive wide = viewport.width >= 1024
   derive inboxRoute = current.name == "home" or current.name == "needsItem"
+  derive planningPoll = current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "product" or current.name == "productPage"
+  derive watchEvents = inboxRoute or planningPoll
+  derive pmForm = current.name == "pmNew" or current.name == "pmEdit"
+  derive productForm = current.name == "productNew" or current.name == "productEdit"
+  derive proposalKind = searchParam(current, "kind")
+  derive editing = current.name == "productEdit" or current.name == "pmEdit"
+  derive missingDraft = (productForm ? documentData.missing : planningDraft.missing)
+  derive wrongDraft = (productForm ? not documentData.ok : not planningDraft.ok)
+  derive loadingDraft = editing and (productForm ? pending(documentData) : pending(planningDraft))
+  derive releaseForm = proposalKind == "release" or planningDraft.kind == "release"
+  derive proposalCaption = (editing ? (productForm and documentData.immutable ? "Propose a replacement" : "Propose changes") : productForm ? "Propose a document" : releaseForm ? "Propose a release" : "Propose a planning item")
+  derive proposalBack = (productForm ? (editing ? path("productPage", current.params.id) : path("product")) : releaseForm ? (editing ? path("release", current.params.id) : path("releases")) : editing ? path("record", current.params.id) : path("roadmap"))
+  resource roadmapData = roadmapView((session.signedIn and current.name == "roadmap" ? session.project : "")) as shape Roadmap
+  resource releasesData = releasesView((session.signedIn and current.name == "releases" ? session.project : "")) as shape Releases
+  resource releaseData = releaseView((session.signedIn and current.name == "release" ? session.project : ""), current.params.id) as shape ReleaseDetail
+  resource documentsData = documentsView((session.signedIn and current.name == "product" ? session.project : "")) as shape Documents
+  resource documentData = documentView((session.signedIn and (current.name == "productPage" or current.name == "productEdit") ? session.project : ""), current.params.id, current.name == "productPage") as shape ProductDocument
+  resource themeData = themeView((session.signedIn and current.name == "theme" ? session.project : ""), current.params.id) as shape Theme
+  resource planningDraft = pmDraft((session.signedIn and current.name == "pmEdit" ? session.project : ""), current.params.id) as shape PlanningDraft
   state boardLimit = 200
   resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit) as shape Board
   resource settingsData = settingsView((session.signedIn and settingsRoute ? "load" : "")) as shape SettingsView
@@ -447,13 +658,13 @@ component Ui
   state slow = false
   derive showLive = lastSuccess >= 0 and clock - lastSuccess < 15000 and inbox.ok
   derive showStale = (lastSuccess >= 0 ? clock - lastSuccess : clock - enteredAt) >= 30000
-  task pollWhenVisible when session.signedIn and inboxRoute and page.visibilityState == "visible" key=session.project
+  task pollWhenVisible when session.signedIn and watchEvents and page.visibilityState == "visible" key=(session.project + current.name)
     after(1, resumePolling)
-  task pollTick when session.signedIn and inboxRoute and page.visibilityState == "visible" key=session.project
+  task pollTick when session.signedIn and watchEvents and page.visibilityState == "visible" key=session.project
     every(200, tickPoll)
   task slowRead when pending(inbox)
     after(3000, flagSlow)
-  task lostSession when inbox.unauthorized or boardData.unauthorized or recordData.unauthorized or settingsData.unauthorized or agentsData.unauthorized
+  task lostSession when inbox.unauthorized or boardData.unauthorized or recordData.unauthorized or settingsData.unauthorized or agentsData.unauthorized or roadmapData.unauthorized or releasesData.unauthorized or releaseData.unauthorized or documentsData.unauthorized or documentData.unauthorized or themeData.unauthorized or planningDraft.unauthorized
     after(1, retry)
   task redirectDevices when current.name == "devices"
     after(1, toSettingsDevices)
@@ -482,7 +693,18 @@ component Ui
             refresh session
           else if result.refreshInbox
             slow = false
-            refresh inbox
+            if inboxRoute
+              refresh inbox
+            else if current.name == "roadmap"
+              refresh roadmapData
+            else if current.name == "releases"
+              refresh releasesData
+            else if current.name == "release"
+              refresh releaseData
+            else if current.name == "product"
+              refresh documentsData
+            else if current.name == "productPage"
+              refresh documentData
       case none
         lastSuccess = -1
   action decide(key: string, id: string, intent: string, hash: string, note: string)
@@ -512,6 +734,21 @@ component Ui
   action showMoreBoard
     if not pending(boardData)
       boardLimit = boardLimit + 200
+  action retryPlanning
+    if current.name == "roadmap"
+      refresh roadmapData
+    else if current.name == "releases"
+      refresh releasesData
+    else if current.name == "release"
+      refresh releaseData
+    else if current.name == "product"
+      refresh documentsData
+    else if current.name == "theme"
+      refresh themeData
+    else if current.name == "pmEdit"
+      refresh planningDraft
+    else
+      refresh documentData
   action retryBoard
     refresh boardData
   action retryRecord
@@ -532,7 +769,7 @@ component Ui
   action returnToApp
     if session.signedIn and current.name == "signin"
       let moved = (returnPath.startsWith("/devices") ? "/settings/devices" + returnPath.slice(8) : returnPath)
-      let safe = moved == "/" or moved.startsWith("/?") or moved.startsWith("/needs/") or moved.startsWith("/board") or moved.startsWith("/new") or moved.startsWith("/settings") or moved.startsWith("/agents")
+      let safe = moved == "/" or moved.startsWith("/?") or moved.startsWith("/needs/") or moved.startsWith("/board") or moved.startsWith("/new") or moved.startsWith("/settings") or moved.startsWith("/agents") or moved.startsWith("/roadmap") or moved.startsWith("/releases") or moved.startsWith("/product")
       nav = replace(nav, (safe ? moved : "/"))
   action toSettingsDevices
     if current.name == "devices"
@@ -634,6 +871,38 @@ component Ui
             else if current.name == "newItem"
               text labels.newItem role="heading" aria-level=1 testId="page-title" class=PageTitle
               NewItem(project=session.project, labels=labels, projectQuery=projectQuery, epochAtZero=time.epochAtZero, lostSession=retry, openBoard=openBoard)
+            else if current.name == "roadmap"
+              PlanningHeading(title="Roadmap", href=(path("pmNew") + projectQuery), actionLabel="Propose an item")
+              RoadmapScreen(data=roadmapData, loading=pending(roadmapData), projectQuery=projectQuery, wide=wide, retry=retryPlanning)
+            else if current.name == "releases"
+              PlanningHeading(title="Releases", href=(path("pmNew") + projectQuery + "&kind=release"), actionLabel="Propose a release")
+              ReleaseListScreen(data=releasesData, loading=pending(releasesData), projectQuery=projectQuery, retry=retryPlanning)
+            else if current.name == "release"
+              link class=NavLink align-self="start" href=(path("releases") + projectQuery)
+                text "Back to Releases"
+              PlanningHeading(title=(releaseData.version == "" ? "Release" : releaseData.version), href=(releaseData.id == "" ? "" : path("pmEdit", releaseData.id) + projectQuery), actionLabel="Propose changes")
+              ReleaseScreen(data=releaseData, loading=pending(releaseData), projectQuery=projectQuery, retry=retryPlanning)
+            else if current.name == "product"
+              PlanningHeading(title="Product", href=(path("productNew") + projectQuery), actionLabel="Propose a document")
+              ProductListScreen(data=documentsData, loading=pending(documentsData), projectQuery=projectQuery, retry=retryPlanning)
+            else if current.name == "productPage"
+              link class=NavLink align-self="start" href=(path("product") + projectQuery)
+                text "Back to Product"
+              PlanningHeading(title=(documentData.title == "" ? "Product document" : documentData.title), href=(documentData.id == "" or documentData.status == "pending" or documentData.status == "superseded" ? "" : path("productEdit", documentData.id) + projectQuery), actionLabel=(documentData.immutable ? "Propose a replacement" : "Propose changes"))
+              ProductDocumentScreen(data=documentData, loading=pending(documentData), projectQuery=projectQuery, retry=retryPlanning)
+            else if current.name == "theme"
+              link class=NavLink align-self="start" href=(path("productPage", current.params.id) + projectQuery)
+                text "Back to design document"
+              text "Theme" class=PageTitle role="heading" aria-level=1 testId="page-title"
+              ThemeScreen(data=themeData, loading=pending(themeData), retry=retryPlanning)
+            else if pmForm or productForm
+              PlanningHeading(title=proposalCaption, href="", actionLabel="")
+              link class=NavLink align-self="start" href=(proposalBack + projectQuery)
+                text "Back"
+              if loadingDraft or (editing and (wrongDraft or (productForm and (documentData.status == "pending" or documentData.status == "superseded"))))
+                ReadMessage(loading=loadingDraft, rule=(missingDraft ? "This item could not be found." : productForm and documentData.ok ? "This document cannot be edited in its current state." : productForm ? documentData.rule : planningDraft.rule), next=(productForm ? documentData.next : planningDraft.next), retry=retryPlanning)
+              else
+                ProposalForm(scope=(session.project + current.url), project=session.project, projectQuery=projectQuery, product=productForm, editing=editing, replacement=productForm and documentData.immutable, id=(editing ? current.params.id : ""), initialKind=(productForm ? (editing ? documentData.kind : "vision") : editing ? planningDraft.kind : releaseForm ? "release" : "phase"), initialTitle=planningDraft.title, initialBody=documentData.body, initialFields=(editing ? (productForm ? documentData.fields : planningDraft.fields) : "{}"), initialLinks=planningDraft.links, initialWorkflow=(editing ? planningDraft.workflow : ""), epochAtZero=time.epochAtZero, lostSession=retry)
             else if current.name == "agents"
               text labels.agents role="heading" aria-level=1 testId="page-title" class=PageTitle
               AgentsScreen(data=agentsData, labels=labels, loading=pending(agentsData), retry=retryAgents)
@@ -671,7 +940,7 @@ component Navigation
     projectQuery: string
     agents: bool
     wide: bool
-  derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="board", label=labels.board, href=path("board") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
+  derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="board", label=labels.board, href=path("board") + projectQuery), NavEntry(id="roadmap", label="Roadmap", href=path("roadmap") + projectQuery), NavEntry(id="releases", label="Releases", href=path("releases") + projectQuery), NavEntry(id="product", label="Product", href=path("product") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
   view
     column role="navigation" background-color="surface" flex-direction=(wide ? "column" : "row") flex-wrap="wrap" gap=4 padding=4 position=(wide ? "static" : "sticky") bottom=0 z-index=1 min-width=0
       for entry in entries key=entry.id
@@ -1293,3 +1562,458 @@ component AgentsScreen
                     text `${labels.lastSeen} ${session.lastSeen}` overflow-wrap="anywhere"
                     text `${labels.health} ${session.health}` color=(session.healthKey == "active" ? "accent-ink" : session.healthKey == "quiet" ? "amber-ink" : session.healthKey == "at_risk" ? "red-ink" : "ink") overflow-wrap="anywhere"
             column gap=4 min-width=0 testId=`identity-status-${identity.key}`
+
+style SectionTitle
+  font-size=18 font-weight=600 overflow-wrap="anywhere"
+style ReadingText
+  white-space="pre-wrap" overflow-wrap="anywhere" line-height=1.5
+style DataText
+  font-family="ui-monospace" font-size=13 white-space="pre-wrap" overflow-wrap="anywhere"
+
+component PlanningHeading
+  props
+    title: string
+    href: string
+    actionLabel: string
+  view
+    row justify-content="space-between" align-items="center" gap=12 flex-wrap="wrap" min-width=0
+      text title class=PageTitle role="heading" aria-level=1 testId="page-title" overflow-wrap="anywhere" min-width=0
+      if href != ""
+        link class=Primary href=href display="flex" align-items="center" overflow-wrap="anywhere"
+          text actionLabel
+
+component ReadMessage
+  props
+    loading: bool
+    rule: string
+    next: string
+    retry: action
+  view
+    if loading
+      text "Loading…" role="status" color="muted"
+    else
+      column class=Card padding=16 gap=8
+        text (rule == "" ? "Could not load this page." : rule) role="status" color="danger" overflow-wrap="anywhere"
+        if next != ""
+          text next overflow-wrap="anywhere"
+        button class=Secondary press=retry align-self="start"
+          text "Retry"
+
+component Dependencies
+  props
+    links: Dependency[]
+    projectQuery: string
+  view
+    column class=Card padding=16 gap=8 min-width=0
+      text "Dependencies" class=SectionTitle role="heading" aria-level=2
+      if links.length == 0
+        text "No dependencies." color="muted"
+      for item in links key=item.key
+        row align-items="center" flex-wrap="wrap" gap=4 min-width=0
+          link class=NavLink href=(path("record", item.from) + projectQuery) min-width=0
+            text item.title overflow-wrap="anywhere"
+          text "depends on" color="muted"
+          link class=NavLink href=(path("record", item.to) + projectQuery) min-width=0
+            text item.target overflow-wrap="anywhere"
+
+component RoadmapScreen
+  props
+    data: Roadmap
+    loading: bool
+    projectQuery: string
+    wide: bool
+    retry: action
+  state selectedRelease = ""
+  state releaseProject = ""
+  derive releaseId = (releaseProject == projectQuery ? selectedRelease : "")
+  action selectRelease(id: string)
+    selectedRelease = id
+    releaseProject = projectQuery
+  view
+    column gap=16 min-width=0
+      if (loading and data.horizons.length == 0) or not data.ok
+        ReadMessage(loading=loading, rule=data.rule, next=data.next, retry=retry)
+      else
+        if data.releases.length > 0
+          column gap=4 max-width="20rem"
+            text "Filter by release" font-weight=600
+            select class=Field aria-label="Filter by release" value=releaseId change=selectRelease
+              option "All releases" value=""
+              for release in data.releases key=release.id
+                option release.version value=release.id
+        if data.releasesError != ""
+          ReadMessage(loading=false, rule=data.releasesError, next="", retry=retry)
+        if data.empty
+          text "No phases or epics yet." role="status" color="muted"
+        else
+          row align-items="start" flex-direction=(wide ? "row" : "column") min-width=0 gap=12
+            for horizon in data.horizons key=horizon.id
+              column flex=1 width="100%" min-width=0 gap=8
+                text horizon.label class=SectionTitle role="heading" aria-level=2
+                if horizon.phases.length == 0
+                  text "No phases." color="muted"
+                for phase in horizon.phases key=phase.key
+                  RoadmapPhase(phase=phase, releaseId=releaseId, projectQuery=projectQuery)
+        if data.contextError != ""
+          ReadMessage(loading=false, rule=data.contextError, next="", retry=retry)
+        else
+          column class=Card padding=16 gap=8
+            text "Milestones" class=SectionTitle role="heading" aria-level=2
+            if data.milestones.length == 0
+              text "No milestones." color="muted"
+            for milestone in data.milestones key=milestone.id
+              column gap=4
+                link class=NavLink href=(path("record", milestone.id) + projectQuery) font-weight=600 align-self="start"
+                  text milestone.title overflow-wrap="anywhere"
+                text milestone.when overflow-wrap="anywhere"
+                text milestone.status color="ink-3" overflow-wrap="anywhere"
+                link class=NavLink href=(path("pmEdit", milestone.id) + projectQuery) align-self="start"
+                  text "Propose changes"
+          Dependencies(links=data.dependencies, projectQuery=projectQuery)
+
+component RoadmapPhase
+  props
+    phase: Phase
+    releaseId: string
+    projectQuery: string
+  derive epics = phase.epics.filter(epic => releaseId == "" or epic.releaseIds.includes(releaseId))
+  view
+    column class=Card padding=12 gap=8 min-width=0
+      row align-items="center" justify-content="space-between" flex-wrap="wrap" gap=4
+        text phase.goal class=SectionTitle role="heading" aria-level=3
+        if phase.id != ""
+          link class=NavLink href=(path("pmEdit", phase.id) + projectQuery)
+            text "Propose changes"
+      if epics.length == 0
+        text "No matching epics." color="muted"
+      for epic in epics key=epic.id
+        column background-color="ground" border-radius=10 padding=10 gap=4 min-width=0
+          link class=NavLink href=(path("record", epic.id) + projectQuery) font-weight=600 padding-left=0
+            text epic.goal overflow-wrap="anywhere"
+          text `${epic.progress} tasks complete` overflow-wrap="anywhere" color="ink-3"
+          row gap=8 flex-wrap="wrap"
+            text epic.status overflow-wrap="anywhere"
+            if epic.size != ""
+              text `Size ${epic.size}` overflow-wrap="anywhere"
+          if epic.blockers.length > 0
+            text "Blocked by" color="amber-ink" font-weight=600
+            for blocker in epic.blockers key=blocker.id
+              link class=NavLink href=(path("record", blocker.id) + projectQuery) align-self="start"
+                text blocker.id overflow-wrap="anywhere"
+          link class=NavLink href=(path("pmEdit", epic.id) + projectQuery) align-self="start"
+            text "Propose changes"
+
+component ReleaseListScreen
+  props
+    data: Releases
+    loading: bool
+    projectQuery: string
+    retry: action
+  view
+    column gap=12
+      if (loading and data.rows.length == 0) or not data.ok
+        ReadMessage(loading=loading, rule=data.rule, next=data.next, retry=retry)
+      else if data.rows.length == 0
+        text "No releases yet." role="status" color="muted"
+      else
+        for item in data.rows key=item.id
+          link class=InboxCard href=(path("release", item.id) + projectQuery)
+            text item.version class=SectionTitle
+            row gap=12 flex-wrap="wrap"
+              text item.state overflow-wrap="anywhere"
+              text item.date overflow-wrap="anywhere"
+              text `Checklist ${item.checklist}` overflow-wrap="anywhere" color="ink-3"
+
+component ReleaseContents
+  props
+    title: string
+    rows: ShippedRecord[]
+    projectQuery: string
+  view
+    column gap=4
+      text title font-weight=600 role="heading" aria-level=3
+      if rows.length == 0
+        text "None linked." color="muted"
+      for item in rows key=item.id
+        row align-items="center" flex-wrap="wrap" gap=8
+          link class=NavLink href=(path("record", item.id) + projectQuery) min-width=0
+            text item.title overflow-wrap="anywhere"
+          text item.status color="ink-3" overflow-wrap="anywhere"
+
+component ReleaseScreen
+  props
+    data: ReleaseDetail
+    loading: bool
+    projectQuery: string
+    retry: action
+  view
+    column gap=16 min-width=0
+      if (loading and data.id == "") or not data.ok
+        ReadMessage(loading=loading, rule=(data.missing ? "This release could not be found." : data.rule), next=data.next, retry=retry)
+      else
+        column class=Card padding=16 gap=8
+          row gap=12 flex-wrap="wrap"
+            text data.state font-weight=600 overflow-wrap="anywhere"
+            text data.date overflow-wrap="anywhere"
+          text `Checklist ${data.checklist} complete` overflow-wrap="anywhere"
+          text "Release notes reference" class=SectionTitle role="heading" aria-level=2
+          text (data.notes == "" ? "No notes draft linked." : data.notes) class=ReadingText
+        column class=Card padding=16 gap=12
+          text "Release contents" class=SectionTitle role="heading" aria-level=2
+          ReleaseContents(title="Epics", rows=data.epics, projectQuery=projectQuery)
+          ReleaseContents(title="Tasks", rows=data.tasks, projectQuery=projectQuery)
+        if data.contextError != ""
+          ReadMessage(loading=false, rule=data.contextError, next="", retry=retry)
+        else
+          Dependencies(links=data.dependencies, projectQuery=projectQuery)
+
+component ProductStatus
+  props
+    status: string
+  view
+    text status text-transform="capitalize" align-self="start" border-radius=8 padding=4 font-size=13 font-weight=600 background-color=(status == "current" ? "accent-wash" : status == "pending" ? "amber-wash" : status == "drifted" ? "red-wash" : "ground") color=(status == "current" ? "accent-ink" : status == "pending" ? "amber-ink" : status == "drifted" ? "red-ink" : "ink-3") overflow-wrap="anywhere"
+
+component ProductListScreen
+  props
+    data: Documents
+    loading: bool
+    projectQuery: string
+    retry: action
+  view
+    column gap=16
+      if (loading and data.empty) or not data.ok
+        ReadMessage(loading=loading, rule=data.rule, next=data.next, retry=retry)
+      else if data.empty
+        text "No product documents yet." role="status" color="muted"
+      else
+        for group in data.groups key=group.id
+          column gap=8
+            text group.label class=SectionTitle role="heading" aria-level=2
+            if group.rows.length == 0
+              text "No documents." color="muted"
+            for item in group.rows key=item.id
+              link class=InboxCard href=(path("productPage", item.id) + projectQuery)
+                text item.title class=SectionTitle
+                ProductStatus(status=item.status)
+
+component ProductDocumentScreen
+  props
+    data: ProductDocument
+    loading: bool
+    projectQuery: string
+    retry: action
+  view
+    column gap=16 min-width=0
+      if (loading and data.id == "") or not data.ok
+        ReadMessage(loading=loading, rule=(data.missing ? "This document could not be found." : data.rule), next=data.next, retry=retry)
+      else
+        row gap=8 align-items="center" flex-wrap="wrap"
+          ProductStatus(status=data.status)
+          if data.kind == "design"
+            link class=NavLink href=(path("theme", data.id) + projectQuery)
+              text "Theme preview"
+        column class=Card padding=16 gap=8
+          text (data.approved ? "Approved document" : "Draft document") class=SectionTitle role="heading" aria-level=2
+          text (data.body == "" ? "No document text." : data.body) class=ReadingText
+          text "Fields" font-weight=600
+          text data.fields class=DataText
+        column class=Card padding=16 gap=12
+          text "Revision history" class=SectionTitle role="heading" aria-level=2
+          if data.historyError != ""
+            ReadMessage(loading=false, rule=data.historyError, next="", retry=retry)
+          else if data.revisions.length == 0
+            text "No approved revisions yet." color="muted"
+          for revision in data.revisions key=revision.id
+            column gap=4 background-color="ground" padding=12 border-radius=10
+              text revision.id font-weight=600 overflow-wrap="anywhere"
+              text `${revision.when} ${revision.author}` color="muted" overflow-wrap="anywhere"
+              text (revision.diff == "" ? "No line changes." : revision.diff) class=DataText
+
+component ThemeScreen
+  props
+    data: Theme
+    loading: bool
+    retry: action
+  state mode = "light"
+  action choose(value: string)
+    mode = value
+  view
+    column gap=12 min-width=0
+      if (loading and data.id == "") or not data.ok
+        ReadMessage(loading=loading, rule=(data.missing ? "This design document could not be found." : data.rule), next=data.next, retry=retry)
+      else if data.modes.length == 0
+        text "No approved theme tokens to preview." role="status" color="muted"
+      else
+        text "Approved preview" class=SectionTitle role="heading" aria-level=2
+        ProductStatus(status=data.status)
+        row gap=8 flex-wrap="wrap"
+          button class=Filter aria-pressed=(mode == "light") press=choose("light")
+            text "Light"
+          button class=Filter aria-pressed=(mode == "dark") press=choose("dark")
+            text "Dark"
+        for palette in data.modes.filter(item => item.id == mode) key=palette.id
+          column testId="theme-preview" padding=data.spacing gap=data.spacing border-radius=data.radius background-color=palette.background color=palette.ink font-family=data.family min-width=0
+            column padding=data.spacing gap=data.spacing border-radius=data.radius background-color=palette.surface box-shadow=`0 ${data.elevation}px ${data.elevation * 3}px #0003`
+              text data.title font-size=data.titleSize font-weight=600 overflow-wrap="anywhere"
+              text "Sample text" font-size=data.bodySize overflow-wrap="anywhere"
+              box width=32 height=4 max-width="100%" background-color=palette.accent border-radius=data.radius
+            row gap=data.spacing flex-wrap="wrap" min-width=0
+              for swatch in palette.colors key=swatch.name
+                column gap=4 min-width=0
+                  box width=36 max-width="100%" height=24 background-color=swatch.value border-color=palette.ink border-width=1 border-style="solid" border-radius=data.radius
+                  text swatch.name overflow-wrap="anywhere"
+                  text swatch.value font-size=12 overflow-wrap="anywhere"
+
+component ProposalForm
+  props
+    scope: string
+    project: string
+    projectQuery: string
+    product: bool
+    editing: bool
+    replacement: bool
+    id: string
+    initialKind: string
+    initialTitle: string
+    initialBody: string
+    initialFields: string
+    initialLinks: string
+    initialWorkflow: string
+    epochAtZero: number
+    lostSession: action
+  state instance = 0
+  state kindDraft = ""
+  state title = ""
+  state criterion = ""
+  state bodyDraft = ""
+  state bodyEdited = false
+  state fieldsDraft = ""
+  state fieldsEdited = false
+  state linksDraft = ""
+  state linksEdited = false
+  state workflowDraft = ""
+  state workflowEdited = false
+  state more = false
+  derive kind = (kindDraft == "" ? initialKind : kindDraft)
+  resource template = documentTemplate(kind) as shape DocumentTemplate
+  derive fields = (fieldsEdited ? fieldsDraft : product and (not editing or replacement) ? template.fields : initialFields)
+  derive body = (bodyEdited ? bodyDraft : replacement ? "" : initialBody)
+  derive links = (linksEdited ? linksDraft : initialLinks)
+  derive workflow = (workflowEdited ? workflowDraft : initialWorkflow)
+  derive currentResult = match filed { case some(result) => (result.proposalKey == token.key ? some(result) : none), case none => none }
+  derive created = match currentResult { case some(result) => result.ok, case none => false }
+  resource token = formKey(instance) as shape FormKey
+  mutation filed as shape ProposalFiled then onFiled
+  task start when scope != "" key=scope
+    after(1, startForm)
+  action startForm
+    instance = epochAtZero + performanceNow()
+    kindDraft = ""
+    title = ""
+    criterion = ""
+    bodyEdited = false
+    fieldsEdited = false
+    linksEdited = false
+    workflowEdited = false
+    more = false
+  action writeKind(value: string)
+    kindDraft = value
+    fieldsEdited = false
+  action writeTitle(value: string)
+    title = value
+  action writeCriterion(value: string)
+    criterion = value
+  action writeBody(value: string)
+    bodyDraft = value
+    bodyEdited = true
+  action writeFields(value: string)
+    fieldsDraft = value
+    fieldsEdited = true
+  action writeLinks(value: string)
+    linksDraft = value
+    linksEdited = true
+  action writeWorkflow(value: string)
+    workflowDraft = value
+    workflowEdited = true
+  action toggleMore
+    more = not more
+  action submit
+    if not pending(filed) and token.key != ""
+      send filed = fileProposal(project, token.key, product, (replacement ? "" : id), kind, title, criterion, body, fields, links, workflow, (replacement ? id : ""))
+  action onFiled
+    match filed
+      case some(result)
+        if result.unauthorized and result.proposalKey == token.key
+          lostSession()
+      case none
+        more = false
+  view
+    column class=Card padding=16 gap=12 max-width="44rem" min-width=0
+      if created
+        text "Proposal filed for review." role="status" aria-live="polite" font-weight=600
+        link class=NavLink href=(path("home") + projectQuery) align-self="start"
+          text "Open Needs you"
+        match currentResult
+          case some(result)
+            if result.recordId != ""
+              link class=NavLink href=((product ? path("productPage", result.recordId) : path("record", result.recordId)) + projectQuery) align-self="start"
+                text (product ? "Open document" : "Open record")
+          case none
+            box
+      else
+        if not editing
+          if product
+            column gap=4
+              text "Document type" font-weight=600
+              select class=Field aria-label="Document type" value=kind change=writeKind disabled=pending(filed)
+                option "Vision" value="vision"
+                option "Decision" value="decision"
+                option "Persona" value="persona"
+                option "Design" value="design"
+                option "Experience" value="experience"
+          else if kind != "release"
+            column gap=4
+              text "Planning item type" font-weight=600
+              select class=Field aria-label="Planning item type" value=kind change=writeKind disabled=pending(filed)
+                option "Phase" value="phase"
+                option "Epic" value="epic"
+                option "Milestone" value="milestone"
+                option "Risk" value="risk"
+                option "Idea" value="idea"
+        if editing
+          text initialTitle class=SectionTitle overflow-wrap="anywhere"
+        if product
+          column gap=4
+            text "Document text" font-weight=600
+            textarea class=Field aria-label="Document text" value=body input=writeBody rows=6 disabled=pending(filed)
+        else if not editing
+          column gap=4
+            text (kind == "release" ? "Version" : kind == "phase" or kind == "epic" ? "Goal" : kind == "milestone" ? "Owner note" : "Title") font-weight=600
+            input class=Field aria-label=(kind == "release" ? "Version" : kind == "phase" or kind == "epic" ? "Goal" : kind == "milestone" ? "Owner note" : "Title") value=title input=writeTitle disabled=pending(filed)
+            text (kind == "release" ? "Target date (YYYY-MM-DD)" : kind == "milestone" ? "Date or condition" : kind == "phase" ? "Exit criteria" : "Criterion") font-weight=600
+            textarea class=Field aria-label=(kind == "release" ? "Target date (YYYY-MM-DD)" : kind == "milestone" ? "Date or condition" : kind == "phase" ? "Exit criteria" : "Criterion") value=criterion input=writeCriterion rows=3 disabled=pending(filed)
+          button class=Secondary press=toggleMore align-self="start" aria-expanded=more
+            text "Planning fields and links"
+        if product or editing or more
+          column gap=4
+            text "Fields (JSON)" font-weight=600
+            textarea class=Field aria-label="Fields (JSON)" value=fields input=writeFields rows=8 font-family="ui-monospace" disabled=pending(filed)
+        if not product and (editing or more)
+          column gap=4
+            text "Links (JSON)" font-weight=600
+            text "Use a link type such as depends_on and the target record ID." font-size=13 color="muted"
+            textarea class=Field aria-label="Links (JSON)" value=links input=writeLinks rows=3 font-family="ui-monospace" disabled=pending(filed)
+        if not product and (editing or more or kind == "release")
+          column gap=4
+            text "Workflow" font-weight=600
+            input class=Field aria-label="Workflow" value=workflow input=writeWorkflow disabled=pending(filed)
+        match currentResult
+          case some(result)
+            if not result.ok
+              text (result.rule == "" ? "Could not file this proposal." : result.rule) role="status" color="danger" overflow-wrap="anywhere"
+              if result.next != ""
+                text result.next overflow-wrap="anywhere"
+          case none
+            box
+        button class=Primary press=submit align-self="start" disabled=(pending(filed) or token.key == "" or (product and pending(template)))
+          text "File proposal"

@@ -220,3 +220,11 @@ Started on `ui/Z` at `0bcc01c` (not merged). See [the order](UI_ORDER_7.md) and 
 ## UI order 10
 
 Finished 2026-12-02 on `ui/settings-agents`, rebased onto `origin/main` at `15741b2`. Navigation is Needs you, Board, Agents, Settings. `/devices` redirects to Settings Devices and keeps `?project=`. The Board has a New item link that returns to the Board and highlights the new row when the daemon sends `record_id`. Settings adds Account, Devices, Projects, Network, Timing, and About. Agents is read only. Timing stays the unavailable sentence. Appearance, storage, notifications, and loop state were not built. Three requests were appended to [UI_API_REQUESTS.md](UI_API_REQUESTS.md). `ui-verify.sh` prints UI VERIFY OK 66 tests. `scripts/verify.sh` prints VERIFY OK 751 tests. Details are in [UI_REPORT_10.md](UI_REPORT_10.md).
+
+## UI order 11
+
+Roadmap, Releases, Product and the approved-token Theme preview are covered by
+the packaged-browser gate and the temporary-daemon planning check. The PM
+approval diff, pending token comparison, and initial release workflow gaps are
+recorded in [UI_API_REQUESTS.md](UI_API_REQUESTS.md). See
+[UI_REPORT_11.md](UI_REPORT_11.md) for the click coverage and fixture details.

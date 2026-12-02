@@ -235,6 +235,20 @@ export function createApi(transport: Transport) {
     withdraw: (project: string, target: string, reason: string) => hold(project, target, 'withdraw', { reason }),
     createRecord: (project: string, input: RecordInput, key: string) =>
       post<JsonObject>(scoped('/v1/records', project), input, { 'Idempotency-Key': key }),
+    roadmap: (project: string) => send<JsonObject>(scoped('/v1/roadmap', project)),
+    releases: (project: string) => send<JsonObject>(scoped('/v1/releases', project)),
+    releasePage: (project: string, id: string) =>
+      send<JsonObject>(scoped('/v1/releases/' + encodeURIComponent(id), project)),
+    documents: (project: string) => send<JsonObject>(scoped('/v1/documents', project)),
+    document: (project: string, id: string) =>
+      send<JsonObject>(scoped('/v1/documents/' + encodeURIComponent(id), project)),
+    revisions: (project: string, id: string) =>
+      send<JsonObject>(scoped('/v1/documents/' + encodeURIComponent(id) + '/revisions', project)),
+    proposePm: (project: string, id: string, input: JsonObject, key: string) =>
+      post<JsonObject>(scoped(id ? '/v1/records/' + encodeURIComponent(id) + '/proposals' : '/v1/records', project),
+        input, { 'Idempotency-Key': key }),
+    proposeDocument: (project: string, input: JsonObject, key: string) =>
+      post<JsonObject>(scoped('/v1/documents', project), input, { 'Idempotency-Key': key }),
     devices: () => send<{ result: Device[] }>('/v1/owner/devices'),
     revoke: (id: string) => post<JsonObject>('/v1/owner/devices/' + encodeURIComponent(id) + '/revoke'),
     pairCode: () => post<PairCode>('/v1/owner/pair-codes'),

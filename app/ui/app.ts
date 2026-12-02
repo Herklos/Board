@@ -4,8 +4,10 @@ import { collectPages, createApi, requiresSignIn, type ApiError, type BoardEvent
 import { presentBoard, presentRecord } from './board';
 import { presentPairing } from './devices';
 import { runDecision } from './decisions';
+import { documentTemplates, presentDocument, presentDocuments, presentTheme } from './product';
+import { presentPmDraft, presentReleasePage, presentReleases, presentRoadmap } from './roadmap';
 import { presentSettings } from './settings';
-import { asObject, sanitizeText } from './text';
+import { asObject, sanitizeText, type JsonObject } from './text';
 import { presentInbox, recordTitle } from './inbox';
 import { finishPoll, startPolling, type PollState } from './polling';
 import { relativeAge } from './time';
@@ -26,6 +28,33 @@ const emptyInbox = {
   ok: true, unauthorized: false, rule: '', next: '', items: [], waiting: [],
   allCount: 0, approvalCount: 0, holdCount: 0,
 };
+
+async function readBoard(project: string, limit = Infinity) {
+  return collectPages<BoardRecord>(async page => {
+    const reply = await api.board(project, page);
+    return reply.ok
+      ? { ok: true, data: { rows: reply.data.records ?? [], next_after: reply.data.next_after } }
+      : reply;
+  }, limit);
+}
+
+function proposalResult(reply: Awaited<ReturnType<typeof api.proposeDocument>>) {
+  return reply.ok
+    ? { ok: true, rule: '', next: '', unauthorized: false, recordId: String(asObject(reply.data.result).record_id ?? '') }
+    : { ok: false, ...errorCopy(reply.error), unauthorized: requiresSignIn(reply.error), recordId: '' };
+}
+
+function readJson(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function invalidProposal(rule: string) {
+  return { ok: false, rule, next: '', unauthorized: false, recordId: '' };
+}
 
 const sources: Sources = {
   labels: () => strings,
@@ -73,15 +102,69 @@ const sources: Sources = {
       ? { ok: true, rule: '', next: '', unauthorized: false, recordId }
       : { ok: false, ...errorCopy(reply.error), unauthorized: requiresSignIn(reply.error), recordId: '' };
   },
+  roadmapView: async ([project]) => {
+    if (!project) return { ...presentRoadmap(), contextError: '', releasesError: '' };
+    const [roadmap, board, releases] = await Promise.all([api.roadmap(project), readBoard(project), api.releases(project)]);
+    const view = presentRoadmap(roadmap, board.ok ? board.data.rows : [], releases);
+    return {
+      ...view,
+      unauthorized: view.unauthorized || (!board.ok && requiresSignIn(board.error)) ||
+        (!releases.ok && requiresSignIn(releases.error)),
+      contextError: board.ok ? '' : 'Could not load milestones and dependencies.',
+      releasesError: releases.ok ? '' : 'Could not load the release filter.',
+    };
+  },
+  releasesView: async ([project]) => presentReleases(project ? await api.releases(project) : undefined),
+  releaseView: async ([project, id]) => {
+    if (!project || !id) return { ...presentReleasePage(), contextError: '' };
+    const [release, board] = await Promise.all([api.releasePage(project, id), readBoard(project)]);
+    const view = presentReleasePage(release, board.ok ? board.data.rows : []);
+    return {
+      ...view, unauthorized: view.unauthorized || (!board.ok && requiresSignIn(board.error)),
+      contextError: board.ok ? '' : 'Could not load dependencies.',
+    };
+  },
+  documentsView: async ([project]) => presentDocuments(project ? await api.documents(project) : undefined),
+  documentView: async ([project, id, includeHistory]) => {
+    if (!project || !id) return presentDocument();
+    const [document, revisions] = await Promise.all([
+      api.document(project, id), includeHistory ? api.revisions(project, id) : undefined,
+    ]);
+    return presentDocument(document, revisions, !includeHistory);
+  },
+  themeView: async ([project, id]) => presentTheme(project && id ? await api.document(project, id) : undefined),
+  pmDraft: async ([project, id]) => presentPmDraft(project && id ? await api.record(project, id) : undefined),
+  documentTemplate: ([kind]) => ({ fields: JSON.stringify(documentTemplates[kind] ?? {}, null, 2) }),
+  fileProposal: async ([project, key, product, id, kind, title, criterion, body, rawFields, rawLinks, workflow, supersedes]) => {
+    const invalid = (rule: string) => ({ ...invalidProposal(rule), proposalKey: key });
+    const result = (reply: Awaited<ReturnType<typeof api.proposeDocument>>) =>
+      ({ ...proposalResult(reply), proposalKey: key });
+    const fields = readJson(rawFields);
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
+      return invalid('Fields must be a JSON object.');
+    }
+    const input: JsonObject = { kind, fields };
+    if (product) {
+      input.body = body;
+      if (id) input.record_id = id;
+      if (supersedes) input.fields = { ...fields, supersedes };
+      return result(await api.proposeDocument(project, input, key));
+    }
+
+    const links = readJson(rawLinks);
+    if (!Array.isArray(links) || links.some(link => typeof link !== 'string' &&
+      (typeof asObject(link).type !== 'string' || typeof asObject(link).target !== 'string'))) {
+      return invalid('Links must be a JSON array of record IDs or objects with a type and target.');
+    }
+    if (!id && (!title.trim() || !criterion.trim())) return invalid('Fill in both the title and criterion.');
+    return result(await api.proposePm(project, id, {
+      ...input, title: title.trim(), criterion: criterion.trim(), links, workflow: workflow.trim(),
+    }, key));
+  },
   board: async ([project, limit]) => {
     const empty = { hasMore: false, groups: [] };
     if (!project) return { ok: true, unauthorized: false, rule: '', next: '', ...empty };
-    const result = await collectPages<BoardRecord>(async page => {
-      const reply = await api.board(project, page);
-      return reply.ok
-        ? { ok: true, data: { rows: reply.data.records ?? [], next_after: reply.data.next_after } }
-        : reply;
-    }, limit);
+    const result = await readBoard(project, limit);
     if (!result.ok) return {
       ok: false, unauthorized: requiresSignIn(result.error), ...errorCopy(result.error), ...empty,
     };

@@ -306,3 +306,54 @@ After:
 - Return the revoked ids. Do not return tokens, hashes, or the UI secret.
 - The Account page omits "Sign out all other devices" until this route exists.
 
+## UI-11 · Pending design tokens
+
+`GET /v1/documents/{id}` returns the approved body and fields while a later edit is pending. `GET /v1/documents/{id}/revisions` returns approved revisions only. `hboard tokens export` reads the approved mirror only. None of those responses carries the proposed token object.
+
+Before: a pending design document has `status` `pending` and `fields.tokens` from the approved revision. The theme page can preview that approved set. It cannot show the proposed set beside it.
+
+After, when `status` is `pending` or `drifted`, add the unapproved token object:
+
+```json
+{"id":"default#1","kind":"design","status":"pending","body":"Approved body.","fields":{"tokens":{"color":{"light":{"background":"#ffffff"}}}},"revision_id":"rev-1","digest":"sha256:abc","proposed":{"body":"Proposed body.","fields":{"tokens":{"color":{"light":{"background":"#f5f6f4"}}}},"revision_id":null}}
+```
+
+- `proposed` is absent when there is no unapproved edit.
+- `proposed.fields.tokens` is the token object the owner or the designer filed, including a revision the daemon has not approved.
+- The preview stays on the client. It does not call `tokens export` or an external design tool.
+- The theme page shows the approved preview only until this field exists.
+
+## UI-11 · Planning proposal diffs in Needs you
+
+`GET /v1/needs-you?project=default` returns the pending gate, record, summary and
+summary hash. The gate summary carries reviewer evidence. It does not carry the
+staged revision or its diff. The generic record read exposes working fields and
+the document history route is restricted to product kinds. Neither identifies
+the before and after revisions bound to a planning gate.
+
+Add a `pm_diff` field to the existing approval projection when the gate is for
+a planning proposal. Capture the proposed revision when the gate opens so the
+diff represents the change the owner is being asked to approve. For example,
+an excerpt of a pending approval:
+
+```json
+{"id":"a12","record":{"id":"default#1","kind":"milestone","status":"open"},"pm_diff":"- 2026-12-10\n+ 2026-12-14"}
+```
+
+- Diff the approved fields and links against the proposed revision for this
+  exact approval. For a new item, diff against empty content.
+- Return the diff as plain text and omit the field for other approvals.
+  Preserve the summary, the existing owner credential and project checks.
+
+## UI-11 · Initial release proposal workflow
+
+`POST /v1/records` accepts a release proposal with an explicit project workflow.
+The example project's `release-prepare` requires inbound links from finished
+work before accepting an owner proposal. A new release has no ID for those
+inbound links until the request succeeds. The example's `release-run` starts the
+checklist workflow and its final gate marks the release as released.
+
+Provide an example workflow for an initial owner release proposal that enters
+review in `planned` state. Keep the existing guard on `release-prepare` so owners
+can link accepted work before proposing a freeze. The UI passes the owner's
+workflow name through and displays a refusal from the daemon.
