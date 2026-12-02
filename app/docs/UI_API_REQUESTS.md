@@ -259,3 +259,50 @@ Refusal:
 ```
 
 `schema_invalid`, `bad_fields`, `tokens_invalid`, `contrast_failed`, `orphan_token`, `kind_not_writable`, and `reference_missing` are 400. `decision_immutable` and `document_busy` are 409. `not_found` and `not_product_kind` are 404. `too_large` is 413. A store failure is 500. An accepted decision is not edited in place: file a new decision whose `supersedes` names it.
+
+## UI-10 · Effective timing
+
+`GET /v1/settings`
+
+Before: the response has no timing or approval-limit fields. The Settings Timing page says the values are not available.
+
+After, add the effective values and where each one came from:
+
+```json
+{"timing":{"inactivity_secs":{"value":2400,"source":"default"},"lease_build_secs":{"value":900,"source":"file"},"lease_review_secs":{"value":900,"source":"default"},"approval_ttl_secs":{"value":604800,"source":"default"}}}
+```
+
+- `source` is `default` or `file` for each value. Do not invent a third source.
+- The UI shows these numbers only after the daemon returns them. Until then the Timing page stays the unavailable line.
+
+## UI-10 · This device
+
+`GET /v1/owner/devices`
+
+Before: each device is `{id, label, created_at, last_seen_at, revoked_at}` and none is marked as the browser that asked.
+
+After, mark the device that owns the current UI cookie:
+
+```json
+{"ok":true,"result":[{"id":"dev_current","label":"This browser","created_at":"2026-05-28T20:00:00Z","last_seen_at":"2026-05-28T20:30:00Z","revoked_at":null,"current":true}]}
+```
+
+- At most one row has `current: true`. A missing flag means the UI does not guess.
+- The Account page shows that sentence until the flag exists.
+
+## UI-10 · Sign out other devices
+
+`POST /v1/owner/devices/revoke-others`
+
+Before: signing out every other device is one `POST /v1/owner/devices/:id/revoke` per id. The browser must not do that.
+
+After:
+
+```json
+{"ok":true,"result":{"revoked":["dev_other"]}}
+```
+
+- Revoke every device except the one that owns the current UI cookie.
+- Return the revoked ids. Do not return tokens, hashes, or the UI secret.
+- The Account page omits "Sign out all other devices" until this route exists.
+

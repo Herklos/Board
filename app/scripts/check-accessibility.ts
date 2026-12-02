@@ -34,7 +34,11 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
 
   const signedIn = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   await signedIn.request.post(new URL('/login', origin).href, { data: { secret: 'fake-ui-secret' } });
-  const nav = ['Project', '/app/', '/app/board', '/app/new', '/app/devices', 'Sign out'];
+  const nav = ['Project', '/app/', '/app/board', '/app/agents', '/app/settings/account'];
+  const sections = [
+    '/app/settings/account', '/app/settings/devices', '/app/settings/projects',
+    '/app/settings/network', '/app/settings/timing', '/app/settings/about',
+  ];
   const inboxControls = [
     'All 5', 'Approvals 4', 'Holds 1',
     '/app/needs/approval%3Aa0', '/app/needs/approval%3Aa1', '/app/needs/approval%3Aa2',
@@ -43,10 +47,12 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
   const screens = [
     ['/app/', inboxControls, 'All 5'],
     ['/app/needs/approval%3Aa0', [...inboxControls, 'Reject', 'Approve'], 'Approve'],
-    ['/app/board', ['/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'Open 1'],
+    ['/app/board', ['/app/new', '/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'Open 1'],
     ['/app/board/r1', ['/app/board'], 'Back to Board'],
     ['/app/new', ['Title', 'Criterion', 'More options', 'Create item'], 'Create item'],
-    ['/app/devices', ['Revoke', 'Pair another device'], 'Fixture device'],
+    ['/app/agents', [], 'Roles'],
+    ['/app/settings/account', ['Sign out', ...sections], 'This browser is signed in. The daemon does not say which device this is.'],
+    ['/app/settings/devices', [...sections, 'Revoke', 'Pair another device'], 'Fixture device'],
   ] as const;
   for (const [path, controls, ready] of screens) {
     const page = await signedIn.newPage();

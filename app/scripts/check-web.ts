@@ -347,8 +347,8 @@ try {
     assert.equal(await title.inputValue(), 'Release notes');
     assert.equal(await criterion.inputValue(), 'Publish an approved draft');
     await create.click();
+    await page.getByRole('heading', { name: 'Board', exact: true }).waitFor();
     await page.getByText('Item created.').waitFor();
-    await page.getByRole('link', { name: 'Back to Board' }).click();
     await page.getByRole('link', { name: 'New item' }).click();
     await title.fill('Second item');
     await criterion.fill('A new criterion');
@@ -386,6 +386,7 @@ try {
     await page.getByText(/Expires in [1-9]\d+ s/).waitFor();
     assert(!page.url().includes('fake-pair-code'));
     await page.getByRole('link', { name: 'Board', exact: true }).click();
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.getByRole('link', { name: 'Devices', exact: true }).click();
     await page.getByRole('button', { name: 'Pair another device' }).waitFor();
     assert.equal(await page.getByText('/pair?code=fake-pair-code', { exact: true }).count(), 0);

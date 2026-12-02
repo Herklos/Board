@@ -1,9 +1,11 @@
 import type { Answer, Sources } from './app.contract.d.ts';
+import { presentAgents } from './agents';
 import { collectPages, createApi, requiresSignIn, type ApiError, type BoardEvent, type BoardRecord } from './api';
 import { presentBoard, presentRecord } from './board';
 import { presentPairing } from './devices';
 import { runDecision } from './decisions';
-import { sanitizeText } from './text';
+import { presentSettings } from './settings';
+import { asObject, sanitizeText } from './text';
 import { presentInbox, recordTitle } from './inbox';
 import { finishPoll, startPolling, type PollState } from './polling';
 import { relativeAge } from './time';
@@ -64,9 +66,12 @@ const sources: Sources = {
       ...(cited.trim() && { cited: cited.split(',').map(id => id.trim()).filter(Boolean).join(',') }),
       ...(source.trim() && { source: source.trim() }),
     }, key);
+    const recordId = reply.ok && typeof asObject(reply.data.result).record_id === 'string'
+      ? asObject(reply.data.result).record_id as string
+      : '';
     return reply.ok
-      ? { ok: true, rule: '', next: '', unauthorized: false }
-      : { ok: false, ...errorCopy(reply.error), unauthorized: requiresSignIn(reply.error) };
+      ? { ok: true, rule: '', next: '', unauthorized: false, recordId }
+      : { ok: false, ...errorCopy(reply.error), unauthorized: requiresSignIn(reply.error), recordId: '' };
   },
   board: async ([project, limit]) => {
     const empty = { hasMore: false, groups: [] };
@@ -144,22 +149,33 @@ const sources: Sources = {
     if (!reply.ok) {
       return {
         state: requiresSignIn(reply.error) ? 'signed_out' : 'error',
-        signedIn: false, project: '', projects: [], devices: false,
+        signedIn: false, project: '', projects: [], devices: false, agents: false,
         message: ownerErrorCopy(reply.error) ? errorMessage(reply.error) : '',
       };
     }
     const projects = (Array.isArray(reply.data.projects) ? reply.data.projects : [])
       .map(project => project.name).filter(name => typeof name === 'string');
+    const project = projects.includes(requested) ? requested : (projects[0] ?? '');
     const deviceList = await api.devices();
+    const agentList = await api.agents(project);
     return {
       state: 'signed_in',
       signedIn: true,
-      project: projects.includes(requested) ? requested : (projects[0] ?? ''),
+      project,
       projects,
       devices: deviceList.ok,
+      agents: agentList.ok || agentList.error.status !== 404,
       message: '',
     };
   },
+  settingsView: async ([flag]) => flag === '' ? {
+    ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
+    listen: '', publicUrl: '', reachable: false, phoneOrigin: '', projects: [],
+    version: '', commit: '', schema: '', appSource: '', uptime: '',
+  } : presentSettings(await api.settings(), await api.about()),
+  agentsView: async ([project]) => project === ''
+    ? { ok: true, unavailable: false, unauthorized: false, rule: '', next: '', quietLine: '', roles: [], identities: [] }
+    : presentAgents(await api.agents(project)),
   login: async ([secret]) => {
     const reply = await api.login(secret);
     return { ok: reply.ok, message: reply.ok ? '' : signInMessage(reply.error), isLogout: false };

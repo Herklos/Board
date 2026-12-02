@@ -77,6 +77,14 @@ export async function mockDaemon(request: Request): Promise<Response> {
       'Set-Cookie': 'hboard_ui=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/',
     } });
   }
+  const bearer = request.headers.get('Authorization')?.startsWith('Bearer ') === true;
+  const ownerInfo = pathname === '/v1/settings' || pathname === '/v1/about' || pathname === '/v1/agents';
+  if (ownerInfo && bearer && !fakeSession) {
+    return Response.json({
+      ok: false,
+      error: { code: 'wrong_credential', rule: 'The fixture rejected the request.', next: 'Use the owner session.' },
+    }, { status: 403 });
+  }
   if (pathname.startsWith('/v1/') && !fakeSession) return error('no_ui_cookie');
   if (method === 'GET' && pathname === '/v1/needs-you') {
     return Response.json({
@@ -125,7 +133,53 @@ export async function mockDaemon(request: Request): Promise<Response> {
   if (method === 'POST' && pathname === '/v1/records') {
     const fields = await request.json();
     if (!fields.title?.trim() || !fields.criterion?.trim()) return error('bad_fields');
-    return Response.json({ ok: true, result: { id: 'r4' } });
+    return Response.json({ ok: true, result: { record_id: 'r4', workflow: 'coding-task', run_id: 'run4', step_id: 's4' } });
+  }
+  if (method === 'GET' && pathname === '/v1/settings') {
+    return Response.json({
+      editable: false, listen: '127.0.0.1:9', public_url: null, listen_all_interfaces: false,
+      data_dir: '/tmp/hboard-fixture', daemon_config: '/tmp/hboard-fixture/daemon.yaml',
+      projects: [
+        { name: 'default', engine_adapter: 'sqlite', content_adapters: ['sqlite'], config_dir: null, db_path: null },
+        { name: 'secondary', engine_adapter: 'sqlite', content_adapters: ['sqlite'], config_dir: '/tmp/hboard-fixture/secondary', db_path: '/tmp/hboard-fixture/secondary/board.db' },
+      ],
+      versions: { binary_version: '0.1.0', commit: 'fixture', schema_version: 9 },
+    });
+  }
+  if (method === 'GET' && pathname === '/v1/about') {
+    return Response.json({
+      versions: { binary_version: '0.1.0', commit: 'fixture', schema_version: 9 },
+      started_at: 1780000000, app_source: 'dist',
+    });
+  }
+  if (method === 'GET' && pathname === '/v1/agents') {
+    const hostile = '<script>canary text</script>';
+    const long = 'A'.repeat(400);
+    return Response.json({
+      project, quiet_after_secs: 1200,
+      roles: [
+        { name: 'builder', title: 'builder', description: 'Implements approved work.', tools: ['read', 'write', 'shell'], reads: ['task'], writes: ['task'], independent_of: null, teams: ['implementation'], live_session_count: 1, health: { missing_description: false, no_live_session: false } },
+        { name: 'planner', title: hostile, description: long, tools: [hostile], reads: ['spec_row'], writes: [], independent_of: null, teams: ['product'], live_session_count: 0, health: { missing_description: false, no_live_session: true } },
+      ],
+      identities: [
+        {
+          id: 'builder-fixture', live_session_count: 2,
+          machines: [
+            { name: 'fixture', created_at: epoch, last_seen_at: epoch, revoked_at: null },
+            { name: 'old-laptop', created_at: '1780000000', last_seen_at: null, revoked_at: epoch },
+          ],
+          projects: [
+            { project, role: 'builder', unknown_role: false, sessions: [
+              { id: 'session-active', harness: 'ui-fixture', model: 'claude-sonnet', model_family: 'anthropic', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'active' },
+              { id: 'session-quiet', harness: hostile, model: long, model_family: 'fixture', machine: 'fixture', started_at: 'not-a-time', last_seen_at: 1780000000, health: 'quiet' },
+            ] },
+            { project: 'secondary', role: 'planner', unknown_role: false, sessions: [
+              { id: 'session-risk', harness: 'ui-fixture', model: 'gpt-test', model_family: 'openai', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'at_risk' },
+            ] },
+          ],
+        },
+      ],
+    });
   }
   if (method === 'GET' && pathname === '/v1/owner/devices') {
     return Response.json({ ok: true, result: [{ id: 'd1', label: 'Fixture device', created: epoch, last_seen: null, revoked: null }] });

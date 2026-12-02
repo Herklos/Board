@@ -216,3 +216,7 @@ W9-1 landed on `origin/main` (`27a9f09`, seen at 2026-12-02T09:53:09Z on `61be49
 ## UI order 7
 
 Started on `ui/Z` at `0bcc01c` (not merged). See [the order](UI_ORDER_7.md) and [the report](UI_REPORT_7.md). Foreground poll is 3 s plus at most 300 ms of jitter. Forty arrivals: median 3,303 ms, none over 5 s, quiet events about 17/min. `warm.js` cut crowded usable time from 4,362 ms to 3,704 ms. Overnight usable stays about 3.09 s, roughly 90 ms over the 3 s budget, limited by the entry chunk. Detached CDP nodes rise by 21 on the first settled list edit and then stay flat. `ui-verify.sh` prints UI VERIFY OK 54 tests. U-002, U-003 and U-004 were remeasured closed on the W9-2 daemon, which is on `origin/main` and not in this branch.
+
+## UI order 10
+
+Finished 2026-12-02 on `ui/settings-agents`, rebased onto `origin/main` at `15741b2`. Navigation is Needs you, Board, Agents, Settings. `/devices` redirects to Settings Devices and keeps `?project=`. The Board has a New item link that returns to the Board and highlights the new row when the daemon sends `record_id`. Settings adds Account, Devices, Projects, Network, Timing, and About. Agents is read only. Timing stays the unavailable sentence. Appearance, storage, notifications, and loop state were not built. Three requests were appended to [UI_API_REQUESTS.md](UI_API_REQUESTS.md). `ui-verify.sh` prints UI VERIFY OK 66 tests. `scripts/verify.sh` prints VERIFY OK 751 tests. Details are in [UI_REPORT_10.md](UI_REPORT_10.md).

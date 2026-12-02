@@ -9,6 +9,51 @@ shape Labels
   board: string
   newItem: string
   devices: string
+  agents: string
+  settings: string
+  account: string
+  projects: string
+  network: string
+  about: string
+  timing: string
+  notAvailable: string
+  unavailable: string
+  settingsFailed: string
+  agentsFailed: string
+  loadingSettings: string
+  loadingAgents: string
+  noRoles: string
+  noIdentities: string
+  rolesHeading: string
+  identitiesHeading: string
+  tools: string
+  reads: string
+  writes: string
+  independentOf: string
+  liveSessions: string
+  machines: string
+  sessions: string
+  harness: string
+  model: string
+  modelFamily: string
+  health: string
+  unknownRole: string
+  thisDevice: string
+  listen: string
+  publicUrl: string
+  none: string
+  reachable: string
+  localOnly: string
+  phoneOrigin: string
+  version: string
+  commitLabel: string
+  schema: string
+  appSource: string
+  uptime: string
+  engine: string
+  content: string
+  configDir: string
+  database: string
   loading: string
   retry: string
   unknownSession: string
@@ -99,6 +144,7 @@ shape Session
   project: string
   projects: string[]
   devices: bool
+  agents: bool
 
 shape Auth
   ok: bool
@@ -185,6 +231,7 @@ shape Filed
   rule: string
   next: string
   unauthorized: bool
+  recordId: string
 
 shape InboxItem
   key: string
@@ -245,6 +292,96 @@ shape Poll
   unauthorized: bool
   lastSuccess: number
 
+shape NavEntry
+  id: string
+  label: string
+  href: string
+
+shape SettingsPath
+  key: string
+  kind: string
+  value: string
+
+shape SettingsProject
+  key: string
+  name: string
+  engine: string
+  content: string
+  paths: SettingsPath[]
+
+shape SettingsView
+  ok: bool
+  unavailable: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  listen: string
+  publicUrl: string
+  reachable: bool
+  phoneOrigin: string
+  projects: SettingsProject[]
+  version: string
+  commit: string
+  schema: string
+  appSource: string
+  uptime: string
+
+shape AgentFlag
+  text: string
+
+shape AgentRole
+  key: string
+  name: string
+  title: string
+  description: string
+  tools: string
+  reads: string
+  writes: string
+  independentOf: string
+  liveSessions: string
+  flags: AgentFlag[]
+
+shape AgentMachine
+  key: string
+  name: string
+  lastSeen: string
+  revoked: bool
+
+shape AgentSession
+  key: string
+  harness: string
+  model: string
+  modelFamily: string
+  machine: string
+  started: string
+  lastSeen: string
+  health: string
+  healthKey: string
+
+shape AgentProject
+  key: string
+  project: string
+  role: string
+  unknownRole: bool
+  sessions: AgentSession[]
+
+shape AgentIdentity
+  key: string
+  id: string
+  liveSessions: string
+  machines: AgentMachine[]
+  projects: AgentProject[]
+
+shape AgentsView
+  ok: bool
+  unavailable: bool
+  unauthorized: bool
+  rule: string
+  next: string
+  quietLine: string
+  roles: AgentRole[]
+  identities: AgentIdentity[]
+
 routes nav
   tab home "/"
     needsItem "/needs/:id"
@@ -252,6 +389,14 @@ routes nav
     record "/board/:id"
     newItem "/new"
     devices "/devices"
+    agents "/agents"
+    settings "/settings"
+    settingsAccount "/settings/account"
+    settingsDevices "/settings/devices"
+    settingsProjects "/settings/projects"
+    settingsNetwork "/settings/network"
+    settingsTiming "/settings/timing"
+    settingsAbout "/settings/about"
     signin "/signin"
   notfound
 
@@ -271,7 +416,11 @@ component Ui
   derive requestedProject = searchParam(current, "project")
   derive projectQuery = (session.project == "" ? "" : `?project=${encodeURIComponent(session.project)}`)
   derive pathOnly = match current.url.split("?").at(0) { case some(value) => value, case none => "/" }
+  derive querySuffix = match current.url.split("?").at(1) { case some(value) => "?" + value, case none => "" }
   derive returnPath = searchParam(current, "next")
+  derive settingsRoute = current.name == "settings" or current.name == "settingsAccount" or current.name == "settingsDevices" or current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsTiming" or current.name == "settingsAbout"
+  derive showCreated = current.name == "board" and searchParam(current, "created") == "1"
+  derive highlightId = (current.name == "board" ? searchParam(current, "item") : "")
   resource labels = labels() as shape Labels
   resource session = session(requestedProject) as shape Session
   resource viewport = exactViewport() as shape Viewport
@@ -279,6 +428,8 @@ component Ui
   derive inboxRoute = current.name == "home" or current.name == "needsItem"
   state boardLimit = 200
   resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit) as shape Board
+  resource settingsData = settingsView((session.signedIn and settingsRoute ? "load" : "")) as shape SettingsView
+  resource agentsData = agentsView((session.signedIn and current.name == "agents" ? session.project : "")) as shape AgentsView
   resource recordData = record((session.signedIn and current.name == "record" ? session.project : ""), current.params.id) as shape RecordDetails
   derive selected = (current.name == "needsItem" ? current.params.id : "")
   resource inbox = inbox((session.signedIn and inboxRoute ? session.project : "")) as shape Inbox
@@ -302,8 +453,14 @@ component Ui
     every(200, tickPoll)
   task slowRead when pending(inbox)
     after(3000, flagSlow)
-  task lostSession when inbox.unauthorized or boardData.unauthorized or recordData.unauthorized
+  task lostSession when inbox.unauthorized or boardData.unauthorized or recordData.unauthorized or settingsData.unauthorized or agentsData.unauthorized
     after(1, retry)
+  task redirectDevices when current.name == "devices"
+    after(1, toSettingsDevices)
+  task redirectSettings when current.name == "settings"
+    after(1, toSettingsAccount)
+  task refreshAgents when session.signedIn and current.name == "agents" and page.visibilityState == "visible"
+    every(10000, reloadAgents)
   action flagSlow
     if pending(inbox)
       slow = true
@@ -374,8 +531,26 @@ component Ui
     after(1, returnToApp)
   action returnToApp
     if session.signedIn and current.name == "signin"
-      let safe = returnPath == "/" or returnPath.startsWith("/?") or returnPath.startsWith("/needs/") or returnPath.startsWith("/board") or returnPath.startsWith("/new") or returnPath.startsWith("/devices")
-      nav = replace(nav, (safe ? returnPath : "/"))
+      let moved = (returnPath.startsWith("/devices") ? "/settings/devices" + returnPath.slice(8) : returnPath)
+      let safe = moved == "/" or moved.startsWith("/?") or moved.startsWith("/needs/") or moved.startsWith("/board") or moved.startsWith("/new") or moved.startsWith("/settings") or moved.startsWith("/agents")
+      nav = replace(nav, (safe ? moved : "/"))
+  action toSettingsDevices
+    if current.name == "devices"
+      nav = replace(nav, path("settingsDevices") + querySuffix)
+  action toSettingsAccount
+    if current.name == "settings"
+      nav = replace(nav, path("settingsAccount") + querySuffix)
+  action reloadAgents
+    if not pending(agentsData)
+      refresh agentsData
+  action retrySettings
+    refresh settingsData
+  action retryAgents
+    refresh agentsData
+  action openBoard(recordId: string)
+    let marker = (projectQuery == "" ? "?created=1" : "&created=1")
+    let item = (recordId == "" ? "" : "&item=" + encodeURIComponent(recordId))
+    nav = replace(nav, path("board") + projectQuery + marker + item)
   action afterAuth
     match auth
       case some(result)
@@ -425,9 +600,7 @@ component Ui
               for name in session.projects key=name
                 option name value=name
             if wide
-              Navigation(labels=labels, projectQuery=projectQuery, devices=session.devices, wide=wide)
-            button press=signOut min-height=44 align-self="start"
-              text labels.signOut
+              Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide)
           column flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
             if inboxRoute
               row align-items="center" justify-content="space-between" gap=12
@@ -453,19 +626,35 @@ component Ui
               text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
               RecordView(data=recordData, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
             else if current.name == "board"
-              text labels.board role="heading" aria-level=1 testId="page-title" class=PageTitle
-              BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard, limit=boardLimit, more=showMoreBoard)
+              row align-items="center" justify-content="space-between" gap=12 flex-wrap="wrap" width="100%"
+                text labels.board role="heading" aria-level=1 testId="page-title" class=PageTitle
+                link class=Primary href=(path("newItem") + projectQuery) display="flex" align-items="center" align-self="start" testId="new-item"
+                  text labels.newItem
+              BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard, limit=boardLimit, more=showMoreBoard, highlight=highlightId, created=showCreated)
             else if current.name == "newItem"
               text labels.newItem role="heading" aria-level=1 testId="page-title" class=PageTitle
-              NewItem(project=session.project, labels=labels, projectQuery=projectQuery, epochAtZero=time.epochAtZero, lostSession=retry)
-            else
-              text labels.devices role="heading" aria-level=1 testId="page-title" class=PageTitle
-              if session.devices
-                DevicesView(labels=labels, epochAtZero=time.epochAtZero, refreshSession=retry)
-              else
-                text labels.devicesUnavailable role="status" color="muted"
+              NewItem(project=session.project, labels=labels, projectQuery=projectQuery, epochAtZero=time.epochAtZero, lostSession=retry, openBoard=openBoard)
+            else if current.name == "agents"
+              text labels.agents role="heading" aria-level=1 testId="page-title" class=PageTitle
+              AgentsScreen(data=agentsData, labels=labels, loading=pending(agentsData), retry=retryAgents)
+            else if settingsRoute
+              text (current.name == "settingsDevices" ? labels.devices : current.name == "settingsProjects" ? labels.projects : current.name == "settingsNetwork" ? labels.network : current.name == "settingsTiming" ? labels.timing : current.name == "settingsAbout" ? labels.about : labels.account) role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
+              if current.name == "settingsAccount" or current.name == "settings"
+                button class=Primary press=signOut align-self="start" testId="sign-out"
+                  text labels.signOut
+                text labels.thisDevice color="ink-3" overflow-wrap="anywhere"
+              SettingsNav(labels=labels, projectQuery=projectQuery, devices=session.devices, current=(current.name == "settingsDevices" ? "devices" : current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : current.name == "settingsTiming" ? "timing" : current.name == "settingsAbout" ? "about" : "account"))
+              if current.name == "settingsDevices"
+                if session.devices
+                  DevicesView(labels=labels, epochAtZero=time.epochAtZero, refreshSession=retry)
+                else
+                  text labels.devicesUnavailable role="status" color="muted"
+              else if current.name == "settingsTiming"
+                text labels.notAvailable role="status"
+              else if current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsAbout"
+                SettingsBody(data=settingsData, labels=labels, loading=pending(settingsData), section=(current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : "about"), retry=retrySettings)
           if not wide
-            Navigation(labels=labels, projectQuery=projectQuery, devices=session.devices, wide=wide)
+            Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide)
       else
         column padding=24 gap=12
           text labels.brand class=PageTitle role="heading" aria-level=1
@@ -480,19 +669,14 @@ component Navigation
   props
     labels: Labels
     projectQuery: string
-    devices: bool
+    agents: bool
     wide: bool
+  derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="board", label=labels.board, href=path("board") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
   view
-    column role="navigation" background-color="surface" flex-direction=(wide ? "column" : "row") flex-wrap="wrap" gap=4 padding=4 position=(wide ? "static" : "sticky") bottom=0 z-index=1
-      link class=NavLink href=(path("home") + projectQuery)
-        text labels.needsYou
-      link class=NavLink href=(path("board") + projectQuery)
-        text labels.board
-      link class=NavLink href=(path("newItem") + projectQuery)
-        text labels.newItem
-      if devices
-        link class=NavLink href=(path("devices") + projectQuery)
-          text labels.devices
+    column role="navigation" background-color="surface" flex-direction=(wide ? "column" : "row") flex-wrap="wrap" gap=4 padding=4 position=(wide ? "static" : "sticky") bottom=0 z-index=1 min-width=0
+      for entry in entries key=entry.id
+        link class=NavLink href=entry.href min-width=0
+          text entry.label overflow-wrap="anywhere"
 
 style InboxCard
   color="ink" background-color="surface" border-color="border" border-width=1 border-style="solid" border-radius=12 display="flex" flex-direction="column" min-height=68 padding=14 gap=6
@@ -671,6 +855,8 @@ component BoardView
     retry: action
     limit: number
     more: action
+    highlight: string
+    created: bool
   state status = ""
   derive shownGroups = data.groups.filter(group => status == "" or group.status == status)
   derive total = sum(shownGroups.map(group => group.rows.length))
@@ -683,6 +869,8 @@ component BoardView
           option labels.allStatuses value=""
           for group in data.groups key=group.status
             option group.label value=group.status
+      if created
+        text labels.itemCreated role="status" aria-live="polite" font-weight=600 testId="created-status"
       if loading and data.groups.length == 0
         column class=Card padding=16 gap=12
           box height=12 width="75%" background-color="border" border-radius=10
@@ -702,8 +890,10 @@ component BoardView
             column class=Card flex=1 min-width=(wide ? 200 : 0) padding=12 gap=8
               text `${group.label} ${group.rows.length}` role="heading" aria-level=2 font-weight=600
               for record in group.rows.slice(0, max(0, limit - (status == "" ? group.offset : 0))) key=record.id
-                link class=InboxCard href=(path("record", record.id) + projectQuery) testId=`board-record-${record.id}`
+                link class=InboxCard href=(path("record", record.id) + projectQuery) testId=`board-record-${record.id}` background-color=(record.id == highlight and highlight != "" ? "accent-wash" : "surface")
                   text record.title font-weight=600 overflow-wrap="anywhere"
+                  if record.id == highlight and highlight != ""
+                    text labels.itemCreated font-size=13 color="accent-ink"
                   if record.workflow != ""
                     text record.workflow font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
       if data.ok and (data.hasMore or limit < total)
@@ -769,6 +959,7 @@ component NewItem
     projectQuery: string
     epochAtZero: number
     lostSession: action
+    openBoard: action
   state instance = 0
   state title = ""
   state criterion = ""
@@ -814,6 +1005,8 @@ component NewItem
       case some(result)
         if result.unauthorized
           lostSession()
+        else if result.ok
+          openBoard(result.recordId)
       case none
         incomplete = false
   view
@@ -972,3 +1165,131 @@ component DevicesView
                   text (result.rule == "" ? labels.pairFailed : result.rule) role="status" color="danger"
               case none
                 box
+
+component SettingsNav
+  props
+    labels: Labels
+    projectQuery: string
+    devices: bool
+    current: string
+  derive entries = [NavEntry(id="account", label=labels.account, href=path("settingsAccount") + projectQuery), NavEntry(id="devices", label=labels.devices, href=path("settingsDevices") + projectQuery), NavEntry(id="projects", label=labels.projects, href=path("settingsProjects") + projectQuery), NavEntry(id="network", label=labels.network, href=path("settingsNetwork") + projectQuery), NavEntry(id="timing", label=labels.timing, href=path("settingsTiming") + projectQuery), NavEntry(id="about", label=labels.about, href=path("settingsAbout") + projectQuery)].filter(entry => entry.id != "devices" or devices)
+  view
+    row role="navigation" aria-label=labels.settings flex-wrap="wrap" gap=4 min-width=0
+      for entry in entries key=entry.id
+        link class=NavLink href=entry.href aria-current=(entry.id == current ? "page" : "false") min-width=0
+          text entry.label overflow-wrap="anywhere"
+
+component SettingsBody
+  props
+    data: SettingsView
+    labels: Labels
+    loading: bool
+    section: string
+    retry: action
+  view
+    column gap=12 min-width=0 width="100%" testId="settings-body"
+      if loading and data.listen == "" and data.projects.length == 0
+        column class=Card padding=16 gap=12
+          box height=12 width="75%" background-color="border" border-radius=10
+          text labels.loadingSettings role="status"
+      else if not data.ok
+        text (data.unavailable ? labels.unavailable : (data.rule == "" ? labels.settingsFailed : data.rule)) role="status" color="muted"
+        if data.next != ""
+          text data.next overflow-wrap="anywhere"
+        if not data.unavailable
+          button class=Secondary press=retry align-self="start"
+            text labels.retry
+      else if section == "projects"
+        if data.projects.length == 0
+          text labels.none color="muted" role="status"
+        for project in data.projects key=project.key
+          column class=Card padding=16 gap=6 width="100%" min-width=0 box-sizing="border-box"
+            text project.name font-weight=600 overflow-wrap="anywhere"
+            text `${labels.engine} ${project.engine}` overflow-wrap="anywhere"
+            text `${labels.content} ${project.content}` overflow-wrap="anywhere"
+            for path in project.paths key=path.key
+              text `${path.kind == "config" ? labels.configDir : labels.database} ${path.value}` overflow-wrap="anywhere"
+      else if section == "network"
+        column class=Card padding=16 gap=6 width="100%" min-width=0 box-sizing="border-box"
+          text `${labels.listen} ${data.listen}` overflow-wrap="anywhere"
+          text `${labels.publicUrl} ${data.publicUrl == "" ? labels.none : data.publicUrl}` overflow-wrap="anywhere"
+          text (data.reachable ? labels.reachable : labels.localOnly) overflow-wrap="anywhere"
+          text `${labels.phoneOrigin} ${data.phoneOrigin}.` overflow-wrap="anywhere"
+      else
+        column class=Card padding=16 gap=6 width="100%" min-width=0 box-sizing="border-box"
+          text `${labels.version} ${data.version}` overflow-wrap="anywhere"
+          text `${labels.commitLabel} ${data.commit}` overflow-wrap="anywhere"
+          text `${labels.schema} ${data.schema}` overflow-wrap="anywhere"
+          text `${labels.appSource} ${data.appSource}` overflow-wrap="anywhere"
+          text `${labels.uptime} ${data.uptime}` overflow-wrap="anywhere"
+
+component AgentsScreen
+  props
+    data: AgentsView
+    labels: Labels
+    loading: bool
+    retry: action
+  view
+    column gap=16 min-width=0 width="100%" testId="agents-body"
+      if loading and data.roles.length == 0 and data.identities.length == 0
+        column class=Card padding=16 gap=12
+          box height=12 width="75%" background-color="border" border-radius=10
+          text labels.loadingAgents role="status"
+      else if not data.ok
+        text (data.unavailable ? labels.unavailable : (data.rule == "" ? labels.agentsFailed : data.rule)) role="status" color="muted"
+        if data.next != ""
+          text data.next overflow-wrap="anywhere"
+        if not data.unavailable
+          button class=Secondary press=retry align-self="start"
+            text labels.retry
+      else
+        if data.quietLine != ""
+          text data.quietLine color="ink-3" overflow-wrap="anywhere"
+        text labels.rolesHeading role="heading" aria-level=2 font-weight=600
+        if data.roles.length == 0
+          text labels.noRoles color="muted" role="status"
+        for role in data.roles key=role.key
+          column class=Card padding=16 gap=6 width="100%" min-width=0 box-sizing="border-box"
+            text role.title font-weight=600 overflow-wrap="anywhere"
+            text role.name color="muted" overflow-wrap="anywhere"
+            if role.description != ""
+              text role.description overflow-wrap="anywhere"
+            text `${labels.tools} ${role.tools == "" ? labels.none : role.tools}` overflow-wrap="anywhere"
+            text `${labels.reads} ${role.reads == "" ? labels.none : role.reads}` overflow-wrap="anywhere"
+            text `${labels.writes} ${role.writes == "" ? labels.none : role.writes}` overflow-wrap="anywhere"
+            if role.independentOf != ""
+              text `${labels.independentOf} ${role.independentOf}` overflow-wrap="anywhere"
+            text `${labels.liveSessions} ${role.liveSessions}` overflow-wrap="anywhere"
+            for flag in role.flags key=flag.text
+              text flag.text overflow-wrap="anywhere"
+        text labels.identitiesHeading role="heading" aria-level=2 font-weight=600
+        if data.identities.length == 0
+          text labels.noIdentities color="muted" role="status"
+        for identity in data.identities key=identity.key
+          column class=Card padding=16 gap=8 width="100%" min-width=0 box-sizing="border-box"
+            text identity.id font-weight=600 overflow-wrap="anywhere"
+            text `${labels.liveSessions} ${identity.liveSessions}` overflow-wrap="anywhere"
+            text labels.machines font-weight=600
+            for machine in identity.machines key=machine.key
+              text machine.name overflow-wrap="anywhere"
+              text `${labels.lastSeen} ${machine.lastSeen}` color="muted" overflow-wrap="anywhere"
+              if machine.revoked
+                text labels.revoked color="muted"
+            for project in identity.projects key=project.key
+              column gap=4 min-width=0
+                text `${project.project} ${project.role}` font-weight=600 overflow-wrap="anywhere"
+                if project.unknownRole
+                  text labels.unknownRole color="amber-ink"
+                text labels.sessions font-weight=600
+                if project.sessions.length == 0
+                  text labels.none color="muted"
+                for session in project.sessions key=session.key
+                  column gap=2 min-width=0 padding=8 border-radius=10 background-color=(session.healthKey == "active" ? "accent-wash" : session.healthKey == "quiet" ? "amber-wash" : session.healthKey == "at_risk" ? "red-wash" : "ground")
+                    text `${labels.harness} ${session.harness}` overflow-wrap="anywhere"
+                    text `${labels.model} ${session.model}` overflow-wrap="anywhere"
+                    text `${labels.modelFamily} ${session.modelFamily}` overflow-wrap="anywhere"
+                    text `${labels.machines} ${session.machine}` overflow-wrap="anywhere"
+                    text `${labels.createdAt} ${session.started}` overflow-wrap="anywhere"
+                    text `${labels.lastSeen} ${session.lastSeen}` overflow-wrap="anywhere"
+                    text `${labels.health} ${session.health}` color=(session.healthKey == "active" ? "accent-ink" : session.healthKey == "quiet" ? "amber-ink" : session.healthKey == "at_risk" ? "red-ink" : "ink") overflow-wrap="anywhere"
+            column gap=4 min-width=0 testId=`identity-status-${identity.key}`
