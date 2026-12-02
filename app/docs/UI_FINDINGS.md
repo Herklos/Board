@@ -54,3 +54,57 @@ bash app/scripts/e2e-ui.sh layout solo-day 320 pair
 ```bash
 bash app/scripts/e2e-ui.sh layout solo-day 320 legacy
 ```
+
+### U-005 · P2 · Reopened and withdrawn records retain holds
+
+- **Screen and viewport.** Overnight inbox in paired Chrome contexts at 360 and 1280 CSS px.
+- **Steps.** Open the same hold on both devices, submit **Reopen** or **Withdraw item** in both contexts, and read the record and `/v1/needs-you`.
+- **Expected.** The inbox makes the disposition clear after the successful action.
+- **Actual.** Both callers received 200, with one recorded action per race. A reopened record was `open` and a withdrawn record was `withdrawn`. The daemon still included both targets in its holds response. The separate Release hold race cleared its hold.
+- **Evidence.** `app/.work/z3-decisions.jsonl`, `app/.work/z3/reopen-hold.png`, and `app/.work/z3/withdraw-hold.png`.
+- **Status.** Open. The hold rows come from the daemon. This P2 did not stop the run.
+
+```bash
+bash app/scripts/e2e-ui.sh decisions
+```
+
+### U-008 · P1 · The native Pair button cannot complete pairing
+
+- **Screen and viewport.** The daemon’s own `/pair` confirmation form, installed Chrome, 360 × 800 CSS px with touch enabled.
+- **Steps.** Start a real daemon on a clean loopback port, mint a code with `hboard pair`, navigate to its link, and click the HTML **Pair** submit button.
+- **Expected.** The native form exchanges the code for a device session and navigates to `/app/`.
+- **Actual.** The confirmation response has `Referrer-Policy: no-referrer`. Chrome sends `Origin: null` on the form POST. The real daemon returns `403 foreign_origin`, so the browser stays at the failure response. The earlier setup helper sent a same-origin header via Playwright’s request API and did not exercise this native navigation.
+- **Evidence.** `app/.work/z6-pairing-repro.jsonl` contains the policy, origin classification and response code. `app/.work/z6/native-pairing-refused.png` shows the error. The reproduction output contains no pairing link or session cookie.
+- **Status.** Open. The daemon serves the form and response policy and checks the origin in `crates/hboard/src/api/server.rs`. This P1 requires a Rust-owned fix and stopped Order 5.
+
+```bash
+bash app/scripts/e2e-ui.sh sessions
+```
+
+## Additional browser findings
+
+### U-006 · P2 · Live indicator stays on when the inbox read has failed
+
+- **Screen and viewport.** Needs you on Chrome at 360 × 800 CSS px through the local fault proxy.
+- **Steps.** Let the proxy forward real events and return a 503 for `/v1/needs-you`.
+- **Expected.** While results are unavailable, the status makes the inbox failure clear.
+- **Actual.** The page says **Live** beside the read error. Clearing the fault and clicking **Retry** restores the list without a reload.
+- **Evidence.** `app/.work/z4/503.png` and the `503` record in `app/.work/z4-faults.jsonl`. No page exception in that record.
+- **Status.** Open.
+
+```bash
+bash app/scripts/e2e-ui.sh faults
+```
+
+### U-007 · P2 · Some live arrivals exceed the five-second polling target
+
+- **Screen and viewport.** Overnight Needs you list beside an open approval, Chrome at 1280 × 900 CSS px.
+- **Steps.** Keep a decline draft open and add approvals through the live fixture’s HTTP and agent traffic.
+- **Expected.** New approvals appear within 5 seconds.
+- **Actual.** 10 of 16 arrivals on the replay took over 5 seconds. The measured range was 4,800–6,307 ms. The focused note and the order of retained rows survived these samples.
+- **Evidence.** `app/.work/z5-live-replay.jsonl`. The sustained run ended when U-008 stopped work.
+- **Status.** Open. The sample does not isolate a cause.
+
+```bash
+bash app/scripts/e2e-ui.sh live 90
+```
