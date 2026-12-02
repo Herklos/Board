@@ -23,7 +23,7 @@ bash app/scripts/e2e-ui.sh layout solo-day 180 record --assert-width
 - **Expected.** The page fits without horizontal scrolling.
 - **Actual.** Chrome reports `innerWidth: 160` and `document.documentElement.scrollWidth: 172`. The affected forms come from the daemon’s server-rendered board.
 - **Evidence.** `app/.work/z2/solo-day/legacy-160x400.png` and `app/.work/z2/overnight/legacy-160x400.png`. Both recorded `200 /legacy` with no page exception. See `app/.work/z2-solo-day.jsonl` and `app/.work/z2-overnight.jsonl`.
-- **Status.** Open on current `main`. W8-3 fixed the touch target sizes but not the width: on current `main`, `/legacy` at 160 px still reports `scrollWidth: 182` and at 180 px `182`, with the 174 px note inputs clipped (`app/.work/z6-w9-layout-160-legacy.jsonl`). In the hostile and multilingual worlds the corpus text (a 100 KB unbroken string) pushes the server-rendered `/legacy` page to `scrollWidth: 1147` at every viewport from 160 to 1280 px (`app/.work/z6-rest-hostile.jsonl`, `app/.work/z6-rest-multilingual.jsonl`). Correcting the layout requires changing the HTML or styles served by `crates/hboard/src/web/pages.rs`.
+- **Status.** Closed by W9-2. Remeasured on 2026-12-02 against the main release daemon that contains `LEGACY_LAYOUT_CSS` (`overflow-wrap:anywhere`, `form{min-width:0}`, `max-width:100%`). `scrollWidth` equals the viewport at 160, 180 and 320 px on solo-day, and at 160 and 1280 px on the hostile corpus. The ui/Z tree does not contain `e857231`; this measurement used `/Users/user/Documents/dev/Perso/Board/target/release/hboard` (built 2026-12-02 12:26), not the ui/Z daemon.
 
 ```bash
 bash app/scripts/e2e-ui.sh layout solo-day 160 legacy --assert-width
@@ -49,7 +49,7 @@ bash app/scripts/e2e-ui.sh layout solo-day 320 pair
 - **Expected.** Each control’s short side is at least 44 px.
 - **Actual.** **Approve** measures 66 × 21 px, **Decline** 60 × 21 px, and the note input 153 × 21 px.
 - **Evidence.** `app/.work/z2/solo-day/legacy-320x740.png` and the matching line in `app/.work/z2-solo-day.jsonl`. The response was `200 /legacy`, with no page exception.
-- **Status.** Fixed by W8-3. On current `main` every `/legacy` control (note inputs, Approve, Decline, Release, Reopen, Withdraw, File) has a 44 px short side at 320 × 740 (`app/.work/z6-w9-layout-320-legacy.jsonl`). The 160/180 px width overflow of U-002 remains open.
+- **Status.** Fixed by W8-3. Remeasured on 2026-12-02 with the W9-2 daemon: at 320 × 740 every touched control has a short side of at least 44 px (`small` length 0), and the width overflow of U-002 is closed on the same binary.
 
 ```bash
 bash app/scripts/e2e-ui.sh layout solo-day 320 legacy
@@ -103,7 +103,7 @@ bash app/scripts/e2e-ui.sh faults
 - **Expected.** New approvals appear within 5 seconds.
 - **Actual.** 10 of 16 arrivals on the replay took over 5 seconds. The measured range was 4,800–6,307 ms. The focused note and the order of retained rows survived these samples.
 - **Evidence.** `app/.work/z5-live-replay.jsonl` and the completed 20-minute run `app/.work/z6-live-20min.jsonl` (214 ticks).
-- **Status.** Open, cause isolated to the code. The events poll interval is `pollInterval = 5_000` ms (`app/ui/polling.ts`); the contract fires a tick every 1000 ms (`app/ui/app.contract` `every(1000, tickPoll)`) but `poll()` early-returns until `nextPoll = now + 5000`, and the inbox is refetched only when the event revision changes or on a forced poll. Measured over 20 minutes: min 4,800 ms, median 5,821 ms, max 6,333 ms, 141 of 214 arrivals over 5 s — exactly one 5 s interval plus fetch time, not jitter. Either the target must be "within one poll interval" or `pollInterval` must drop below 5 s.
+- **Status.** Fixed on `ui/Z`. Foreground `pollInterval` is 3,000 ms plus at most 300 ms of jitter (`foregroundDelay` in `app/ui/polling.ts`). Failure still doubles from that base with no jitter, capped at 60 s. The hidden tab still does not run the clock (`page.visibilityState == "visible"`). The contract tick is `every(200, tickPoll)` so the 3 s gap is not quantized to a full second. Forty overnight arrivals before the change: min 4,793 ms, median 5,313 ms, max 6,331 ms, 23 over 5 s, quiet events 11/min and needs-you 0/min. After: min 786 ms, median 3,303 ms, max 3,800 ms, 0 over 5 s, quiet events 17/min and needs-you 0/min, burst (while arrivals are created) events 19/min and needs-you 19/min. Quiet event gaps 3,197–3,402 ms. Hidden-tab polling stays NOT VERIFIED: headless Chrome keeps `visibilityState` `"visible"` even in the frozen lifecycle state.
 
 ```bash
 bash app/scripts/e2e-ui.sh live 90
@@ -116,7 +116,37 @@ bash app/scripts/e2e-ui.sh live 90
 - **Expected.** Heap and DOM counts stay within the 20% growth checkpoint.
 - **Actual.** Across 17 iterations, Chrome’s used JavaScript heap rose from 6,320,264 to 7,877,672 bytes (+25%) and its DOM counter rose from 750 to 1,145 (+53%). No page exception occurred.
 - **Evidence.** `app/.work/order-5-published-live.log`, the completed GC-forced 20-minute run `app/.work/z6-live-20min.jsonl`, and the bisect `app/.work/z6-retention.jsonl` (`e2e-ui.sh retention`).
-- **Status.** Open, confirmed as real retention, owned by the exact runtime. With `HeapProfiler.collectGarbage` forced before every sample, the 20-minute run still grew: detail page +79% heap / +691% DOM counter, plain inbox +96% heap / +515% DOM counter. The bisect separates the cause: the **live** DOM stays flat (225 → 230 nodes across ten add-and-decide cycles, 0% across idle polls and filter toggles) while the CDP node counter grows about 21 nodes per inbox change — detached nodes retained by the framework's DOM projection in `app/.exact` (pinned, outside UI ownership), with proportional heap. No fix landed in `app/ui`: no unbounded structure exists there, and the retention is not reachable from the contract.
+- **Status.** Open as heap growth during polling. The detached-node climb does not continue once each list update has committed. A settled bisect on the overnight inbox, GC forced before every sample (`app/scripts/check-node-growth.ts`, `app/.work/z7-nodes.jsonl`):
+
+  | Phase | CDP nodes | Live DOM | Heap |
+  | --- | ---: | ---: | ---: |
+  | Inbox idle, 30 s of polls, list not replaced | +0 (642) | +0 (226) | +780,080 |
+  | Eight add-and-remove cycles, sampled after each | +21 on cycle 0 (642 → 663), then +0 through cycle 7 | +0 (226) | +357,932 |
+  | Same eight cycles with the detail open | +0 (721) | +0 (240) | +205,120 |
+  | Board idle, 20 s, board does not poll | +0 (813) | +0 (270) | +74,596 |
+
+  Opening the detail between phases adds live nodes (226 → 240) and CDP nodes (663 → 721). That is the detail view, and the following edits do not add more. The order 6 figure of about 21 CDP nodes per change came from ten mutations that did not wait for each row to leave before the next one (`app/.work/z6-retention.jsonl`, 640 → 851). Settled, the counter plateaus.
+
+  The list is already `for item in shown key=item.key`. Polls that do not move the event cursor do not refresh the inbox, which is why idle CDP stays flat. Exact's web host reuses a keyed row and calls `leave` → `node.remove()` when a row goes (`app/.exact/host/web-js/mount.js`, pin `ee29a95e6de578726b076038159089f1957ff538`). Keeping the same item objects in our code would not change that path, and not removing a decided row would leave stale work on screen. No `app/ui` change landed.
+
+  Reduced screen for the runtime team, not filed. The measurement above is the real inbox, which is this pattern:
+
+```
+component Probe
+  state items: string[] = ["a"]
+  state n = 0
+  action cycle
+    n = n + 1
+    items = (n % 2 == 1 ? ["a", "b"] : ["a"])
+  view
+    column
+      button press=cycle
+        text "cycle"
+      for item in items key=item
+        text item
+```
+
+  Framework `ee29a95e6de578726b076038159089f1957ff538`. What remains after GC is a one-time +21 CDP nodes on the first add-and-remove, then a flat counter, plus heap that keeps growing on the events poll even when the list does not change (+780 KB in 30 s of idle polls, against +75 KB in 20 s on the board, which does not poll).
 
 ```bash
 bash app/scripts/e2e-ui.sh live 90

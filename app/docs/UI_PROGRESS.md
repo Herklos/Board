@@ -212,3 +212,7 @@ Order 5 stopped on U-008, a reproducible P1 in the daemon’s native Pair form. 
 
 Wait started 2026-12-02T09:33:02Z. The first fetch saw `origin/main` at `0277c16` without W9-1. See [the order](UI_ORDER_6.md).
 W9-1 landed on `origin/main` (`27a9f09`, seen at 2026-12-02T09:53:09Z on `61be492`). `ui/Z` was already rebased on it; the daemon and UI bundle were rebuilt and `ui-verify.sh` passed 52 tests. The native Pair click, `/login` and both `/legacy` decision buttons now return 303 same-origin, and all seed helpers pair through the native click. The remaining Z1–Z9 work ran to completion; findings, coverage and measurements are in [UI_REPORT_6.md](UI_REPORT_6.md). U-006 fixed as FIX-006. New findings U-010 (aged approvals not first) and U-011 (spent code in history).
+
+## UI order 7
+
+Started on `ui/Z` at `0bcc01c` (not merged). See [the order](UI_ORDER_7.md) and [the report](UI_REPORT_7.md). Foreground poll is 3 s plus at most 300 ms of jitter. Forty arrivals: median 3,303 ms, none over 5 s, quiet events about 17/min. `warm.js` cut crowded usable time from 4,362 ms to 3,704 ms. Overnight usable stays about 3.09 s, roughly 90 ms over the 3 s budget, limited by the entry chunk. Detached CDP nodes rise by 21 on the first settled list edit and then stay flat. `ui-verify.sh` prints UI VERIFY OK 54 tests. U-002, U-003 and U-004 were remeasured closed on the W9-2 daemon, which is on `origin/main` and not in this branch.
