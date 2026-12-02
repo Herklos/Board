@@ -20,12 +20,12 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | 11 MCP tools | done | shim negotiates protocol revisions, shared TOOLS table with grants (W9/W10) — tests/f1_shim.rs, f2_shim_protocol.rs, w9_tools.rs |
 | 12 Web UI / API / credentials | done | login page, needs-you shows holds/gate approvals/needs_check/waiting spec rows with action forms, gate decide with summary hash, New item form + POST /v1/records (UI cookie only) for filing, hboard file CLI — tests/f1_login.rs, c9_web.rs, c11_web.rs |
 | 13 Verification and approvals | done | frozen bar, verdicts, independence, gate approvals via UI only — tests/m1.rs, f1_boundary.rs, c7_entries.rs |
-| 14 Leases, sweeper, crash safety | done | sweeper idempotent, cron schedules fire through start_run (C4), real daemon process driven over HTTP on port 0 (C10, tests/daemon_process.rs). The kill-mid-move crash matrix is H1 (tests/h1_crash.rs). scripts/verify.sh failpoint pass was 428, including ask_mid. |
+| 14 Leases, sweeper, crash safety | done | sweeper idempotent, cron schedules fire through start_run (C4), real daemon process driven over HTTP on port 0 (C10, tests/daemon_process.rs). The kill-mid-move crash matrix is H1 (tests/h1_crash.rs). scripts/verify.sh failpoint pass was 451, including ask_mid. |
 | 15 Session hygiene | done | hold/release/reopen/withdraw/refreeze — tests/m3.rs; grants from roles.yaml (F1.2, F2.7) |
 | 16 Teams, handoffs, landing (M4) | done (beyond scope, experimental) | tests/m4.rs |
 | 17 Records and checks (M5) | done (beyond scope, experimental); N1 pinned | tests/m5.rs: reject_can_cite_a_rule_id (doctrine rule id in failing_clause), failing_sentinel_files_exactly_one_open_item (sentinel), add_fact_typed_thread (typed thread), judgement_fact_only_from_holder_or_coordinator (judgement facts: holder or coordinator only, judgement_not_allowed) |
 | 18 Storage adapter | done | Store trait + SQLite + conformance suite (W6); tests use it directly |
-| 19 Testing and acceptance | done | 496 tests pass (`cargo test --workspace` inside scripts/verify.sh). VERIFY OK 924 is that workspace count plus the failpoint pass (428). Section 19 names are in docs/TEST_MATRIX.md. |
+| 19 Testing and acceptance | done | 519 tests pass (`cargo test --workspace` inside scripts/verify.sh). VERIFY OK 970 is that workspace count plus the failpoint pass (451). Section 19 names are in docs/TEST_MATRIX.md. |
 | 20 Skills | missing | no SKILL.md shipped (F2.2) |
 | 21 Later items | done | not built |
 | 22 Work and report | partial | final report lacked Decisions/Deviations |
@@ -154,4 +154,10 @@ Status: done / partial / missing. A feature with no test is partial at best.
 
 | Step | Status | Evidence |
 |---|---|---|
-| Ask, answer, and pass up | done (daemon); UI pending | Experimental tools `ask`, `answer_question`, and `pass_up`. Migration 12 adds `questions`. `SCHEMA_VERSION` is 12. Migrations 8 through 11 are not rewritten. DN-47, DN-48, DN-49. Invariant I15 (I12 stays DN-92, I13 stays ships_in, I14 stays the content pointer). Needs-you appends `questions` after `drift`. Approval bytes stay hand-written. tests/n3_questions.rs (18), `schema_9_database_keeps_its_row_and_writes_pre_v9_backup`, and `ask_mid` inside `crash_matrix`. scripts/verify.sh: workspace 496 passed, VERIFY OK 924 (default 496 + failpoint 428). `docs/N3_UI_CONTRACT.md`. |
+| Ask, answer, and pass up | done (daemon); UI pending | Experimental tools `ask`, `answer_question`, and `pass_up`. Migration 12 adds `questions`. `SCHEMA_VERSION` is 12. Migrations 8 through 11 are not rewritten. DN-47, DN-48, DN-49. Invariant I15 (I12 stays DN-92, I13 stays ships_in, I14 stays the content pointer). Needs-you appends `questions` after `drift`. Approval bytes stay hand-written. tests/n3_questions.rs (18), `schema_9_database_keeps_its_row_and_writes_pre_v9_backup`, and `ask_mid` inside `crash_matrix`. scripts/verify.sh on that commit: workspace 496 passed, VERIFY OK 924 (default 496 + failpoint 428). `docs/N3_UI_CONTRACT.md`. |
+
+## Packaging (N7)
+
+| Step | Status | Evidence |
+|---|---|---|
+| User-level install and host archive | partial | `bash scripts/release.sh` and `fish scripts/release.fish` build a host archive under dist-release after the UI build. `bash scripts/install.sh` and `fish scripts/install.fish` check SHA256SUMS before copying the binary or writing a unit. Uninstall is `bash scripts/uninstall.sh` and `fish scripts/uninstall.fish`. Shared helpers are `scripts/packaging-common.sh`. Units are packaging/hboard.service and packaging/dev.hboard.daemon.plist. DN-87, DN-88, DN-89, DN-90. No new migration. On this Mac, tests/n7_packaging.rs loads the user agent, `hboard doctor` exits 0, and launchd starts a new pid after the first one stops. The Linux systemd runtime was not started. systemd-analyze is absent, so that lint returns early. scripts/verify.sh on this tree: workspace 519 passed, VERIFY OK 970 (default 519 + failpoint 451). |

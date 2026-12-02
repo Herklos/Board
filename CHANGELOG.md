@@ -41,6 +41,12 @@ Keep a changelog layout. The project is pre-release: `0.1.0-dev`.
 - The person lists and answers passed questions with `hboard questions` or POST `/v1/owner/questions/answer`. The inbox lists them under `questions` (`docs/N3_UI_CONTRACT.md`).
 - Schema 12 adds the questions table. Migrations 10 and 11 stay content drift and session loops. A schema 9 database upgrades and keeps its rows.
 
+### Packaging (N7)
+
+- User-level install. No sudo. Default prefix is ~/.local (`--prefix` overrides it).
+- Host-only archive under dist-release, named `hboard-<version>-<os>-<arch>.tar.gz`, with SHA256SUMS. The scripts do not tag, push, or publish.
+- macOS launchd is covered by `crates/hboard/tests/n7_packaging.rs`. The Linux systemd runtime was not started on this host.
+
 ### Known gaps
 
 See docs/KNOWN_GAPS.md (KC12 open). The field test with real harnesses remains

@@ -18,6 +18,8 @@ Locked items
 
 - N6, a GitHub issues adapter as its own crate hboard-github. It must pass the store conformance suite unchanged, and the fields it cannot hold are listed in its docs. It needs an HTTPS client, so it needs an owner decision on the dependency.
 - N7, packaging without CI: scripts/release.fish and .sh, an install script, example systemd and launchd units. Acceptance: on a fresh machine it installs, hboard doctor is clean, and the daemon starts under its service manager.
+
+N7 status: partial. macOS launchd is covered by tests/n7_packaging.rs: the user agent loads, doctor exits 0 for that dist-embedded binary, and launchd starts a new pid after the first one stops. The Linux systemd runtime was not started on this host. systemd-analyze is absent here, so that lint is skipped.
 - N9, a phone-friendly web UI. Acceptance: the needs-you list and the approval page pass a 390 pixel wide layout check. Needs N8.
 - N13, fixes from docs/FIELD_NOTES.md. Needs the notes the owner returns after the field test. Each recorded failure gets a numbered entry in docs/KNOWN_GAPS.md, a test that reproduces it where possible, and a fix in its own commit.
 

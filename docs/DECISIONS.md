@@ -632,3 +632,31 @@ The first task claim stores the full selection in its existing freeze event in t
 ## DN-97 — Owner and builder preview, and authors handle changes
 
 `GET /v1/canon/preview?task=<record-id>` allows owner credentials and builder tokens for the selected project. The owner route keeps its peer restrictions. Builder and reviewer roles read the five product kinds. A builder can leave a `note` fact on a task or epic when a decision is missing or conflicting. The strategist can read the note with `read_item` and file a decision through `product-change`.
+
+## DN-87: Packaging installs a user-level service and never asks for sudo
+
+- Question: the release has to start the daemon under the host service manager without a root install.
+- Choice: the installer refuses uid 0 and does not call sudo. macOS uses launchd `~/Library/LaunchAgents/dev.hboard.daemon.plist` (label `dev.hboard.daemon`, RunAtLoad, KeepAlive, logs under `~/.hboard`). Linux uses systemd `systemctl --user` and `~/.config/systemd/user/hboard.service` (`ExecStart` is `hboard up --foreground`, `Restart=on-failure`, `NoNewPrivileges=yes`). The unit sets `HOME` so the daemon home stays reachable. `--project-dir` is the working directory and is refused when that directory is the daemon home (the same rule as `cwd_is_daemon_home`). `restart`, `stop`, and `enroll --all` are already on main. The installer prints them and does not implement them. If a daemon for this home is running, or the configured listen port is open, the installer does not stop it and does not load a second service.
+- Rejected: a system-wide unit, `sudo`, and killing a daemon the installer did not start.
+- Limits: this host runs launchd. The Linux systemd process was not started here. `systemd-analyze` is absent on this host, so that lint is skipped. The plist is linted with `plutil`.
+
+## DN-88: The default install prefix is ~/.local
+
+- Question: where the binary and the unit go, and what a second run may replace.
+- Choice: the binary is copied to `<prefix>/bin/hboard`. The default prefix is `$HOME/.local`. `--prefix` overrides it. A second run copies the binary again. daemon.yaml, the token store, project databases, and an existing unit are not replaced unless `--force`. `--force` copies the existing unit to a `.bak` first (if that backup exists, `name.bak.<timestamp>`). The installer never writes daemon.yaml, the token store, or a database, with or without `--force`.
+- Rejected: `/usr/local` as the default prefix.
+- Limits: `--force` replaces the unit only. It does not refresh the daemon config.
+
+## DN-89: Release builds are host-only and must embed the built UI
+
+- Question: which binary a release archive contains.
+- Choice: `uname -s` lowercased and `uname -m` name the archive. There is no cross target. The UI is built first. A missing `app/dist/index.html` fails the script. A placeholder embedded bundle fails the script. The proof starts `hboard up --foreground` with a temporary HOME and `listen: 127.0.0.1:0`, then requires `hboard status --json` to report `app.source` `dist`.
+- Rejected: cross-compilation and shipping the placeholder page.
+- Limits: the proof listens on port 0 so it does not bind 7878.
+
+## DN-90: Artifact names and checksums
+
+- Question: what the archive is called and how install knows it was not swapped.
+- Choice: `dist-release/hboard-<version>-<os>-<arch>.tar.gz` plus `dist-release/SHA256SUMS` of that archive. The version is the hboard package version (`0.1.0`). The archive also contains an inner SHA256SUMS of its files. `bash scripts/install.sh` checks the outer sum when the archive is given, then the inner sum, and only then copies the binary or writes a unit. The scripts do not use the network and do not pipe a download to a shell. They do not tag, push, or publish. Publishing remains an owner action.
+- Rejected: a network install and publishing from the script.
+- Limits: the outer sum is required for a tarball. An unpacked directory is checked with its inner sum only.

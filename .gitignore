@@ -3,3 +3,4 @@ app/dist/
 .DS_Store
 app/.exact/
 app/.work/
+dist-release/

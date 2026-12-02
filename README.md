@@ -69,6 +69,8 @@ The order matters: the UI is embedded into the binary when Cargo builds it. With
 `app/dist/index.html` the binary embeds a placeholder page that says the app was not built;
 `hboard doctor` and `hboard status` warn about it. See [The app bundle under /app/](#the-app-bundle-under-app).
 
+A release archive is the other way in. `bash scripts/release.sh` (or `fish scripts/release.fish`) builds the UI first (`bash app/scripts/setup.sh`, then `bash app/scripts/build.sh`), then the release binary. It stops if `app/dist/index.html` is missing or the binary still embeds the placeholder. The archive lands in `dist-release/` (gitignored). `bash scripts/install.sh` (or `fish scripts/install.fish`) checks SHA256SUMS, copies the binary to `~/.local/bin` unless you pass `--prefix`, and installs a user-level service. Pass `--project-dir` for the service working directory. The scripts do not use sudo or the network. Publishing stays an owner action (`docs/RELEASE.md`).
+
 fish and bash both work for everything below.
 
 ## Usage

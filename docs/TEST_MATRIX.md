@@ -386,3 +386,30 @@ Workspace count below is `cargo test --workspace` from scripts/verify.sh: 496 pa
 | questions_cli_daemon_down_exits_2 | crates/hboard/tests/n3_questions.rs | pass |
 | schema_9_database_keeps_its_row_and_writes_pre_v9_backup | crates/hboard-sqlite/tests/migrations.rs | pass |
 | ask_mid inside crash_matrix | crates/hboard/tests/h1_crash.rs (feature failpoints) | pass |
+
+## N7 packaging
+
+Workspace count for this tree is `cargo test --workspace` from `scripts/verify.sh`: 519 passed. VERIFY OK 970 is that count plus the failpoint pass (451). The N3 rows above stay the 018c01e run (496 and 924). The Linux systemd runtime was not started. `systemd_unit_lints_when_systemd_analyze_exists` returns without a lint when systemd-analyze is absent. `launchd_restarts_the_daemon_it_started` ran on this Mac: doctor exited 0, and launchd started a new pid after the first one stopped.
+
+| Test | File | Status |
+|---|---|---|
+| inner_checksum_mismatch_refuses | crates/hboard/tests/n7_packaging.rs | pass |
+| outer_checksum_mismatch_refuses_before_extract | crates/hboard/tests/n7_packaging.rs | pass |
+| install_is_idempotent | crates/hboard/tests/n7_packaging.rs | pass |
+| force_backs_up_the_unit_and_leaves_daemon_yaml | crates/hboard/tests/n7_packaging.rs | pass |
+| placeholder_status_is_rejected | crates/hboard/tests/n7_packaging.rs | pass |
+| dist_status_is_accepted | crates/hboard/tests/n7_packaging.rs | pass |
+| daemon_home_project_dir_is_refused | crates/hboard/tests/n7_packaging.rs | pass |
+| odd_prefix_is_refused | crates/hboard/tests/n7_packaging.rs | pass |
+| root_is_refused | crates/hboard/tests/n7_packaging.rs | pass |
+| rendered_unit_mentions_the_project_and_lints | crates/hboard/tests/n7_packaging.rs | pass |
+| unit_templates_carry_no_secret | crates/hboard/tests/n7_packaging.rs | pass |
+| systemd_unit_lints_when_systemd_analyze_exists | crates/hboard/tests/n7_packaging.rs | pass |
+| artifact_name_uses_the_package_version_and_host | crates/hboard/tests/n7_packaging.rs | pass |
+| fish_install_prints_shell_fish | crates/hboard/tests/n7_packaging.rs | pass |
+| archive_layout_installs_from_its_own_script | crates/hboard/tests/n7_packaging.rs | pass |
+| uninstall_keeps_daemon_yaml_and_removes_the_binary | crates/hboard/tests/n7_packaging.rs | pass |
+| uninstall_keeps_the_binary_when_status_succeeds | crates/hboard/tests/n7_packaging.rs | pass |
+| prove_binary_matches_embedded_source | crates/hboard/tests/n7_packaging.rs | pass |
+| a_running_daemon_is_left_running | crates/hboard/tests/n7_packaging.rs | pass |
+| launchd_restarts_the_daemon_it_started | crates/hboard/tests/n7_packaging.rs | pass |

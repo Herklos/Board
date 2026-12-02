@@ -1,0 +1,14 @@
+[Unit]
+Description=HBoard daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart="@PREFIX@/bin/hboard" up --foreground
+Restart=on-failure
+WorkingDirectory="@PROJECT_DIR@"
+Environment=HOME="@HOME@"
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
