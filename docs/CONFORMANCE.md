@@ -118,3 +118,13 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | PL-13 drift detection | done | DN-55. Migration 10 `content_drift`. Reconcile on the sweeper and on `GET /v1/records/{id}` (`drifted`). Needs-you `drift` offers adopt and overwrite. Neither writes approved content. Canon selection drops drifted ids. An adapter without `external_edit_detection` never marks drift. The outbox still publishes once. tests/pl13_drift.rs. |
 | PL-14 backup mirror | done | DN-56, DN-57. Snapshot, NDJSON tail, manifest. `dir` and shell-free `command` targets. Retention keeps the newest set and the newest verified set. `hboard mirror status`, `run`, `verify`, and `restore --from-mirror`. Devices and token stores are opt-in. The UI secret is never copied. tests/pl14_mirror.rs. |
 | PL-15 visibility | done | DN-58. Doctor warns when the newest verified set is older than twice the snapshot schedule. `GET /v1/settings` `backup` lists target name and type, last success and failure, newest set age and size. No path and no command argv. |
+
+## Work loop (work order 22)
+
+| Step | Status | Evidence |
+|---|---|---|
+| PL-70 peek, loop settings, counters | done | `select_queued` and `select_verifying` are the read-only filters. `claim_next` calls them, then `acquire_resources` (DN-92 included, unchanged). `peek_work` uses the same filters, checks availability without a lease, and writes nothing (`peek_matches_claim_next_and_writes_nothing`). Optional `loop:` defaults and E-CFG-056 through E-CFG-060 (`work_loop_settings_are_checked`). Migration 11 and a reopen (`session_loops_upgrade_from_schema_9_and_reopen`). `GET /v1/agents` carries `loop`. DN-80, DN-82, DN-85. |
+| PL-71 hook stop and session-start | done | One decision core, two adapters. `hboard hook stop` and `hboard hook session-start`. Fail-open on a missing daemon, a timeout, or a bad reply. Canary token and UI secret stay out of stdout, stderr, files, and the daemon log. DN-81, DN-83. tests/wo22_work_loop.rs. |
+| PL-73 wait_for_work | done | Experimental, daemon accepts it for every role, grants omit it. Wakes on new work, caps at 300 seconds, renews the session, returns on shutdown. DN-84. |
+| PL-74 queue on submit and verify | done | `submit` and `verify` results gain `queue.claimable`, and `next` when that count is above zero. Existing fields stay. Covered by the decision-table test. |
+| PL-75 one standing text | done | `STANDING_TEXT` is the skill paragraph in the six SKILL.md copies. `shipped_roles_keep_loop_defaults_and_skills_share_one_text` fails if they diverge. |

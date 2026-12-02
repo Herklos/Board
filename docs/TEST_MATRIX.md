@@ -311,3 +311,17 @@
 | PL-15 doctor age warning and adapter capabilities | `doctor_warns_when_the_verified_set_is_old_and_lists_adapter_capabilities` | pass |
 | PL-14 mirror and restore CLI parse | `mirror_commands_parse` | pass |
 | PL-14 ISO week and stale schedule | `mirror::tests::iso_week_of_2024_01_01_is_week_1`, `daily_schedule_is_stale_after_two_intervals` | pass |
+
+## Work order 22
+
+| Test | File | Status |
+|---|---|---|
+| peek_matches_claim_next_and_writes_nothing | crates/hboard/tests/wo22_work_loop.rs | pass |
+| shipped_roles_keep_loop_defaults_and_skills_share_one_text | crates/hboard/tests/wo22_work_loop.rs | pass |
+| wait_for_work_wakes_caps_and_keeps_the_session | crates/hboard/tests/wo22_work_loop.rs | pass |
+| hook_decision_table_against_a_real_daemon | crates/hboard/tests/wo22_work_loop.rs | pass |
+| two_sessions_on_one_token_stay_separate_and_fail_open | crates/hboard/tests/wo22_work_loop.rs | pass |
+| wait_for_work_returns_when_the_daemon_shuts_down | crates/hboard/tests/wo22_work_loop.rs | pass |
+| work_loop_settings_are_checked | crates/hboard-core/tests/config_errors.rs | pass |
+| session_loops_upgrade_from_schema_9_and_reopen | crates/hboard-sqlite/tests/migrations.rs | pass |
+| decision core unit tests | crates/hboard-core/src/engine/work_loop.rs | pass |

@@ -462,3 +462,43 @@ idempotent. Canon can read the verified approved mirror during an outage.
 - `GET /v1/settings` adds a read-only `backup` object: `targets` (name, type, `last_success`, `last_failure`), `newest_set_age_seconds`, and `newest_set_bytes`. The browser does not receive a path, a command argv, or `last_error`.
 - `hboard mirror status` may print a `dir` path and `last_error`. It never prints command argv.
 - `hboard doctor` prints one info line per distinct adapter, `adapter {name} capabilities: {names}`. That line does not change the exit code. When `backup.schedule` is set and at least one target is configured, doctor warns `no verified backup set` until one is verified, or `newest verified backup set is older than twice the snapshot schedule` when the newest verified set is older than that. No schedule, or no targets, produces no mirror warning.
+
+## DN-80: Shared claim selection
+
+- Question: `peek_work` and `claim_next` must agree on what the calling session can take, and a peek must not lease a step or take a resource.
+- Choice: `select_queued` and `select_verifying` are the read-only filters in the `claim_next` loops: the optional record filter, a hold on the record or on `team:<team>`, `after` ordering, the `spec_rows_approved` guard, and the verification-stage role. `peek_work` uses those functions. A blocked candidate is counted as held back. The per-harness lease cap forces `claimable` to 0. `claim_next` then calls `acquire_resources` unchanged, including the DN-92 older-waiter check. A peek runs that check and the capacity check without taking a lease. An unknown resource or a same-family clash stops the scan. The hook applies `task_limit` and `no_progress` before it keeps an unfinished lease, so a stuck lease can stop.
+- Rejected: pulling the DN-92 check out of `acquire_resources`; a peek that takes a resource; putting record titles into the text the hook tells the agent to obey.
+- Limits: `same_family` stays after a successful acquire. Moving it into the shared filter would write no lease and would keep scanning later steps. The property test checks that `peek_work.claimable > 0` exactly when `claim_next` returns a step, and that a peek writes nothing.
+
+## DN-81: Session identification for the Stop hook
+
+- Question: the hook knows the harness session id, not the HBoard session id, and one token can hold several sessions.
+- Choice: option (a). After a successful `join`, the shim writes the HBoard session id into `~/.hboard/run/by-ppid/<parent-pid>`, mode 0700 on the directory and 0600 on the file. The body is the session id only. The hook reads the file for its own parent pid. A second distinct id for the same parent clears the file. A missing, empty, or foreign file allows the stop.
+- Rejected: (b) passing the harness session id into `join` and storing it on the daemon; (c) treating the token's single open session as the answer and allowing the stop when several are open. A file that holds a token is not acceptable.
+- Limits: the file holds no secret. When the hook cannot tell which session is its own, it allows the stop and exits 0. Two sessions on one token are covered by `two_sessions_on_one_token_stay_separate_and_fail_open`.
+
+## DN-82: Loop settings shape
+
+- Question: where the work-loop limits live, and what a role without them does.
+- Choice: an optional `loop:` mapping on a role, beside `title`, `description`, and `use`. The keys are `max_tasks_per_session` (default 20, 1..=1000, E-CFG-056), `max_continues_without_progress` (default 3, 1..=100, E-CFG-057), `idle_wait_minutes` (default 30 when the role has `independent_of`, otherwise 0, range 0..=10080, E-CFG-058), and `wait_seconds` (default 120, maximum 300, 1..=300, E-CFG-059). A `loop` that is not a mapping, or that has an unknown key, is E-CFG-060. The message names the file and the line. A role with no `loop:` loads unchanged. Generated grant files for the existing example roles stay byte-identical. Routing already uses E-CFG-050 through E-CFG-055.
+- Rejected: one daemon-wide setting; a required `loop` on every role.
+
+## DN-83: stop_hook_active is not the stop
+
+- Question: Claude Code sets `stop_hook_active` while a Stop hook is already blocking, and its own cap resets when a tool is called. The work loop continues many times on purpose.
+- Choice: the hook parses `stop_hook_active` and ignores it. Role limits are the stop. Both harnesses get `{"decision":"block","reason":"..."}` on stdout and exit 0 to continue, and `{}` on stdout and exit 0 to allow. Exit 2 is not used. The decision order checks the task limit and the no-progress limit before an unfinished lease. Claude Code's Stop hook does not run when the person interrupts. Codex's Interrupt hook is not this command.
+- Rejected: using `stop_hook_active` as the loop's stop; exit 2 with the reason on stderr.
+
+## DN-84: How wait_for_work is exposed
+
+- Question: the plan says new tools are gate All, and the generated grant files for existing roles must stay byte-identical. `wait_for_work` must still be reachable when the role has idle waiting on. `peek_work` is for the hook.
+- Choice: the daemon accepts `peek_work` and `wait_for_work` for every role. Both are `experimental: true` and `ToolGate::Loop`. `board_tools_for` maps `Loop` to false, so generated grants omit both and the golden files stay byte-identical. The shim appends `wait_for_work` to `tools/list` only when `POST /v1/loop/policy` returns `idle_wait_minutes` greater than 0. That probe times out at 500 ms and omits the tool if the daemon is down. `peek_work` stays off the model list unless `HBOARD_EXPERIMENTAL=1`.
+- Rejected: adding either tool to the generated grants (that changes the golden bytes); showing `peek_work` to the model by default.
+- Limits: an enrollment written before PL-72 does not name `mcp__hboard__wait_for_work` in the harness grant. The shim adds it to `tools/list` only for a role whose idle wait is on, and only when the policy probe succeeds.
+
+## DN-85: Session loop counters
+
+- Question: where the per-session loop counters live, and how a harness restart treats them.
+- Choice: migration 11 adds `session_loops` (session id, continues without progress, idle seconds used, state, reason, progress sequence). `tasks_submitted` is the count of `submit` events, not a column. A commit does not change `idle_used_secs`. Progress is the maximum event sequence of `claim`, `submit`, `verify`, or `heartbeat`. `GET /v1/agents` adds `loop` on each session: state, reason, tasks, continues, idle_used_secs. A stop for `no_progress` or `task_limit` writes a `loop_stop` event that carries ids only. Migration 9 is the membership column. Migration 10 is content drift and is not rewritten here. Session loops are 11, the next free number after that fetch. The applier runs any version that is not already recorded.
+- Rejected: resetting the counters when the harness process restarts; storing the token in the session file; a column that `claim_next` would have to increment inside `machine.rs`.
+- Limits: a missing `session_loops` row reads as working, with empty reason, zero continues, and zero idle. The submit count still comes from events.

@@ -55,3 +55,8 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-053 | A credential (`api_key`, `token`, `password`, `secret`, or `credential`) is written in the file | Name an environment variable instead, for example `api_key_env` |
 | E-CFG-054 | A `content:` key is not `default`, `roadmap`, `product`, or a content kind those groups contain | Use a known group or kind |
 | E-CFG-055 | An adapter's `type` is not built into this binary | Use `type: sqlite`. No other type is built |
+| E-CFG-056 | `loop.max_tasks_per_session` is missing as an integer, or is outside 1..=1000 | Set an integer from 1 to 1000, or omit it (default 20) |
+| E-CFG-057 | `loop.max_continues_without_progress` is missing as an integer, or is outside 1..=100 | Set an integer from 1 to 100, or omit it (default 3) |
+| E-CFG-058 | `loop.idle_wait_minutes` is missing as an integer, or is outside 0..=10080 | Set an integer from 0 to 10080, or omit it (30 when the role has `independent_of`, otherwise 0) |
+| E-CFG-059 | `loop.wait_seconds` is missing as an integer, or is outside 1..=300 | Set an integer from 1 to 300, or omit it (default 120) |
+| E-CFG-060 | `loop` is not a mapping, or it contains a key other than the four limits | Use a mapping of the four known keys, or omit `loop` |
