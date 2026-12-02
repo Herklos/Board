@@ -294,7 +294,7 @@ component Ui
   state enteredAt = 0
   state lastSuccess = -1
   state slow = false
-  derive showLive = lastSuccess >= 0 and clock - lastSuccess < 15000
+  derive showLive = lastSuccess >= 0 and clock - lastSuccess < 15000 and inbox.ok
   derive showStale = (lastSuccess >= 0 ? clock - lastSuccess : clock - enteredAt) >= 30000
   task pollWhenVisible when session.signedIn and inboxRoute and page.visibilityState == "visible" key=session.project
     after(1, resumePolling)
