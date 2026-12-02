@@ -271,6 +271,12 @@ FINDINGS_E2E.md retains open finding F-001. Git history retains the resolved
 F-002 entry and its closure at `checkpoint/W8-2`. WORK_ORDER_2.md remains
 the source for the standing operating rules.
 
+## DN-37 — W10-2: aged approvals lead the needs-you list
+
+- Question: `/v1/needs-you` listed approvals newest-first, so a night of waiting decisions sat at the bottom of the inbox.
+- Choice: the `approvals` array only changes order. Rows whose `created_at` is older than `approval_reminder_hours` (the same threshold doctor already uses, default 24, compared with the daemon clock) come first, oldest first. The rest follow, newest first. An equal timestamp breaks the tie by approval id, ascending. A row with no `created_at` is not treated as aged. Holds, needs_check and waiting spec rows stay in store order. No field is added or removed.
+- Reason: the owner should see the decisions that have already waited past the reminder before the ones that just arrived. The reminder hours are already daemon configuration, so the route does not grow a new knob.
+
 ## DN-38 — W10-1: the hold-closing event does not reuse the caller's key
 
 - Question: reopen and withdraw must write the same closing event as release. Release stores the caller's idempotency key on that event, and reopen and withdraw already store that key on their own event.

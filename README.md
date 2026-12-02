@@ -212,7 +212,9 @@ gets `pair_required`. A device session expires after `device_idle_days` in
 `~/.hboard/daemon.yaml` (default 90) without activity.
 
 File new items with the New item form, approve gates and spec changes, release or
-withdraw holds, and see what needs you.
+withdraw holds, and see what needs you. `GET /v1/needs-you` lists approvals that
+are older than `approval_reminder_hours` (default 24) first, oldest first, then
+the newer ones, newest first. Holds stay in their previous order.
 
 ### 6. Operate the daemon
 

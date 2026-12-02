@@ -1086,6 +1086,10 @@ struct NeedsYouResponse {
     waiting_spec_rows: Vec<Record>,
 }
 
+/// GET /v1/needs-you. Approvals past `approval_reminder_hours` come first,
+/// oldest first; the rest follow, newest first. Equal timestamps break ties
+/// by approval id. Holds, `needs_check` steps and waiting spec rows keep the
+/// store order.
 async fn needs_you(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
@@ -1170,7 +1174,7 @@ async fn needs_you(
         .list_records_by_ids(&record_ids)
         .unwrap_or_default();
     let record_by_id: HashMap<&str, &Record> = records.iter().map(|r| (r.id.as_str(), r)).collect();
-    let approvals_json: Vec<Value> = approvals
+    let mut approvals_json: Vec<Value> = approvals
         .iter()
         .map(|a| {
             let mut v = serde_json::to_value(a).unwrap_or_else(|_| json!({}));
@@ -1185,6 +1189,13 @@ async fn needs_you(
             v
         })
         .collect();
+    // DN-37: aged approvals first (oldest first), then the rest (newest first).
+    let reminder_secs = engine
+        .config
+        .lease
+        .approval_reminder_hours
+        .saturating_mul(3600);
+    order_needs_you_approvals(&mut approvals_json, state.clock.now_epoch(), reminder_secs);
     // Axum serializes the payload directly, without copying each projection
     // into another intermediate JSON value.
     Json(NeedsYouResponse {
@@ -1194,6 +1205,41 @@ async fn needs_you(
         waiting_spec_rows: waiting_spec,
     })
     .into_response()
+}
+
+/// Approval id used as the needs-you tie break. A missing id sorts first.
+fn approval_row_id(row: &Value) -> &str {
+    row.get("id").and_then(Value::as_str).unwrap_or("")
+}
+
+/// Order `approvals` for GET /v1/needs-you (DN-37).
+///
+/// Rows older than `reminder_secs` come first, oldest `created_at` first.
+/// The rest follow, newest first. An equal timestamp breaks the tie by id,
+/// ascending. A missing or unparseable `created_at` is not aged and sorts as
+/// the oldest of the newer group. Holds and the other sections are not touched.
+fn order_needs_you_approvals(rows: &mut [Value], now: i64, reminder_secs: i64) {
+    let epoch_of = |row: &Value| -> i64 {
+        row.get("created_at")
+            .and_then(Value::as_str)
+            .map(parse_epoch)
+            .filter(|epoch| *epoch > 0)
+            .unwrap_or(0)
+    };
+    let aged = |row: &Value| {
+        let epoch = epoch_of(row);
+        epoch > 0 && epoch.saturating_add(reminder_secs) < now
+    };
+    rows.sort_by(|left, right| match (aged(left), aged(right)) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (true, true) => epoch_of(left)
+            .cmp(&epoch_of(right))
+            .then_with(|| approval_row_id(left).cmp(approval_row_id(right))),
+        (false, false) => epoch_of(right)
+            .cmp(&epoch_of(left))
+            .then_with(|| approval_row_id(left).cmp(approval_row_id(right))),
+    });
 }
 
 /// POST /v1/holds/{target}/release — the person releases a hold. UI cookie only.
