@@ -255,10 +255,10 @@ async fn route_table_from_loopback_passes_and_gates_credentials() {
         );
     }
     // Without a cookie: the API/owner routes answer 401 no_ui_cookie;
-    // Both dashboard entry points redirect (303); GET /login is public (200).
+    // The root redirects (303); GET /login is public (200).
     let res = probe_all_routes(&base, "loopback+nocookie", &[]).await;
     for (m, p, status, body) in &res {
-        if p == "/" || p == "/legacy" {
+        if p == "/" {
             assert_eq!(status.as_u16(), 303, "{p}: {body}");
         } else if p == "/login" && m == "GET" {
             assert_eq!(status.as_u16(), 200, "{p}: {body}");
@@ -282,7 +282,7 @@ async fn route_table_from_loopback_passes_and_gates_credentials() {
     )
     .await;
     for (m, p, status, body) in &res {
-        if p == "/" || p == "/legacy" || (p == "/login" && m == "GET") {
+        if p == "/" || (p == "/login" && m == "GET") {
             continue; // page routes do not take a role token
         }
         assert_eq!(status.as_u16(), 403, "{p}: {body}");

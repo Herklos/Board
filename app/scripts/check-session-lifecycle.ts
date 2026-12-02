@@ -47,7 +47,8 @@ await withWorld('solo-day', async world => {
     const reused = await guest.request.get(first.href);
     assert.equal(reused.status(), 403);
     await mobile.goBack();
-    assert((await mobile.locator('body').innerText()).includes('This pairing code'));
+    const backText = await mobile.locator('body').innerText();
+    assert(backText.includes('This pairing link is incomplete.') && backText.includes('Open HBoard'));
     await mobile.goto(world.url);
     await mobile.waitForURL(url => url.pathname === '/app/');
     console.log(JSON.stringify({ scenario: 'pair, back, bare root and cookie', usedCode: reused.status(),
@@ -88,9 +89,6 @@ await withWorld('solo-day', async world => {
     }
     console.log(JSON.stringify({ scenario: 'reload and sign-in return', paths: paths.length }));
 
-    const legacy = await desktop.request.get(world.url + '/legacy');
-    assert.equal(legacy.status(), 200);
-    assert((await legacy.text()).includes('Needs you'));
     const tab = await desktop.newPage();
     await Promise.all([page.goto(world.url + '/app/board'), tab.goto(world.url + '/app/board')]);
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
@@ -99,7 +97,7 @@ await withWorld('solo-day', async world => {
     await tab.waitForURL(url => url.pathname === '/app/signin', { timeout: 7500 });
     await mobile.goto(world.url + '/app/board');
     await mobile.getByRole('heading', { name: 'Board', exact: true }).waitFor({ timeout: 7500 });
-    console.log(JSON.stringify({ scenario: 'legacy and sign-out', legacyStatus: legacy.status(), sameDeviceTabSignedOut: true }));
+    console.log(JSON.stringify({ scenario: 'sign-out', sameDeviceTabSignedOut: true }));
 
     await pairForTest(page, world.pairLink('Device to keep'));
     const before = (await world.owner('/v1/owner/devices')).result;

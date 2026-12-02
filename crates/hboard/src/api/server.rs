@@ -193,7 +193,6 @@ impl ApiState {
 /// networks; see `docs/THREAT_MODEL.md`).
 pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/", &["GET"]),
-    ("/legacy", &["GET"]),
     ("/login", &["GET", "POST"]),
     ("/logout", &["POST"]),
     ("/v1/needs-you", &["GET"]),
@@ -219,7 +218,6 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
 fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> {
     match (path, method) {
         ("/", "GET") => get(root),
-        ("/legacy", "GET") => get(legacy),
         ("/login", "GET") => get(login_form),
         ("/login", "POST") => post(login_submit),
         ("/logout", "POST") => post(logout),
@@ -1249,7 +1247,6 @@ async fn hold_release(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(q): Query<HashMap<String, String>>,
     Path(target): Path<String>,
-    body: UiBody,
 ) -> Response {
     hold_action(
         HoldReq {
@@ -1259,7 +1256,6 @@ async fn hold_release(
             q,
             target,
             action: "release",
-            is_form: body.is_form,
         },
         hboard_core::engine::Engine::release,
     )
@@ -1288,7 +1284,6 @@ async fn hold_reopen(
             q,
             target,
             action: "reopen",
-            is_form: body.is_form,
         },
         |e, t, key| e.reopen(t, &reason, key),
     )
@@ -1317,7 +1312,6 @@ async fn hold_withdraw(
             q,
             target,
             action: "withdraw",
-            is_form: body.is_form,
         },
         |e, t, key| e.withdraw(t, &reason, key),
     )
@@ -1332,7 +1326,6 @@ struct HoldReq {
     q: HashMap<String, String>,
     target: String,
     action: &'static str,
-    is_form: bool,
 }
 
 fn hold_action<F>(req: HoldReq, f: F) -> Response
@@ -1346,7 +1339,6 @@ where
         q,
         target,
         action,
-        is_form,
     } = req;
     if let Some(r) = gate(&state, &headers, peer) {
         return r;
@@ -1356,15 +1348,12 @@ where
         return foreign_origin();
     }
     let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
-    let project = engine.config.project.clone();
     let key = format!("ui-hold:{action}:{target}");
     match f(&engine, &target, &key) {
-        Ok(result) => maybe_redirect(
-            is_form,
-            &format!("/legacy?project={project}"),
+        Ok(result) => {
             Json(json!({ "ok": true, "action": action, "target": target, "result": result }))
-                .into_response(),
-        ),
+                .into_response()
+        }
         Err(EngineError::Tool(t)) => (
             StatusCode::CONFLICT,
             Json(
@@ -1590,20 +1579,6 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for UiBody {
     }
 }
 
-/// C12: answer a browser form post with a 303 redirect; JSON callers keep the
-/// JSON response.
-fn maybe_redirect(is_form: bool, location: &str, resp: Response) -> Response {
-    if is_form {
-        (
-            StatusCode::SEE_OTHER,
-            [(header::LOCATION, location.to_string())],
-        )
-            .into_response()
-    } else {
-        resp
-    }
-}
-
 /// Decode an `application/x-www-form-urlencoded` body into a string map.
 fn parse_urlencoded(body: &[u8]) -> HashMap<String, String> {
     fn decode(s: &str) -> String {
@@ -1668,7 +1643,6 @@ async fn create_record(
     if !origin_ok(&state, &headers) {
         return foreign_origin();
     }
-    let is_form = body.is_form;
     let fields: HashMap<String, String> = match &body.json {
         Value::Object(m) => m
             .iter()
@@ -1706,7 +1680,6 @@ async fn create_record(
         .filter(|s| !s.is_empty())
         .collect();
     let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
-    let project = engine.config.project.clone();
     // H1: a client-supplied Idempotency-Key makes a retried file a replay;
     // browser forms send none and get a fresh key per post.
     let key = headers
@@ -1725,21 +1698,11 @@ async fn create_record(
         &get("source"),
         &key,
     ) {
-        Ok(result) => {
-            if is_form {
-                (
-                    StatusCode::SEE_OTHER,
-                    [(header::LOCATION, format!("/legacy?project={project}"))],
-                )
-                    .into_response()
-            } else {
-                (
-                    StatusCode::OK,
-                    Json(json!({ "ok": true, "result": result })),
-                )
-                    .into_response()
-            }
-        }
+        Ok(result) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "result": result })),
+        )
+            .into_response(),
         Err(EngineError::Tool(t)) => (
             StatusCode::CONFLICT,
             Json(
@@ -1794,8 +1757,6 @@ async fn decide_approval(
         return r;
     }
     let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
-    let project = engine.config.project.clone();
-    let is_form = body.is_form;
     let body = body.json;
     // H8: every UI POST must originate at the daemon's own address.
     if !origin_ok(&state, &headers) {
@@ -1834,11 +1795,7 @@ async fn decide_approval(
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let key = format!("ui-decide:{id}:{seq}");
     match engine.decide_approval(&id, decision, note, &key) {
-        Ok(result) => maybe_redirect(
-            is_form,
-            &format!("/legacy?project={project}"),
-            Json(json!({ "ok": true, "approval_id": id, "state": result.get("state").cloned().unwrap_or(Value::Null), "step_state": result.get("step_state").cloned().unwrap_or(Value::Null) })).into_response(),
-        ),
+        Ok(result) => Json(json!({ "ok": true, "approval_id": id, "state": result.get("state").cloned().unwrap_or(Value::Null), "step_state": result.get("step_state").cloned().unwrap_or(Value::Null) })).into_response(),
         Err(hboard_core::engine::machine::EngineError::Tool(t)) => (
             StatusCode::CONFLICT,
             Json(json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } })),
@@ -2665,89 +2622,16 @@ async fn owner_revoke_device(
     }
 }
 
-/// Send allowed peers to the real app. Placeholder builds keep the legacy root.
-async fn root(
-    State(state): State<Arc<ApiState>>,
-    headers: HeaderMap,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    uri: Uri,
-) -> Response {
+/// Send allowed peers to the app. The app handles sign-in itself.
+async fn root(ConnectInfo(peer): ConnectInfo<SocketAddr>, uri: Uri) -> Response {
     if !peer_allowed(peer.ip()) {
         return source_not_allowed();
     }
-    if matches!(state.app.source.as_str(), "dist" | "dir") {
-        let location = match uri.query() {
-            Some(query) => format!("/app/?{query}"),
-            None => "/app/".to_string(),
-        };
-        return (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response();
-    }
-    legacy_page(&state, &headers, &uri)
-}
-
-async fn legacy(
-    State(state): State<Arc<ApiState>>,
-    headers: HeaderMap,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    uri: Uri,
-) -> Response {
-    if !peer_allowed(peer.ip()) {
-        return source_not_allowed();
-    }
-    legacy_page(&state, &headers, &uri)
-}
-
-/// The legacy board page: needs-you first, then records. Server-rendered, escaped.
-fn legacy_page(state: &ApiState, headers: &HeaderMap, uri: &Uri) -> Response {
-    // B4: a protected page redirects to /login when there is no UI cookie.
-    if !ui_authed(state, headers) {
-        return (
-            StatusCode::SEE_OTHER,
-            [(header::LOCATION, "/login".to_string())],
-        )
-            .into_response();
-    }
-    let q = match Query::<HashMap<String, String>>::try_from_uri(uri) {
-        Ok(Query(q)) => q,
-        Err(e) => return e.into_response(),
+    let location = match uri.query() {
+        Some(query) => format!("/app/?{query}"),
+        None => "/app/".to_string(),
     };
-    let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
-    let approvals = engine
-        .store
-        .list_pending_approvals(&engine.config.project)
-        .unwrap_or_default();
-    let needs_check = engine
-        .store
-        .list_steps_by_state(&engine.config.project, "needs_check")
-        .unwrap_or_default();
-    let records = engine
-        .store
-        .list_records(&hboard_core::store::RecordFilter::default())
-        .unwrap_or_default();
-    let project = engine.config.project.clone();
-    let prefix = format!("{project}#");
-    let holds = engine
-        .store
-        .list_holds()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|h| h.target.starts_with(&prefix) || h.target.starts_with("team:"))
-        .collect::<Vec<_>>();
-    let waiting_spec: Vec<hboard_core::store::Record> = records
-        .iter()
-        .filter(|r| r.kind == "spec_row" && r.status != "approved")
-        .cloned()
-        .collect();
-    let html = crate::web::render_index(
-        &approvals,
-        &needs_check,
-        &records,
-        &holds,
-        &waiting_spec,
-        &project,
-        &state.project_names(),
-    );
-    with_csp(Html(html).into_response())
+    (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response()
 }
 
 /// Helper for tests: hash a summary.

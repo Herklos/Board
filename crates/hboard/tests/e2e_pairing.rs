@@ -236,19 +236,8 @@ async fn e6_pairing_race_200_devices_revoke_race_hostile_label() {
             201
         );
         assert!(body.contains("alert(2)"), "label stored verbatim");
-        // the HTML UI page must escape it: /legacy or devices page is JSON here;
-        // check the legacy HTML does not contain a raw script tag from the label
-        let r = client
-            .get(format!("{base}/legacy"))
-            .header(reqwest::header::COOKIE, &cookie)
-            .send()
-            .await
-            .unwrap();
-        let html = r.text().await.unwrap();
-        assert!(
-            !html.contains("<script>alert(2)</script>"),
-            "label executed in HTML"
-        );
+        // the label is only ever JSON here (the devices list); the pairing
+        // page escapes it, checked in s5_pair.
 
         // --- revoke racing later calls: after revoke, the very next call is refused ---
         let r = client

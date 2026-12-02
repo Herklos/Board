@@ -294,3 +294,19 @@ the source for the standing operating rules.
 - Question: a missing or refused pairing link was a bare paragraph, and the order does not name the title or how the forward link reaches 44 px.
 - Choice: `GET /pair` with no code (400) and the HTML 403 from `GET /pair` and from `POST /pair` (a form post, or `Accept` containing `text/html`) are one page. The head matches the confirmation page. The title and `h1` are "Pairing link". The link is `<nav><a href="/app/">Open HBoard</a>`, so the existing `nav a` rule in `TOUCH_TARGET_CSS` makes it 44 px. The command in the spent sentence is plain text. Unknown, used and expired codes share that sentence and do not echo the code or the label. A JSON `POST /pair` keeps the previous `bad_code` body. A rate-limited POST stays the previous JSON 429.
 - Reason: the owner on a phone needs one sentence and a way into the board. The status codes, the limiter, cookie clearing and the JSON contract stay.
+
+## DN-41 — Remove the legacy dashboard and the finished work orders
+
+The server-rendered board (`GET /legacy`, the placeholder-build root, its
+forms and their 303 redirects) is gone. `GET /` always answers 303 to `/app/`
+(query kept, `no-store`) for allowed peers; the app handles sign-in. A binary
+built without the app serves a minimal placeholder page at `/app/` that says
+how to build it. The server keeps two native HTML pages, `/login` and `/pair`
+(with the pairing notice pages), both with 44 px controls. The `/v1/...` POST
+routes no longer redirect: a urlencoded body is still parsed but every answer
+is JSON. The tests that only exercised the legacy page were removed
+(`b4_ui_journey.rs`, the HTML parts of c9, c11, h8, e2e) and the UI scripts
+that drove it were trimmed. All work orders, progress files, reports and
+FINDINGS_E2E.md were removed from the tree; F-001 moved to KNOWN_GAPS.md.
+The standing rules of the work orders are now in the README under Working
+with agents. Git history keeps everything, and the `checkpoint/*` tags stay.

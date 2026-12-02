@@ -148,64 +148,6 @@ async fn post_records_needs_ui_cookie_and_refuses_bearer() {
 }
 
 #[tokio::test]
-async fn new_item_form_posts_urlencoded_redirects_and_escapes() {
-    let d = start().await;
-    let client = reqwest::Client::new();
-    // The board page carries the New item form posting to /v1/records.
-    let resp = client
-        .get(format!("{}/legacy", d.base))
-        .header("Cookie", cookie(&d))
-        .send()
-        .await
-        .unwrap();
-    let html = resp.text().await.unwrap();
-    assert!(html.contains("<h2>New item</h2>"), "form missing:\n{html}");
-    assert!(html.contains("action='/v1/records?project=default'"));
-    // Form post (urlencoded) with the cookie: 303 back to the board.
-    // (No-redirect client: the default client would follow the 303 to / .)
-    let no_redirect = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
-    let resp = no_redirect
-        .post(format!("{}/v1/records", d.base))
-        .header("Cookie", cookie(&d))
-        .form(&[
-            ("kind", "task"),
-            ("title", "<script>alert(1)</script>"),
-            ("criterion", "[test] x"),
-            ("workflow", "coding-task"),
-        ])
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 303, "body: {}", resp.text().await.unwrap());
-    assert_eq!(
-        resp.headers().get("location").unwrap().to_str().unwrap(),
-        "/legacy?project=default"
-    );
-    // The record exists and the hostile title is escaped on the board page.
-    let records = d
-        .store
-        .list_records(&hboard_core::store::RecordFilter::default())
-        .unwrap();
-    let rec = records
-        .iter()
-        .find(|r| r.fields_json.contains("alert(1)"))
-        .expect("filed record not found");
-    let resp = client
-        .get(format!("{}/legacy", d.base))
-        .header("Cookie", cookie(&d))
-        .send()
-        .await
-        .unwrap();
-    let html = resp.text().await.unwrap();
-    assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
-    assert!(!html.contains("<script>alert(1)</script>"));
-    assert_eq!(rec.workflow.as_deref(), Some("coding-task"));
-}
-
-#[tokio::test]
 async fn post_records_refuses_foreign_origin() {
     let d = start().await;
     let client = reqwest::Client::new();

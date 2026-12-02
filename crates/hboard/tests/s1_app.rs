@@ -206,7 +206,7 @@ async fn app_dir_symlink_out_is_404() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn app_headers_cache_rules_and_legacy_pages_unchanged() {
+async fn app_headers_cache_rules_and_login_page_unchanged() {
     let d = fixture_dir("hdr");
     let fx = fixture("hdr", Some(d)).await;
     let c = client();
@@ -274,8 +274,8 @@ async fn app_headers_cache_rules_and_legacy_pages_unchanged() {
             .unwrap(),
         APP_CSP
     );
-    // Legacy pages keep today's CSP and no-store byte for byte.
-    for p in ["/login", "/legacy"] {
+    // The login page keeps today's CSP and no-store byte for byte.
+    for p in ["/login"] {
         let r = c
             .get(format!("{}{}", fx.base, p))
             .header("cookie", format!("hboard_ui={}", fx.ui_secret))
@@ -526,7 +526,7 @@ async fn cli_reports_the_embedded_bundle_without_an_override() {
 }
 
 #[tokio::test]
-async fn real_app_root_redirects_allowed_peers_and_keeps_legacy_protected() {
+async fn real_app_root_redirects_allowed_peers() {
     let dir = temp_dir("root-app");
     std::fs::write(dir.join("index.html"), "<html>Real app</html>").unwrap();
     let (_home, addr, mut child) = app_daemon(Some(&dir), "0.0.0.0:0").await;
@@ -548,12 +548,6 @@ async fn real_app_root_redirects_allowed_peers_and_keeps_legacy_protected() {
             "no-store"
         );
     }
-    let response = client.get(format!("{base}/legacy")).send().await.unwrap();
-    assert_eq!(response.status(), 303);
-    assert_eq!(
-        response.headers().get("location").expect("header"),
-        "/login"
-    );
 
     // Connecting a UDP socket selects the machine's LAN address without
     // sending a packet. The HTTP probe then originates from that address.

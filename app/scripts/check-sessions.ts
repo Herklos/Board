@@ -57,22 +57,6 @@ await withWorld('solo-day', async world => {
       });
       assert.equal(owner.status(), 200);
     }
-
-    for (const decision of ['Approve', 'Decline']) {
-      const board = await page.goto(world.url + '/legacy');
-      const form = page.locator("form[action*='/v1/approvals/']").first();
-      const action = new URL((await form.getAttribute('action'))!, world.url);
-      const approval = decodeURIComponent(action.pathname.split('/')[3]);
-      if (decision === 'Decline') await form.getByPlaceholder('note').fill('Review again');
-      const outcome = await record('native legacy ' + decision.toLowerCase(), await nativeForm(page, action.pathname,
-        () => form.getByRole('button', { name: decision, exact: true }).click()), board?.headers()['referrer-policy']);
-      if (outcome.status === 303) {
-        assert.equal(new URL(outcome.location!, world.url).pathname, '/legacy');
-        await page.waitForURL(url => url.pathname === '/legacy');
-        const { approvals } = await world.owner('/v1/needs-you');
-        assert(!approvals.some((item: { id: string }) => item.id === approval));
-      }
-    }
   } finally {
     await browser.close();
   }

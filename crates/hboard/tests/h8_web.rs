@@ -145,13 +145,7 @@ fn cookie(d: &D) -> String {
 async fn security_headers_on_every_page() {
     let d = fixture("headers").await;
     let client = reqwest::Client::new();
-    for path in [
-        "/legacy",
-        "/login",
-        "/v1/board",
-        "/v1/status",
-        "/no-such-page",
-    ] {
+    for path in ["/login", "/v1/board", "/v1/status", "/no-such-page"] {
         let resp = client
             .get(format!("{}{}", d.base, path))
             .header(reqwest::header::COOKIE, cookie(&d))
@@ -182,58 +176,6 @@ async fn security_headers_on_every_page() {
             "{path}"
         );
     }
-}
-
-#[tokio::test]
-async fn script_fixture_renders_escaped_on_every_page() {
-    let d = fixture("escape").await;
-    let client = reqwest::Client::new();
-    for path in ["/legacy", "/login"] {
-        let body = client
-            .get(format!("{}{}", d.base, path))
-            .header(reqwest::header::COOKIE, cookie(&d))
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        assert!(
-            !body.contains("<script>alert"),
-            "raw script on {path}: {body}"
-        );
-        assert!(!body.contains("<img src=x"), "raw img on {path}: {body}");
-    }
-    // The index page shows the malicious record title and approval summary escaped.
-    let body = client
-        .get(format!("{}/legacy", d.base))
-        .header(reqwest::header::COOKIE, cookie(&d))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(
-        body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
-        "title escaped: {body}"
-    );
-    assert!(
-        body.contains("&lt;script&gt;alert(&#39;approval&#39;)&lt;/script&gt;")
-            || body.contains("&lt;script&gt;alert('approval')&lt;/script&gt;"),
-        "approval summary escaped: {body}"
-    );
-    // The record detail JSON carries the criterion verbatim (data, not markup).
-    let recs = d
-        .store
-        .list_records(&hboard_core::store::RecordFilter::default())
-        .unwrap();
-    let rec = &recs.first().expect("in range");
-    assert!(
-        rec.fields_json.contains("\"><img src=x onerror=alert(1)>"),
-        "stored verbatim: {}",
-        rec.fields_json
-    );
 }
 
 #[tokio::test]

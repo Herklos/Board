@@ -86,7 +86,6 @@ await withWorld(name, async world => {
     { name: 'record', path: board.records[0] && '/app/board/' + encodeURIComponent(board.records[0].id) },
     { name: 'new', path: '/app/new' },
     { name: 'devices', path: '/app/devices' },
-    { name: 'legacy', path: '/legacy', ready: 'HBoard' },
   ];
   try {
     const signedIn = await browser.newContext();
@@ -100,7 +99,7 @@ await withWorld(name, async world => {
       const guest = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
       for (const screen of screens) {
         if (screenFilter && screen.name !== screenFilter) continue;
-        if (remainingOnly && name === 'overnight' && width === 844 && !['devices', 'legacy'].includes(screen.name)) continue;
+        if (remainingOnly && name === 'overnight' && width === 844 && screen.name !== 'devices') continue;
         if (pixels && !['inbox', 'approval', 'hold'].includes(screen.name)) continue;
         if (screen.path === undefined) {
           console.log(JSON.stringify({ world: name, width, height, screen: screen.name, notRun: 'fixture has no matching row' }));
@@ -119,7 +118,6 @@ await withWorld(name, async world => {
           const href = screen.name === 'pair' ? world.pairLink('Layout preview') : new URL(screen.path, world.url).href;
           await page.goto(href, { timeout: 5000 });
           if (screen.name === 'pair') await page.getByRole('heading', { name: 'Pair this device' }).waitFor({ timeout: 5000 });
-          else if (screen.name === 'legacy') await page.getByRole('heading').first().waitFor({ timeout: 5000 });
           else await page.getByTestId('page-title').waitFor({ timeout: 5000 });
           if (screen.name === 'inbox') await page.getByTestId('inbox-list').waitFor({ timeout: 5000 });
           await page.evaluate(() => document.fonts.ready.then(() => undefined));

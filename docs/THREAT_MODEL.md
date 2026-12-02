@@ -41,8 +41,8 @@ test proves each row.
 - **Dashboard entry points**. GET `/` checks the peer first and returns 403
   `source_not_allowed` for refused peers. With a real app it redirects allowed
   peers to `/app/` with 303 and `Cache-Control: no-store`, preserving the query.
-  The app handles sign-in. GET `/legacy` and the placeholder root check the peer
-  and require a UI cookie to serve the server-rendered dashboard.
+  The app handles sign-in. There is no server-rendered board: the only
+  server-rendered pages are `/login` and `/pair` (and the pairing notices).
 - **Daemon to git**: the daemon is the single writer to the repository
   (one-writer rule, enforced by transactions and leases).
 - **Harness permission files**: guardrails, not boundaries (see below).

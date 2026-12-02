@@ -89,10 +89,10 @@ async fn foreign_origin_refused() {
 }
 
 #[tokio::test]
-async fn index_requires_login_and_csp_present() {
+async fn login_page_has_csp() {
     let (base, _) = start().await;
     let client = reqwest::Client::new();
-    let resp = client.get(format!("{base}/legacy")).send().await.unwrap();
+    let resp = client.get(format!("{base}/login")).send().await.unwrap();
     let csp = resp
         .headers()
         .get("content-security-policy")

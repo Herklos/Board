@@ -200,7 +200,7 @@ async fn login_wrong_password_form_is_401_not_415_or_500() {
 }
 
 #[tokio::test]
-async fn decide_approval_form_urlencoded_redirects_303_and_applies() {
+async fn decide_approval_form_urlencoded_answers_json_and_applies() {
     let d = start().await;
     let client = no_redirect();
     let resp = client
@@ -221,17 +221,13 @@ async fn decide_approval_form_urlencoded_redirects_303_and_applies() {
         .await
         .unwrap();
     assert_ne!(resp.status(), 415);
-    assert_eq!(resp.status(), 303);
-    assert_eq!(
-        resp.headers().get("location").unwrap().to_str().unwrap(),
-        "/legacy?project=default"
-    );
+    assert_eq!(resp.status(), 200);
     let appr = d.store.get_approval("appr-1").unwrap();
     assert_eq!(appr.state, "approved");
 }
 
 #[tokio::test]
-async fn hold_release_form_urlencoded_redirects_303_and_releases() {
+async fn hold_release_form_urlencoded_answers_json_and_releases() {
     let d = start().await;
     let client = no_redirect();
     let resp = client
@@ -245,16 +241,12 @@ async fn hold_release_form_urlencoded_redirects_303_and_releases() {
         .await
         .unwrap();
     assert_ne!(resp.status(), 415);
-    assert_eq!(resp.status(), 303);
-    assert_eq!(
-        resp.headers().get("location").unwrap().to_str().unwrap(),
-        "/legacy?project=default"
-    );
+    assert_eq!(resp.status(), 200);
     assert!(d.store.list_holds().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn records_form_urlencoded_redirects_303_and_files() {
+async fn records_form_urlencoded_answers_json_and_files() {
     let d = start().await;
     let client = no_redirect();
     let resp = client
@@ -270,7 +262,7 @@ async fn records_form_urlencoded_redirects_303_and_files() {
         .await
         .unwrap();
     assert_ne!(resp.status(), 415);
-    assert_eq!(resp.status(), 303);
+    assert_eq!(resp.status(), 200);
     let records = d
         .store
         .list_records(&hboard_core::store::RecordFilter::default())

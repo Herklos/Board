@@ -54,7 +54,6 @@ fn copy_dir(src: &Path, dst: &Path) {
 /// (path, method) — mirrors `OWNER_ROUTES` plus /pair and /v1/call/{tool}.
 const ROUTES: &[(&str, &str)] = &[
     ("/", "GET"),
-    ("/legacy", "GET"),
     ("/login", "GET"),
     ("/login", "POST"),
     ("/logout", "POST"),
@@ -347,7 +346,7 @@ async fn e5_auth_matrix_route_x_credential_x_peer_x_origin() {
                             // XFF must be ignored: same as loopback (not refused)
                             assert_ne!(code.as_str(), "source_not_allowed", "XFF changed the peer decision");
                         }
-                        let public_get = (*path == "/" || *path == "/login" || *path == "/legacy") && *method == "GET"; // /legacy redirects to the login page (reqwest follows the 303)
+                        let public_get = (*path == "/" || *path == "/login") && *method == "GET"; // / redirects to the app (reqwest follows the 303)
                         let is_pair = *path == "/pair";
                         match cred.name {
                             "none" => {

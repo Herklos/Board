@@ -314,7 +314,7 @@ async fn native_form_pages_keep_same_origin_and_reject_null_origin() {
         .unwrap();
     assert_eq!(pair_page.status(), 200, "/pair");
     policies.push(("/pair", referrer_policy(&pair_page)));
-    for (path, label) in [("/login", "/login"), ("/legacy", "/legacy")] {
+    for (path, label) in [("/login", "/login")] {
         let response = client
             .get(format!("{}{path}", fx.base))
             .header("Cookie", &cookie)

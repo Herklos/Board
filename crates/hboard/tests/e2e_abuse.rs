@@ -482,14 +482,6 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
             let stored = v.json_field("record").json_field("fields_json").as_str().unwrap();
             assert!(stored.contains(needle), "content must be stored, not dropped: {stored}");
         }
-        let r = ui
-            .get(format!("{}/legacy?project=default", fx.base))
-            .header(reqwest::header::COOKIE, &cookie)
-            .send()
-            .await
-            .unwrap();
-        let body = r.text().await.unwrap();
-        assert!(!body.contains("<script>alert(1)</script>"), "legacy page executes script");
         // the injection text changes nothing: no approval exists yet
         let ny = ui
             .get(format!("{}/v1/needs-you?project=default", fx.base))

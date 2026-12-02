@@ -45,20 +45,29 @@ provider credentials. **You open the sessions; they pull work.**
   idempotency keys on every call, leases with a sweeper, and kill-the-process crash tests with
   injected failpoints.
 
-> **Status: v0, under active development.** The engine, the shim and the web UI are tested.
-> It has **not yet been driven by a real Claude Code or Codex session on two machines**: that
-> field test is the next milestone (`docs/FIELD_TEST.md`). Treat it as a serious prototype.
+> **Status: v0, under active development.** The engine, the shim, the daemon and the web app
+> (served under `/app/`, installable on a phone) are tested, including with a real Chrome. It has
+> **not yet been driven by a real Claude Code or Codex session on two machines**: that field
+> test is the next milestone (`docs/FIELD_TEST.md`). Open gaps are listed in
+> `docs/KNOWN_GAPS.md` and planned work in `docs/BACKLOG.md`. Treat it as a serious prototype.
 
 ## Install
 
 You need a recent stable Rust toolchain, `git`, and a C compiler (SQLite is bundled).
+To get the web app, you also need the pinned Bun described in [app/README.md](app/README.md).
 
 ```sh
 git clone https://github.com/Herklos/Board.git
 cd Board
+bash app/scripts/setup.sh      # the pinned UI toolchain
+bash app/scripts/build.sh      # builds app/dist
 cargo install --path crates/hboard --locked
 hboard --version
 ```
+
+The order matters: the UI is embedded into the binary when Cargo builds it. Without
+`app/dist/index.html` the binary embeds a placeholder page that says the app was not built;
+`hboard doctor` and `hboard status` warn about it. See [The app bundle under /app/](#the-app-bundle-under-app).
 
 fish and bash both work for everything below.
 
@@ -115,8 +124,7 @@ hboard pair              # run on the host: prints the pairing link and a QR on 
 ```
 
 Open the printed link (or scan the QR) on the phone and confirm the pairing. The phone gets a
-device session. At the `public_url` address, `/` opens the built app and `/legacy` is the
-server-rendered fallback. On a wildcard listen, the daemon
+device session. At the `public_url` address, `/` opens the app at `/app/`. On a wildcard listen, the daemon
 also accepts UI posts from `127.0.0.1`, `localhost` and `[::1]` on the same port, so the host
 itself can use the UI over loopback. Every non-loopback, non-tailnet peer gets
 `source_not_allowed` (403) on every route, and every cross-site POST gets `foreign_origin`.
@@ -171,7 +179,7 @@ hboard file --kind task --title 'Ping endpoint' --criterion '[test] GET /ping re
 
 This posts to the daemon's `POST /v1/records` with the UI secret from
 `~/.hboard/ui-secret` (role tokens are refused on that endpoint). The same
-action is the **New item** form on the board page after logging in. `--url` or
+action is the new-item form in the app after logging in. `--url` or
 `HBOARD_URL` selects a non-default daemon. When no daemon answers, `file`
 exits 2 and prints `start it with: hboard up`, like the other daemon-needing
 subcommands (`status`, `pair`, `devices`, `enroll`).
@@ -193,7 +201,7 @@ Each session follows the role's skill in `.hboard/skills/` (`plan`, `build`, `ve
 
 ### 5. Drive it from the browser
 
-Open `http://127.0.0.1:7878/`. On the same machine, the login secret in
+Open `http://127.0.0.1:7878/`; it redirects to the app at `/app/`. On the same machine, the login secret in
 `~/.hboard/ui-secret` works. To use the UI from another device (phone, tablet,
 another laptop over the tailnet), pair it first:
 
@@ -207,26 +215,30 @@ hboard devices revoke dev-1a2b3c4d   # refuse that device on its next request
 A pairing code is valid for 5 minutes, works exactly once, and only its SHA-256
 hash is stored in `~/.hboard/devices.db` (mode 600). Opening the printed link
 redirects to `/pair` and keeps the code in a short-lived cookie for that page
-only. The confirmation form posts the code, and the cookie is removed. Logging in mints a device
+only. The confirmation form posts the code, and the cookie is removed. A link with no code
+answers 400, and a code that is used, expired or unknown answers 403; both show a notice page
+with a link back to `/app/`. Logging in mints a device
 session too: the browser cookie then carries a device token, never the file
 secret. The file secret itself is accepted from loopback only; any other peer
 gets `pair_required`. A device session expires after `device_idle_days` in
 `~/.hboard/daemon.yaml` (default 90) without activity.
 
-File new items with the New item form, approve gates and spec changes, release or
-withdraw holds, and see what needs you. `GET /v1/needs-you` lists approvals that
+In the app you file new items, approve gates and spec changes, release or
+withdraw holds (reopening or withdrawing an item clears its hold), and see what needs you.
+The `POST /v1/...` actions always answer JSON. `GET /v1/needs-you` lists approvals that
 are older than `approval_reminder_hours` (default 24) first, oldest first, then
 the newer ones, newest first. Holds stay in their previous order.
 
 ### 6. Operate the daemon
 
 ```sh
-hboard --version        # version, commit hash and schema version, e.g. "hboard 0.1.0 (f415694, schema 4)"
+hboard --version        # version, commit hash and schema version, e.g. "hboard 0.1.0 (f415694, schema 7)"
 hboard status           # one screen: version, uptime, per-project records per state, open approvals,
                         # active holds and leases, last sweeper run, db size, schema version
 hboard status --json    # the same object as JSON; exit 0 when healthy, 2 when the daemon is unreachable
 hboard doctor           # health checks: config validity, ui-secret and token-store permissions, listen
-                        # address and tailnet advice, schema version, generated harness files vs roles.yaml;
+                        # address and tailnet advice, schema version, generated harness files vs roles.yaml,
+                        # and a warning when the binary embeds the placeholder instead of the app;
                         # exit 0 when clean, non-zero with the list of fixes otherwise
 hboard backup  --project default --out backup.db     # consistent copy of the project db (VACUUM INTO)
 hboard restore --project default --from backup.db    # refuses to overwrite a db used by a running daemon,
@@ -239,6 +251,9 @@ hboard export  --project default --out export/ --since 1234
 
 `status`, `backup`, `restore`, `doctor` and `export` are owner operations: they use
 `~/.hboard/ui-secret` or the local daemon home, never a role token.
+
+Schema upgrades are one-way. Before running a new binary on an existing database, take a
+backup (`hboard backup --project default --out before-upgrade.db`).
 
 A one-shot demo that does steps 1 to 3 in a throwaway directory: `bash scripts/demo.sh`
 (or `fish scripts/demo.fish`). Check the shim before attaching a harness: `bash scripts/probe-shim.sh`.
@@ -260,8 +275,8 @@ cargo build --release
 
 `crates/hboard/build.rs` embeds `app/dist/` only if it contains an index.html
 when Cargo builds the binary. Otherwise it embeds `app/placeholder/`.
-With the built app, `/` opens `/app/` and `/legacy` is the server-rendered
-fallback. A placeholder build serves the legacy dashboard at both `/` and `/legacy`.
+`/` always redirects to `/app/`. A placeholder build serves a minimal page there that
+says the app was not built.
 On a running daemon, `hboard status --json` or `GET /v1/status` shows
 `app.source` and the bundle hash. The built UI reports `dist`. For development,
 `HBOARD_APP_DIR=<folder>` serves that folder on each request and reports `dir`.
@@ -329,8 +344,13 @@ cargo test --workspace          # run it a few times; tests are meant to be dete
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 bash scripts/verify.sh          # the full gate (tests + failpoint pass + lint + dependency rules + probes)
-bash scripts/e2e.sh             # the E2E reality scenarios (work order 7); slow tests run here with --include-ignored
+bash scripts/e2e.sh             # the E2E reality scenarios; slow tests run here with --include-ignored
+bash app/scripts/ui-verify.sh   # the UI gate: type check, lint and unit tests of the app
+bash app/scripts/e2e-ui.sh layout   # checks in a real Chrome (also: world, decisions, faults, live, sessions, ...)
 ```
+
+`app/scripts/e2e-ui.sh` needs `HBOARD_BIN` (a binary built with the UI), `BUN` (the pinned Bun) and
+`CHROME`, and the `sqlite3` command line tool. See [app/README.md](app/README.md).
 
 The E2E runner reports temporary entries left by each test file in an isolated
 temp directory. To measure inbox latency at 500 pending approvals, run
@@ -344,9 +364,10 @@ crates/
   hboard-core/     engine, domain types, the Store trait, config + validator, guards, leases, cron, clock
   hboard-sqlite/   the SQLite adapter (the only crate that uses rusqlite)
   hboard-mcp/      the stdio MCP shim and its tool table (also a standalone `hboard-mcp` binary)
-  hboard/          the `hboard` binary: CLI, grants, daemon (HTTP API + web UI)
+  hboard/          the `hboard` binary: CLI, grants, daemon (HTTP API, pairing and login pages, embedded app)
+app/               the web app (Exact framework), its scripts, tests and docs (`app/docs/`)
 examples/hboard/   the files `hboard init` copies
-docs/              architecture, conformance, decisions, known gaps, field test
+docs/              architecture, conformance, decisions, known gaps, backlog, field test
 scripts/           demo and shim probe, each in fish and bash
 ```
 
@@ -375,8 +396,28 @@ An adapter must pass it unchanged.
 | `docs/CONFORMANCE.md` | What is covered, partial or experimental, by test name |
 | `docs/DECISIONS.md` | Design choices and their reasons |
 | `docs/KNOWN_GAPS.md` | Findings and open gaps |
+| `docs/BACKLOG.md` | Planned work that is not started |
+| `docs/THREAT_MODEL.md` | What the daemon defends against, and what it does not |
+| `app/README.md` | Building, serving and testing the web app |
 | `docs/FIELD_TEST.md` | The checklist for the first real two-machine run |
 | `docs/DOGFOOD.md` | Running HBoard's own work through HBoard |
+
+## Working with agents
+
+HBoard is itself built by coding agents (a Rust agent and a UI agent) that a reviewer checks.
+The standing rules, also recorded in `docs/DECISIONS.md`:
+
+- Verify claims independently: run `bash scripts/verify.sh` and probe a real daemon; do not
+  trust a report.
+- No GitHub CI. The Rust agent pushes to `main` after the gate passes. The UI agent pushes
+  only its own `ui/<name>` branch, and a UI branch is merged to `main` on the owner's go.
+- Never stop or kill a process you did not start, and keep tests hermetic: no fixed port, no
+  fixed path, no dependence on a daemon already running on the machine.
+- Back up the database before a schema migration; migrations do not go back.
+- Every change updates `docs/CONFORMANCE.md` and `docs/TEST_MATRIX.md`; known gaps go to
+  `docs/KNOWN_GAPS.md`, ideas to `docs/BACKLOG.md`.
+
+See also `AGENTS.md` for the Rust quality gate.
 
 ## Security in one paragraph
 
@@ -392,11 +433,11 @@ files it generates narrow what a harness will try, nothing more.
 
 ## Roadmap
 
-Filing (web form and `hboard file`), hardening (crash tests, backup and restore, `hboard doctor`,
+Filing (the app and `hboard file`), hardening (crash tests, backup and restore, `hboard doctor`,
 limits, export, token lifecycle) and the first features (M5 pins, `after` ordering, shared
 resources with capacity) are built; see `docs/CONFORMANCE.md`. Next: the first real two-machine
 field test (`docs/FIELD_TEST.md`), then questions up a chain, landing on the exact tree, live
-notifications, capability tiers, workflow templates and stats — tracked in `docs/`.
+notifications, capability tiers, workflow templates and stats — tracked in `docs/BACKLOG.md`.
 
 ## Licence
 

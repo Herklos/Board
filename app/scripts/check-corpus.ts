@@ -120,7 +120,7 @@ await withWorld('hostile', async world => {
       await check('verdict note', page);
     }
 
-    for (const route of ['/app/', '/app/board', '/app/devices', '/legacy']) {
+    for (const route of ['/app/', '/app/board', '/app/devices']) {
       const response = await page.goto(world.url + route);
       assert.equal(response?.status(), 200);
       assert(response?.headers()['content-security-policy']?.includes("frame-ancestors 'none'"));

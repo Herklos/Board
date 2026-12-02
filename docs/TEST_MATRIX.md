@@ -115,9 +115,6 @@
 | post_wrong_origin_refused | crates/hboard/tests/h8_web.rs | pass |
 | decide_changed_hash_refused | crates/hboard/tests/h8_web.rs | pass |
 | skills_mark_agent_text_untrusted | crates/hboard/tests/h8_web.rs | pass |
-| ui_full_journey_form_posts | crates/hboard/tests/b4_ui_journey.rs (real daemon + forms) | pass |
-| ui_pages_ok_when_logged_in | crates/hboard/tests/b4_ui_journey.rs | pass |
-| ui_pages_redirect_when_logged_out | crates/hboard/tests/b4_ui_journey.rs | pass |
 | version_output_matches_format_and_schema | crates/hboard/tests/h11_version.rs (spawned binary) | pass |
 | version_string_const_matches_binary | crates/hboard/tests/h11_version.rs | pass |
 | mcp_version_output_matches_format | crates/hboard-mcp/tests/version.rs (spawned hboard-mcp) | pass |
@@ -142,7 +139,7 @@
 | app_traversal_and_encoded_paths_are_404 | crates/hboard/tests/s1_app.rs (raw TCP) | pass |
 | app_dir_edit_seen_between_requests | crates/hboard/tests/s1_app.rs | pass |
 | app_dir_symlink_out_is_404 | crates/hboard/tests/s1_app.rs | pass |
-| app_headers_cache_rules_and_legacy_pages_unchanged | crates/hboard/tests/s1_app.rs | pass |
+| app_headers_cache_rules_and_login_page_unchanged | crates/hboard/tests/s1_app.rs | pass |
 | app_redirect_methods_fallback_404 | crates/hboard/tests/s1_app.rs | pass |
 | embedded_bundle_served_and_status_reports_app | crates/hboard/tests/s1_app.rs | pass |
 | app_dir_missing_index_refuses_start_before_binding | crates/hboard/tests/s1_app.rs (spawned binary) | pass |

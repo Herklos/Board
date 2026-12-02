@@ -222,30 +222,6 @@ async fn needs_you_shows_holds_gate_approvals_needs_check_and_waiting_spec() {
         .unwrap()
         .iter()
         .any(|r| r.json_field("id") == "default#spec1"));
-
-    // HTML view: reasons visible, hold action forms present, script escaped.
-    let html = client
-        .get(format!("{}/legacy", d.base))
-        .header("Cookie", format!("hboard_ui={}", d.ui_secret))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(html.contains("loop_exhausted:reviewer.verify"));
-    assert!(html.contains("approval_rejected:not good enough"));
-    assert!(html.contains("guard_failed:human.approve"));
-    assert!(html.contains("clause rejected twice"));
-    assert!(html.contains("spec row waiting for approval"));
-    assert!(html.contains("/v1/holds/default%231/release"));
-    assert!(html.contains("/v1/holds/default%231/reopen"));
-    assert!(html.contains("/v1/holds/default%231/withdraw"));
-    assert!(
-        !html.contains("<script>alert(1)</script>"),
-        "raw script leaked"
-    );
-    assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
 }
 
 #[tokio::test]
