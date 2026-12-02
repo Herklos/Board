@@ -1,7 +1,4 @@
-//! Owner routes for product documents.
-//!
-//! Canon selection is a later order. These routes file and read the
-//! documents that order will inject.
+//! Product document and canon routes.
 
 use axum::{
     extract::{ConnectInfo, Path, Query, State},
@@ -168,6 +165,75 @@ pub(super) async fn post_document(
             Json(json!({ "ok": true, "result": result })),
         )
             .into_response(),
+        Err(error) => refused(&error),
+    }
+}
+
+/// Canon preview accepts an owner credential or this project's builder token.
+pub(super) async fn canon_preview(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let owner_refusal = gate(&state, &headers, peer.ip());
+    let engine = if let Some(refusal) = owner_refusal {
+        if !super::peer_allowed(peer.ip()) {
+            return refusal;
+        }
+        let Some(token) = headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+        else {
+            return refusal;
+        };
+        let project = query.get("project").map(String::as_str);
+        let header = headers
+            .get("x-hboard-project")
+            .and_then(|value| value.to_str().ok());
+        if project
+            .zip(header)
+            .is_some_and(|(query, header)| query != header)
+        {
+            return refusal;
+        }
+        let engine = match state.resolve_header(project.or(header)) {
+            Ok(engine) => engine,
+            Err(error) => return error.into_response(),
+        };
+        match engine.authenticate(token) {
+            Ok(agent)
+                if agent.role == "builder"
+                    && (agent.project.is_empty() || agent.project == engine.config.project)
+                    && agent.memberships.as_ref().is_none_or(|memberships| {
+                        memberships
+                            .get(&engine.config.project)
+                            .is_some_and(|role| role == "builder")
+                    }) =>
+            {
+                engine
+            }
+            Err(error @ EngineError::Store(_)) => return refused(&error),
+            Ok(_) | Err(EngineError::Tool(_)) => return refusal,
+        }
+    } else {
+        match query.get("project") {
+            Some(project) => match state.resolve_header(Some(project)) {
+                Ok(engine) => engine,
+                Err(error) => return error.into_response(),
+            },
+            None => project_engine(&state, &query),
+        }
+    };
+    let Some(id) = query.get("task").filter(|id| !id.is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": {"code": "task_required", "rule": "The task query parameter is required.", "next": "Send the id of a task or epic."}})),
+        ).into_response();
+    };
+    match engine.canon_preview(id) {
+        Ok(value) => Json(value).into_response(),
         Err(error) => refused(&error),
     }
 }

@@ -10,6 +10,8 @@ use crate::store::{
     Question, Record, RecordFilter, ResourceLease, Session, Step, Store, StoreError, Verdict,
 };
 
+#[path = "canon.rs"]
+mod canon;
 #[path = "documents.rs"]
 mod documents;
 
@@ -173,6 +175,8 @@ pub struct EngineConfig {
     pub board: crate::config::workflows::BoardConfig,
     /// H2: limits enforced by the engine.
     pub limits: crate::config::LimitsConfig,
+    /// Per-project settings for approved product context.
+    pub canon: crate::config::daemon::CanonConfig,
 }
 
 impl Default for EngineConfig {
@@ -212,6 +216,7 @@ impl Default for EngineConfig {
             independent_roles: vec!["reviewer".into()],
             board: crate::config::workflows::BoardConfig::default(),
             limits: crate::config::LimitsConfig::default(),
+            canon: crate::config::daemon::CanonConfig::default(),
         }
     }
 }
@@ -394,6 +399,20 @@ impl Engine {
             note: None,
             created_at: Some(self.now()),
         }
+    }
+
+    fn can_write_product(&self, role: &str, kind: &str) -> bool {
+        !matches!(role, "builder" | "reviewer")
+            && self
+                .config
+                .board
+                .roles
+                .roles
+                .get(role)
+                .is_some_and(|definition| {
+                    definition.independent_of.is_none()
+                        && definition.writes.iter().any(|writable| writable == kind)
+                })
     }
 
     /// Append an event row.
@@ -918,25 +937,7 @@ impl Engine {
                     }
                 }
             }
-            // Freeze the bar at first claim.
-            let mut rec = store.get_record(&step.record_id)?;
-            if rec.frozen_digest.is_none() {
-                let digest = compute_bar_digest(&rec);
-                rec.frozen_digest = Some(digest.clone());
-                rec.version += 1;
-                rec.updated_at = self.now();
-                store.update_record(&rec)?;
-                self.log_event(
-                    store,
-                    &self.config.project,
-                    Some(&rec.id),
-                    Some(&step.id),
-                    Some(session_id),
-                    "freeze",
-                    None,
-                    Some(&serde_json::json!({"digest": digest}).to_string()),
-                )?;
-            }
+            let canon = self.freeze_claim_bar(store, &step, session_id)?;
             let lease_secs = if step.role == "builder" {
                 self.config.lease.lease_build_secs
             } else {
@@ -948,13 +949,14 @@ impl Engine {
             step.last_activity_at = Some(self.now());
             store.update_step(&step)?;
             crate::failpoint!("claim_next_mid");
-            let result = serde_json::json!({
+            let mut result = serde_json::json!({
                 "step_id": step.id,
                 "record_id": step.record_id,
                 "role": step.role,
                 "flow_index": step.flow_index,
                 "lease_expires_at": step.lease_expires_at,
             });
+            canon::inject(&mut result, canon);
             self.log_event(
                 store,
                 &self.config.project,
@@ -995,7 +997,7 @@ impl Engine {
                 Some(self.clock.plus_seconds(self.config.lease.lease_review_secs));
             step.last_activity_at = Some(self.now());
             store.update_step(&step)?;
-            let result = serde_json::json!({
+            let mut result = serde_json::json!({
                 "step_id": step.id,
                 "record_id": step.record_id,
                 "role": step.role,
@@ -1003,6 +1005,8 @@ impl Engine {
                 "flow_index": step.flow_index,
                 "lease_expires_at": step.lease_expires_at,
             });
+            let record = store.get_record(&step.record_id)?;
+            canon::inject(&mut result, canon::frozen_canon(store, &record)?);
             self.log_event(
                 store,
                 &self.config.project,
@@ -1020,6 +1024,41 @@ impl Engine {
             return Err(e);
         }
         Ok(serde_json::json!({ "step_id": null }))
+    }
+
+    fn freeze_claim_bar(
+        &self,
+        store: &dyn Store,
+        step: &Step,
+        session_id: &str,
+    ) -> Result<Option<serde_json::Value>, EngineError> {
+        let mut record = store.get_record(&step.record_id)?;
+        if record.frozen_digest.is_some() {
+            return Ok(canon::frozen_canon(store, &record)?);
+        }
+        let canon = (record.kind == "task")
+            .then(|| self.select_canon(store, &record))
+            .transpose()?;
+        let digest = canon::bar_digest(&record, canon.as_ref());
+        record.frozen_digest = Some(digest.clone());
+        record.version += 1;
+        record.updated_at = self.now();
+        store.update_record(&record)?;
+        let mut payload = serde_json::json!({"digest": digest});
+        if let (Some(selection), Some(object)) = (&canon, payload.as_object_mut()) {
+            object.insert("canon".into(), selection.clone());
+        }
+        self.log_event(
+            store,
+            &record.project,
+            Some(&record.id),
+            Some(&step.id),
+            Some(session_id),
+            "freeze",
+            None,
+            Some(&payload.to_string()),
+        )?;
+        Ok(canon)
     }
 
     /// Find the model family of the builder of a record (from verdicts or step history).
@@ -1586,24 +1625,18 @@ impl Engine {
             ));
         }
         let rec = store.get_record(&step.record_id)?;
-        if crate::product::is_product_kind(&rec.kind) {
-            let allowed = self
-                .config
-                .board
-                .roles
-                .roles
-                .get(&sess.role)
-                .is_some_and(|role| role.writes.iter().any(|kind| kind == &rec.kind));
-            if !allowed {
-                return Err(err(
-                    "kind_not_writable",
-                    &format!("Role '{}' cannot write a {} document.", sess.role, rec.kind),
-                    "Use a role whose writes list includes this kind.",
-                ));
-            }
+        if crate::product::is_product_kind(&rec.kind)
+            && !self.can_write_product(&sess.role, &rec.kind)
+        {
+            return Err(err(
+                "kind_not_writable",
+                &format!("Role '{}' cannot write a {} document.", sess.role, rec.kind),
+                "Use a role whose writes list includes this kind.",
+            ));
         }
         if let Some(d) = &rec.frozen_digest {
-            let current = compute_bar_digest(&rec);
+            let canon = canon::frozen_canon(store, &rec)?;
+            let current = canon::bar_digest(&rec, canon.as_ref());
             if &current != d {
                 return Err(err(
                     "bar_changed",
@@ -2368,20 +2401,35 @@ impl Engine {
         let store: &dyn Store = &*self.store;
         let _sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
-        let rec = store
-            .get_record(record_id)
-            .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
-        let verdicts = store.list_verdicts_for_record(record_id)?;
-        let questions = store.list_questions(&self.config.project)?;
-        let questions: Vec<Question> = questions
-            .into_iter()
-            .filter(|q| q.record_id == record_id)
-            .collect();
-        Ok(serde_json::json!({
-            "record": rec,
-            "verdicts": verdicts,
-            "questions": questions,
-        }))
+        self.run_tx(|store| {
+            let rec = store
+                .get_record(record_id)
+                .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
+            let verdicts = store.list_verdicts_for_record(record_id)?;
+            let questions = store.list_questions(&self.config.project)?;
+            let questions: Vec<Question> = questions
+                .into_iter()
+                .filter(|q| q.record_id == record_id)
+                .collect();
+            let canon = canon::frozen_canon(store, &rec)?;
+            let mut result = serde_json::json!({
+                "record": rec,
+                "verdicts": verdicts,
+                "questions": questions,
+            });
+            if matches!(rec.kind.as_str(), "task" | "epic") {
+                let notes: Vec<_> = store
+                    .list_facts_for_record(record_id)?
+                    .into_iter()
+                    .filter(|fact| fact.kind == "note")
+                    .collect();
+                if let Some(object) = result.as_object_mut().filter(|_| !notes.is_empty()) {
+                    object.insert("notes".into(), serde_json::json!(notes));
+                }
+            }
+            canon::inject(&mut result, canon);
+            Ok(result)
+        })
     }
 
     /// `list_items`: list records by filter.
@@ -2600,27 +2648,48 @@ impl Engine {
         let mut rec = store
             .get_record(record_id)
             .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
-        let run_id = self.uid("run");
-        let run = crate::store::Run {
-            id: run_id.clone(),
-            record_id: record_id.to_string(),
-            workflow: rec.workflow.clone().unwrap_or_default(),
-            yaml_snapshot: String::new(),
-            yaml_hash: String::new(),
-            state: "queued".into(),
-            created_at: self.now(),
-        };
-        store.create_run(&run)?;
-        rec.run_id = Some(run_id.clone());
+        let workflow = rec.workflow.clone().unwrap_or_default();
+        let restart_task = rec.kind == "task"
+            && self
+                .config
+                .board
+                .workflows
+                .iter()
+                .any(|flow| flow.name == workflow);
         rec.status = "open".into();
+        if rec.kind == "task" {
+            rec.frozen_digest = None;
+        }
         rec.version += 1;
         rec.updated_at = self.now();
-        store.update_record(&rec)?;
-        // The hold closing event matches release (`held: false`) and stays in
-        // this transaction. No key: the caller's key belongs to the reopen event.
+        // Close the hold and live questions before replacing the active run.
         self.close_hold(store, record_id)?;
-        // N3: a still-leased step that has a live question ends as needs_check.
         self.withdraw_questions_of_record(store, record_id)?;
+        let run_id = if restart_task {
+            self.close_task_run(store, &rec)?;
+            store.update_record(&rec)?;
+            let started =
+                self.start_run_inner(store, record_id, &workflow, &format!("{key}:restart"))?;
+            started
+                .get("run_id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| StoreError::Backend("Reopened task has no new run id.".into()))?
+                .to_string()
+        } else {
+            let run_id = self.uid("run");
+            store.create_run(&crate::store::Run {
+                id: run_id.clone(),
+                record_id: record_id.to_string(),
+                workflow,
+                yaml_snapshot: String::new(),
+                yaml_hash: String::new(),
+                state: "queued".into(),
+                created_at: self.now(),
+            })?;
+            rec.run_id = Some(run_id.clone());
+            store.update_record(&rec)?;
+            run_id
+        };
         let result =
             serde_json::json!({ "record_id": record_id, "run_id": run_id, "reason": reason });
         self.log_event(
@@ -2634,6 +2703,47 @@ impl Engine {
             Some(&result.to_string()),
         )?;
         Ok(result)
+    }
+
+    fn close_task_run(&self, store: &dyn Store, record: &Record) -> Result<(), EngineError> {
+        let Some(run_id) = &record.run_id else {
+            return Ok(());
+        };
+        let pending = store.list_pending_approvals(&record.project)?;
+        for mut step in store.list_steps_for_record(&record.id)? {
+            if step.run_id != *run_id
+                || !matches!(
+                    step.state.as_str(),
+                    "queued" | "leased" | "verifying" | "needs_check" | "awaiting_approval"
+                )
+            {
+                continue;
+            }
+            store.delete_resource_leases_for_step(&step.id)?;
+            step.state = "cancelled".into();
+            step.lease_owner = None;
+            step.lease_expires_at = None;
+            store.update_step(&step)?;
+            for approval in pending
+                .iter()
+                .filter(|approval| approval.step_id == step.id)
+            {
+                let mut approval = approval.clone();
+                approval.state = "declined".into();
+                approval.decided_by = Some("person".into());
+                approval.decided_at = Some(self.now());
+                approval.note = Some("Task reopened.".into());
+                store.update_approval(&approval)?;
+            }
+        }
+        match store.get_run(run_id) {
+            Ok(run) if !matches!(run.state.as_str(), "done" | "failed") => {
+                store.update_run_state(run_id, "failed")?;
+            }
+            Ok(_) | Err(StoreError::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
     }
 
     /// withdraw: end the record as withdrawn with a reason.
@@ -2724,7 +2834,8 @@ impl Engine {
         let mut rec = store
             .get_record(record_id)
             .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
-        let digest = compute_bar_digest(&rec);
+        let canon = canon::frozen_canon(store, &rec)?;
+        let digest = canon::bar_digest(&rec, canon.as_ref());
         rec.frozen_digest = Some(digest.clone());
         rec.version += 1;
         rec.updated_at = self.now();
@@ -3290,6 +3401,45 @@ impl Engine {
                 None,
                 &[],
             )
+        })
+    }
+
+    /// File a task with canon metadata through the normal owner file path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the task or its canon metadata cannot be filed.
+    pub fn file_task_with_canon(
+        &self,
+        file: &super::pm::OwnerFile,
+        cited: &[String],
+        source: &str,
+    ) -> Result<CallResult, EngineError> {
+        self.run_tx(|store| {
+            if let Some(result) = Self::check_idem(store, &file.key)? {
+                return Ok(result);
+            }
+            let result = self.file_record_inner(
+                store,
+                "task",
+                &file.workflow,
+                &file.title,
+                &file.criterion,
+                cited,
+                source,
+                &[],
+                &file.key,
+                None,
+                &[],
+            )?;
+            let id = result
+                .get("record_id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| StoreError::Backend("Filed task has no record id.".into()))?;
+            let mut task = store.get_record(id)?;
+            canon::apply_task_context(store, &mut task, file.fields.as_ref(), file.links.as_ref())?;
+            store.update_record(&task)?;
+            Ok(result)
         })
     }
 

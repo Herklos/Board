@@ -237,6 +237,7 @@ fn settings_paths_omit_project_paths_outside_the_data_dir() {
         db_path: db.to_string_lossy().into(),
         config_dir: Some(data.join("linked-config").to_string_lossy().into()),
         content: std::collections::BTreeMap::new(),
+        canon: hboard_core::config::daemon::CanonConfig::default(),
     };
     let paths = format!("{:?}", hboard::api::SettingsPaths::new(&data, &[project]));
     std::fs::remove_dir_all(dir).unwrap();

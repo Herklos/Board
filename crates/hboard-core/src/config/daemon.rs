@@ -154,6 +154,28 @@ pub struct ProjectConfig {
     /// for every content kind.
     #[serde(default)]
     pub content: BTreeMap<String, String>,
+    /// Selection defaults for this project's product canon.
+    #[serde(default)]
+    pub canon: CanonConfig,
+}
+
+/// Project settings for the block delivered to builders and reviewers.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CanonConfig {
+    /// Maximum estimated tokens for extract text. Zero keeps only diagnostics.
+    pub budget_tokens: usize,
+    /// Include approved vision principles and non-goals on every task and epic.
+    pub vision_always_on: bool,
+}
+
+impl Default for CanonConfig {
+    fn default() -> Self {
+        Self {
+            budget_tokens: 4_000,
+            vision_always_on: false,
+        }
+    }
 }
 
 /// One named content adapter in `daemon.yaml`.

@@ -300,10 +300,10 @@ impl Engine {
     }
 
     fn propose_inner(&self, store: &dyn Store, draft: &Draft) -> Result<CallResult, EngineError> {
+        self.require_writer(store, draft)?;
         if let Some(stored) = Self::check_idem(store, &draft.key)? {
             return Ok(stored);
         }
-        self.require_writer(store, draft)?;
         let existing = Self::load_target(store, draft)?;
         let guard_record = existing.clone().unwrap_or_else(|| {
             open_record(
@@ -342,13 +342,7 @@ impl Engine {
             return Ok(());
         };
         let session = self.session(store, session_id)?;
-        let allowed = self
-            .config
-            .board
-            .roles
-            .roles
-            .get(&session.role)
-            .is_some_and(|role| role.writes.iter().any(|kind| kind == &draft.kind));
+        let allowed = self.can_write_product(&session.role, &draft.kind);
         if allowed {
             Ok(())
         } else {

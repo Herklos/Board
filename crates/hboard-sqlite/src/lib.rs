@@ -943,6 +943,11 @@ impl Store for SqliteStore {
         get_event_by_key(&c, key)
     }
 
+    fn latest_freeze(&self, project: &str, record_id: &str) -> Result<Option<String>, StoreError> {
+        let conn = self.lock()?;
+        latest_freeze(&conn, project, record_id)
+    }
+
     fn list_events_page(
         &self,
         project: &str,
@@ -1583,6 +1588,24 @@ pub(crate) fn get_event_by_key(c: &Connection, key: &str) -> Result<Option<Event
                 kind: r.get(6)?, idempotency_key: r.get(7)?, result_json: r.get(8)?,
             }),
         ).optional().map_err(sql_err)
+}
+
+fn latest_freeze(
+    conn: &Connection,
+    project: &str,
+    record_id: &str,
+) -> Result<Option<String>, StoreError> {
+    let payload: Option<Option<String>> = conn
+        .query_row(
+            "SELECT CASE WHEN kind='freeze' THEN result_json END FROM events
+         WHERE project=?1 AND record_id=?2 AND kind IN ('freeze','reopen')
+         ORDER BY seq DESC LIMIT 1",
+            params![project, record_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    Ok(payload.flatten())
 }
 
 fn list_events_page(
@@ -2308,6 +2331,10 @@ unsafe impl Send for TxView<'_> {}
 unsafe impl Sync for TxView<'_> {}
 
 impl Store for TxView<'_> {
+    fn document_drifted(&self, doc_id: &str) -> Result<bool, StoreError> {
+        content::drift_flag(self.0, doc_id)
+    }
+
     fn promote_approval_content(&self, approval_id: &str, now: i64) -> Result<bool, StoreError> {
         content::promote(self.0, approval_id, now)
     }
@@ -2453,6 +2480,10 @@ impl Store for TxView<'_> {
 
     fn get_event_by_key(&self, key: &str) -> Result<Option<Event>, StoreError> {
         get_event_by_key(self.0, key)
+    }
+
+    fn latest_freeze(&self, project: &str, record_id: &str) -> Result<Option<String>, StoreError> {
+        latest_freeze(self.0, project, record_id)
     }
 
     fn list_events_page(

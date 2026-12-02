@@ -208,6 +208,7 @@ fn projects_of(cfg: &DaemonConfig, home: &Path) -> Vec<hboard_core::config::daem
             db_path: format!("{}/.hboard/default/board.db", home.display()),
             config_dir: None,
             content: std::collections::BTreeMap::new(),
+            canon: hboard_core::config::daemon::CanonConfig::default(),
         }]
     } else {
         cfg.projects.clone()

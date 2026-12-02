@@ -408,6 +408,12 @@ fn planning_kind(kind: &str) -> bool {
 }
 
 fn pair_ok(link_type: &str, from_kind: &str, to_kind: &str) -> bool {
+    if matches!(from_kind, "task" | "epic")
+        && crate::product::is_product_kind(to_kind)
+        && matches!(link_type, "informs" | "part_of")
+    {
+        return true;
+    }
     match link_type {
         "part_of" => {
             (from_kind == "epic" && to_kind == PHASE_KIND)

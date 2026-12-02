@@ -32,6 +32,7 @@ fn project_for(config_dir: &std::path::Path) -> ProjectConfig {
         db_path: "/tmp/unused.db".into(),
         config_dir: Some(config_dir.to_string_lossy().to_string()),
         content: std::collections::BTreeMap::new(),
+        canon: hboard_core::config::daemon::CanonConfig::default(),
     }
 }
 

@@ -1,7 +1,4 @@
 //! Product documents: kinds, decision status, token checks, and export.
-//!
-//! Canon selection is a later order. This module checks and exports the
-//! documents that order will read.
 
 use serde_json::{Map, Number, Value};
 

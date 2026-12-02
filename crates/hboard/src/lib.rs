@@ -138,6 +138,7 @@ pub fn build_engine_config_with_library(
     }
     Ok(EngineConfig {
         project: project.name.clone(),
+        canon: project.canon,
         families,
         role_tools,
         independent_roles,

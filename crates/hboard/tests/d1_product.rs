@@ -655,6 +655,333 @@ fn builder_cannot_write_a_product_kind() {
 }
 
 #[test]
+fn canon_is_source_order_independent_and_drops_whole_sections() {
+    let mut f = fixture();
+    f.engine.config.canon.budget_tokens = 4;
+    f.engine.config.canon.vision_always_on = true;
+    let linked = draft(
+        &f,
+        "vision",
+        "## A\nKeep\n\n## B\nDo not split this section",
+        &vision_fields(),
+        "linked",
+    );
+    let other = draft(&f, "vision", "Not linked", &vision_fields(), "always-on");
+    for doc in [&linked, &other] {
+        accept_and_approve(&f, doc, &doc.record_id);
+    }
+    let mut epic = bare("epic", "epic", "approved", &json!({}));
+    epic.links_json = json!([{"type": "informs", "target": linked.record_id}]).to_string();
+    f.store.create_record(&epic).unwrap();
+
+    let preview_bytes = |reverse: bool| {
+        // The SQLite scan orders by created_at then id. Force both input orders.
+        for (doc, old) in [(&linked, reverse), (&other, !reverse)] {
+            let mut record = f.store.get_record(&doc.record_id).unwrap();
+            record.created_at = if old { "a" } else { "z" }.into();
+            f.store.update_record(&record).unwrap();
+        }
+        f.engine.canon_preview("epic").unwrap()
+    };
+    let first = preview_bytes(false);
+    assert_eq!(
+        first.to_string(),
+        preview_bytes(true).to_string(),
+        "source order has no effect on canon bytes"
+    );
+    let canon = first.json_field("canon");
+    assert_eq!(canon.json_field("used_tokens"), 3, "ceil(9 bytes / 4)");
+    let kept = canon.json_field("extracts").as_array().unwrap();
+    assert_eq!(kept.len(), 1, "only the first section fits");
+    assert_eq!(
+        kept.first().unwrap().json_field("text"),
+        "## A\nKeep",
+        "the highest priority section is whole"
+    );
+    let dropped = canon.json_field("dropped").as_array().unwrap();
+    let next = dropped.first().unwrap();
+    assert_eq!(
+        next.json_field("section"),
+        "body/2",
+        "the second section was dropped"
+    );
+    assert_eq!(
+        next.json_field("reason"),
+        "budget",
+        "truncation is recorded"
+    );
+    assert!(
+        next.get("text").is_none(),
+        "dropped text stays out of the block"
+    );
+    assert!(
+        dropped
+            .iter()
+            .any(|entry| entry.json_field("priority") == "always_on"),
+        "lower priority lost the budget"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one task lifecycle exercises claims before and after a successor approval"
+)]
+fn task_claim_freezes_approved_canon_for_builder_review_and_reopen() {
+    let mut f = fixture();
+    f.engine.config.canon.vision_always_on = true;
+    f.store
+        .create_record(&bare(
+            "epic",
+            "epic",
+            "approved",
+            &json!({"tags": ["offline"]}),
+        ))
+        .unwrap();
+    let vision = draft(
+        &f,
+        "vision",
+        "Vision body",
+        &vision_fields(),
+        "canon-vision",
+    );
+    accept_and_approve(&f, &vision, "canon-vision");
+    let persona = draft(&f, "persona", "# Ada", &persona_fields(), "canon-persona");
+    accept_and_approve(&f, &persona, "canon-persona");
+    let decision = draft(
+        &f,
+        "decision",
+        "## First decision",
+        &json!({
+            "context": "Now", "decision": "Keep local drafts", "consequences": "Later", "cites": ["epic"]
+        }),
+        "canon-decision",
+    );
+    accept_and_approve(&f, &decision, "canon-decision");
+    let tagged = draft(
+        &f,
+        "decision",
+        "Tag decision",
+        &json!({
+            "context": "Now", "decision": "Keep edits", "consequences": "Later", "tags": ["offline"]
+        }),
+        "canon-tagged",
+    );
+    accept_and_approve(&f, &tagged, "canon-tagged");
+    let proposed = draft(
+        &f,
+        "persona",
+        "Unapproved",
+        &persona_fields(),
+        "canon-proposed",
+    );
+
+    let file = hboard_core::engine::pm::OwnerFile {
+        kind: "task".into(),
+        workflow: "coding-task".into(),
+        title: "Keep drafts".into(),
+        criterion: "Reopen a saved draft offline".into(),
+        fields: Some(json!({"personas": ["Ada"]})),
+        links: Some(json!([
+            {"type": "informs", "target": persona.record_id},
+            {"type": "part_of", "target": "epic"}
+        ])),
+        key: "canon-task".into(),
+    };
+    let task = f.engine.file_task_with_canon(&file, &[], "").unwrap();
+    let id = task.json_field("record_id").as_str().unwrap();
+    let before = f.engine.canon_preview(id).unwrap();
+    let expected = before.json_field("canon");
+    let extracts = expected.json_field("extracts").as_array().unwrap();
+    for doc in [&persona, &decision, &tagged] {
+        assert!(
+            extracts
+                .iter()
+                .any(|extract| extract.json_field("doc_id") == &doc.record_id),
+            "selected {}",
+            doc.record_id
+        );
+    }
+    assert!(
+        extracts
+            .iter()
+            .all(|extract| extract.json_field("doc_id") != &proposed.record_id),
+        "pending persona excluded"
+    );
+    let vision_sections: Vec<_> = extracts
+        .iter()
+        .filter(|extract| extract.json_field("doc_id") == &vision.record_id)
+        .map(|extract| extract.json_field("section").as_str().unwrap())
+        .collect();
+    assert_eq!(
+        vision_sections,
+        ["non_goals", "principles"],
+        "only always-on vision sections"
+    );
+    assert_eq!(
+        extracts.first().unwrap().json_field("priority"),
+        "linked",
+        "explicit links precede lower priorities"
+    );
+    for extract in extracts {
+        let bytes = extract.json_field("text").as_str().unwrap().as_bytes();
+        assert_eq!(
+            extract.json_field("digest"),
+            &hex::encode(Sha256::digest(bytes)),
+            "digest covers extract bytes"
+        );
+        let doc = extract.json_field("doc_id").as_str().unwrap();
+        let pointer = f.store.document_pointer(doc).unwrap().unwrap();
+        assert_eq!(
+            extract.json_field("revision_id"),
+            &pointer.revision_id,
+            "approved revision id"
+        );
+        assert_eq!(
+            extract.json_field("revision_digest"),
+            &pointer.digest,
+            "approved revision digest"
+        );
+    }
+    let claimed = f
+        .engine
+        .claim_next(&f.builder, Some(id), "canon-claim")
+        .unwrap();
+    assert_eq!(
+        claimed.json_field("canon"),
+        expected,
+        "claim and live preview use identical canon"
+    );
+    let first_digest = f.store.get_record(id).unwrap().frozen_digest;
+    assert!(first_digest.is_some(), "claim freezes the bar");
+
+    f.engine
+        .add_fact(
+            &f.builder,
+            id,
+            "note",
+            "Decide whether old drafts expire.",
+            None,
+            "canon-note",
+        )
+        .unwrap();
+    let notes = f.engine.read_item(&f.strategist, id).unwrap();
+    assert_eq!(
+        notes
+            .json_field("notes")
+            .as_array()
+            .unwrap()
+            .first()
+            .unwrap()
+            .json_field("text"),
+        "Decide whether old drafts expire.",
+        "strategist can read the builder's note"
+    );
+    let replacement = draft(
+        &f,
+        "decision",
+        "## Replacement",
+        &json!({
+            "context": "Now", "decision": "Sync drafts", "consequences": "Later",
+            "supersedes": decision.record_id, "cites": ["epic"]
+        }),
+        "canon-replacement",
+    );
+    accept_and_approve(&f, &replacement, "canon-replacement");
+
+    let step = claimed.json_field("step_id").as_str().unwrap();
+    f.engine
+        .submit(
+            &f.builder,
+            step,
+            "abc123",
+            r#"{"check":"cargo test","exit_code":0}"#,
+            "canon-task-submit",
+        )
+        .unwrap();
+    f.store
+        .create_agent(&Agent {
+            id: "reviewer".into(),
+            role: "reviewer".into(),
+            machine: "laptop".into(),
+            token_hash: hash_token("r-tok"),
+            last_seen_at: None,
+            project: String::new(),
+            created_at: None,
+            revoked_at: None,
+            memberships: None,
+        })
+        .unwrap();
+    let reviewer = f
+        .engine
+        .join(
+            "r-tok",
+            "t",
+            "gpt-5",
+            None,
+            "implementation",
+            "reviewer",
+            "canon-reviewer",
+        )
+        .unwrap();
+    let reviewer = reviewer.json_field("session_id").as_str().unwrap();
+    let review = f
+        .engine
+        .claim_next(reviewer, Some(id), "canon-review-claim")
+        .unwrap();
+    assert_eq!(
+        review.json_field("canon"),
+        expected,
+        "the reviewer sees the original extract bytes and digests"
+    );
+    assert_eq!(
+        f.engine.canon_preview(id).unwrap().json_field("canon"),
+        expected,
+        "claimed task preview stays frozen"
+    );
+    assert_eq!(
+        f.store.get_record(id).unwrap().frozen_digest,
+        first_digest,
+        "approval does not refreeze the task"
+    );
+
+    f.engine
+        .reopen(id, "Decision changed", "canon-reopen")
+        .unwrap();
+    let next = f
+        .engine
+        .claim_next(&f.builder, Some(id), "canon-reclaim")
+        .unwrap();
+    assert_ne!(
+        next.json_field("step_id"),
+        claimed.json_field("step_id"),
+        "a reopened task has a fresh step"
+    );
+    let extracts = next
+        .json_field("canon")
+        .json_field("extracts")
+        .as_array()
+        .unwrap();
+    assert!(
+        extracts
+            .iter()
+            .any(|extract| extract.json_field("doc_id") == &replacement.record_id),
+        "new decision added"
+    );
+    assert!(
+        extracts
+            .iter()
+            .all(|extract| extract.json_field("doc_id") != &decision.record_id),
+        "superseded decision excluded"
+    );
+    assert_ne!(
+        f.store.get_record(id).unwrap().frozen_digest,
+        first_digest,
+        "the new bar covers the new canon"
+    );
+}
+
+#[test]
 fn owner_edit_keeps_the_approved_revision_while_pending() {
     let f = fixture();
     let first = f
@@ -1169,5 +1496,69 @@ async fn builder_mcp_refuses(client: &reqwest::Client, http: &Http) {
         call.json_field("error").json_field("code"),
         "kind_not_writable",
         "builder cannot write a design"
+    );
+}
+
+#[tokio::test]
+async fn canon_preview_is_owner_and_builder_read_only() {
+    let http = start_http().await;
+    let client = reqwest::Client::new();
+    let owner = format!("hboard_ui={}", http.ui_secret);
+    let response: Value = client.post(format!("{}/v1/records", http.base))
+        .header("Cookie", &owner)
+        .json(&json!({"kind": "task", "title": "Task", "criterion": "Result", "workflow": "coding-task", "fields": {"personas": ["Ada"], "tags": ["offline"]}}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let id = response
+        .json_field("result")
+        .json_field("record_id")
+        .as_str()
+        .unwrap();
+    let path = format!("{}/v1/canon/preview", http.base);
+    let owner_preview = client
+        .get(&path)
+        .query(&[("task", id)])
+        .header("Cookie", &owner)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let builder_preview = client
+        .get(&path)
+        .query(&[("task", id)])
+        .bearer_auth("b-tok")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(
+        owner_preview, builder_preview,
+        "both readers receive the same preview"
+    );
+    let forbidden = client
+        .get(&path)
+        .query(&[("task", id)])
+        .bearer_auth("s-tok")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), 403, "other role tokens cannot preview");
+    let no_credential = client
+        .get(&path)
+        .query(&[("task", id)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        no_credential.status(),
+        401,
+        "anonymous previews are refused"
     );
 }

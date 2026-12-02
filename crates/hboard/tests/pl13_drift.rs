@@ -193,6 +193,36 @@ fn outside_edit_drifts_and_canon_excludes_it() {
     );
     let current = store.current_content("doc").unwrap().unwrap();
     assert_eq!(current.current_digest, approved.digest);
+    let mut document = store.get_record("doc").unwrap();
+    document.status = "approved".into();
+    store.update_record(&document).unwrap();
+    let task = Record {
+        id: "task".into(),
+        kind: "task".into(),
+        status: "open".into(),
+        links_json: json!([{"type":"informs", "target":"doc"}]).to_string(),
+        ..document
+    };
+    store.create_record(&task).unwrap();
+    let before = external.observes.load(Ordering::SeqCst);
+    let engine = Engine::new(
+        store,
+        Arc::new(FakeClock::new(NOW)),
+        EngineConfig::default(),
+    );
+    let preview = engine.canon_preview("task").unwrap();
+    assert_eq!(
+        preview.get("canon"),
+        Some(&json!({
+            "budget_tokens": 4000, "used_tokens": 0, "drifted": ["doc"], "extracts": [], "dropped": []
+        })),
+        "drifted canon is excluded and flagged through the transaction"
+    );
+    assert_eq!(
+        external.observes.load(Ordering::SeqCst),
+        before,
+        "canon uses the mirror without calling the external adapter"
+    );
 }
 
 #[test]

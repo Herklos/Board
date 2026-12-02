@@ -297,15 +297,7 @@ impl SqliteStore {
     /// Returns a store error when the read fails.
     pub fn drift_flag(&self, doc_id: &str) -> Result<bool, StoreError> {
         let conn = self.lock()?;
-        let found: Option<i64> = conn
-            .query_row(
-                "SELECT 1 FROM content_drift WHERE doc_id=?1",
-                [doc_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sql_err)?;
-        Ok(found.is_some())
+        drift_flag(&conn, doc_id)
     }
 
     /// Drift rows that still offer adopt and overwrite.
@@ -699,6 +691,18 @@ pub(super) fn list_approved(conn: &Connection, doc_id: &str) -> Result<Vec<Revis
         out.push(decode_revision(&(digest, json), (doc_id, &revision_id))?);
     }
     Ok(out)
+}
+
+pub(super) fn drift_flag(conn: &Connection, doc_id: &str) -> Result<bool, StoreError> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM content_drift WHERE doc_id=?1",
+            [doc_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    Ok(found.is_some())
 }
 
 pub(super) fn published_digest(

@@ -51,9 +51,10 @@ fn copy_dir(src: &Path, dst: &Path) {
 }
 
 /// Run the shim with all lines written up front; returns parsed stdout lines.
-fn shim_exchange(url: &str, token: &str, lines: &[String]) -> (Vec<Value>, i32) {
+fn shim_exchange(home: &Path, url: &str, token: &str, lines: &[String]) -> (Vec<Value>, i32) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hboard"))
         .args(["mcp"])
+        .env("HOME", home)
         .env("HBOARD_TOKEN", token)
         .env("HBOARD_URL", url)
         .env("RUST_LOG", "off")
@@ -207,7 +208,7 @@ fn e8_shim_frames_and_grants_real_daemon() {
                 };
                 lines.push(json!({"jsonrpc":"2.0","id":10+i,"method":"tools/call","params":{"name":t,"arguments":args}}).to_string());
             }
-            let (resp, code) = shim_exchange(&base, tok, &lines);
+            let (resp, code) = shim_exchange(&home, &base, tok, &lines);
             assert_eq!(code, 0, "shim exit code {code}");
             // initialize + tools/list + 1 notification (no response) + join + 10 calls
             assert!(resp.len() >= 12, "responses: {}", resp.len());
@@ -228,13 +229,27 @@ fn e8_shim_frames_and_grants_real_daemon() {
                 }
             }
         }
+        let join = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"join","arguments":{"harness":"claude-code","model":"claude-sonnet-4","team":"implementation","role":"builder"}}});
+        let (responses, code) = shim_exchange(&home, &base, &b_tok, &[join.to_string()]);
+        assert_eq!(code, 0, "MCP join runs normally");
+        let text = responses.first().unwrap().pointer("/result/content/0/text").and_then(Value::as_str).unwrap();
+        let joined: Value = serde_json::from_str(text).unwrap();
+        let session_id = joined.json_field("session_id").as_str().unwrap();
+        let proposal = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"propose_document","arguments":{"session_id":session_id,"kind":"vision","body":"refuse","fields":{}}}});
+        let (responses, code) = shim_exchange(&home, &base, &b_tok, &[proposal.to_string()]);
+        assert_eq!(code, 0, "MCP shim runs normally");
+        let refused = responses.first().unwrap();
+        assert_eq!(refused.json_field("result").json_field("isError"), true, "MCP refuses builder canon writes");
+        let text = refused.pointer("/result/content/0/text").and_then(Value::as_str).unwrap();
+        let error: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(error.json_field("code"), "kind_not_writable", "the product-write rule refused the builder");
         // builder must NOT be able to verify; reviewer must NOT be able to submit
         let lines = vec![
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}).to_string(),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"join","arguments":{"harness":"claude-code","model":"claude-sonnet-4","team":"implementation","role":"builder"}}}).to_string(),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"verify","arguments":{}}}).to_string(),
         ];
-        let (resp, _) = shim_exchange(&base, &b_tok, &lines);
+        let (resp, _) = shim_exchange(&home, &base, &b_tok, &lines);
         let v = resp.iter().find(|r| r.json_field("id") == 3).unwrap();
         assert_eq!(v.json_field("result").json_field("isError"), true, "builder verify denied: {v}");
         let text = v.json_field("result").json_field("content").get(0).expect("in range").json_field("text").as_str().unwrap();
@@ -253,7 +268,7 @@ fn e8_shim_frames_and_grants_real_daemon() {
             lines.push(json!({"jsonrpc":"2.0","id":i,"method":"tools/list"}).to_string());
         }
         lines.push(json!({"jsonrpc":"2.0","id":200,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}).to_string());
-        let (resp, code) = shim_exchange(&base, &b_tok, &lines);
+        let (resp, code) = shim_exchange(&home, &base, &b_tok, &lines);
         assert_eq!(code, 0, "shim survives abuse, exit {code}");
         // every id 100..150 answered, the valid initialize answered, garbage answered with an error
         for i in 100..150 {

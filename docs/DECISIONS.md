@@ -613,3 +613,22 @@ idempotent. Canon can read the verified approved mirror during an outage.
 - Choice: `GET /v1/documents` and `GET /v1/documents/{id}` are owner routes. Status is `superseded`, else `drifted` when the published digest differs from the pointer, else `pending` when there is no pointer or the run is `running` or `held`, else `current`. The body is the approved mirror when a pointer exists. History is the approved revisions with a line diff computed in process. Token export reads that mirror only.
 - Rejected: returning the pending draft body as current; exporting a proposal id; a diff dependency.
 - Limits: drift compares the published content revision with the pointer. No published row is not drift. This status is not the `content_drift` row from DN-55. Canon selection and injection are a later order.
+## DN-93 — Canon reads the approved mirror
+
+Canon resolves each product document's current pointer to an approved revision and checks its digest. Known drift from the engine store excludes the document and records its id in the preview. Selection works during an adapter outage. Decisions must be accepted. A supersede removes the old decision from future selections and retains its prior approved revision.
+
+## DN-94 — Canon applies a fixed priority order
+
+Selection visits explicit `informs` and `part_of` document links first, including approved inbound `informs` links to the item. Next come always-on vision principles and non-goals, then personas named in the item by id or name, then accepted decisions related to the epic or tags. A task's `part_of` epic links supply epic ids and parent tags for decision matching. Decision references can use `cites`, an approved `informs` link, or the existing epic citation in `supersedes`. Tags match literal strings. Each document uses its first matching priority, with document id as the tie-breaker.
+
+## DN-95 — Canon counts whole sections against a project budget
+
+`projects[].canon.budget_tokens` defaults to 4,000. `projects[].canon.vision_always_on` defaults to false. Each extract costs the ceiling of its trimmed UTF-8 byte length divided by four. The count covers delivered text, including JSON punctuation for structured fields. It excludes response metadata. A Markdown preamble and each ATX heading outside fenced code start separate body extracts. Each eligible structured field forms one extract, in field-name order after the body. The engine considers them in priority order, keeps those that fit, and records each skipped section with its estimated size and digest. A section larger than the remaining budget is skipped whole. A later section can use the remaining budget.
+
+## DN-96 — A task's freeze event carries the canon snapshot
+
+The first task claim stores the full selection in its existing freeze event in the same transaction as the bar and lease. The bar digest binds the selection when it contains extracts, drops, or drift flags. Builder claims, review claims, and task preview reuse that snapshot. Reopening clears the task bar and queues a fresh run for configured task workflows. The next claim takes a new snapshot. Already frozen legacy tasks without a canon event carry empty canon until reopened. A criterion refreeze reuses the same canon.
+
+## DN-97 — Owner and builder preview, and authors handle changes
+
+`GET /v1/canon/preview?task=<record-id>` allows owner credentials and builder tokens for the selected project. The owner route keeps its peer restrictions. Builder and reviewer roles read the five product kinds. A builder can leave a `note` fact on a task or epic when a decision is missing or conflicting. The strategist can read the note with `read_item` and file a decision through `product-change`.

@@ -664,6 +664,24 @@ pub trait Store: Send + Sync {
         limit: Option<i64>,
     ) -> Result<Vec<Event>, StoreError>;
 
+    /// Payload of the most recent record freeze after its last reopen.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the event lookup fails.
+    fn latest_freeze(&self, project: &str, record_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .list_events_since(project, 0)?
+            .into_iter()
+            .rev()
+            .find(|event| {
+                event.record_id.as_deref() == Some(record_id)
+                    && matches!(event.kind.as_str(), "freeze" | "reopen")
+            })
+            .filter(|event| event.kind == "freeze")
+            .and_then(|event| event.result_json))
+    }
+
     // Approvals
     /// Insert an approval.
     ///

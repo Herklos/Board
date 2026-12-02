@@ -357,3 +357,35 @@ Provide an example workflow for an initial owner release proposal that enters
 review in `planned` state. Keep the existing guard on `release-prepare` so owners
 can link accepted work before proposing a freeze. The UI passes the owner's
 workflow name through and displays a refusal from the daemon.
+
+## PL-32 canon preview
+
+`GET /v1/canon/preview?project=default&task=default%23rec-1` takes a task or epic id. Encode the `#` in record ids. Send the owner cookie or paired-device credential, or a builder bearer token scoped to the project. Builder callers can also select the project with `X-HBoard-Project`.
+
+```json
+{
+  "record_id": "default#rec-1",
+  "frozen": false,
+  "canon": {
+    "budget_tokens": 4000,
+    "used_tokens": 3,
+    "extracts": [{
+      "doc_id": "default#vision-1",
+      "kind": "vision",
+      "revision_id": "rev-1",
+      "revision_digest": "e6c114c2b4c9bac72b366b58ecb5759178bb99b1a2ccda606143473bb0ff8b17",
+      "section": "principles",
+      "digest": "d32dd450136d73bbf72ad90fb3ec61cbbd5f8c09245053bb0fcc59a3b17fda8c",
+      "priority": "always_on",
+      "tokens": 3,
+      "text": "[\"Plain\"]"
+    }],
+    "dropped": [],
+    "drifted": []
+  }
+}
+```
+
+A claimed task returns `frozen: true` and its saved selection. An epic or unclaimed task returns the live selection. Each dropped entry has the same metadata as an extract, with `reason: "budget"` in place of `text`. `drifted` contains document ids. Priority is `linked`, `always_on`, `persona`, or `decision`. Missing or unsupported items return `task_required` or `not_canon_item` (400) or `not_found` (404). Auth refusals use the owner route error envelope.
+
+When filing a task with `POST /v1/records`, optional `fields.personas` and `fields.tags` arrays provide canon references. Optional `links` takes typed `informs` or `part_of` links to product documents and `part_of` links to approved epics. Epic files already accept fields and typed links.

@@ -225,6 +225,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/records", &["POST"]),
     ("/v1/records/{id}", &["GET"]),
     ("/v1/documents", &["GET", "POST"]),
+    ("/v1/canon/preview", &["GET"]),
     ("/v1/documents/{id}", &["GET"]),
     ("/v1/documents/{id}/revisions", &["GET"]),
     ("/v1/documents/{id}/drift", &["POST"]),
@@ -263,6 +264,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/agents", "GET") => get(owner_info::agents),
         ("/v1/records", "POST") => post(create_record),
         ("/v1/records/{id}", "GET") => get(record_detail),
+        ("/v1/canon/preview", "GET") => get(documents::canon_preview),
         ("/v1/documents", "GET") => get(documents::list_documents),
         ("/v1/documents", "POST") => post(documents::post_document),
         ("/v1/documents/{id}", "GET") => get(documents::get_document),
@@ -2321,32 +2323,16 @@ async fn create_record(
             std::string::ToString::to_string,
         );
     let normalized = pm::normalize_kind(&kind);
-    let filed = if pm::is_pm_content_kind(&normalized) {
-        let file = pm::OwnerFile {
-            kind: normalized,
-            workflow: get("workflow"),
-            title,
-            criterion,
-            fields: body
-                .json
-                .get("fields")
-                .filter(|value| value.is_object())
-                .cloned(),
-            links: body.json.get("links").cloned(),
-            key,
-        };
-        engine.file_owner_proposal(&file)
-    } else {
-        engine.file_record(
-            &kind,
-            &get("workflow"),
-            &title,
-            &criterion,
-            &cited,
-            &get("source"),
-            &key,
-        )
+    let file = pm::OwnerFile {
+        kind: normalized,
+        workflow: get("workflow"),
+        title,
+        criterion,
+        fields: body.json.get("fields").cloned(),
+        links: body.json.get("links").cloned(),
+        key,
     };
+    let filed = file_owner_record(&engine, &file, &cited, &get("source"));
     match filed {
         Ok(result) => {
             state.work_wake.notify_waiters();
@@ -2368,6 +2354,29 @@ async fn create_record(
             Json(json!({"ok":false,"error":{"code":"store","rule":format!("{:?}", e)}})),
         )
             .into_response(),
+    }
+}
+
+fn file_owner_record(
+    engine: &Engine,
+    file: &pm::OwnerFile,
+    cited: &[String],
+    source: &str,
+) -> Result<Value, EngineError> {
+    if pm::is_pm_content_kind(&file.kind) {
+        engine.file_owner_proposal(file)
+    } else if file.kind == "task" && (file.fields.is_some() || file.links.is_some()) {
+        engine.file_task_with_canon(file, cited, source)
+    } else {
+        engine.file_record(
+            &file.kind,
+            &file.workflow,
+            &file.title,
+            &file.criterion,
+            cited,
+            source,
+            &file.key,
+        )
     }
 }
 
