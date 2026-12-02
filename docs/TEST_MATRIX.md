@@ -239,6 +239,8 @@
 | e9_config_fuzz_seeded_validate_and_doctor_agree | crates/hboard/tests/e2e_config_fuzz.rs (30 seeded mutations via real binary, HBOARD_SEED) | pass |
 | e10_sigterm_under_load_then_restart_consistent | crates/hboard/tests/e2e_time_shutdown.rs (SIGTERM mid-load, exit 0, restart consistent) | pass |
 | e10_sigterm_during_start_and_20_start_stop_cycles | crates/hboard/tests/e2e_time_shutdown.rs (SIGTERM at start; 20 cycles all exit 0) | pass |
+| kc12_hostile_text_is_data_and_changes_nothing | crates/hboard/tests/kc12_hostile_text.rs (engine + sqlite, no daemon). DN-52: sanitized fields follow DN-2; cited, source, failing_clause and reason_code are raw; backup, restore and export keep the stored bytes; no hold and no decided approval | pass |
+| kc12_owner_file_route_and_call_surface | crates/hboard/tests/kc12_hostile_text.rs (in-process POST /v1/records and /v1/call). The file route splits cited on commas. Tool refusals stay HTTP 200 ok:false except too_large. The daemon log does not echo the raw sample | pass |
 
 ## Work order 17
 
