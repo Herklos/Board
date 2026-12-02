@@ -1904,14 +1904,10 @@ async fn run_daemon(
             } => {}
         }
     };
-    // S4: serve with connect info so every owner/UI handler sees the real
-    // peer address for the source check.
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await?;
+    // S4 + DN-42: the accept loop inserts ConnectInfo from the accepted
+    // socket, and turns on HTTP/1 half-close so a client that shuts its
+    // write half still receives the response.
+    api::serve(listener, app, shutdown).await?;
     hlog!(
         Info,
         "shutdown",

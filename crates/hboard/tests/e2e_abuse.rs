@@ -226,6 +226,47 @@ fn status_of(resp: &[u8]) -> u16 {
         .unwrap_or(0)
 }
 
+/// One `Cookie` header of `n` pairs on `GET /v1/status`.
+fn cookie_pairs(addr: &str, n: usize) -> Vec<u8> {
+    let pairs = (0..n).map(|i| format!("c{i}=v{i}")).collect::<Vec<_>>();
+    format!(
+        "GET /v1/status HTTP/1.1\r\nHost: {addr}\r\nCookie: {}\r\n\r\n",
+        pairs.join("; ")
+    )
+    .into_bytes()
+}
+
+/// `n` separate `Cookie` headers on `GET /v1/status`.
+fn cookie_headers(addr: &str, n: usize) -> Vec<u8> {
+    let mut lines = vec![
+        "GET /v1/status HTTP/1.1".to_string(),
+        format!("Host: {addr}"),
+    ];
+    for i in 0..n {
+        lines.push(format!("Cookie: c{i}=v{i}"));
+    }
+    lines.push(String::new());
+    lines.push(String::new());
+    lines.join("\r\n").into_bytes()
+}
+
+/// A flood answer is 200 or a 4xx, with a JSON body and `Connection: close`.
+fn assert_flood(label: &str, resp: &[u8]) {
+    let st = status_of(resp);
+    assert!(
+        st == 200 || (400..500).contains(&st),
+        "{label}: status {st}, {} bytes",
+        resp.len()
+    );
+    let text = String::from_utf8_lossy(resp);
+    let lower = text.to_ascii_lowercase();
+    assert!(
+        lower.contains("connection: close"),
+        "{label}: missing connection close: {text}"
+    );
+    assert!(text.contains("headers_too_large"), "{label}: body {text}");
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -369,23 +410,67 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
             let st = status_of(&resp);
             assert!(st == 0 || st < 500, "method probe: {st}");
         }
-        // many cookies
-        let cookies: Vec<String> = (0..100).map(|i| format!("c{i}=v{i}")).collect();
+        // F-001. `raw` writes the request and shuts the write half. A complete
+        // request must still get a status line. One ordinary cookie is a
+        // normal 401. A cookie flood is a 431 with a JSON body and
+        // Connection: close, and it is not a login attempt.
+        let resp = raw(
+            &addr,
+            format!("GET /v1/status HTTP/1.1\r\nHost: {addr}\r\nCookie: hboard_ui=nope\r\n\r\n")
+                .as_bytes(),
+            10,
+        )
+        .await;
+        assert_eq!(
+            status_of(&resp),
+            401,
+            "one cookie: {}",
+            String::from_utf8_lossy(&resp)
+        );
+        let floods = [
+            ("100 pairs", cookie_pairs(&addr, 100)),
+            ("1000 pairs", cookie_pairs(&addr, 1_000)),
+            ("200 cookie headers", cookie_headers(&addr, 200)),
+        ];
+        for (label, request) in floods {
+            let resp = raw(&addr, &request, 10).await;
+            assert_flood(label, &resp);
+        }
+        let login_body = br#"{"secret":"not-the-secret"}"#;
+        for i in 0..6 {
+            let mut request = format!(
+                "POST /login HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCookie: {}\r\n\r\n",
+                login_body.len(),
+                (0..1_000).map(|n| format!("c{n}=v{n}")).collect::<Vec<_>>().join("; ")
+            )
+            .into_bytes();
+            request.extend_from_slice(login_body);
+            let resp = raw(&addr, &request, 10).await;
+            let st = status_of(&resp);
+            assert!(
+                (400..500).contains(&st) && st != 429,
+                "flood login {i}: {st} {}",
+                String::from_utf8_lossy(&resp)
+            );
+            assert_flood(&format!("flood login {i}"), &resp);
+        }
         let resp = raw(
             &addr,
             format!(
-                "GET /v1/status HTTP/1.1\r\nHost: {}\r\nCookie: {}\r\n\r\n",
-                addr,
-                cookies.join("; ")
+                "POST /login HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                login_body.len(),
+                std::str::from_utf8(login_body).unwrap()
             )
             .as_bytes(),
             10,
         )
         .await;
-        let st = status_of(&resp);
-        // st == 0 means the server closed the connection without a response
-        // (acceptable for an abusive header set); the daemon must still answer.
-        assert!(st == 0 || ((400..500).contains(&st)), "many cookies: {st}");
+        assert_eq!(
+            status_of(&resp),
+            401,
+            "login after floods must not be rate limited: {}",
+            String::from_utf8_lossy(&resp)
+        );
         let r = client
             .get(format!("{}/v1/status?project=default", fx.base))
             .header(reqwest::header::COOKIE, format!("hboard_ui={}", fx.secret))

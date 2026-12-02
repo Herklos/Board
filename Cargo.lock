@@ -518,6 +518,8 @@ dependencies = [
  "hboard-mcp",
  "hboard-sqlite",
  "hex",
+ "hyper",
+ "hyper-util",
  "rand",
  "reqwest",
  "serde",
@@ -525,6 +527,7 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "tokio",
+ "tower-service",
 ]
 
 [[package]]

@@ -291,10 +291,68 @@ fn add_security_headers(resp: Response) -> Response {
     Response::from_parts(parts, body)
 }
 
+/// Header fields one request may carry. Repeated names count separately,
+/// the same way the HTTP/1 parser counts lines (DN-42).
+const MAX_HEADER_FIELDS: usize = 100;
+
+/// Cookie pairs one request may carry, across every `Cookie` header.
+/// An empty segment does not count. A value that is not UTF-8 is a flood.
+const MAX_COOKIE_PAIRS: usize = 64;
+
+/// F-001: too many header fields or cookie pairs. Checked before any handler,
+/// so the flood is not a login attempt.
+fn header_flood(headers: &HeaderMap) -> bool {
+    if headers.iter().count() > MAX_HEADER_FIELDS {
+        return true;
+    }
+    let mut pairs = 0usize;
+    for value in headers.get_all(header::COOKIE) {
+        let Ok(text) = value.to_str() else {
+            return true;
+        };
+        for part in text.split(';') {
+            if part.trim().is_empty() {
+                continue;
+            }
+            pairs += 1;
+            if pairs > MAX_COOKIE_PAIRS {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 431 with a short JSON body and `Connection: close`. The body does not
+/// echo any header.
+fn headers_too_large() -> Response {
+    let resp = (
+        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+        Json(json!({
+            "ok": false,
+            "error": {
+                "code": "headers_too_large",
+                "rule": "A request may carry at most 100 header fields and 64 cookies.",
+                "next": "Send a smaller request."
+            }
+        })),
+    )
+        .into_response();
+    let mut resp = add_security_headers(resp);
+    resp.headers_mut().insert(
+        header::CONNECTION,
+        header::HeaderValue::from_static("close"),
+    );
+    resp
+}
+
 async fn security_headers_mw(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    if header_flood(req.headers()) {
+        return headers_too_large();
+    }
     let path = req.uri().path().to_string();
     let resp = next.run(req).await;
     // S1: /app/ carries its own header set (its own CSP, its own
@@ -2168,6 +2226,9 @@ async fn status(
     Json(json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
+        "commit": concat!(env!("HB_GIT_SHA"), env!("HB_GIT_DIRTY")),
+        "pid": std::process::id(),
+        "listen": state.own_addr,
         "app": {
             "source": state.app.source,
             "hash": state.app.hash,

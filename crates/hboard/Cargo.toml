@@ -34,6 +34,9 @@ sha2 = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
 reqwest = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+tower-service = { workspace = true }
 
 [dev-dependencies]
 # H1/H4: the shared invariant checker lives behind hboard-core's testing feature.
