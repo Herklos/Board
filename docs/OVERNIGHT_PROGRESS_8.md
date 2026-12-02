@@ -7,3 +7,4 @@
 
 | UTC | Item | Commit | Minutes | Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-02T07:40Z | W8-1 | (pending) | | 682 (358+324) | needs-you: one batched query for steps and records instead of one get_step+get_record per approval (and per record hold); test proves statement count is flat 2 -> 52 approvals (was 10 -> 110) |

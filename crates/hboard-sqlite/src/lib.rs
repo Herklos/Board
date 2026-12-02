@@ -673,6 +673,11 @@ impl Store for SqliteStore {
         list_records_page(&c, project, after, limit)
     }
 
+    fn list_records_by_ids(&self, ids: &[String]) -> Result<Vec<Record>, StoreError> {
+        let c = self.lock()?;
+        list_records_by_ids(&c, ids)
+    }
+
     fn create_run(&self, run: &Run) -> Result<(), StoreError> {
         let c = self.lock()?;
         create_run(&c, run)
@@ -711,6 +716,11 @@ impl Store for SqliteStore {
     fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
         let c = self.lock()?;
         list_steps_for_record(&c, record_id)
+    }
+
+    fn list_steps_by_ids(&self, ids: &[String]) -> Result<Vec<Step>, StoreError> {
+        let c = self.lock()?;
+        list_steps_by_ids(&c, ids)
     }
 
     fn list_queued_steps(
@@ -1063,6 +1073,31 @@ fn list_records_page(
     rows.map(|row| row.map_err(sql_err)).collect()
 }
 
+/// W8-1: one query for many record ids (the needs-you inbox used to run one
+/// `get_record` per pending approval or hold). Missing ids are absent from
+/// the result, like `get_record` returning `NotFound`.
+pub(crate) fn list_records_by_ids(
+    c: &Connection,
+    ids: &[String],
+) -> Result<Vec<Record>, StoreError> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT * FROM records WHERE id IN ({placeholders}) ORDER BY created_at ASC, id ASC"
+    );
+    let mut stmt = c.prepare(&sql).map_err(sql_err)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(ids.iter()), row_to_record)
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
 pub(crate) fn create_run(c: &Connection, run: &Run) -> Result<(), StoreError> {
     c.execute(
             "INSERT INTO runs (id, record_id, workflow, yaml_snapshot, yaml_hash, state, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -1126,6 +1161,25 @@ pub(crate) fn list_steps_by_state(
         .map_err(sql_err)?;
     let rows = stmt
         .query_map(params![state], row_to_step)
+        .map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
+}
+
+/// W8-1: one query for many step ids (the needs-you inbox used to run one
+/// `get_step` per pending approval). Missing ids are absent from the result.
+pub(crate) fn list_steps_by_ids(c: &Connection, ids: &[String]) -> Result<Vec<Step>, StoreError> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!("SELECT * FROM steps WHERE id IN ({placeholders}) ORDER BY rowid ASC");
+    let mut stmt = c.prepare(&sql).map_err(sql_err)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(ids.iter()), row_to_step)
         .map_err(sql_err)?;
     let mut out = vec![];
     for r in rows {
@@ -1756,6 +1810,10 @@ impl Store for TxView<'_> {
         list_records_page(self.0, project, after, limit)
     }
 
+    fn list_records_by_ids(&self, ids: &[String]) -> Result<Vec<Record>, StoreError> {
+        list_records_by_ids(self.0, ids)
+    }
+
     fn create_run(&self, run: &Run) -> Result<(), StoreError> {
         create_run(self.0, run)
     }
@@ -1786,6 +1844,10 @@ impl Store for TxView<'_> {
 
     fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
         list_steps_for_record(self.0, record_id)
+    }
+
+    fn list_steps_by_ids(&self, ids: &[String]) -> Result<Vec<Step>, StoreError> {
+        list_steps_by_ids(self.0, ids)
     }
 
     fn list_queued_steps(

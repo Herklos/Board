@@ -1100,20 +1100,33 @@ async fn needs_you(
     // ID in target; team holds and unresolved targets omit "record" and keep
     // the original target for hold actions.
     let prefix = format!("{project}#");
-    let holds: Vec<Value> = engine
+    let holds_all = engine
         .store
         .list_holds()
         .unwrap_or_default()
         .into_iter()
         .filter(|h| h.target.starts_with(&prefix) || h.target.starts_with("team:"))
+        .collect::<Vec<_>>();
+    // W8-1: expand record targets with one batched query, not one get_record
+    // per hold. Record ids carry the project prefix, so the target IS the id.
+    let hold_record_ids: Vec<String> = holds_all
+        .iter()
+        .filter(|h| h.target.starts_with(&prefix))
+        .map(|h| h.target.clone())
+        .collect();
+    let hold_records = engine
+        .store
+        .list_records_by_ids(&hold_record_ids)
+        .unwrap_or_default();
+    let hold_record_by_id: HashMap<&str, &Record> =
+        hold_records.iter().map(|r| (r.id.as_str(), r)).collect();
+    let holds: Vec<Value> = holds_all
+        .iter()
         .map(|h| {
-            let mut v = serde_json::to_value(&h).unwrap_or_else(|_| json!({}));
-            // Record ids carry the project prefix, so the target IS the id.
-            if h.target.starts_with(&prefix) {
-                if let Ok(rec) = engine.store.get_record(&h.target) {
-                    if rec.project == project {
-                        insert_field(&mut v, "record", slim_record(&rec));
-                    }
+            let mut v = serde_json::to_value(h).unwrap_or_else(|_| json!({}));
+            if let Some(rec) = hold_record_by_id.get(h.target.as_str()) {
+                if rec.project == project {
+                    insert_field(&mut v, "record", slim_record(rec));
                 }
             }
             v
@@ -1132,16 +1145,30 @@ async fn needs_you(
         .into_iter()
         .filter(|r| r.status != "approved")
         .collect::<Vec<_>>();
-    // Missing associations leave the approval and its decision hash intact.
+    // W8-1: expand steps and records with one batched query each, not one
+    // get_step + get_record per pending approval. Missing associations leave
+    // the approval and its decision hash intact.
+    let step_ids: Vec<String> = approvals.iter().map(|a| a.step_id.clone()).collect();
+    let steps = engine
+        .store
+        .list_steps_by_ids(&step_ids)
+        .unwrap_or_default();
+    let step_by_id: HashMap<&str, &Step> = steps.iter().map(|s| (s.id.as_str(), s)).collect();
+    let record_ids: Vec<String> = steps.iter().map(|s| s.record_id.clone()).collect();
+    let records = engine
+        .store
+        .list_records_by_ids(&record_ids)
+        .unwrap_or_default();
+    let record_by_id: HashMap<&str, &Record> = records.iter().map(|r| (r.id.as_str(), r)).collect();
     let approvals_json: Vec<Value> = approvals
         .iter()
         .map(|a| {
             let mut v = serde_json::to_value(a).unwrap_or_else(|_| json!({}));
-            if let Ok(step) = engine.store.get_step(&a.step_id) {
-                insert_field(&mut v, "step", slim_step(&step));
-                if let Ok(rec) = engine.store.get_record(&step.record_id) {
+            if let Some(step) = step_by_id.get(a.step_id.as_str()) {
+                insert_field(&mut v, "step", slim_step(step));
+                if let Some(rec) = record_by_id.get(step.record_id.as_str()) {
                     if rec.project == project {
-                        insert_field(&mut v, "record", slim_record(&rec));
+                        insert_field(&mut v, "record", slim_record(rec));
                     }
                 }
             }

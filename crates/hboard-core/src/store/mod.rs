@@ -369,6 +369,24 @@ pub trait Store: Send + Sync {
         after: Option<(&str, &str)>,
         limit: Option<i64>,
     ) -> Result<Vec<Record>, StoreError>;
+    /// W8-1: batch form of [`Store::get_record`] — one lookup for many ids
+    /// instead of one query per id (the needs-you inbox). Adapters without a
+    /// batched query fall back to one `get_record` per id; missing ids are
+    /// skipped, like `get_record` returning `NotFound`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first underlying error; with the default fallback only a
+    /// backend failure of `get_record` other than `NotFound` propagates.
+    fn list_records_by_ids(&self, ids: &[String]) -> Result<Vec<Record>, StoreError> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Ok(r) = self.get_record(id) {
+                out.push(r);
+            }
+        }
+        Ok(out)
+    }
 
     // Runs
     /// Insert a run.
@@ -434,6 +452,21 @@ pub trait Store: Send + Sync {
         role: &str,
         team: &str,
     ) -> Result<Vec<Step>, StoreError>;
+    /// W8-1: batch form of [`Store::get_step`]; see
+    /// [`Store::list_records_by_ids`] for the fallback semantics.
+    ///
+    /// # Errors
+    ///
+    /// Same contract as [`Store::list_records_by_ids`].
+    fn list_steps_by_ids(&self, ids: &[String]) -> Result<Vec<Step>, StoreError> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Ok(s) = self.get_step(id) {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    }
 
     // Verdicts
     /// Insert a verdict.

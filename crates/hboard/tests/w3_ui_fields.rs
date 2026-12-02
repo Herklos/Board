@@ -591,3 +591,69 @@ async fn g5_events_pagination_since_exclusive_and_cursors() {
     assert_eq!(status, 400);
     assert_eq!(body.json_field("error").json_field("code"), "bad_cursor");
 }
+
+// ---------- W8-1: no per-approval query in needs-you ----------
+
+#[tokio::test]
+async fn w8_needs_you_statement_count_does_not_grow_with_approvals() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+
+    fn trace(_sql: &str) {
+        STATEMENTS.fetch_add(1, Relaxed);
+    }
+
+    let d = start("default").await;
+    // The fixture has two pending approvals (a12 with a step, a13 orphan).
+    d.store.trace_statements(Some(trace)).unwrap();
+    let (status, v) = d.get("/v1/needs-you", &[]).await;
+    d.store.trace_statements(None).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(v.json_field("approvals").as_array().unwrap().len(), 2);
+    let with_two = STATEMENTS.swap(0, Relaxed);
+    assert!(with_two > 0, "the route must execute SQL");
+
+    // Fifty more records, each with a step and a pending approval.
+    for i in 0..50 {
+        let rid = format!("default#w8-{i}");
+        d.store
+            .create_record(&record("default", &rid, "task", "open", &format!("W8 {i}")))
+            .unwrap();
+        d.store
+            .create_step(&step(&format!("s-w8-{i}"), &rid, 1, "awaiting_approval"))
+            .unwrap();
+        let summary = format!("w8 summary {i}");
+        d.store
+            .create_approval(&Approval {
+                id: format!("a-w8-{i}"),
+                step_id: format!("s-w8-{i}"),
+                summary: summary.clone(),
+                summary_hash: summary_hash(&summary),
+                state: "pending".into(),
+                decided_by: None,
+                decided_at: None,
+                note: None,
+                created_at: None,
+            })
+            .unwrap();
+    }
+    d.store.trace_statements(Some(trace)).unwrap();
+    let (status, v) = d.get("/v1/needs-you", &[]).await;
+    d.store.trace_statements(None).unwrap();
+    assert_eq!(status, 200);
+    let approvals = v.json_field("approvals").as_array().unwrap();
+    assert_eq!(approvals.len(), 52, "all pending approvals are listed");
+    // Every approval still expands its step and record.
+    let a = approvals
+        .iter()
+        .find(|a| a.json_field("id") == "a-w8-7")
+        .unwrap();
+    assert_eq!(a.json_field("step").json_field("id"), "s-w8-7");
+    assert_eq!(a.json_field("record").json_field("id"), "default#w8-7");
+    let with_52 = STATEMENTS.swap(0, Relaxed);
+    assert_eq!(
+        with_52, with_two,
+        "needs-you must not run a query per approval: {with_two} statements with 2 approvals, {with_52} with 52"
+    );
+}
