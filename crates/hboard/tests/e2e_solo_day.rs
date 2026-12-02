@@ -123,10 +123,7 @@ impl Fx {
         }
         assert!(!secret.is_empty(), "ui-secret not created");
         Fx {
-            _clean: vec![
-                CleanDir(home.to_path_buf()),
-                CleanDir(project.to_path_buf()),
-            ],
+            _clean: vec![CleanDir(home.clone()), CleanDir(project.clone())],
             home,
             project,
             base: format!("http://{addr}"),

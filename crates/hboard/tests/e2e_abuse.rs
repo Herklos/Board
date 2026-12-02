@@ -123,10 +123,7 @@ impl Fx {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         Fx {
-            _clean: vec![
-                CleanDir(home.to_path_buf()),
-                CleanDir(project.to_path_buf()),
-            ],
+            _clean: vec![CleanDir(home.clone()), CleanDir(project.clone())],
             home,
             project,
             base: format!("http://{addr}"),
