@@ -84,7 +84,10 @@ projects:
     db_path: $W/proj/board.db
 YAML
 out="$("$BIN" daemon --check 2>&1)" || fail "daemon --check exited non-zero: $out"
-[ "$out" = "ok" ] || fail "daemon --check printed: $out"
+first="$(printf '%s\n' "$out" | head -n 1)"
+last="$(printf '%s\n' "$out" | tail -n 1)"
+printf '%s\n' "$first" | grep -q '^project ' || fail "daemon --check did not name the project: $out"
+[ "$last" = "ok" ] || fail "daemon --check printed: $out"
 rm -rf "$W"
 unset HOME
 

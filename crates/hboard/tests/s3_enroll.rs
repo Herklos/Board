@@ -331,11 +331,12 @@ async fn owner_token_lifecycle_and_list_never_leaks_secret() {
 
 // ---------- real-process tests ----------
 
-/// A spawned daemon with a temp HOME that is also the project root.
+/// A spawned daemon. `home` is the daemon home. `project` is the repo.
 struct Daemon {
     child: tokio::process::Child,
     base: String,
     home: PathBuf,
+    project: PathBuf,
 }
 
 impl Drop for Daemon {
@@ -344,24 +345,25 @@ impl Drop for Daemon {
     }
 }
 
-/// Temp HOME = temp project: .hboard/ copied from the repo, daemon.yaml
-/// added (listen port 0), db inside the temp dir. Returns the daemon with
-/// its base URL read from the "listening on <addr>" first line.
+/// Temp HOME holds only daemon.yaml. The project directory holds `.hboard/`
+/// from the repo and is the daemon's cwd, so the two are not the same tree.
 async fn spawn_daemon(tag: &str) -> Daemon {
     spawn_daemon_at(tag, None).await
 }
 
 async fn spawn_daemon_at(tag: &str, listen: Option<String>) -> Daemon {
     let home = temp_dir(tag);
-    copy_dir(&repo_root().join(".hboard"), &home.join(".hboard"));
+    let project = temp_dir(&format!("{tag}-proj"));
+    copy_dir(&repo_root().join(".hboard"), &project.join(".hboard"));
     let listen = listen.unwrap_or_else(|| "127.0.0.1:0".into());
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
     std::fs::write(
         home.join(".hboard/daemon.yaml"),
         format!(
             "listen: {}\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}/board.db\n",
             listen,
-            home.display(),
-            home.display()
+            project.display(),
+            project.display()
         ),
     )
     .unwrap();
@@ -369,7 +371,7 @@ async fn spawn_daemon_at(tag: &str, listen: Option<String>) -> Daemon {
         .arg("daemon")
         .env("HOME", &home)
         .env("RUST_LOG", "off")
-        .current_dir(&home)
+        .current_dir(&project)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
@@ -404,13 +406,27 @@ async fn spawn_daemon_at(tag: &str, listen: Option<String>) -> Daemon {
         child,
         base: format!("http://{addr}"),
         home,
+        project,
     }
 }
 
 /// Run the real binary once; returns (exit code, stdout, stderr).
 fn run_cli(home: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> (i32, String, String) {
+    run_in(home, home, args, extra_env)
+}
+
+/// `cwd` is the project directory. `SHELL` is bash unless `extra_env` overrides it.
+fn run_in(
+    home: &Path,
+    cwd: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> (i32, String, String) {
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"));
-    c.args(args).env("HOME", home).current_dir(home);
+    c.args(args)
+        .env("HOME", home)
+        .env("SHELL", "/bin/bash")
+        .current_dir(cwd);
     for (k, v) in extra_env {
         c.env(k, v);
     }
@@ -594,8 +610,9 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
         let dir = d.home.join("harness");
         std::fs::create_dir_all(&dir).unwrap();
         // Happy path: token via the route, .mcp.json written, env block once.
-        let (code, out, err) = run_cli(
+        let (code, out, err) = run_in(
             &d.home,
+            &d.project,
             &[
                 "enroll",
                 "builder",
@@ -618,8 +635,8 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             "out: {out}"
         );
         assert!(
-            out.contains("set -gx HBOARD_TOKEN 'hb-builder-"),
-            "out: {out}"
+            !out.contains("set -gx "),
+            "bash output must not include the fish block: {out}"
         );
         assert!(out.contains("export HBOARD_URL="), "out: {out}");
         assert!(
@@ -645,8 +662,9 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
         let v = call_list_items(&d.base, &tok, "builder").await;
         assert_eq!(v.json_field("ok"), true, "v: {v}");
         // Enrolling twice: exit 4 with the --rotate hint.
-        let (code, out, err) = run_cli(
+        let (code, out, err) = run_in(
             &d.home,
+            &d.project,
             &["enroll", "builder", "--machine", "lap", "--harness", "none"],
             &env,
         );
@@ -658,8 +676,9 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             "the existing token is never re-printed: {out}"
         );
         // --rotate replaces it; the old token is refused on its next call.
-        let (code, out, err) = run_cli(
+        let (code, out, err) = run_in(
             &d.home,
+            &d.project,
             &[
                 "enroll",
                 "builder",
@@ -687,8 +706,9 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
         assert_eq!(v.json_field("ok"), true);
         // Existing harness files are kept, content unchanged, reported as kept.
         std::fs::write(dir.join(".mcp.json"), "sentinel-content").unwrap();
-        let (code, out, err) = run_cli(
+        let (code, out, err) = run_in(
             &d.home,
+            &d.project,
             &[
                 "enroll",
                 "reviewer",
@@ -709,8 +729,9 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
         );
         // --env-file: mode 600, token inside the file, never on stdout.
         let env_file = d.home.join("agent.env");
-        let (code, out, err) = run_cli(
+        let (code, out, err) = run_in(
             &d.home,
+            &d.project,
             &[
                 "enroll",
                 "planner",
@@ -741,8 +762,9 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             assert_eq!(mode & 0o777, 0o600, "env file mode {mode:o}");
         }
         // --json: one JSON object with the token.
-        let (code, out, err) = run_cli(
+        let (code, out, err) = run_in(
             &d.home,
+            &d.project,
             &[
                 "enroll",
                 "builder",
@@ -774,9 +796,16 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
 #[tokio::test]
 async fn enroll_without_daemon_exits_2() {
     let home = temp_dir("nodemon");
-    copy_dir(&repo_root().join(".hboard"), &home.join(".hboard"));
+    let project = temp_dir("nodemon-proj");
+    copy_dir(&repo_root().join(".hboard"), &project.join(".hboard"));
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
     std::fs::write(home.join(".hboard/daemon.yaml"), "listen: 127.0.0.1:0\n").unwrap();
-    let (code, out, err) = run_cli(&home, &["enroll", "builder", "--machine", "x"], &[]);
+    let (code, out, err) = run_in(
+        &home,
+        &project,
+        &["enroll", "builder", "--machine", "x"],
+        &[],
+    );
     assert_eq!(code, 2, "code {code} out {out} err {err}");
     assert!(err.contains("start it with: hboard up"), "err: {err}");
     assert!(!out.contains("hb-"));
@@ -786,6 +815,7 @@ async fn enroll_without_daemon_exits_2() {
 /// stdin, and collect (exit code, stdout, stderr) with a timeout.
 async fn run_shim(
     home: &Path,
+    cwd: &Path,
     extra_env: &[(&str, &str)],
     lines: &[&str],
 ) -> (i32, String, String) {
@@ -793,7 +823,7 @@ async fn run_shim(
         .arg("mcp")
         .env("HOME", home)
         .env("RUST_LOG", "off")
-        .current_dir(home)
+        .current_dir(cwd)
         .envs(extra_env.iter().map(|(k, v)| (k, v.to_string())))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -842,8 +872,9 @@ async fn enrolled_token_passes_shim_probe() {
     tokio::time::timeout(std::time::Duration::from_secs(180), async {
         let d = spawn_daemon("probe").await;
         let env_url = d.base.clone();
-        let (code, out, err) = run_cli(
+        let (code, out, err) = run_in(
             &d.home,
+            &d.project,
             &["enroll", "builder", "--machine", "lap", "--harness", "none", "--json"],
             &[("HBOARD_URL", env_url.as_str())],
         );
@@ -858,6 +889,7 @@ async fn enrolled_token_passes_shim_probe() {
         );
         let (code, out, err) = run_shim(
             &d.home,
+            &d.project,
             &[
                 ("HBOARD_URL", env_url.as_str()),
                 ("HBOARD_TOKEN", token.as_str()),
@@ -900,24 +932,27 @@ fn free_port() -> u16 {
 async fn autostart_starts_daemon_and_second_shim_attaches() {
     tokio::time::timeout(std::time::Duration::from_secs(180), async {
         let home = temp_dir("autostart");
-        copy_dir(&repo_root().join(".hboard"), &home.join(".hboard"));
+        let project = temp_dir("autostart-proj");
+        copy_dir(&repo_root().join(".hboard"), &project.join(".hboard"));
         let port = free_port();
         let listen = format!("127.0.0.1:{port}");
+        std::fs::create_dir_all(home.join(".hboard")).unwrap();
         std::fs::write(
             home.join(".hboard/daemon.yaml"),
             format!(
                 "listen: {}\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}/board.db\n",
                 listen,
-                home.display(),
-                home.display()
+                project.display(),
+                project.display()
             ),
         )
         .unwrap();
         let url = format!("http://127.0.0.1:{port}");
-        // First shim with HBOARD_AUTOSTART=1: starts the daemon.
+        // First shim with HBOARD_AUTOSTART=1: starts the daemon from the project.
         let call = tools_call(3, "list_items");
         let (code, out, err) = run_shim(
             &home,
+            &project,
             &[
                 ("HBOARD_AUTOSTART", "1"),
                 ("HBOARD_URL", url.as_str()),
@@ -951,6 +986,7 @@ async fn autostart_starts_daemon_and_second_shim_attaches() {
         // Second shim with HBOARD_AUTOSTART=1 attaches: no new daemon, no line.
         let (code, out, err) = run_shim(
             &home,
+            &project,
             &[
                 ("HBOARD_AUTOSTART", "1"),
                 ("HBOARD_URL", url.as_str()),
@@ -992,6 +1028,7 @@ async fn without_autostart_variable_the_failure_is_todays() {
         // first real call fails to connect — the same error as before S3.
         let call = tools_call(2, "list_items");
         let (code, out, err) = run_shim(
+            &home,
             &home,
             &[("HBOARD_URL", url.as_str()), ("HBOARD_TOKEN", "hb-x")],
             &[INIT, &call],

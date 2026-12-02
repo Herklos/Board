@@ -19,6 +19,9 @@ pub enum ToolGate {
     Test,
     /// Landing tools (M4, experimental): not granted to any role today.
     Landing,
+    /// Roles that list `coordinate` in `roles.yaml` get these tools.
+    /// Shipped examples leave it unassigned.
+    Coordinate,
 }
 
 /// One board tool: name, role gate, description, and whether it is

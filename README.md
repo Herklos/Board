@@ -85,7 +85,7 @@ hboard validate    # prints OK, or every file:line problem
 
 ```sh
 hboard up           # start the daemon (or attach to the one that runs) and print its URL
-hboard up --json    # print {"url","pid","started","version"} only
+hboard up --json    # print {"url","pid","started","version","stale"} only
 hboard up --foreground   # run the daemon in this process (service managers, terminal logs)
 hboard daemon      # serves http://127.0.0.1:7878 ; run it from the repo root
 hboard daemon --check   # validate the config and build the engine, then exit
@@ -110,6 +110,14 @@ With a wildcard `listen` (`0.0.0.0`/`::`, needs `listen_all_interfaces: true`), 
 never prints `http://0.0.0.0:...` — with no `public_url` it prints a next line asking you to
 set `public_url` to the address other devices use; `hboard doctor` warns about the same.
 
+`hboard up` and `hboard daemon --check` print each project they load: its name, its directory, and its role names. When `projects:` is empty, the line says the current directory is the project. Human `hboard up` prints that after the URL line. With `--json`, project lines, reachability, and warnings go to stderr, so stdout stays one JSON object.
+
+`hboard up`, `hboard status`, and `hboard doctor` compare the running daemon's version and commit (`GET /v1/status`) with this binary. When they differ, one stderr line names both and says to run `hboard restart`. Exit codes of `hboard up` stay 0, 1, 2, and 3.
+
+One stderr line says whether other devices can reach the daemon (listen address and `public_url`). If `public_url` is not a loopback address but the daemon is bound to loopback only, or the running daemon is bound differently from `~/.hboard/daemon.yaml`, the warning names `hboard restart`. A configured port of 0 is not a bind mismatch.
+
+`hboard restart` proves the listener is an hboard daemon owned by the current user, sends SIGTERM, waits for it to exit, then starts a daemon the way `hboard up` does. It prints one line. `hboard stop` uses the same proof. When nothing is listening, stop prints `hboard: no daemon is listening; stop is a no-op` and exits 0. If the process cannot be proved, both commands refuse and change nothing.
+
 ### Pair a phone
 
 One daemon on the host, one phone on the same tailnet:
@@ -122,6 +130,8 @@ One daemon on the host, one phone on the same tailnet:
 hboard up                # starts the daemon and prints the public_url address
 hboard pair              # run on the host: prints the pairing link and a QR on a terminal
 ```
+
+If `qrencode` is missing, stderr names `brew install qrencode` (macOS) and `apt install qrencode` (Debian or Ubuntu). The link on stdout is still the pairing link. It is valid for 5 minutes and works once.
 
 Open the printed link (or scan the QR) on the phone and confirm the pairing. The phone gets a
 device session. At the `public_url` address, `/` opens the app at `/app/`. On a wildcard listen, the daemon
@@ -141,21 +151,61 @@ hboard mcp-config --harness claude-code      # .mcp.json entry that runs `hboard
 hboard mcp-config --harness codex            # TOML [mcp_servers.hboard] block
 ```
 
-Or all of it in one command while the daemon runs — `enroll` creates the
-token through the daemon's owner route, writes the harness file into `--dir`
-(existing files are kept and reported as `kept`), and prints the environment
-block once, in bash and fish form:
+After `hboard up`, one `enroll` per role writes the token, the harness MCP
+wiring, and the same grants file `hboard grants` prints. The default directory
+is `./.hboard/harness/`. Existing files are kept and reported as `kept`.
+`--all` enrolls every role in the project's roles file, one token each.
 
 ```sh
-hboard enroll builder --machine laptop-a --harness claude-code --dir .
+hboard enroll builder --machine laptop-a --harness claude-code
+hboard enroll reviewer --machine laptop-b --harness codex
+hboard enroll --all --machine laptop --harness claude-code
 ```
 
-With `--env-file agent.env` the block goes to a mode 600 file and only the
-path is printed; with `--json` you get one JSON object. The token itself is
-shown exactly once and is never written into a file. Enrolling a
-role/machine that already has a token exits 4 with a `--rotate` hint; with
-`--rotate` the old token is replaced and refused on its next call. With no
-daemon running, `enroll` exits 2 and says `start it with: hboard up`.
+The command prints one shell, fish when `$SHELL` is fish, otherwise bash.
+`--shell bash` or `--shell fish` overrides. Bash looks like this:
+
+```sh
+export HBOARD_TOKEN='hb-builder-…'
+export HBOARD_URL='http://127.0.0.1:7878'
+export HBOARD_PROJECT='default'
+export HBOARD_HARNESS='claude-code'
+claude --settings ./.hboard/harness/builder.settings.json
+```
+
+Fish looks like this:
+
+```sh
+set -gx HBOARD_TOKEN 'hb-builder-…'
+set -gx HBOARD_URL 'http://127.0.0.1:7878'
+set -gx HBOARD_PROJECT 'default'
+set -gx HBOARD_HARNESS 'claude-code'
+claude --settings ./.hboard/harness/builder.settings.json
+```
+
+Codex prints `codex --profile hboard-builder` (and the same for the other
+roles). It does not print `codex --config`. The profile file is
+`$CODEX_HOME/hboard-<role>.config.toml`, or `~/.codex` when `CODEX_HOME` is unset.
+
+The token is shown once on that enroll. It is not written into the harness
+files, argv, logs, or the process argument list. Enroll also writes
+`~/.hboard/env/<role>.env` (mode 600, directory 700) so `hboard launch` can
+pass it to the child. That file is proposed in DN-50 and is not an accepted
+control. `--env-file agent.env` writes the shell block to that path (mode 600)
+and prints only the path. `--json` prints one object and no launch command.
+`--env-file` does not combine with `--all`. Enrolling a role and machine that
+already has a token exits 4 with a `--rotate` hint. With `--rotate` the old
+token is replaced and refused on its next call. With no daemon, `enroll`
+exits 2 and says `start it with: hboard up`.
+
+```sh
+hboard launch builder --harness claude-code
+hboard launch reviewer --harness codex
+```
+
+`hboard launch` reads the mode 600 env file, sets the variables on the child
+only, and execs the harness. The token is not an argument. Launch looks in
+`./.hboard/harness/`, not in a custom enroll `--dir`.
 
 `hboard token create|revoke|list|rotate` call the daemon's owner routes
 (`POST /v1/owner/tokens`, `GET /v1/owner/tokens`, `POST
@@ -184,20 +234,44 @@ action is the new-item form in the app after logging in. `--url` or
 exits 2 and prints `start it with: hboard up`, like the other daemon-needing
 subcommands (`status`, `pair`, `devices`, `enroll`).
 
-The generated files are a **guardrail, not a security boundary** (for example, the reviewer
-cannot edit files, but use the harness sandbox for real isolation).
+The generated files are a hint to the harness, not an OS sandbox. See Choosing harnesses.
 
 ### 4. Open the sessions
 
 ```sh
-# computer A
-HBOARD_TOKEN=<builder token> claude --settings builder.settings.json
-
-# computer B
-HBOARD_URL=http://<daemon-address>:7878 HBOARD_TOKEN=<reviewer token> codex --config reviewer.toml
+hboard launch builder --harness claude-code
+hboard launch reviewer --harness codex
 ```
 
 Each session follows the role's skill in `.hboard/skills/` (`plan`, `build`, `verify`).
+
+### Choosing harnesses
+
+A harness is a property of the session, not of the role. Any role can run on Claude Code or on Codex.
+
+Pairing A, builder on Claude Code and reviewer on Codex:
+
+```sh
+hboard enroll builder --machine laptop-a --harness claude-code
+hboard enroll reviewer --machine laptop-b --harness codex
+hboard launch builder --harness claude-code
+hboard launch reviewer --harness codex
+```
+
+Pairing B, builder on Codex and reviewer on Claude Code:
+
+```sh
+hboard enroll builder --machine laptop-a --harness codex
+hboard enroll reviewer --machine laptop-b --harness claude-code
+hboard launch builder --harness codex
+hboard launch reviewer --harness claude-code
+```
+
+Independence uses the model family in the project's roles file (`claude` is anthropic, `gpt` and `codex` are openai). Builder on one family and reviewer on the other is accepted. Both on the same family is refused when the reviewer verifies (`same_family`). Claiming the verifying step can still succeed. The refusal is on verify.
+
+Claude Code evaluates deny, then ask, then allow (checked 2026-12-02, see DN-51). A builder allow of `Edit(.hboard/worktrees/builder/**)` pre-approves that glob. Other edits still prompt. A reviewer `deny` of `Edit` blocks edits in the permission dialog. The file does not set `sandbox.enabled`.
+
+Codex `sandbox_mode` is `workspace-write` for a role with `write`, and `read-only` otherwise. `workspace-write` makes the whole working directory writable. `writable_roots` only adds directories, so the worktree glob is not a write limit. Codex has no allow-list for the role check command. The generated file says so.
 
 ### 5. Drive it from the browser
 
@@ -240,6 +314,8 @@ hboard doctor           # health checks: config validity, ui-secret and token-st
                         # address and tailnet advice, schema version, generated harness files vs roles.yaml,
                         # and a warning when the binary embeds the placeholder instead of the app;
                         # exit 0 when clean, non-zero with the list of fixes otherwise
+hboard restart          # replace a proved hboard daemon with one started like hboard up
+hboard stop             # stop a proved hboard daemon; no-op (exit 0) when nothing is listening
 hboard backup  --project default --out backup.db     # consistent copy of the project db (VACUUM INTO)
 hboard restore --project default --from backup.db    # refuses to overwrite a db used by a running daemon,
                                                      # a newer schema or a corrupt file
@@ -430,7 +506,11 @@ caller's real address and answers `403 source_not_allowed` outside loopback and 
 `429`. If the daemon is reached under a tailnet name, set `public_url` in `~/.hboard/daemon.yaml` so
 the Origin check accepts that host (and the cookie gets `Secure` when it is `https`). Agent sessions
 run commands with your rights, so HBoard coordinates agents and is **not a sandbox**; the permission
-files it generates narrow what a harness will try, nothing more.
+files it generates narrow what a harness will try, nothing more. Claude Code permissions are a
+dialog, not an OS boundary. Codex `workspace-write` can write the whole working directory.
+`hboard enroll` writes the role token to `~/.hboard/env/<role>.env` (mode 600) for `hboard launch`.
+That store is proposed in DN-50 and is not an accepted control. Any same-user process can read it.
+The token is not placed in the harness files, in argv, in logs, or in the process argument list.
 
 ## Roadmap
 

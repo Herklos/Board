@@ -348,6 +348,40 @@ are sorted recursively and array order is preserved. Document and revision
 IDs address immutable revision records. Equal bodies and fields share a
 digest even across revision IDs. Links and authorship are revision metadata.
 
+## DN-50 — Proposed: enroll stores the role token for launch
+
+Status: proposed. Not accepted. The owner reviews this before it is treated as a decision.
+
+- Question: `hboard launch` has to start Claude Code or Codex with the role token, without putting the token in argv, and without a second command the owner has to discover.
+- What shipped, because work order 13 requires the file: `hboard enroll` writes `~/.hboard/env/<role>.env` mode 0600 and creates that directory mode 0700. `hboard launch` reads the file only when the file is mode 0600 and the directory is mode 0700. It sets `HBOARD_TOKEN`, `HBOARD_URL`, `HBOARD_PROJECT`, and `HBOARD_HARNESS` on the child with `Command::env`, then execs the harness. The parent environment is not changed. `--env-file` still writes the caller's shell block to the path the caller names (mode 0600). The parent of that path is not chmodded. `~/.hboard` itself is not chmodded.
+- Concern: a mode 0600 file is readable by any process of the same user, and it survives a backup of the home directory. The child environment is visible to `ps eww` and to `/proc/<pid>/environ`. The standing rule that the token never appears in `ps` is applied here to the argument list, the same reading DN-26 uses for the pairing link. The environment is the channel the harness already uses.
+- Not done: no keychain, no encryption, and no extra daemon. Those would be a new design.
+- Until this is accepted or replaced, the README states that the file exists and that this entry is only a proposal.
+
+## DN-51 — Harness limits and the first-run commands
+
+Checked on 2026-12-02:
+
+- Claude Code permissions: <https://code.claude.com/docs/en/permissions>
+- Claude Code settings: <https://code.claude.com/docs/en/settings>
+- Codex CLI reference: <https://developers.openai.com/codex/cli/reference> (`--config` and `-c` are `key=value`, not a path to a file)
+- Codex config: <https://developers.openai.com/codex/config-basic>, <https://developers.openai.com/codex/config-reference>, and <https://developers.openai.com/codex/mcp>
+
+Choices:
+
+- A harness is a property of a session. The project's roles file does not pin a role to one harness. Builder on Codex and reviewer on Claude Code are both generated. The reverse remains valid.
+- Claude Code evaluates deny, then ask, then allow. A role with `write` gets `Edit(<worktree glob>)` in allow and does not also deny `Edit`. That pre-approves the glob. Other edits still prompt. A role without `write` denies `Edit`. The generated file does not set `sandbox.enabled`. Its comment says it is not an OS sandbox.
+- Codex gives a role with `write` the value `sandbox_mode = "workspace-write"`. `writable_roots` only adds directories, so the worktree glob is not a write limit. A role without `write` gets `read-only`. Codex has no `Bash(<check>)` allow-list, so the role check command is not enforced by this file. The comment says so.
+- Enroll and launch print `codex --profile hboard-<role>`. The profile file is `$CODEX_HOME/hboard-<role>.config.toml`. When `CODEX_HOME` is unset, that is `~/.codex`. Enroll copies the role file there and does not change the mode of `CODEX_HOME`. `hboard mcp-config` stays the generic MCP block and does not set `sandbox_mode`.
+- The generators live in `crates/hboard/src/grants.rs`. `board_tools_for` stays in `crates/hboard/src/lib.rs`. The early note that the mapping lives in `main.rs` is historical.
+- Same-family refusal happens on `verify` of a verifying step, with error code `same_family`, when the reviewer session's family matches the builder. Claiming that verifying step still succeeds and returns the step in `verifying`. The work order 13 test drives the real HTTP path and asserts the refusal on `verify`. The check was not moved.
+- A running daemon is stale when its `/v1/status` version or commit differs from this binary. The stderr line says "differs", because commits are not ordered. `hboard up --json` adds `stale` and keeps exit codes 0, 1, 2, and 3.
+- `hboard restart` and `hboard stop` signal a process only after `/v1/status` proves it is an hboard daemon, the pid is alive, the uid is the current user, and the lock pid matches when both exist. A listener that is not hboard exits 3 and is not signalled. When nothing is listening, `stop` exits 0 and prints `hboard: no daemon is listening; stop is a no-op`. Restart then starts a daemon. If the process does not exit before the wait ends, the command reports that and does not send SIGKILL or start a second daemon. Restart prints one line and does not repeat the `up` banner.
+- A project directory is one whose `.hboard/` contains roles.yaml. `up`, `daemon`, `init`, `validate`, `enroll`, `doctor`, and `grants` refuse, with exit 2, when that `.hboard/` is the daemon home, before they do anything else. Config errors printed by those commands name the full path. Validator messages inside the core crate stay relative.
+- `hboard enroll` prints one shell: fish when the basename of `$SHELL` is fish, otherwise bash. `--shell bash` or `--shell fish` overrides. `--all` enrolls every role, sorted by name, one token each. A 409 without `--rotate` exits 4 and stops the loop. `hboard launch` reads `./.hboard/harness/`, not a custom enroll `--dir`.
+- Reachability and bind warnings go to stderr. A configured port of 0 is not a bind mismatch. Doctor talks to a live daemon only when this binary's ui-secret gets HTTP 200 and `ok: true`.
+- When `qrencode` is missing, `hboard pair` prints install hints for `brew install qrencode` and `apt install qrencode`. The link stays on qrencode's stdin, never in argv. Stdout always says the link is valid for 5 minutes and works once.
+
 A pending gate binds a proposal to one adapter and revision. Approval
 commits the pointer, approved mirror, and publish job in the engine
 transaction. The approval ID is the stable job ID. The publisher reads the

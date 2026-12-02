@@ -97,3 +97,13 @@ Status: done / partial / missing. A feature with no test is partial at best.
 |---|---|---|
 | PL-50 named token identities across project stores | done | Create, show, revoke, per-project roles, wrong-project join, insert rollback and doctor reconciliation |
 | PL-52 shared roles library | done | Resolve role references, inherit display text and reject widening |
+
+## First run (work order 13)
+
+| Step | Status | Evidence |
+|---|---|---|
+| W13-1 stale daemon, restart, stop | done | `/v1/status` carries version, commit, pid, and listen. `up`, `status`, and `doctor` warn on stderr when the running identity differs. `up --json` adds `stale` and keeps exit codes 0, 1, 2, 3. `restart` and `stop` signal only a proved hboard daemon owned by the current user. `stop` with nothing listening exits 0. DN-51. tests/w13_first_run.rs: `stale_daemon_is_reported_on_up_status_and_doctor`, `same_binary_is_not_stale_and_restart_keeps_the_database`, `restart_refuses_a_non_hboard_listener`, `stop_is_a_noop_when_nothing_is_listening`. |
+| W13-2 project directory vs daemon home | done | `up`, `daemon`, `init`, `validate`, `enroll`, `doctor`, and `grants` exit 2 before acting when `.hboard` is the daemon home. Config errors name the full path. `up` and `daemon --check` print project name, directory, and role names. DN-51. tests/w13_first_run.rs: `daemon_home_is_refused`, `fresh_directory_inits_and_validates`, `empty_roles_names_the_file`, `daemon_check_names_projects_and_an_empty_list`. |
+| W13-3 enroll and launch | done | `enroll` writes the harness files and the mode 0600 env file, then prints one shell and a launch command whose path exists. `launch` puts the token in the child environment only. DN-50 is proposed, not accepted. tests/w13_first_run.rs: `enroll_prints_bash_and_fish_and_launch_hides_the_token`. |
+| W13-4 either harness, independence | done | Builder on Codex and reviewer on Claude Code is accepted over HTTP. Both on one family is refused on `verify` with `same_family`. Doctor compares generated harness files with the project's roles file. DN-51. tests/w13_first_run.rs: `reverse_harness_pairing_accepted_and_same_family_refused`. The original pairing stays in tests/daemon_process.rs. |
+| W13-5 pair hint, bind warning, reachability | done | Missing `qrencode` prints brew and apt hints. `up` and `doctor` warn when `public_url` is off loopback while the daemon is bound to loopback, and when the running bind disagrees with the daemon config. `up` prints one reachability line on stderr. DN-51. Covered by `enroll_prints_bash_and_fish_and_launch_hides_the_token` (pair hint) and `same_binary_is_not_stale_and_restart_keeps_the_database` (public_url warning and bind drift). |

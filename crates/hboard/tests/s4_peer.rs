@@ -36,19 +36,6 @@ fn temp_dir(tag: &str) -> PathBuf {
     d
 }
 
-fn copy_dir(src: &Path, dst: &Path) {
-    std::fs::create_dir_all(dst).unwrap();
-    for e in std::fs::read_dir(src).unwrap() {
-        let e = e.unwrap();
-        let to = dst.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy_dir(&e.path(), &to);
-        } else {
-            std::fs::copy(e.path(), &to).unwrap();
-        }
-    }
-}
-
 fn mk_state(public_url: Option<String>) -> (ApiState, Arc<FakeClock>) {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
@@ -559,20 +546,21 @@ fn login_limiter_table_is_bounded_at_1024() {
 async fn daemon_refuses_wildcard_listen_before_binding() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let home = temp_dir("wildcard");
-        copy_dir(&repo_root().join(".hboard"), &home.join(".hboard"));
+        let project = temp_dir("wildcard-proj");
+        std::fs::create_dir_all(home.join(".hboard")).unwrap();
         std::fs::write(
             home.join(".hboard/daemon.yaml"),
             format!(
                 "listen: 0.0.0.0:0\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}/board.db\n",
-                home.display(),
-                home.display()
+                project.display(),
+                project.display()
             ),
         )
         .unwrap();
         let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
             .arg("daemon")
             .env("HOME", &home)
-            .current_dir(&home)
+            .current_dir(&project)
             .output()
             .await
             .unwrap();

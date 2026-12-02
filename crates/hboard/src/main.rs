@@ -2,6 +2,9 @@
 
 use hboard::api;
 use hboard::cli::{Cli, Commands, DevicesAction, TokenAction};
+
+mod questions;
+mod session_cmd;
 use hboard::hlog;
 use hboard::JsonField;
 use hboard_core::{config, engine, engine::machine::Engine};
@@ -52,20 +55,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(2);
     };
     match command {
-        Commands::Daemon { check } => run_daemon(check, None).await?,
+        Commands::Daemon { check } => {
+            hboard::first_run::ensure_project_cwd();
+            run_daemon(check, None).await?;
+        }
         Commands::Up { foreground, json } => {
+            hboard::first_run::ensure_project_cwd();
             let code = cmd_up(foreground, json).await?;
             std::process::exit(code);
         }
+        Commands::Restart => {
+            let code = session_cmd::cmd_restart().await?;
+            std::process::exit(code);
+        }
+        Commands::Stop => {
+            let code = session_cmd::cmd_stop().await?;
+            std::process::exit(code);
+        }
         Commands::Mcp => hboard_mcp::run_shim().await?,
-        Commands::Init => cmd_init()?,
-        Commands::Validate => cmd_validate()?,
+        Commands::Init => {
+            hboard::first_run::ensure_project_cwd();
+            cmd_init()?;
+        }
+        Commands::Validate => {
+            hboard::first_run::ensure_project_cwd();
+            cmd_validate()?;
+        }
         Commands::Token { action } => {
             let code = cmd_token(action).await?;
             std::process::exit(code);
         }
         Commands::Enroll {
             role,
+            all,
             machine,
             project,
             harness,
@@ -73,9 +95,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             rotate,
             env_file,
             json,
+            shell,
         } => {
-            let code = cmd_enroll(EnrollArgs {
+            hboard::first_run::ensure_project_cwd();
+            let code = session_cmd::cmd_enroll(session_cmd::EnrollArgs {
                 role,
+                all,
                 machine,
                 project,
                 harness,
@@ -83,11 +108,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 rotate,
                 env_file,
                 json,
+                shell,
             })
             .await?;
             std::process::exit(code);
         }
-        Commands::Grants { role, harness, out } => cmd_grants(&role, &harness, out.as_deref())?,
+        Commands::Launch {
+            role,
+            harness,
+            env_file,
+        } => session_cmd::cmd_launch(&role, harness.as_deref(), env_file.as_deref())?,
+        Commands::Grants { role, harness, out } => {
+            hboard::first_run::ensure_project_cwd();
+            cmd_grants(&role, &harness, out.as_deref())?;
+        }
         Commands::McpConfig { harness } => cmd_mcp_config(&harness)?,
         Commands::File {
             title,
@@ -113,7 +147,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Status { json, url } => cmd_status(json, url.as_deref()).await?,
         Commands::Doctor { project, json } => {
-            let checks = hboard::doctor::run_doctor(&home_dir(), project.as_deref());
+            hboard::first_run::ensure_project_cwd();
+            let home = home_dir();
+            let mut checks = hboard::doctor::run_doctor(&home, project.as_deref());
+            if let Some(status) = session_cmd::fetch_status_ok(&hboard::up::resolve_url(None)).await
+            {
+                if let Ok(cfg) = config::DaemonConfig::load(&home.join(".hboard/daemon.yaml")) {
+                    checks.extend(hboard::doctor::live_daemon_checks(
+                        &status,
+                        &cfg.listen,
+                        cfg.public_url.as_deref(),
+                    ));
+                }
+            }
             if json {
                 let arr: Vec<serde_json::Value> =
                     checks.iter().map(hboard::doctor::Check::to_json).collect();
@@ -136,6 +182,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             no_qr,
             url,
         } => cmd_pair(label, qr, no_qr, url.as_deref()).await?,
+        Commands::Questions { action, url } => {
+            questions::cmd_questions(action, url.as_deref()).await?;
+        }
         Commands::Devices { action, url } => cmd_devices(action, url.as_deref()).await?,
         Commands::Backup { project, out } => {
             let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
@@ -229,14 +278,17 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
             .await
             .map_err(|_err| "daemon exited before listening".to_string())?;
         let home = home_dir();
-        print_up_display(
-            &format!("http://{addr}"),
-            Some(std::process::id()),
-            true,
+        let url = format!("http://{addr}");
+        print_up_display(&UpView {
+            url: &url,
+            pid: Some(std::process::id()),
+            started: true,
             version,
             json,
-            &home,
-        );
+            home: &home,
+            stale: false,
+            bound: Some(addr),
+        });
         task.await.map_err(|e| e.to_string())??;
         return Ok(0);
     }
@@ -262,8 +314,37 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
                 && serde_json::from_str::<serde_json::Value>(&body)
                     .is_ok_and(|v| v.json_field("ok").as_bool() == Some(true));
             if is_hboard {
-                // Attach: print with started: false.
-                print_up_display(&url, lock_pid(&home), false, version, json, &home);
+                let parsed = serde_json::from_str::<serde_json::Value>(&body).ok();
+                let remote_version = parsed
+                    .as_ref()
+                    .and_then(|v| v.json_field("version").as_str())
+                    .unwrap_or("");
+                let remote_commit = parsed
+                    .as_ref()
+                    .and_then(|v| v.json_field("commit").as_str())
+                    .unwrap_or("");
+                let stale = hboard::first_run::daemon_is_stale(remote_version, remote_commit);
+                if stale {
+                    eprintln!(
+                        "{}",
+                        hboard::first_run::stale_line(remote_version, remote_commit)
+                    );
+                }
+                let bound = parsed
+                    .as_ref()
+                    .and_then(|v| v.json_field("listen").as_str())
+                    .map(str::to_string)
+                    .or_else(|| bound_from_addr_file(&home));
+                print_up_display(&UpView {
+                    url: &url,
+                    pid: lock_pid(&home),
+                    started: false,
+                    version,
+                    json,
+                    home: &home,
+                    stale,
+                    bound,
+                });
                 return Ok(0);
             }
             eprintln!(
@@ -277,8 +358,38 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
             return Ok(3);
         }
     }
-    // 3. Start: the current executable, `daemon`, in its own process group,
-    //    stdout+stderr appended to ~/.hboard/daemon.log (mode 600).
+    match start_background(&home).await? {
+        Started::Failed(code) => Ok(code),
+        Started::Running { url, pid, bound } => {
+            print_up_display(&UpView {
+                url: &url,
+                pid: Some(pid),
+                started: true,
+                version,
+                json,
+                home: &home,
+                stale: false,
+                bound: Some(bound),
+            });
+            Ok(0)
+        }
+    }
+}
+
+/// A daemon this process started, or a start that already printed its failure.
+enum Started {
+    /// Bound address, the URL to print, and the child pid.
+    Running {
+        url: String,
+        pid: u32,
+        bound: String,
+    },
+    /// Exit code. The failure line is already on stderr.
+    Failed(i32),
+}
+
+/// Start `hboard daemon` the way `up` does: own process group, log mode 600.
+async fn start_background(home: &std::path::Path) -> Result<Started, Box<dyn std::error::Error>> {
     let log_path = home.join(".hboard/daemon.log");
     #[cfg(unix)]
     let log_file = {
@@ -298,7 +409,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
     let log_err = log_file.try_clone()?;
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
     cmd.arg("daemon")
-        .env("HOME", &home)
+        .env("HOME", home)
         .current_dir(std::env::current_dir()?)
         .stdout(std::process::Stdio::from(log_file))
         .stderr(std::process::Stdio::from(log_err));
@@ -317,7 +428,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
                 st.code(),
                 tail_file(&log_path, 20)
             );
-            return Ok(1);
+            return Ok(Started::Failed(1));
         }
         if let Some(a) = scan_new_listening(&log_path, log_len) {
             break a;
@@ -329,75 +440,121 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
                 "daemon did not print 'listening on' within 10 s; last log lines:\n{}",
                 tail_file(&log_path, 20)
             );
-            return Ok(1);
+            return Ok(Started::Failed(1));
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     };
-    let url = format!("http://{addr}");
-    print_up_display(&url, Some(child.id()), true, version, json, &home);
-    Ok(0)
+    Ok(Started::Running {
+        url: format!("http://{addr}"),
+        pid: child.id(),
+        bound: addr,
+    })
 }
 
-fn print_up_display(
-    url: &str,
+/// What `hboard up` prints. `bound` is `host:port` of the listening socket.
+struct UpView<'a> {
+    url: &'a str,
     pid: Option<u32>,
     started: bool,
-    version: &str,
+    version: &'a str,
     json: bool,
-    home: &std::path::Path,
-) {
-    let cfg = config::DaemonConfig::load(&home.join(".hboard/daemon.yaml")).ok();
+    home: &'a std::path::Path,
+    stale: bool,
+    bound: Option<String>,
+}
+
+fn print_up_display(view: &UpView<'_>) {
+    let cfg = config::DaemonConfig::load(&view.home.join(".hboard/daemon.yaml")).ok();
     let public_url = cfg.as_ref().and_then(|c| c.public_url.as_deref());
     let next = "set public_url in ~/.hboard/daemon.yaml to the address other devices use, then run hboard up again";
-    match hboard::up::display_url(url, public_url) {
-        Ok(shown) => print_up_lines(shown, pid, started, version, json, home),
+    match hboard::up::display_url(view.url, public_url) {
+        Ok(shown) => print_up_lines(shown, view),
         Err(why) => {
-            if json {
+            if view.json {
                 stdout_println(format_args!(
                     "{}",
                     serde_json::json!({
-                        "url": null, "pid": pid, "started": started, "version": version,
+                        "url": null, "pid": view.pid, "started": view.started,
+                        "version": view.version, "stale": view.stale,
                         "error": why,
                         "next": next
                     })
                 ));
             } else {
                 stdout_println(format_args!(
-                    "HBoard {version} is running, but no usable address can be printed"
+                    "HBoard {} is running, but no usable address can be printed",
+                    view.version
                 ));
                 stdout_println(format_args!("{why}; next: {next}"));
             }
         }
     }
+    print_up_context(view, cfg.as_ref());
 }
 
-fn print_up_lines(
-    url: &str,
-    pid: Option<u32>,
-    started: bool,
-    version: &str,
-    json: bool,
-    home: &std::path::Path,
-) {
-    if json {
+fn print_up_lines(url: &str, view: &UpView<'_>) {
+    if view.json {
         stdout_println(format_args!(
             "{}",
-            serde_json::json!({"url": url, "pid": pid, "started": started, "version": version})
+            serde_json::json!({
+                "url": url,
+                "pid": view.pid,
+                "started": view.started,
+                "version": view.version,
+                "stale": view.stale
+            })
         ));
         return;
     }
-    stdout_println(format_args!("HBoard {version} is running at {url}/"));
+    stdout_println(format_args!("HBoard {} is running at {url}/", view.version));
     stdout_println(format_args!(
         "log: {}",
-        home.join(".hboard/daemon.log").display()
+        view.home.join(".hboard/daemon.log").display()
     ));
     stdout_println(format_args!(
         "sign in: open the address; on this machine the secret in {} works",
-        home.join(".hboard/ui-secret").display()
+        view.home.join(".hboard/ui-secret").display()
     ));
     stdout_println(format_args!(
         "pair another device (phone, tablet): hboard pair"
     ));
+}
+
+fn print_up_context(view: &UpView<'_>, cfg: Option<&config::DaemonConfig>) {
+    let Some(cfg) = cfg else {
+        return;
+    };
+    for line in hboard::first_run::project_report_lines(cfg) {
+        if view.json {
+            eprintln!("{line}");
+        } else {
+            stdout_println(format_args!("{line}"));
+        }
+    }
+    let Some(bound) = view.bound.as_deref() else {
+        return;
+    };
+    for warning in hboard::first_run::bind_warnings(cfg.public_url.as_deref(), &cfg.listen, bound) {
+        eprintln!("{warning}");
+    }
+    eprintln!(
+        "{}",
+        hboard::first_run::reachability_line(bound, cfg.public_url.as_deref())
+    );
+}
+
+fn bound_from_addr_file(home: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(hboard::up::daemon_addr_path(home)).ok()?;
+    let trimmed = text.trim().trim_end_matches('/');
+    let host = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(trimmed);
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
 }
 
 /// The pid of the daemon holding the first project's database lock, if any.
@@ -452,14 +609,15 @@ fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = hboard_dir();
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
     let daemon = config::DaemonConfig::load(&daemon_path);
     let library = daemon
         .as_ref()
         .ok()
         .and_then(|cfg| cfg.roles_library.as_deref());
-    let board = config::workflows::BoardConfig::load_with_library(&hboard_dir(), library)?;
-    let problems = config::validator::validate(&board);
+    let board = config::workflows::BoardConfig::load_with_library(&dir, library)?;
+    let problems = hboard::first_run::qualify_problems(&dir, config::validator::validate(&board));
     let daemon_err = daemon
         .and_then(|cfg| config::validator::validate_daemon(&cfg))
         .err();
@@ -1037,201 +1195,20 @@ fn print_revoked(role: &str, machine: &str) {
     }
 }
 
-/// Arguments of `hboard enroll` (S3), bundled to stay under the argument limit.
-struct EnrollArgs {
-    role: String,
-    machine: String,
-    project: Option<String>,
-    harness: String,
-    dir: Option<String>,
-    rotate: bool,
-    env_file: Option<String>,
-    json: bool,
-}
-
-/// S3: `hboard enroll <role> --machine <name>` — one command instead of
-/// token create + grants + env vars. Needs a reachable daemon (exit 2
-/// otherwise); the token is created through the owner route and shown exactly
-/// once (in the env block, the --json object, or the --env-file), never
-/// written into a harness file.
-#[expect(
-    clippy::too_many_lines,
-    reason = "enroll prints the token once across json, env-file, and stdout"
-)]
-async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
-    let url = hboard::up::resolve_url(None);
-    if !hboard::up::url_answers(&url) {
-        exit_no_daemon(&url);
-    }
-    let secret = read_ui_secret()?;
-    let client = reqwest::Client::new();
-    let cookie = format!("hboard_ui={secret}");
-    let body = serde_json::json!({"role": a.role, "machine": a.machine, "project": a.project});
-    let resp = match owner_post(&client, &url, &cookie, "/v1/owner/tokens", &body).await {
-        Ok(r) => r,
-        Err(e) => exit_no_daemon_err(&url, &e),
-    };
-    let status = resp.status();
-    let v: serde_json::Value = resp.json().await?;
-    let (token, project) = if status == 200 && v.json_field("ok").as_bool() == Some(true) {
-        (
-            v.json_field("result")
-                .json_field("token")
-                .as_str()
-                .unwrap_or("")
-                .to_string(),
-            v.json_field("result")
-                .json_field("project")
-                .as_str()
-                .unwrap_or("")
-                .to_string(),
-        )
-    } else if status == 409 && a.rotate {
-        let resp = match owner_post(&client, &url, &cookie, "/v1/owner/tokens/rotate", &body).await
-        {
-            Ok(r) => r,
-            Err(e) => exit_no_daemon_err(&url, &e),
-        };
-        let v: serde_json::Value = resp.json().await?;
-        if v.json_field("ok").as_bool() == Some(true) {
-            (
-                v.json_field("result")
-                    .json_field("token")
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string(),
-                v.json_field("result")
-                    .json_field("project")
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string(),
-            )
-        } else {
-            let e = v.json_field("error");
-            eprintln!(
-                "{} — {} Next: {}",
-                e.json_field("code").as_str().unwrap_or("error"),
-                e.json_field("rule").as_str().unwrap_or(""),
-                e.json_field("next").as_str().unwrap_or("")
-            );
-            return Ok(1);
-        }
-    } else if status == 409 {
-        eprintln!(
-            "exists: a token already exists for {}/{}; pass --rotate to replace it",
-            a.role, a.machine
-        );
-        return Ok(4);
-    } else {
-        let e = v.json_field("error");
-        eprintln!(
-            "{} — {} Next: {}",
-            e.json_field("code").as_str().unwrap_or("error"),
-            e.json_field("rule").as_str().unwrap_or(""),
-            e.json_field("next").as_str().unwrap_or("")
-        );
-        return Ok(1);
-    };
-    // Harness files into --dir, reusing the grants/mcp-config functions; the
-    // files reference the env vars, never the token. Existing files are kept.
-    let mut written: Vec<String> = vec![];
-    let mut kept: Vec<String> = vec![];
-    if a.harness != "none" {
-        let dir = a.dir.clone().unwrap_or_else(|| ".".into());
-        std::fs::create_dir_all(&dir)?;
-        let (fname, content) = match a.harness.as_str() {
-            "claude-code" => (
-                ".mcp.json",
-                format!(
-                    "{}\n",
-                    serde_json::to_string_pretty(&mcp_json_claude_code())?
-                ),
-            ),
-            "codex" => {
-                let roles = config::workflows::BoardConfig::load(&hboard_dir())?.roles;
-                let role = roles
-                    .roles
-                    .get(&a.role)
-                    .ok_or_else(|| format!("unknown role '{}' in .hboard/roles.yaml", a.role))?;
-                ("config.toml", format!("{}\n", grants_codex(role, &a.role)))
-            }
-            other => return Err(format!("unsupported harness '{other}'").into()),
-        };
-        let fpath = std::path::Path::new(&dir).join(fname);
-        if fpath.exists() {
-            kept.push(fpath.display().to_string());
-        } else {
-            std::fs::write(&fpath, content)?;
-            written.push(fpath.display().to_string());
-        }
-    }
-    if a.json {
-        stdout_println(format_args!(
-            "{}",
-            serde_json::json!({
-                "token": token,
-                "role": a.role,
-                "machine": a.machine,
-                "project": project,
-                "url": url,
-                "written": written,
-                "kept": kept,
-            })
-        ));
-        return Ok(0);
-    }
-    // The env block, in bash and fish form — printed once; with --env-file it
-    // goes to a mode 600 file and only the path is printed.
-    let block = format!(
-        "# bash\nexport HBOARD_TOKEN='{token}'\nexport HBOARD_URL='{url}'\nexport HBOARD_PROJECT='{project}'\n# fish\nset -gx HBOARD_TOKEN '{token}'\nset -gx HBOARD_URL '{url}'\nset -gx HBOARD_PROJECT '{project}'\n"
-    );
-    if let Some(path) = &a.env_file {
-        #[cfg(unix)]
-        {
-            use std::io::Write as _;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(path)?;
-            f.write_all(block.as_bytes())?;
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::write(path, &block)?;
-        }
-        stdout_println(format_args!("env file: {path}"));
-    } else {
-        stdout_println(format_args!(
-            "enrolled {}/{} in project {}",
-            a.role, a.machine, project
-        ));
-        for f in &written {
-            stdout_println(format_args!("wrote {f}"));
-        }
-        for f in &kept {
-            stdout_println(format_args!("kept {f}"));
-        }
-        stdout_print(format_args!("{block}"));
-    }
-    Ok(0)
-}
-
 fn cmd_grants(
     role: &str,
     harness: &str,
     out: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let roles_path = hboard::first_run::absolute_config_file(&hboard_dir(), "roles.yaml");
     let roles = config::workflows::BoardConfig::load(&hboard_dir())?.roles;
     let r = roles
         .roles
         .get(role)
-        .ok_or_else(|| format!("unknown role '{role}' in .hboard/roles.yaml"))?;
+        .ok_or_else(|| format!("unknown role '{role}' in {}", roles_path.display()))?;
     let text = match harness {
-        "claude-code" => serde_json::to_string_pretty(&grants_claude_code(r))?,
-        "codex" => grants_codex(r, role),
+        "claude-code" => serde_json::to_string_pretty(&hboard::grants::grants_claude_code(r))?,
+        "codex" => hboard::grants::grants_codex(r, role),
         other => return Err(format!("unsupported harness '{other}'").into()),
     };
     match out {
@@ -1241,74 +1218,22 @@ fn cmd_grants(
     Ok(())
 }
 
-use hboard::board_tools_for;
-
-/// Generate Claude Code settings for a role, driven entirely by roles.yaml.
-fn grants_claude_code(role: &config::workflows::Role) -> serde_json::Value {
-    let mut allow: Vec<String> = vec!["Read".into()];
-    let mut deny: Vec<String> = vec![];
-    let has_write = role.tools.iter().any(|t| t == "write");
-    if has_write {
-        let glob = role
-            .worktree_glob
-            .clone()
-            .unwrap_or_else(|| ".hboard/worktrees/**".into());
-        allow.push(format!("Edit({glob})"));
-    } else {
-        deny.push("Edit".into());
-    }
-    if let Some(check) = &role.check {
-        allow.push(format!("Bash({check})"));
-    }
-    for tool in board_tools_for(role) {
-        allow.push(format!("mcp__hboard__{tool}"));
-    }
-    serde_json::json!({
-        "permissions": { "deny": deny, "allow": allow },
-        "_comment": "Guardrail, not a security boundary: use the harness sandbox for real isolation."
-    })
-}
-
-/// Generate Codex CLI TOML for a role: [`mcp_servers.hboard`] with `enabled_tools` inside.
-fn grants_codex(role: &config::workflows::Role, role_name: &str) -> String {
-    let tools = board_tools_for(role);
-    let tools_list = tools
-        .iter()
-        .map(|t| format!("\"{t}\""))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "# Guardrail for role '{role_name}', not a security boundary.\n[mcp_servers.hboard]\ncommand = \"hboard\"\nargs = [\"mcp\"]\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\", \"HBOARD_PROJECT\"]\nenabled_tools = [{tools_list}]\n"
-    )
-}
-
-/// The .mcp.json content for Claude Code: the token only via the environment
-/// (S3: `hboard enroll` writes this file verbatim, never the token into it).
-fn mcp_json_claude_code() -> serde_json::Value {
-    serde_json::json!({
-        "mcpServers": {
-            "hboard": {
-                "command": "hboard",
-                "args": ["mcp"],
-                "env": { "HBOARD_TOKEN": "${HBOARD_TOKEN}", "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}", "HBOARD_PROJECT": "${HBOARD_PROJECT:-default}" }
-            }
-        }
-    })
-}
-
 fn cmd_mcp_config(harness: &str) -> Result<(), Box<dyn std::error::Error>> {
     match harness {
         // .mcp.json for Claude Code: JSON, token only via the environment.
         "claude-code" => {
             stdout_println(format_args!(
                 "{}",
-                serde_json::to_string_pretty(&mcp_json_claude_code())?
+                serde_json::to_string_pretty(&hboard::grants::mcp_json_claude_code())?
             ));
         }
-        // C11: Codex wants TOML, not JSON — [mcp_servers.hboard] block.
+        // C11: Codex wants TOML, not JSON. Role limits live in `hboard grants`.
         "codex" => {
             stdout_println(format_args!(
                 "# Starts the hboard MCP shim. Guardrail, not a security boundary."
+            ));
+            stdout_println(format_args!(
+                "# Role limits are written by hboard grants and hboard enroll."
             ));
             stdout_println(format_args!("[mcp_servers.hboard]"));
             stdout_println(format_args!("command = \"hboard\""));
@@ -1476,6 +1401,16 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
         std::process::exit(1);
     }
     let v: serde_json::Value = resp.json().await?;
+    if v.json_field("ok").as_bool() == Some(true) {
+        let remote_version = v.json_field("version").as_str().unwrap_or("");
+        let remote_commit = v.json_field("commit").as_str().unwrap_or("");
+        if hboard::first_run::daemon_is_stale(remote_version, remote_commit) {
+            eprintln!(
+                "{}",
+                hboard::first_run::stale_line(remote_version, remote_commit)
+            );
+        }
+    }
     if json {
         stdout_println(format_args!("{}", serde_json::to_string_pretty(&v)?));
         return Ok(());
@@ -1619,12 +1554,17 @@ async fn cmd_pair(
         .unwrap_or_else(|| resolved.clone());
     let link = format!("{}/pair?code={}", base.trim_end_matches('/'), code);
     stdout_println(format_args!("open on the other device: {link}"));
+    stdout_println(format_args!(
+        "the link is valid for 5 minutes and works once"
+    ));
     // QR: explicit --qr, or a terminal without --no-qr.
     let want_qr = qr || (!no_qr && std::io::IsTerminal::is_terminal(&std::io::stdout()));
     if want_qr {
         match render_qr(&link) {
             Some(out) => stdout_print(format_args!("{out}")),
-            None => eprintln!("qrencode not available; the link above is the pairing link"),
+            None => eprintln!(
+                "qrencode not available; install it with `brew install qrencode` (macOS) or `apt install qrencode` (Debian/Ubuntu). The link above is the pairing link."
+            ),
         }
     }
     Ok(())
@@ -1818,6 +1758,9 @@ async fn run_daemon(
                 eprint!("{e}");
                 std::process::exit(2);
             }
+        }
+        for line in hboard::first_run::project_report_lines(&cfg) {
+            stdout_println(format_args!("{line}"));
         }
         stdout_println(format_args!("ok"));
         return Ok(());

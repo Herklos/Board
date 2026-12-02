@@ -1,5 +1,5 @@
 {
-  "_comment": "Guardrail, not a security boundary: use the harness sandbox for real isolation.",
+  "_comment": "Checked 2026-12-02 at code.claude.com/docs/en/permissions: deny Edit with no Edit allow blocks edits in the permission dialog. This file does not set sandbox.enabled, so it is not an OS sandbox.",
   "permissions": {
     "allow": [
       "Read",

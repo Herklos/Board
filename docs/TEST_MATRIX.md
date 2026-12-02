@@ -260,3 +260,18 @@
 | PL-50 doctor compares memberships across databases without exposing secrets | crates/hboard/tests/h7_doctor.rs | pass |
 | PL-50 multi-project token canary across output, logs and database files | crates/hboard/tests/h5_logging.rs | pass |
 | PL-52 stable library error codes, inherited descriptions and legacy role loading | crates/hboard-core/tests/config_errors.rs | pass |
+
+## Work order 13
+
+| Test | File | Status |
+|---|---|---|
+| stale_daemon_is_reported_on_up_status_and_doctor | crates/hboard/tests/w13_first_run.rs | pass |
+| same_binary_is_not_stale_and_restart_keeps_the_database | crates/hboard/tests/w13_first_run.rs | pass |
+| restart_refuses_a_non_hboard_listener | crates/hboard/tests/w13_first_run.rs | pass |
+| stop_is_a_noop_when_nothing_is_listening | crates/hboard/tests/w13_first_run.rs | pass |
+| daemon_home_is_refused | crates/hboard/tests/w13_first_run.rs | pass |
+| fresh_directory_inits_and_validates | crates/hboard/tests/w13_first_run.rs | pass |
+| empty_roles_names_the_file | crates/hboard/tests/w13_first_run.rs | pass |
+| daemon_check_names_projects_and_an_empty_list | crates/hboard/tests/w13_first_run.rs | pass |
+| enroll_prints_bash_and_fish_and_launch_hides_the_token | crates/hboard/tests/w13_first_run.rs | pass |
+| reverse_harness_pairing_accepted_and_same_family_refused | crates/hboard/tests/w13_first_run.rs | pass |

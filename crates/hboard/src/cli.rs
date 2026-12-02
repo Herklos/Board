@@ -3,6 +3,21 @@
 
 use clap::{Parser, Subcommand};
 
+/// `questions` subcommands: list passed questions, or answer one.
+#[derive(Debug, Subcommand)]
+pub enum QuestionsAction {
+    /// List questions that have been passed up to the person.
+    List,
+    /// Answer one passed question. The answer is `--answer` or stdin.
+    Answer {
+        /// Question id.
+        id: String,
+        /// Answer text. When omitted, one line is read from stdin.
+        #[arg(long)]
+        answer: Option<String>,
+    },
+}
+
 /// Parsed `hboard` command line.
 #[derive(Debug, Parser)]
 #[command(
@@ -36,10 +51,15 @@ pub enum Commands {
         /// Run the daemon in this process (for service managers).
         #[arg(long)]
         foreground: bool,
-        /// Print {"url","pid","started","version"} and nothing else.
+        /// Print {"url","pid","started","version","stale"} and nothing else on stdout.
         #[arg(long)]
         json: bool,
     },
+    /// Stop the running daemon after proving it is this user's hboard, then start one.
+    Restart,
+    /// Stop the running daemon after proving it is this user's hboard.
+    /// A no-op (exit 0) when nothing is listening.
+    Stop,
     /// Run the stdio MCP shim (started by a harness).
     Mcp,
     /// Create .hboard/ in the current repo with examples.
@@ -54,10 +74,14 @@ pub enum Commands {
         action: TokenAction,
     },
     /// S3: one-command agent setup — create (or rotate) a role token through
-    /// the running daemon and write the harness files plus the env block.
+    /// the running daemon, write the harness files and the grants file, and
+    /// print the launch command for one shell.
     Enroll {
-        /// The role to enroll (must exist in roles.yaml).
-        role: String,
+        /// The role to enroll (must exist in roles.yaml). Omit with `--all`.
+        role: Option<String>,
+        /// Enroll every role in roles.yaml, one token each.
+        #[arg(long)]
+        all: bool,
         /// This machine's name, e.g. laptop.
         #[arg(long)]
         machine: String,
@@ -65,11 +89,10 @@ pub enum Commands {
         /// several).
         #[arg(long)]
         project: Option<String>,
-        /// Harness files to write: claude-code (.mcp.json), codex (config.toml)
-        /// or none.
+        /// Harness files to write: claude-code, codex, or none.
         #[arg(long, default_value = "none")]
         harness: String,
-        /// Directory for the harness files (default: the current directory).
+        /// Directory for the harness files (default: `./.hboard/harness`).
         #[arg(long)]
         dir: Option<String>,
         /// Replace an existing token for this role/machine instead of exiting 4.
@@ -81,6 +104,21 @@ pub enum Commands {
         /// Print one JSON object instead of the env block.
         #[arg(long)]
         json: bool,
+        /// Shell of the printed environment lines: `bash` or `fish`.
+        /// Defaults to fish when `$SHELL` ends in `fish`, otherwise bash.
+        #[arg(long)]
+        shell: Option<String>,
+    },
+    /// Exec a harness with the role token in the environment only.
+    Launch {
+        /// Role whose `~/.hboard/env/<role>.env` is read.
+        role: String,
+        /// `claude-code` or `codex`. Defaults to the harness recorded at enroll.
+        #[arg(long)]
+        harness: Option<String>,
+        /// Env file to read. Defaults to `~/.hboard/env/<role>.env`.
+        #[arg(long)]
+        env_file: Option<String>,
     },
     /// Write per-role harness settings.
     Grants {
@@ -193,6 +231,15 @@ pub enum Commands {
         no_qr: bool,
         /// Daemon base URL; defaults to the running daemon or `HBOARD_URL`.
         #[arg(long)]
+        url: Option<String>,
+    },
+    /// List passed questions, or answer one, through the owner routes.
+    Questions {
+        /// List, or answer one question.
+        #[command(subcommand)]
+        action: QuestionsAction,
+        /// Daemon base URL; defaults to the running daemon or `HBOARD_URL`.
+        #[arg(long, global = true)]
         url: Option<String>,
     },
     /// S5: list paired devices, or revoke one.

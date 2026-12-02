@@ -1,8 +1,7 @@
 #!/usr/bin/env fish
-# HBoard field-run demo: temp project, daemon, two role tokens, one task.
-# Never prints a token after its first display and never writes one to a file.
+# HBoard field-run demo: temp project, daemon, two role enrollments, one task.
+# The token is printed once by hboard enroll. This script does not print it again.
 
-set -l repo_root (git rev-parse --show-toplevel)
 set -l work (mktemp -d /tmp/hboard-demo-XXXXXX)
 set -gx HOME $work/home
 mkdir -p $HOME
@@ -13,49 +12,24 @@ hboard init
 echo ">> hboard validate:"
 hboard validate
 
-# Run from the loaded .hboard/: one explicit project rooted at this directory,
-# so the daemon loads $work/.hboard/ (roles, teams, workflows, skills).
-printf 'listen: 127.0.0.1:7878\nprojects:\n  - name: default\n    repo_path: %s\n    trunk: main\n    adapter: sqlite\n    db_path: %s/.hboard/default/board.db\n' $work $HOME > $HOME/.hboard/daemon.yaml
-echo ">> daemon.yaml (the daemon runs from the loaded .hboard/):"
+# One project rooted at this directory. Port 0 lets the daemon pick a free port.
+printf 'listen: 127.0.0.1:0\nprojects:\n  - name: default\n    repo_path: %s\n    trunk: main\n    adapter: sqlite\n    db_path: %s/.hboard/default/board.db\n' $work $HOME > $HOME/.hboard/daemon.yaml
+echo ">> daemon.yaml:"
 cat $HOME/.hboard/daemon.yaml
 
-# Start the daemon in the background.
-set -l daemon_log $work/daemon.log
-hboard daemon >$daemon_log 2>&1 &
-set -l daemon_pid $last_pid
-sleep 1
-if not kill -0 $daemon_pid 2>/dev/null
-    echo "daemon failed to start; log:"; cat $daemon_log; exit 1
-end
-echo "Daemon running (pid $daemon_pid), UI at http://127.0.0.1:7878/login"
+hboard up
 
-# Tokens are shown exactly once; keep them in variables only.
-set -l builder_token (hboard token create --role builder --machine laptop-a | string replace -r '^.*token: ' '' | head -n 1)
-set -l reviewer_token (hboard token create --role reviewer --machine laptop-b | string replace -r '^.*token: ' '' | head -n 1)
-echo "Builder token (shown once): $builder_token"
-echo "Reviewer token (shown once): $reviewer_token"
+# One command per role. Enroll prints the token once and the launch line.
+hboard enroll builder --machine laptop-a --harness claude-code --shell fish
+hboard enroll reviewer --machine laptop-b --harness codex --shell fish
 
-# Generated harness files (guardrails, not security boundaries).
-hboard grants builder --harness claude-code --out $work/builder.settings.json
-hboard grants reviewer --harness codex --out $work/reviewer.toml
-hboard mcp-config --harness claude-code > $work/.mcp.json
-hboard mcp-config --harness codex > $work/codex-mcp.toml
-echo "Wrote $work/builder.settings.json, $work/reviewer.toml, $work/.mcp.json, $work/codex-mcp.toml"
-
-# File two example items with the CLI (uses the UI secret from $HOME/.hboard/ui-secret):
-# one task on coding-task, and one spec row on spec-change — the spec-change
-# flow ends in `gate: human.approve`, which produces the gate decision below.
 hboard file --kind task --title 'Demo: ping endpoint' --criterion '[test] GET /ping returns 200' --workflow coding-task
 hboard file --kind spec_row --title 'Demo: rate limit' --criterion '[test] 429 after 100 req/s' --workflow spec-change
-echo "Filed both items. Once the planner and reviewer steps of the spec row have run,"
-echo "its gate approval appears on the needs-you list (http://127.0.0.1:7878/ after"
-echo "logging in) — that is where the gate decision happens: press Approve or Decline."
+echo "Filed both items. Gate approvals show up on the needs-you list after you log in."
 echo "The same form is on the board page as 'New item'."
 
 echo ""
-echo "Launch a builder session (Claude Code) on computer A:"
-echo "  cd $work && HBOARD_TOKEN=<builder token> claude --settings $work/builder.settings.json"
-echo "Launch a reviewer session (Codex CLI) on computer B (tailnet):"
-echo "  cd $work && HBOARD_TOKEN=<reviewer token> codex --config $work/reviewer.toml"
-echo "Approve spec changes in the web UI: http://127.0.0.1:7878/login"
-echo "Stop the daemon with: kill $daemon_pid"
+echo "Builder on Claude Code:  cd $work; and hboard launch builder --harness claude-code"
+echo "Reviewer on Codex:       cd $work; and hboard launch reviewer --harness codex"
+echo "Reverse pairing: enroll builder --harness codex and reviewer --harness claude-code, then hboard launch."
+echo "Stop the daemon with: hboard stop"

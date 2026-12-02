@@ -139,8 +139,8 @@ fn on_path(bin: &str) -> bool {
         .is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(bin).exists()))
 }
 
-fn check_board_roles(project: &str, board: &BoardConfig, out: &mut Vec<Check>) {
-    let problems = validate(board);
+fn check_board_roles(project: &str, dir: &Path, board: &BoardConfig, out: &mut Vec<Check>) {
+    let problems = crate::first_run::qualify_problems(dir, validate(board));
     if problems.is_empty() {
         out.push(Check::ok(format!("project {project}: .hboard validates")));
     }
@@ -364,7 +364,7 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         // Config validates (D1: config_dir override, else <repo_path>/.hboard/).
         let hb = crate::config_dir_of(p);
         match BoardConfig::load_with_library(&hb, cfg.roles_library.as_deref()) {
-            Ok(board) => check_board_roles(name, &board, &mut out),
+            Ok(board) => check_board_roles(name, &hb, &board, &mut out),
             Err(e) => out.push(Check::fail(format!("project {name}: .hboard loads"), e)),
         }
         // Database file mode first (SqliteStore::open tightens it to 0600,
@@ -579,8 +579,88 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
                 "git init / clone the project repo, or fix repo_path in daemon.yaml",
             ));
         }
+        harness_file_checks(name, &hb, &mut out);
     }
     check_identity_memberships(&projects, &mut out);
+    out
+}
+
+fn harness_file_checks(name: &str, hb: &Path, out: &mut Vec<Check>) {
+    let Ok(board) = hboard_core::config::workflows::BoardConfig::load(hb) else {
+        return;
+    };
+    let harness_dir = hb.join("harness");
+    for (role_name, role) in &board.roles.roles {
+        let settings = harness_dir.join(format!("{role_name}.settings.json"));
+        if settings.is_file() {
+            match serde_json::to_string_pretty(&crate::grants::grants_claude_code(role)) {
+                Ok(expected) => compare_harness(out, name, &settings, &expected),
+                Err(err) => out.push(Check::fail(
+                    format!("project {name}: harness {}", settings.display()),
+                    err.to_string(),
+                )),
+            }
+        }
+        let toml_path = harness_dir.join(format!("{role_name}.toml"));
+        if toml_path.is_file() {
+            let expected = crate::grants::grants_codex(role, role_name);
+            compare_harness(out, name, &toml_path, &expected);
+        }
+    }
+}
+
+fn compare_harness(out: &mut Vec<Check>, name: &str, path: &Path, expected: &str) {
+    match std::fs::read_to_string(path) {
+        Ok(actual) if actual.trim() == expected.trim() => {
+            out.push(Check::ok(format!(
+                "project {name}: harness {} matches roles.yaml",
+                path.display()
+            )));
+        }
+        Ok(_) => out.push(Check::warn(
+            format!(
+                "project {name}: harness {} does not match roles.yaml",
+                path.display()
+            ),
+            "remove the file and re-run hboard enroll",
+        )),
+        Err(err) => out.push(Check::warn(
+            format!("project {name}: harness {} unreadable", path.display()),
+            err.to_string(),
+        )),
+    }
+}
+
+/// Live checks against a daemon that answered `/v1/status` with our secret.
+#[must_use]
+pub fn live_daemon_checks(
+    status: &Value,
+    configured_listen: &str,
+    public_url: Option<&str>,
+) -> Vec<Check> {
+    let mut out = Vec::new();
+    let version = status
+        .get("version")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let commit = status
+        .get("commit")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    if crate::first_run::daemon_is_stale(version, commit) {
+        out.push(Check::warn(
+            crate::first_run::stale_line(version, commit),
+            "hboard restart",
+        ));
+    }
+    if let Some(bound) = status.get("listen").and_then(|value| value.as_str()) {
+        for warning in crate::first_run::bind_warnings(public_url, configured_listen, bound) {
+            out.push(Check::warn(
+                warning,
+                "edit ~/.hboard/daemon.yaml, then run hboard restart",
+            ));
+        }
+    }
     out
 }
 

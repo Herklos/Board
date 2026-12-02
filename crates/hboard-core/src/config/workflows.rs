@@ -36,8 +36,10 @@ pub struct Role {
     pub description: Option<String>,
     /// Skill directory under `.hboard/skills/` this role's session follows.
     pub skill: String,
-    /// Tool names granted to the role (`read`, `write`, `shell`, `test`, `spec`).
-    /// `write` grants submit and `test` grants verify.
+    /// Tool names granted to the role (`read`, `write`, `shell`, `test`, `spec`,
+    /// `coordinate`). `write` grants submit, `test` grants verify, and
+    /// `coordinate` grants `answer_question` and `pass_up`. Shipped examples
+    /// leave `coordinate` unassigned.
     #[serde(default)]
     pub tools: Vec<String>,
     /// Record kinds this role reads.
