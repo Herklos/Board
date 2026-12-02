@@ -136,6 +136,9 @@
 | resource_released_on_submit | crates/hboard/tests/n4_resources.rs | pass |
 | resource_released_on_expiry | crates/hboard/tests/n4_resources.rs | pass |
 | all_or_nothing_acquisition | crates/hboard/tests/n4_resources.rs | pass |
+| holder_reclaim_of_a_newer_step_leaves_the_oldest_waiter | crates/hboard/tests/n4_resources.rs | pass |
+| two_and_three_waiters_are_served_oldest_first | crates/hboard/tests/n4_resources.rs | pass |
+| unclaimable_waiter_does_not_block_past_its_reservation | crates/hboard/tests/n4_resources.rs | pass |
 | unknown_resource_refused_by_validator | crates/hboard/tests/n4_resources.rs | pass |
 | v3_database_upgrades_to_resource_leases | crates/hboard-sqlite/tests/migrations.rs | pass |
 | app_serves_dir_bundle_with_content_types | crates/hboard/tests/s1_app.rs | pass |

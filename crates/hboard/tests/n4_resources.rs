@@ -71,6 +71,16 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
         board.workflows.retain(|w| w.name != name);
         board.workflows.push(wf);
     }
+    // Reviewer step on the same capacity-1 resource, for the head-of-line case.
+    let mut review = base;
+    review.name = "review-task".to_string();
+    if let Some(FlowEntry::Step(se)) = review.flow.first_mut() {
+        se.step = "reviewer.verify".to_string();
+        se.uses = Some(serde_json::json!(["test-db"]));
+        se.on_reject = None;
+    }
+    board.workflows.retain(|w| w.name != "review-task");
+    board.workflows.push(review);
     let engine = Engine::new(
         std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
         std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
@@ -268,6 +278,128 @@ fn all_or_nothing_acquisition() {
     assert_eq!(*cw.json_field("record_id"), w);
     assert_eq!(store.list_resource_leases("test-db").unwrap().len(), 1);
     assert_eq!(store.list_resource_leases("gpu").unwrap().len(), 1);
+}
+
+/// Capacity-1 `test-db`. A, B, and C are filed in that order. The holder
+/// claims A, submits (the lease is released), and re-claims C by record id
+/// before anyone claims B. C is newer. B has waited longer, so C must not
+/// take the resource even though C's holder asked first.
+#[test]
+fn holder_reclaim_of_a_newer_step_leaves_the_oldest_waiter() {
+    let (engine, store, _clock) = fixture();
+    let a = file(&engine, "A", "coding-task", "fa");
+    let b = file(&engine, "B", "coding-task", "fb");
+    let c = file(&engine, "C", "coding-task", "fc");
+    let holder = join(&engine, "b-one-tok", "claude-sonnet", "builder", "jh");
+
+    let cl = engine.claim_next(&holder, Some(&a), "c1").unwrap();
+    assert_eq!(*cl.json_field("record_id"), a);
+    engine
+        .submit(
+            &holder,
+            cl.json_field("step_id").as_str().unwrap(),
+            "aaa111",
+            EV_OK,
+            "s1",
+        )
+        .unwrap();
+    assert!(store.list_resource_leases("test-db").unwrap().is_empty());
+
+    let err = engine.claim_next(&holder, Some(&c), "c2").unwrap_err();
+    assert!(
+        format!("{err:?}").contains("resource_busy"),
+        "newer step must wait: {err:?}"
+    );
+    assert!(
+        store.list_resource_leases("test-db").unwrap().is_empty(),
+        "the re-claim must not take the lease"
+    );
+    let next = engine.claim_next(&holder, None, "c3").unwrap();
+    assert_eq!(
+        *next.json_field("record_id"),
+        b,
+        "oldest waiter is B: {next}"
+    );
+}
+
+/// Two waiters, then a third. Targeted claims of the newer records stay
+/// `resource_busy` until each older waiter has been served.
+#[test]
+fn two_and_three_waiters_are_served_oldest_first() {
+    let (engine, _store, _clock) = fixture();
+    let a = file(&engine, "A", "coding-task", "fa");
+    let b = file(&engine, "B", "coding-task", "fb");
+    let c = file(&engine, "C", "coding-task", "fc");
+    let holder = join(&engine, "b-one-tok", "claude-sonnet", "builder", "j1");
+
+    let err = engine.claim_next(&holder, Some(&b), "c-b").unwrap_err();
+    assert!(format!("{err:?}").contains("resource_busy"), "{err:?}");
+    let err = engine.claim_next(&holder, Some(&c), "c-c").unwrap_err();
+    assert!(format!("{err:?}").contains("resource_busy"), "{err:?}");
+
+    let first = engine.claim_next(&holder, None, "c1").unwrap();
+    assert_eq!(*first.json_field("record_id"), a, "{first}");
+    engine
+        .submit(
+            &holder,
+            first.json_field("step_id").as_str().unwrap(),
+            "aaa111",
+            EV_OK,
+            "s1",
+        )
+        .unwrap();
+
+    let err = engine.claim_next(&holder, Some(&c), "c-c2").unwrap_err();
+    assert!(
+        format!("{err:?}").contains("resource_busy"),
+        "C is still behind B: {err:?}"
+    );
+    let second = engine.claim_next(&holder, None, "c2").unwrap();
+    assert_eq!(*second.json_field("record_id"), b, "{second}");
+    engine
+        .submit(
+            &holder,
+            second.json_field("step_id").as_str().unwrap(),
+            "bbb222",
+            EV_OK,
+            "s2",
+        )
+        .unwrap();
+
+    let third = engine.claim_next(&holder, None, "c3").unwrap();
+    assert_eq!(*third.json_field("record_id"), c, "{third}");
+}
+
+/// A builder step with no builder session reserves test-db only for
+/// `lease_minutes` (30). A reviewer who arrives inside that window waits.
+/// After the window, the reviewer takes the resource and the builder step
+/// stays queued.
+#[test]
+fn unclaimable_waiter_does_not_block_past_its_reservation() {
+    let (engine, store, clock) = fixture();
+    let older = file(&engine, "Older", "coding-task", "fo");
+    let newer = file(&engine, "Newer", "review-task", "fn");
+    let reviewer = join(&engine, "r-one-tok", "gpt-4", "reviewer", "jr");
+
+    let err = engine
+        .claim_next(&reviewer, Some(&newer), "c1")
+        .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("resource_busy"),
+        "inside the reservation: {err:?}"
+    );
+    assert!(store.list_resource_leases("test-db").unwrap().is_empty());
+
+    clock.advance(30 * 60);
+    let cl = engine.claim_next(&reviewer, Some(&newer), "c2").unwrap();
+    assert_eq!(*cl.json_field("record_id"), newer, "{cl}");
+    assert_eq!(store.list_resource_leases("test-db").unwrap().len(), 1);
+    let waiting = store
+        .list_steps_by_state("default", "queued")
+        .unwrap()
+        .into_iter()
+        .find(|step| step.record_id == older);
+    assert!(waiting.is_some(), "the builder step stays queued");
 }
 
 const ROLES: &str = "roles:\n  builder:  { skill: build,  tools: [read] }\n  reviewer: { skill: verify, tools: [read], independent_of: builder }\n";

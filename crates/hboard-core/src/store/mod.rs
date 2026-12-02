@@ -465,6 +465,20 @@ pub trait Store: Send + Sync {
         role: &str,
         team: &str,
     ) -> Result<Vec<Step>, StoreError>;
+    /// Queued and verifying steps, oldest row first.
+    ///
+    /// The SQLite adapter orders both states by `rowid`. The default
+    /// concatenates the queued list and then the verifying list, and each of
+    /// those lists is already oldest-first.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
+    fn list_resource_waiters(&self, project: &str) -> Result<Vec<Step>, StoreError> {
+        let mut steps = self.list_steps_by_state(project, "queued")?;
+        steps.extend(self.list_steps_by_state(project, "verifying")?);
+        Ok(steps)
+    }
     /// W8-1: batch form of [`Store::get_step`]; see
     /// [`Store::list_records_by_ids`] for the fallback semantics.
     ///

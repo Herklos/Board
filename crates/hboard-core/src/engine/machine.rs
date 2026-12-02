@@ -678,6 +678,61 @@ impl Engine {
         }
     }
 
+    /// DN-92: true when an older waiter still has a claim on one of `uses`.
+    ///
+    /// A matching session reserves the waiter with no timeout. A waiter with
+    /// no session of its role and team reserves each overlapping resource only
+    /// until the record's `created_at` plus that resource's `lease_minutes`.
+    fn older_waiter_reserved(
+        &self,
+        store: &dyn Store,
+        step: &Step,
+        uses: &[String],
+        now: &str,
+    ) -> Result<bool, EngineError> {
+        let waiters = store.list_resource_waiters(&self.config.project)?;
+        let Some(pos) = waiters.iter().position(|waiter| waiter.id == step.id) else {
+            return Ok(false);
+        };
+        let sessions = store.list_sessions()?;
+        let now_epoch = parse_epoch(now).unwrap_or(0);
+        for older in waiters.iter().take(pos) {
+            if older.state == "verifying" && older.lease_owner.is_some() {
+                continue;
+            }
+            let older_uses = Self::uses_of_step(store, older);
+            if !uses
+                .iter()
+                .any(|name| older_uses.iter().any(|used| used == name))
+            {
+                continue;
+            }
+            let claimable = sessions
+                .iter()
+                .any(|session| session.role == older.role && session.team == older.team);
+            if claimable {
+                return Ok(true);
+            }
+            let created = store.get_record(&older.record_id)?.created_at;
+            let Some(start) = parse_epoch(&created) else {
+                continue;
+            };
+            for name in uses {
+                if !older_uses.iter().any(|used| used == name) {
+                    continue;
+                }
+                let Some(def) = self.config.board.resources.resources.get(name) else {
+                    continue;
+                };
+                let window = def.lease_minutes.saturating_mul(60);
+                if start.saturating_add(window) > now_epoch {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// N4: acquire every resource the step uses, all-or-nothing (the caller
     /// runs inside one transaction). Ok(false) means at least one resource is
     /// at capacity and nothing was acquired.
@@ -690,6 +745,10 @@ impl Engine {
         let uses = Self::uses_of_step(store, step);
         if uses.is_empty() {
             return Ok(true);
+        }
+        // DN-92: an older waiter keeps the resource ahead of this step.
+        if self.older_waiter_reserved(store, step, &uses, now)? {
+            return Ok(false);
         }
         // Count first so a busy resource leaves no partial acquisition.
         for name in &uses {

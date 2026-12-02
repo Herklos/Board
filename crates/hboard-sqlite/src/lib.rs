@@ -717,6 +717,11 @@ impl Store for SqliteStore {
         list_steps_by_state(&c, project, state)
     }
 
+    fn list_resource_waiters(&self, project: &str) -> Result<Vec<Step>, StoreError> {
+        let c = self.lock()?;
+        list_resource_waiters(&c, project)
+    }
+
     fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {
         let c = self.lock()?;
         list_steps_for_record(&c, record_id)
@@ -1164,6 +1169,21 @@ pub(crate) fn update_step(c: &Connection, s: &Step) -> Result<(), StoreError> {
             params![s.id, s.run_id, s.record_id, s.flow_index, s.name, s.role, s.team, s.state, s.attempt, s.max_attempts, s.lease_owner, s.lease_expires_at, s.last_activity_at, s.next_run_at, s.commit_sha, s.payload_json],
         ).map_err(sql_err)?;
     Ok(())
+}
+
+pub(crate) fn list_resource_waiters(
+    c: &Connection,
+    _project: &str,
+) -> Result<Vec<Step>, StoreError> {
+    let mut stmt = c
+        .prepare("SELECT * FROM steps WHERE state IN ('queued', 'verifying') ORDER BY rowid ASC")
+        .map_err(sql_err)?;
+    let rows = stmt.query_map(params![], row_to_step).map_err(sql_err)?;
+    let mut out = vec![];
+    for r in rows {
+        out.push(r.map_err(sql_err)?);
+    }
+    Ok(out)
 }
 
 pub(crate) fn list_steps_by_state(
@@ -1891,6 +1911,10 @@ impl Store for TxView<'_> {
 
     fn list_steps_by_state(&self, project: &str, state: &str) -> Result<Vec<Step>, StoreError> {
         list_steps_by_state(self.0, project, state)
+    }
+
+    fn list_resource_waiters(&self, project: &str) -> Result<Vec<Step>, StoreError> {
+        list_resource_waiters(self.0, project)
     }
 
     fn list_steps_for_record(&self, record_id: &str) -> Result<Vec<Step>, StoreError> {

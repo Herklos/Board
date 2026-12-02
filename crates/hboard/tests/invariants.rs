@@ -7,7 +7,7 @@
 //! H4: a seeded invariant test. An in-tree xorshift generator (no rand crate)
 //! drives random sequences of operations over three builders, two reviewers
 //! of different families and two projects. After EVERY operation the
-//! invariants I1-I11 are checked on both stores; the first failure prints the
+//! invariants I1-I12 are checked on both stores; the first failure prints the
 //! seed and the operation trace.
 //!
 //! Defaults: 200 seeds (`HBOARD_SEEDS=n` overrides, `HBOARD_SEED=k` reruns one
@@ -15,9 +15,9 @@
 
 use hboard::JsonField;
 use hboard_core::config::workflows::{BoardConfig, FlowEntry, ResourceDef};
-use hboard_core::engine::clock::{format_epoch, Clock, FakeClock};
+use hboard_core::engine::clock::{format_epoch, parse_epoch, Clock, FakeClock};
 use hboard_core::engine::machine::{Engine, EngineConfig};
-use hboard_core::store::{Agent, RecordFilter, Store};
+use hboard_core::store::{Agent, Event, RecordFilter, Session, Store};
 use hboard_sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -442,8 +442,146 @@ fn all_events(store: &SqliteStore, project: &str) -> Vec<hboard_core::store::Eve
     out
 }
 
-/// Check I1-I11 on one project store. Returns violations.
-#[expect(clippy::too_many_lines, reason = "I1 through I11 are checked together")]
+/// Resources named by the pinned flow entry at `flow_index`.
+fn step_uses(engine: &Engine, workflow: &str, flow_index: i64) -> Vec<String> {
+    let Some(wf) = engine
+        .config
+        .board
+        .workflows
+        .iter()
+        .find(|w| w.name == workflow)
+    else {
+        return Vec::new();
+    };
+    let Ok(idx) = usize::try_from(flow_index) else {
+        return Vec::new();
+    };
+    let Some(FlowEntry::Step(entry)) = wf.flow.get(idx) else {
+        return Vec::new();
+    };
+    entry
+        .uses
+        .as_ref()
+        .and_then(|uses| uses.as_array())
+        .map_or_else(Vec::new, |items| {
+            items
+                .iter()
+                .filter_map(|value| value.as_str().map(ToString::to_string))
+                .collect()
+        })
+}
+
+/// Epoch seconds for a daemon timestamp. `None` when it does not parse.
+fn stamp(value: &str) -> Option<i64> {
+    if !value.ends_with('Z') {
+        return None;
+    }
+    let epoch = parse_epoch(value);
+    if epoch == 0 {
+        None
+    } else {
+        Some(epoch)
+    }
+}
+
+/// Sequence of the record's `file` event. That order matches `steps.rowid`
+/// for the step created when the record is filed. `Step` does not carry `rowid`.
+fn file_seq(events: &[Event], record_id: &str) -> Option<i64> {
+    events
+        .iter()
+        .find(|event| event.kind == "file" && event.record_id.as_deref() == Some(record_id))
+        .map(|event| event.seq)
+}
+
+/// I12 (DN-92): an active lease is not newer than a still-reserved waiter
+/// on the same resource.
+///
+/// Newer means a later `file` event and a strictly later `created_at`.
+/// Equal timestamps are not a violation. A session of the waiter's role and
+/// team reserves it with no timeout. With no such session the reservation
+/// lasts until `created_at` plus that resource's `lease_minutes`.
+fn i12_older_reserved_waiter(
+    store: &SqliteStore,
+    engine: &Engine,
+    project: &str,
+    now: &str,
+    sessions: &[Session],
+    events: &[Event],
+) -> Vec<String> {
+    let mut violations = Vec::new();
+    let now_epoch = parse_epoch(now);
+    let queued = store.list_steps_by_state(project, "queued").unwrap();
+    let verifying = store.list_steps_by_state(project, "verifying").unwrap();
+    for (name, def) in &engine.config.board.resources.resources {
+        let leases = store.list_resource_leases(name).unwrap();
+        for lease in leases
+            .iter()
+            .filter(|lease| lease.expires_at.as_str() > now)
+        {
+            let Ok(holder) = store.get_step(&lease.step_id) else {
+                continue;
+            };
+            let Ok(holder_rec) = store.get_record(&holder.record_id) else {
+                continue;
+            };
+            if holder_rec.project != project {
+                continue;
+            }
+            let Some(holder_at) = stamp(&holder_rec.created_at) else {
+                continue;
+            };
+            let Some(holder_seq) = file_seq(events, &holder.record_id) else {
+                continue;
+            };
+            for waiter in queued.iter().chain(verifying.iter()) {
+                if waiter.id == holder.id
+                    || (waiter.state == "verifying" && waiter.lease_owner.is_some())
+                {
+                    continue;
+                }
+                let Ok(rec) = store.get_record(&waiter.record_id) else {
+                    continue;
+                };
+                if rec.project != project {
+                    continue;
+                }
+                let Some(workflow) = rec.workflow.as_deref() else {
+                    continue;
+                };
+                let overlaps = step_uses(engine, workflow, waiter.flow_index)
+                    .iter()
+                    .any(|used| used == name);
+                if !overlaps {
+                    continue;
+                }
+                let Some(waiter_at) = stamp(&rec.created_at) else {
+                    continue;
+                };
+                let Some(waiter_seq) = file_seq(events, &waiter.record_id) else {
+                    continue;
+                };
+                if waiter_at >= holder_at || waiter_seq >= holder_seq {
+                    continue;
+                }
+                let claimable = sessions
+                    .iter()
+                    .any(|session| session.role == waiter.role && session.team == waiter.team);
+                let window = def.lease_minutes.saturating_mul(60);
+                let reserved = claimable || waiter_at.saturating_add(window) > now_epoch;
+                if reserved {
+                    violations.push(format!(
+                        "I12: resource {name} is leased by step {} while older waiter {} is still reserved",
+                        holder.id, waiter.id
+                    ));
+                }
+            }
+        }
+    }
+    violations
+}
+
+/// Check I1-I12 on one project store. Returns violations.
+#[expect(clippy::too_many_lines, reason = "I1 through I12 are checked together")]
 fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<String> {
     let mut v = Vec::new();
     let steps = all_steps(store, project);
@@ -673,6 +811,10 @@ fn check(store: &SqliteStore, engine: &Engine, project: &str, now: &str) -> Vec<
             ));
         }
     }
+
+    v.extend(i12_older_reserved_waiter(
+        store, engine, project, now, &sessions, &events,
+    ));
     v
 }
 
