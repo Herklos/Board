@@ -201,3 +201,7 @@ Started 2026-12-01T18:18:21Z on `origin/main` at `4bb5bd8584867f1edff1236bc07a20
 Z1 verified eight real worlds through CLI, MCP and HTTP. The daemon refused to start with an invalid eighth project. The renderable eight-project world uses a valid empty eighth project. Fresh approvals are dated by the daemon clock, so the five day-old rows and a fully omitted optional-field response remain unverified.
 
 Z2 stopped on U-002. The Rust-rendered /legacy board measured 172 px wide in a 160 px viewport in two real worlds. U-001 was fixed with a failing-then-passing Chrome width assertion. The partial coverage, findings and stop are recorded in [UI_REPORT_4.md](UI_REPORT_4.md).
+
+## Reprise Z3–Z9
+
+Rebase sur `da9d324517a1a716ece42fa887e2d27d007dc6ca`. La reprise suit [les consignes reçues](UI_ORDER_5.md).
