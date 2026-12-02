@@ -1,5 +1,7 @@
 //! SQLite adapter: the only storage backend in v0.
 
+pub mod content;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
@@ -100,10 +102,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
          CREATE INDEX events_project_seq ON events(project, seq);
          CREATE INDEX steps_record_run_flow_id ON steps(record_id, run_id, flow_index, id);",
     ),
+    (8, "approved content and publish outbox", content::MIGRATION),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -1785,6 +1788,10 @@ unsafe impl Send for TxView<'_> {}
 unsafe impl Sync for TxView<'_> {}
 
 impl Store for TxView<'_> {
+    fn promote_approval_content(&self, approval_id: &str, now: i64) -> Result<bool, StoreError> {
+        content::promote(self.0, approval_id, now)
+    }
+
     fn create_record(&self, rec: &Record) -> Result<(), StoreError> {
         create_record(self.0, rec)
     }

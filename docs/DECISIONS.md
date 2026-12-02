@@ -339,3 +339,19 @@ their role from that membership and display their model as declared. Sessions
 count as quiet after half the configured inactivity interval and as at risk
 when they reach the full interval. Revoked machines remain visible with zero
 live sessions.
+
+## DN-46 — Content identity and publication
+
+The v1 SHA-256 input is the UTF-8 prefix `hboard-content-v1\n` followed by
+compact JSON for the pair of body string and structured fields. Object keys
+are sorted recursively and array order is preserved. Document and revision
+IDs address immutable revision records. Equal bodies and fields share a
+digest even across revision IDs. Links and authorship are revision metadata.
+
+A pending gate binds a proposal to one adapter and revision. Approval
+commits the pointer, approved mirror, and publish job in the engine
+transaction. The approval ID is the stable job ID. The publisher reads the
+approved mirror, releases the database lock before adapter calls, and
+retries with a capped exponential delay. An interrupted or competing
+publisher can replay a write, so adapters must make identical writes
+idempotent. Canon can read the verified approved mirror during an outage.

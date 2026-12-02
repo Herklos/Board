@@ -239,3 +239,13 @@
 | e9_config_fuzz_seeded_validate_and_doctor_agree | crates/hboard/tests/e2e_config_fuzz.rs (30 seeded mutations via real binary, HBOARD_SEED) | pass |
 | e10_sigterm_under_load_then_restart_consistent | crates/hboard/tests/e2e_time_shutdown.rs (SIGTERM mid-load, exit 0, restart consistent) | pass |
 | e10_sigterm_during_start_and_20_start_stop_cycles | crates/hboard/tests/e2e_time_shutdown.rs (SIGTERM at start; 20 cycles all exit 0) | pass |
+
+## Work order 17
+
+| Requirement | Test |
+|---|---|
+| PL-10 stable content digest and immutable revisions | `fixed_digest_vectors`, `sqlite_content_conformance` |
+| PL-11 upgrade and pre-upgrade copy | `v7_content_upgrade_keeps_legacy_data_and_pre_upgrade_copy` |
+| PL-11 verify stored bytes on read | `published_body_tampering_is_refused_even_with_original_digest` |
+| PL-11 survive adapter outage and retry once due | `committed_approval_survives_adapter_outage_and_publishes_once` |
+| PL-11 recover after approval commit | `approval_commit_crash_keeps_pending_publication` (failpoints) |

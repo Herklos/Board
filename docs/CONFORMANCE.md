@@ -82,3 +82,10 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | W3-4 G1-G5 UI API fields (ui/U8 UI_API_REQUESTS) | done | /v1/needs-you approvals gain step+record (G1) and created_at from the request_approval event, omitted for older rows (G2); record holds gain record, team/unresolved holds omit it (G3); /v1/records/{id} gains steps in run/flow order via new Store::list_steps_for_record (G4); /v1/board and /v1/events accept limit+after with opaque next_after (board-<project>-<id>, events-<seq>), 400 on malformed/wrong-project cursors, response shape unchanged without params (G5); tests/w3_ui_fields.rs (6 tests) |
 | W5-5 dashboard entry points | done | GET / checks the peer first and returns 303 to /app/ with the query and Cache-Control: no-store (every build; the legacy dashboard was removed, DN-41). The route is in OWNER_ROUTES and covered by the route table and real-process tests. |
 | F-001 cookie flood gets a status line | done | DN-42. Daemon HTTP/1 loop sets half_close and max_headers 1024 and inserts ConnectInfo. Middleware refuses more than 100 header fields or 64 cookie pairs with 431 JSON `headers_too_large` and Connection: close, before handlers, so it is not a login attempt. tests/e2e_abuse.rs e4: one cookie with write shutdown is 401; 100 pairs, 1000 pairs and 200 Cookie headers are 431; six flood logins leave the next bad login at 401. |
+
+## Content storage (work order 17)
+
+| Step | Status | Evidence |
+|---|---|---|
+| PL-10 content adapter | done | Core `ContentStore`, capability flags, canonical SHA-256 vectors, and the adapter-independent content conformance suite behind `testing`. |
+| PL-11 SQLite content storage | done | SQLite runs the content suite. The v7 upgrade fixture checks the automatic backup. Engine integration tests cover a committed approval during an outage, one successful publication after recovery, and a crash before publication. |

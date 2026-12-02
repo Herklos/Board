@@ -332,6 +332,15 @@ pub struct RecordFilter {
 
 /// The storage adapter trait. All board data goes through this.
 pub trait Store: Send + Sync {
+    /// Promote the proposal bound to this gate, if any, within its transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the proposal cannot be promoted atomically.
+    fn promote_approval_content(&self, _approval_id: &str, _now: i64) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+
     // Records
     /// Insert `rec`. The id must be new to the store.
     ///

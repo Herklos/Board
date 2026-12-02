@@ -2071,7 +2071,18 @@ impl Engine {
         note: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        self.run_tx(|store| self.decide_approval_inner(store, approval_id, decision, note, key))
+        let mut promoted = false;
+        let result = self.run_tx(|store| {
+            let result = self.decide_approval_inner(store, approval_id, decision, note, key)?;
+            if decision.eq_ignore_ascii_case("approve") {
+                promoted = store.promote_approval_content(approval_id, self.clock.now_epoch())?;
+            }
+            Ok(result)
+        })?;
+        if promoted {
+            crate::failpoint!("content_approval_committed");
+        }
+        Ok(result)
     }
 
     #[expect(

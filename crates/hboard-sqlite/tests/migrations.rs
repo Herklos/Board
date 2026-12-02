@@ -333,3 +333,60 @@ fn e7_downgrade_is_refused_with_a_clear_message() {
         .collect();
     assert!(baks.is_empty(), "refused open writes no backup: {baks:?}");
 }
+
+#[test]
+fn v7_content_upgrade_keeps_legacy_data_and_pre_upgrade_copy() {
+    let (path, conn) = database_at("v7-content", 7);
+    conn.execute_batch(include_str!("fixtures/v7-content.sql"))
+        .unwrap();
+    drop(conn);
+
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(
+        schema_version(&store),
+        SCHEMA_VERSION,
+        "verified upgrade state"
+    );
+    assert_eq!(
+        store.get_record("legacy-content").unwrap().kind,
+        "task",
+        "verified upgrade state"
+    );
+    assert_eq!(
+        store.current_content("legacy-content").unwrap(),
+        None,
+        "verified upgrade state"
+    );
+
+    let backup = store.pre_migration_backup().unwrap();
+    assert!(
+        backup.ends_with("board.db.pre-v7.bak"),
+        "snapshot is named for the source schema"
+    );
+    let snapshot = rusqlite::Connection::open(backup).unwrap();
+    let version: i64 = snapshot
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let legacy: String = snapshot
+        .query_row(
+            "SELECT kind FROM records WHERE id='legacy-content'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, 7, "verified upgrade state");
+    assert_eq!(legacy, "task", "verified upgrade state");
+    let count: i64 = snapshot
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name='publish_outbox'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "verified upgrade state");
+    drop(snapshot);
+    drop(store);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

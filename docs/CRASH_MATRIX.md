@@ -5,8 +5,8 @@ builds — `h1_nofailpoints.rs` greps the compiled binary for the
 `HBOARD_FAILPOINT` string and must not find it) makes the `failpoint!("name")`
 macro call `std::process::abort()` when `HBOARD_FAILPOINT` equals the name.
 Each failpoint sits inside a transaction, between the first and the last
-write of the move, except `http_after_commit`, which sits in the HTTP layer
-after the engine has committed and before the response is written.
+write of the move. `http_after_commit` and `content_approval_committed`
+run after the engine commits.
 
 `crash_matrix` (crates/hboard/tests/h1_crash.rs) runs one scenario per
 failpoint: spawn the real daemon with the failpoint set, drive
@@ -29,6 +29,7 @@ a random delay and the same assertions.
 | `verify_mid` | verify_inner, after create_verdict | tx rolled back: no verdict, step still leased | crash_matrix |
 | `tick_mid` | tick's sweep transaction, after update_step | tx rolled back: step still leased; re-sweep after restart writes exactly one sweep event (deterministic key) | crash_matrix |
 | `http_after_commit` | call_tool, after commit, before the response | committed: retry is an idempotent replay with exactly one effect | crash_matrix |
+| `content_approval_committed` | decide_approval, after the content transaction commits | approval, record pointer and mirror persist, with one pending publish outbox job | approval_commit_crash_keeps_pending_publication |
 
 Known asymmetry: the HTTP decide key is per request since B7, so a retried
 decide after an after-commit crash answers `409 already_decided` instead of

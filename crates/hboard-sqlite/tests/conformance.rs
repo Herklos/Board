@@ -34,3 +34,9 @@ fn sqlite_passes_transaction_conformance() {
     let store = SqliteStore::in_memory().unwrap();
     hboard_core::testing::run_transaction_conformance(&store).unwrap();
 }
+
+#[test]
+fn sqlite_content_conformance() {
+    let store = SqliteStore::in_memory().unwrap();
+    hboard_core::testing::content_conformance(&store).unwrap();
+}
