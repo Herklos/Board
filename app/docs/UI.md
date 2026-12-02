@@ -76,3 +76,12 @@ bash app/scripts/e2e-ui.sh world crowded
 bash app/scripts/e2e-ui.sh layout solo-day
 bash app/scripts/e2e-ui.sh layout solo-day 160 record --assert-width
 ```
+
+Order 5 adds these independent real-daemon probes. The session probe uses Chrome's native **Pair** button. It exits unsuccessfully when the daemon rejects the form.
+
+```bash
+bash app/scripts/e2e-ui.sh decisions
+bash app/scripts/e2e-ui.sh faults
+bash app/scripts/e2e-ui.sh live      # Twenty minutes, with a JSON sample every iteration
+bash app/scripts/e2e-ui.sh sessions
+```
