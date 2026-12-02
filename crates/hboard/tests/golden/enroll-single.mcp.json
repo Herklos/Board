@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "hboard": {
+      "args": [
+        "mcp"
+      ],
+      "command": "hboard",
+      "env": {
+        "HBOARD_PROJECT": "${HBOARD_PROJECT:-default}",
+        "HBOARD_TOKEN": "${HBOARD_TOKEN}",
+        "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}"
+      }
+    }
+  }
+}

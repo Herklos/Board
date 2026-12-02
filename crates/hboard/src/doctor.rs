@@ -593,7 +593,9 @@ fn harness_file_checks(name: &str, hb: &Path, out: &mut Vec<Check>) {
     for (role_name, role) in &board.roles.roles {
         let settings = harness_dir.join(format!("{role_name}.settings.json"));
         if settings.is_file() {
-            match serde_json::to_string_pretty(&crate::grants::grants_claude_code(role)) {
+            let projects = claude_config_projects(&harness_dir.join(".mcp.json"));
+            let (_, expected) = crate::grants::claude_project_files(role, &projects);
+            match serde_json::to_string_pretty(&expected) {
                 Ok(expected) => compare_harness(out, name, &settings, &expected),
                 Err(err) => out.push(Check::fail(
                     format!("project {name}: harness {}", settings.display()),
@@ -603,10 +605,48 @@ fn harness_file_checks(name: &str, hb: &Path, out: &mut Vec<Check>) {
         }
         let toml_path = harness_dir.join(format!("{role_name}.toml"));
         if toml_path.is_file() {
-            let expected = crate::grants::grants_codex(role, role_name);
+            let projects = codex_config_projects(&toml_path);
+            let expected = crate::grants::codex_project_config(role, role_name, &projects);
             compare_harness(out, name, &toml_path, &expected);
         }
     }
+}
+
+fn claude_config_projects(path: &Path) -> Vec<String> {
+    let Some(config) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    else {
+        return Vec::new();
+    };
+    let Some(servers) = config.get("mcpServers").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut projects: Vec<_> = servers
+        .values()
+        .filter_map(|server| server.get("env")?.get("HBOARD_PROJECT")?.as_str())
+        .map(ToOwned::to_owned)
+        .collect();
+    projects.sort();
+    projects
+}
+
+fn codex_config_projects(path: &Path) -> Vec<String> {
+    let Ok(config) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    // Read only the project binding emitted by the generator. The full
+    // comparison below still detects any other change to the profile.
+    let mut projects: Vec<_> = config
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("env = { HBOARD_PROJECT = ")?
+                .strip_suffix(" }")
+        })
+        .filter_map(|value| serde_json::from_str(value).ok())
+        .collect();
+    projects.sort();
+    projects
 }
 
 fn compare_harness(out: &mut Vec<Check>, name: &str, path: &Path, expected: &str) {

@@ -1,0 +1,26 @@
+{
+  "mcpServers": {
+    "hboard-alpha": {
+      "args": [
+        "mcp"
+      ],
+      "command": "hboard",
+      "env": {
+        "HBOARD_PROJECT": "alpha",
+        "HBOARD_TOKEN": "${HBOARD_TOKEN}",
+        "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}"
+      }
+    },
+    "hboard-beta": {
+      "args": [
+        "mcp"
+      ],
+      "command": "hboard",
+      "env": {
+        "HBOARD_PROJECT": "beta",
+        "HBOARD_TOKEN": "${HBOARD_TOKEN}",
+        "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}"
+      }
+    }
+  }
+}

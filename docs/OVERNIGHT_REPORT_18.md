@@ -50,4 +50,37 @@ VERIFY OK 705 tests (default 372 + failpoint 333)
 
 ## Part 2
 
-PL-51 is deferred. Fetched main at `7a38bdd` has no WO-13 enroll/start implementation.
+PL-51 builds on WO-13 enrollment. Repeating `--project` issues one named
+identity per role through the WO-18 owner API and generates a project-bound
+MCP entry for each selection. Both harnesses read the same `HBOARD_TOKEN`
+variable. The credential still goes to the private launch environment and the
+requested enrollment output. The harness files carry only the variable name.
+
+The CLI integration test compares the Claude Code and Codex files with
+byte-for-byte fixtures, including the installed Codex profile. It uses each
+issued credential to join both memberships and observes `wrong_project` in
+a third project. Existing WO-13 tests still exercise the single-project
+enrollment and launch paths.
+
+The installed Codex CLI also loaded the generated profile and listed both
+project-bound servers. The gate used an app bundle built from this checkout's
+tracked app source with the pinned Exact toolchain. Incremental compilation
+and dev debuginfo were disabled to fit the available disk space.
+
+The unmodified `bash scripts/verify.sh` gate passed.
+
+```text
+== build + cargo test --workspace
+   tests: 396 passed, 0 failed
+== H1 failpoint pass: cargo test -p hboard --features failpoints
+   failpoint pass: 357 passed, 0 failed
+== cargo fmt --check
+== cargo clippy --workspace --all-targets -- -D warnings
+== cargo clippy -p hboard --all-targets --features failpoints -- -D warnings
+== dependency rules
+== daemon --check on the shipped example configuration
+== probe-shim.sh against a throwaway daemon (temp HOME, port 0)
+== no leftover hboard daemon from this run
+== no leftover s2_up binary copies
+VERIFY OK 753 tests (default 396 + failpoint 357)
+```

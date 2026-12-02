@@ -85,10 +85,9 @@ pub enum Commands {
         /// This machine's name, e.g. laptop.
         #[arg(long)]
         machine: String,
-        /// The project the token belongs to (required when the daemon hosts
-        /// several).
+        /// Project to enroll in. Repeat to assign one identity to several projects.
         #[arg(long)]
-        project: Option<String>,
+        project: Vec<String>,
         /// Harness files to write: claude-code, codex, or none.
         #[arg(long, default_value = "none")]
         harness: String,

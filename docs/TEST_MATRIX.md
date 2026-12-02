@@ -262,6 +262,7 @@
 | PL-50 named identity roles, third-project rejection, everywhere revocation, duplicate name and second-insert rollback | crates/hboard/tests/c8_projects.rs | pass |
 | PL-50 doctor compares memberships across databases without exposing secrets | crates/hboard/tests/h7_doctor.rs | pass |
 | PL-50 multi-project token canary across output, logs and database files | crates/hboard/tests/h5_logging.rs | pass |
+| PL-51 exact Claude Code and Codex MCP files, credential reuse across selected projects, rejection in a third, and legacy Claude Code output | `enroll_writes_golden_project_configs_and_one_credential_per_harness` in crates/hboard/tests/c8_projects.rs | pass |
 | PL-52 stable library error codes, inherited descriptions and legacy role loading | crates/hboard-core/tests/config_errors.rs | pass |
 
 ## Work order 13

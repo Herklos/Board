@@ -544,3 +544,101 @@ fn second_insert_failure_soft_revokes_the_first() {
         .unwrap()
         .is_none());
 }
+
+#[tokio::test]
+async fn enroll_writes_golden_project_configs_and_one_credential_per_harness() {
+    let daemon = start_projects(true).await;
+    let home = std::env::temp_dir().join(format!("hboard-pl51-{}", rand::random::<u64>()));
+    let config = home.join(".hboard");
+    std::fs::create_dir_all(&config).unwrap();
+    hboard::first_run::write_private_file(&config.join("ui-secret"), daemon.ui_secret.as_bytes())
+        .unwrap();
+    let codex_home = home.join("codex");
+    let enroll = |harness: &str, machine: &str, projects: &[&str]| {
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+            .args([
+                "enroll",
+                "builder",
+                "--machine",
+                machine,
+                "--harness",
+                harness,
+                "--dir",
+            ])
+            .arg(home.join(machine))
+            .arg("--json")
+            .args(projects.iter().flat_map(|project| ["--project", *project]))
+            .current_dir(repo_root())
+            .env("HOME", &home)
+            .env("CODEX_HOME", &codex_home)
+            .env("HBOARD_URL", &daemon.base)
+            .output()
+    };
+    for (harness, path, golden) in [
+        (
+            "claude-code",
+            ".mcp.json",
+            include_str!("golden/enroll-multi.mcp.json"),
+        ),
+        (
+            "codex",
+            "builder.toml",
+            include_str!("golden/enroll-multi.toml"),
+        ),
+    ] {
+        let output = enroll(harness, harness, &["alpha", "beta"]).await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            result.json_field("projects"),
+            &serde_json::json!(["alpha", "beta"])
+        );
+        let token = result.json_field("token").as_str().unwrap();
+        let generated = std::fs::read_to_string(home.join(harness).join(path)).unwrap();
+        assert!(
+            !generated.contains(token),
+            "harness configuration contains a credential"
+        );
+        assert_eq!(generated, golden);
+        for project in ["alpha", "beta"] {
+            assert_eq!(
+                join(&daemon, token, Some(project)).await.json_field("ok"),
+                true
+            );
+        }
+        let refused = join(&daemon, token, Some("gamma")).await;
+        assert_eq!(
+            refused.json_field("error").json_field("code"),
+            "wrong_project"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(codex_home.join("hboard-builder.config.toml")).unwrap(),
+        include_str!("golden/enroll-multi.toml"),
+    );
+    let output = enroll("claude-code", "legacy", &["alpha"]).await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("legacy/.mcp.json")).unwrap(),
+        include_str!("golden/enroll-single.mcp.json"),
+    );
+    let output = enroll("codex", "legacy-codex", &["alpha"]).await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("legacy-codex/builder.toml")).unwrap(),
+        format!("{}\n", include_str!("golden/builder.toml").trim_end()),
+    );
+    std::fs::remove_dir_all(home).unwrap();
+}

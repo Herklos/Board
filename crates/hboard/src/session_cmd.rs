@@ -10,7 +10,7 @@ pub(crate) struct EnrollArgs {
     pub role: Option<String>,
     pub all: bool,
     pub machine: String,
-    pub project: Option<String>,
+    pub project: Vec<String>,
     pub harness: String,
     pub dir: Option<String>,
     pub rotate: bool,
@@ -37,7 +37,7 @@ struct EnrollCtx<'a> {
     url: &'a str,
     cookie: &'a str,
     machine: &'a str,
-    project: Option<&'a str>,
+    projects: &'a [String],
     harness: &'a str,
     dir: &'a str,
     rotate: bool,
@@ -70,6 +70,14 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
     }
     if !matches!(a.harness.as_str(), "none" | "claude-code" | "codex") {
         return Err(format!("unsupported harness '{}'", a.harness).into());
+    }
+    if a.project.len() > 1 && a.rotate {
+        eprintln!("multi-project identities use hboard token revoke --name before re-enrollment");
+        return Ok(2);
+    }
+    validate_projects(&a.project)?;
+    if a.project.len() > 1 && a.machine.trim().is_empty() {
+        return Err("--machine must be nonempty".into());
     }
     let shell = match hboard::first_run::detect_shell(a.shell.as_deref()) {
         Ok(shell) => shell,
@@ -108,7 +116,7 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
         url: &url,
         cookie: &cookie,
         machine: &a.machine,
-        project: a.project.as_deref(),
+        projects: &a.project,
         harness: &a.harness,
         dir: &dir,
         rotate: a.rotate,
@@ -135,16 +143,52 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
     Ok(0)
 }
 
+fn validate_projects(projects: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    if projects.len() < 2 {
+        return Ok(());
+    }
+    let mut unique = std::collections::BTreeSet::new();
+    for project in projects {
+        if project.is_empty()
+            || project.trim() != project
+            || !project.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+            || project.contains("${")
+            || project.contains('\'')
+        {
+            return Err(
+                format!("invalid project name for harness configuration: {project:?}").into(),
+            );
+        }
+        if !unique.insert(project) {
+            return Err(format!("duplicate project '{project}'").into());
+        }
+    }
+    Ok(())
+}
+
 async fn enroll_one(
     ctx: &EnrollCtx<'_>,
     role_name: &str,
     role: &Role,
 ) -> Result<Step, Box<dyn std::error::Error>> {
-    let body = serde_json::json!({
-        "role": role_name,
-        "machine": ctx.machine,
-        "project": ctx.project,
-    });
+    let files = hboard::grants::HarnessFiles::prepare(
+        role_name,
+        role,
+        ctx.harness,
+        Path::new(ctx.dir),
+        ctx.projects,
+    )?;
+    let multi = ctx.projects.len() > 1;
+    let body = if multi {
+        let memberships: hboard::tokens::Memberships = ctx
+            .projects
+            .iter()
+            .map(|project| (project.clone(), role_name.to_string()))
+            .collect();
+        serde_json::json!({"machine": format!("{role_name}/{}", ctx.machine), "memberships": memberships})
+    } else {
+        serde_json::json!({"role": role_name, "machine": ctx.machine, "project": ctx.projects.first()})
+    };
     let resp =
         match super::owner_post(ctx.client, ctx.url, ctx.cookie, "/v1/owner/tokens", &body).await {
             Ok(resp) => resp,
@@ -153,7 +197,15 @@ async fn enroll_one(
     let status = resp.status();
     let value: serde_json::Value = resp.json().await?;
     let (token, project) = if status == 200 && value.json_field("ok").as_bool() == Some(true) {
-        token_of(&value)?
+        let (token, project) = token_of(&value)?;
+        (
+            token,
+            ctx.projects
+                .first()
+                .filter(|_| multi)
+                .cloned()
+                .unwrap_or(project),
+        )
     } else if status == 409 && ctx.rotate {
         let resp = match super::owner_post(
             ctx.client,
@@ -175,8 +227,13 @@ async fn enroll_one(
             return Ok(Step::Stop(1));
         }
     } else if status == 409 {
+        let next = if multi {
+            "revoke the named identity before re-enrollment"
+        } else {
+            "pass --rotate to replace it"
+        };
         eprintln!(
-            "exists: a token already exists for {role_name}/{}; pass --rotate to replace it",
+            "exists: a token already exists for {role_name}/{}; {next}",
             ctx.machine
         );
         return Ok(Step::Stop(4));
@@ -184,31 +241,21 @@ async fn enroll_one(
         print_api_error(&value);
         return Ok(Step::Stop(1));
     };
-    let placed = if ctx.harness == "none" {
-        hboard::grants::PlacedFiles::default()
-    } else {
-        hboard::grants::write_harness_files(role_name, role, ctx.harness, Path::new(ctx.dir))?
-    };
-    let mut pairs = vec![
-        ("HBOARD_TOKEN", token.as_str()),
-        ("HBOARD_URL", ctx.url),
-        ("HBOARD_PROJECT", project.as_str()),
-    ];
-    if ctx.harness != "none" {
-        pairs.push(("HBOARD_HARNESS", ctx.harness));
-    }
-    let block = hboard::first_run::shell_env_block(ctx.shell, &pairs);
-    hboard::first_run::write_private_file(
-        &hboard::first_run::launch_env_path(role_name),
-        block.as_bytes(),
-    )?;
-    Ok(Step::Ready(OneEnroll {
+    let placed = files.write()?;
+    let one = OneEnroll {
         role: role_name.to_string(),
         token,
         project,
         written: placed.written,
         kept: placed.kept,
-    }))
+    };
+    let pairs = env_pairs(ctx, &one);
+    let block = hboard::first_run::shell_env_block(ctx.shell, &pairs);
+    hboard::first_run::write_private_file(
+        &hboard::first_run::launch_env_path(role_name),
+        block.as_bytes(),
+    )?;
+    Ok(Step::Ready(one))
 }
 
 fn token_of(value: &serde_json::Value) -> Result<(String, String), Box<dyn std::error::Error>> {
@@ -246,6 +293,7 @@ fn emit_human(
     env_file: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let pairs = env_pairs(ctx, one);
+    let multi = ctx.projects.len() > 1;
     let block = hboard::first_run::shell_env_block(ctx.shell, &pairs);
     if let Some(path) = env_file {
         hboard::first_run::write_secret_file(Path::new(path), block.as_bytes())?;
@@ -254,7 +302,13 @@ fn emit_human(
     }
     super::stdout_println(format_args!(
         "enrolled {}/{} in project {}",
-        one.role, ctx.machine, one.project
+        one.role,
+        ctx.machine,
+        if multi {
+            ctx.projects.join(", ")
+        } else {
+            one.project.clone()
+        }
     ));
     for path in &one.written {
         super::stdout_println(format_args!("wrote {path}"));
@@ -263,7 +317,7 @@ fn emit_human(
         super::stdout_println(format_args!("kept {path}"));
     }
     super::stdout_print(format_args!("{block}"));
-    if let Some(line) = launch_line(ctx.harness, &one.role, ctx.dir)? {
+    if let Some(line) = launch_line(ctx.harness, &one.role, ctx.dir, multi)? {
         super::stdout_println(format_args!("{line}"));
     }
     Ok(())
@@ -278,6 +332,9 @@ fn env_pairs<'a>(ctx: &'a EnrollCtx<'_>, one: &'a OneEnroll) -> Vec<(&'a str, &'
     if ctx.harness != "none" {
         pairs.push(("HBOARD_HARNESS", ctx.harness));
     }
+    if ctx.projects.len() > 1 && ctx.harness == "claude-code" {
+        pairs.push(("HBOARD_MULTI_PROJECT", "1"));
+    }
     pairs
 }
 
@@ -285,6 +342,7 @@ fn launch_line(
     harness: &str,
     role: &str,
     dir: &str,
+    multi: bool,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     match harness {
         "none" => Ok(None),
@@ -293,9 +351,7 @@ fn launch_line(
             if !settings.exists() {
                 return Err(format!("hboard: {} was not written", settings.display()).into());
             }
-            let display = hboard::grants::display_path(&settings);
-            let argv = hboard::grants::launch_argv(harness, role, &display)
-                .map_err(|err| -> Box<dyn std::error::Error> { err.into() })?;
+            let argv = claude_launch_argv(role, &settings, multi)?;
             Ok(Some(hboard::grants::shell_join(&argv)))
         }
         "codex" => {
@@ -315,7 +371,7 @@ fn print_enroll_json(args: &EnrollArgs, url: &str, done: &[OneEnroll]) {
     let objects: Vec<serde_json::Value> = done
         .iter()
         .map(|one| {
-            serde_json::json!({
+            let mut result = serde_json::json!({
                 "token": one.token,
                 "role": one.role,
                 "machine": args.machine,
@@ -323,7 +379,13 @@ fn print_enroll_json(args: &EnrollArgs, url: &str, done: &[OneEnroll]) {
                 "url": url,
                 "written": one.written,
                 "kept": one.kept,
-            })
+            });
+            if args.project.len() > 1 {
+                if let Some(fields) = result.as_object_mut() {
+                    fields.insert("projects".into(), serde_json::json!(args.project));
+                }
+            }
+            result
         })
         .collect();
     if args.all {
@@ -393,7 +455,16 @@ pub(crate) fn cmd_launch(
         Err(code) => std::process::exit(code),
     };
     prepare_harness_files(role, &chosen)?;
-    let argv = launch_argv_for(role, &chosen)?;
+    let argv = if chosen == "claude-code" {
+        let settings = Path::new("./.hboard/harness").join(format!("{role}.settings.json"));
+        claude_launch_argv(
+            role,
+            &settings,
+            pair_value(&pairs, "HBOARD_MULTI_PROJECT").is_some(),
+        )?
+    } else {
+        hboard::grants::launch_argv(&chosen, role, "")?
+    };
     let program = argv.first().cloned().unwrap_or_else(|| chosen.clone());
     let mut cmd = std::process::Command::new(&program);
     if let Some(rest) = argv.get(1..) {
@@ -496,11 +567,21 @@ fn ensure_codex_profile(role: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn launch_argv_for(role: &str, harness: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let settings = Path::new("./.hboard/harness").join(format!("{role}.settings.json"));
-    let display = hboard::grants::display_path(&settings);
-    hboard::grants::launch_argv(harness, role, &display)
-        .map_err(|err| -> Box<dyn std::error::Error> { err.into() })
+fn claude_launch_argv(
+    role: &str,
+    settings: &Path,
+    multi: bool,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let display = hboard::grants::display_path(settings);
+    let mut argv = hboard::grants::launch_argv("claude-code", role, &display)?;
+    if multi {
+        let path = settings.with_file_name(".mcp.json");
+        if !path.is_file() {
+            return Err(format!("hboard: {} does not exist", path.display()).into());
+        }
+        argv.extend(["--mcp-config".into(), hboard::grants::display_path(&path)]);
+    }
+    Ok(argv)
 }
 
 fn exec_harness(mut cmd: std::process::Command, program: &str) -> ! {

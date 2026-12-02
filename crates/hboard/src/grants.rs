@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 /// stay comparable: `_comment`, then `permissions.allow`, then `permissions.deny`.
 #[must_use]
 pub fn grants_claude_code(role: &Role) -> serde_json::Value {
+    claude_settings(role, &["hboard".into()])
+}
+
+fn claude_settings(role: &Role, servers: &[String]) -> serde_json::Value {
     let mut allow: Vec<String> = vec!["Read".into()];
     let mut deny: Vec<String> = vec![];
     let has_write = role.tools.iter().any(|t| t == "write");
@@ -32,8 +36,9 @@ pub fn grants_claude_code(role: &Role) -> serde_json::Value {
     if let Some(check) = &role.check {
         allow.push(format!("Bash({check})"));
     }
-    for tool in board_tools_for(role) {
-        allow.push(format!("mcp__hboard__{tool}"));
+    let tools = board_tools_for(role);
+    for server in servers {
+        allow.extend(tools.iter().map(|tool| format!("mcp__{server}__{tool}")));
     }
     serde_json::json!({
         "permissions": { "deny": deny, "allow": allow },
@@ -50,6 +55,11 @@ pub fn grants_claude_code(role: &Role) -> serde_json::Value {
 /// `Bash(check)` allow-list, so the role check command is not enforced here.
 #[must_use]
 pub fn grants_codex(role: &Role, role_name: &str) -> String {
+    codex_project_config(role, role_name, &[])
+}
+
+pub(crate) fn codex_project_config(role: &Role, role_name: &str, projects: &[String]) -> String {
+    use std::fmt::Write as _;
     let tools = board_tools_for(role);
     let tools_list = tools
         .iter()
@@ -68,9 +78,21 @@ pub fn grants_codex(role: &Role, role_name: &str) -> String {
             "Checked 2026-12-02 (developers.openai.com/codex/config-reference): sandbox_mode read-only is the write restriction Codex can express. Codex has no Bash(check) allow-list, so the role check command is not enforced by this file.",
         )
     };
-    format!(
-        "# Guardrail for role '{role_name}', not a security boundary.\n# {note}\nsandbox_mode = \"{mode}\"\n\n[mcp_servers.hboard]\ncommand = \"hboard\"\nargs = [\"mcp\"]\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\", \"HBOARD_PROJECT\"]\nenabled_tools = [{tools_list}]\n"
-    )
+    let mut config = format!(
+        "# Guardrail for role '{role_name}', not a security boundary.\n# {note}\nsandbox_mode = \"{mode}\"\n"
+    );
+    let command = "command = \"hboard\"\nargs = [\"mcp\"]";
+    if projects.len() < 2 {
+        let _ = writeln!(config, "\n[mcp_servers.hboard]\n{command}\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\", \"HBOARD_PROJECT\"]\nenabled_tools = [{tools_list}]");
+        return config;
+    }
+    for project in projects {
+        let name = server_name(project);
+        // JSON string escaping is valid TOML for printable ASCII project names.
+        let project = serde_json::Value::String(project.clone());
+        let _ = writeln!(config, "\n[mcp_servers.{name}]\n{command}\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\"]\nenabled_tools = [{tools_list}]\nenv = {{ HBOARD_PROJECT = {project} }}");
+    }
+    config
 }
 
 /// `.mcp.json` for Claude Code. The token is an environment placeholder.
@@ -135,48 +157,161 @@ pub fn codex_profile_path(role: &str) -> PathBuf {
     home.join(format!("hboard-{role}.config.toml"))
 }
 
-/// Write the harness files for one role. Existing files are kept.
-///
-/// Claude Code writes `.mcp.json` and `<role>.settings.json`. Codex writes
-/// `<role>.toml` and copies it to the Codex profile path. `codex --config`
-/// takes `key=value`, not a file, so the launch command is
-/// `codex --profile hboard-<role>`.
+fn server_name(project: &str) -> String {
+    use std::fmt::Write as _;
+    let mut name = "hboard-".to_owned();
+    for byte in project.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' {
+            name.push(char::from(byte));
+        } else {
+            let _ = write!(name, "_{byte:02x}");
+        }
+    }
+    name
+}
+
+pub(crate) fn claude_project_files(
+    role: &Role,
+    projects: &[String],
+) -> (serde_json::Value, serde_json::Value) {
+    if projects.len() < 2 {
+        return (mcp_json_claude_code(), grants_claude_code(role));
+    }
+    let names: Vec<_> = projects
+        .iter()
+        .map(|project| server_name(project))
+        .collect();
+    let mut servers = serde_json::Map::new();
+    for (name, project) in names.iter().zip(projects) {
+        servers.insert(
+            name.clone(),
+            serde_json::json!({
+                "command": "hboard",
+                "args": ["mcp"],
+                "env": {
+                    "HBOARD_TOKEN": "${HBOARD_TOKEN}",
+                    "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}",
+                    "HBOARD_PROJECT": project
+                }
+            }),
+        );
+    }
+    (
+        serde_json::json!({"mcpServers": servers}),
+        claude_settings(role, &names),
+    )
+}
+
+/// Planned harness files for one role. Multi-project configs must agree with
+/// existing files before enrollment mints a credential.
+#[derive(Debug)]
+pub struct HarnessFiles {
+    files: Vec<(PathBuf, String)>,
+    multi: bool,
+}
+
+impl HarnessFiles {
+    /// Prepare harness output and check for conflicting multi-project configs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsupported harness or conflicting config.
+    pub fn prepare(
+        role_name: &str,
+        role: &Role,
+        harness: &str,
+        dir: &Path,
+        projects: &[String],
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut projects = projects.to_vec();
+        projects.sort();
+        let files = match harness {
+            "claude-code" => {
+                let (mcp, settings) = claude_project_files(role, &projects);
+                vec![
+                    (
+                        dir.join(".mcp.json"),
+                        format!("{}\n", serde_json::to_string_pretty(&mcp)?),
+                    ),
+                    (
+                        dir.join(format!("{role_name}.settings.json")),
+                        format!("{}\n", serde_json::to_string_pretty(&settings)?),
+                    ),
+                ]
+            }
+            "codex" => vec![(
+                dir.join(format!("{role_name}.toml")),
+                codex_project_config(role, role_name, &projects),
+            )],
+            "none" => vec![],
+            other => return Err(format!("unsupported harness '{other}'").into()),
+        };
+        let mut plan = Self {
+            files,
+            multi: projects.len() > 1,
+        };
+        if harness == "codex" {
+            if let Some((path, generated)) = plan.files.first() {
+                let profile = codex_profile_path(role_name);
+                let body = if !plan.multi && path.exists() && !profile.exists() {
+                    std::fs::read_to_string(path)?
+                } else {
+                    generated.clone()
+                };
+                plan.files.push((profile, body));
+            }
+        }
+        plan.check()?;
+        Ok(plan)
+    }
+
+    fn check(&self) -> Result<(), Box<dyn std::error::Error>> {
+        if self.multi {
+            for (path, body) in &self.files {
+                match std::fs::read_to_string(path) {
+                    Ok(existing) if existing != *body => {
+                        return Err(format!(
+                            "move {} before enrolling with these projects",
+                            path.display()
+                        )
+                        .into());
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Write generated files and report existing ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the files conflict or cannot be written.
+    pub fn write(&self) -> Result<PlacedFiles, Box<dyn std::error::Error>> {
+        self.check()?;
+        let mut out = PlacedFiles::default();
+        for (path, body) in &self.files {
+            place(path, body, &mut out)?;
+        }
+        Ok(out)
+    }
+}
+
+/// Write single-project harness files for one role, keeping existing files.
 ///
 /// # Errors
 ///
-/// Returns an error when a directory cannot be created or a file cannot be written.
+/// Returns an error when the harness is unsupported or the files cannot be written.
 pub fn write_harness_files(
     role_name: &str,
     role: &Role,
     harness: &str,
     dir: &Path,
 ) -> Result<PlacedFiles, Box<dyn std::error::Error>> {
-    let mut out = PlacedFiles::default();
-    match harness {
-        "claude-code" => {
-            let mcp = serde_json::to_string_pretty(&mcp_json_claude_code())?;
-            place(&dir.join(".mcp.json"), &format!("{mcp}\n"), &mut out)?;
-            let settings = serde_json::to_string_pretty(&grants_claude_code(role))?;
-            place(
-                &dir.join(format!("{role_name}.settings.json")),
-                &format!("{settings}\n"),
-                &mut out,
-            )?;
-        }
-        "codex" => {
-            let toml = grants_codex(role, role_name);
-            let toml_path = dir.join(format!("{role_name}.toml"));
-            place(&toml_path, &toml, &mut out)?;
-            let profile = codex_profile_path(role_name);
-            if toml_path.exists() {
-                let body = std::fs::read_to_string(&toml_path)?;
-                place(&profile, &body, &mut out)?;
-            }
-        }
-        "none" => {}
-        other => return Err(format!("unsupported harness '{other}'").into()),
-    }
-    Ok(out)
+    HarnessFiles::prepare(role_name, role, harness, dir, &[])?.write()
 }
 
 /// The argv of the harness, without the token.

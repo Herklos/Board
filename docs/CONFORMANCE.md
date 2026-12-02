@@ -97,6 +97,7 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | Step | Status | Evidence |
 |---|---|---|
 | PL-50 named token identities across project stores | done | Create, show, revoke, per-project roles, wrong-project join, insert rollback and doctor reconciliation |
+| PL-51 multi-project harness enrollment | done | Repeated `--project` flags assign one role credential across the selected projects. The generated Claude Code and Codex files bind a shim per project and forward `HBOARD_TOKEN`. Exact fixtures and project authorization are covered in `tests/c8_projects.rs`. |
 | PL-52 shared roles library | done | Resolve role references, inherit display text and reject widening |
 
 ## First run (work order 13)
