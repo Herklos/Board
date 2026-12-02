@@ -211,6 +211,8 @@ fn summary_hash_checked() {
 fn validator_rejects_bad_config() {
     use hboard_core::config::workflows::*;
     let base_role = || Role {
+        title: None,
+        description: None,
         skill: "s".into(),
         tools: vec![],
         reads: vec![],

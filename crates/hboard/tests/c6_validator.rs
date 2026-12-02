@@ -14,6 +14,8 @@ use hboard_core::config::workflows::{
 
 fn role(independent_of: Option<&str>) -> Role {
     Role {
+        title: None,
+        description: None,
         skill: "s".into(),
         tools: vec![],
         reads: vec![],

@@ -44,3 +44,4 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-042 | `public_url` in daemon.yaml is not an http/https URL with a host and no path, query or fragment | Use e.g. `public_url: https://host.tailnet.ts.net` |
 | E-CFG-043 | `listen` is not loopback/tailnet and `listen_all_interfaces` is not set (daemon refuses to start, binds nothing) | Listen on 127.0.0.1/::1/100.64.0.0/10/fd7a:115c:a1e0::/48, or set `listen_all_interfaces: true` |
 | E-CFG-044 | `device_idle_days` in daemon.yaml is below 1 (a paired device session would expire at once) | Set an integer >= 1, e.g. `device_idle_days: 90` |
+| E-CFG-045 | A role title or description is not text or exceeds 400 characters | Use a YAML string with at most 400 characters, or omit the field |

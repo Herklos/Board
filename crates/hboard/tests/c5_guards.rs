@@ -166,13 +166,13 @@ fn coding_task_end_to_end() {
     assert_eq!(f.store.get_record(&rec_id).unwrap().status, "done");
 }
 
-#[test]
-fn loop_limit_then_fail() {
-    // A workflow with on_exhausted: fail: step failed, run failed, record failed.
+fn loop_roles() -> RolesFile {
     let mut roles = RolesFile::default();
     roles.roles.insert(
         "builder".into(),
         Role {
+            title: None,
+            description: None,
             skill: "build".into(),
             tools: vec![],
             reads: vec![],
@@ -188,6 +188,8 @@ fn loop_limit_then_fail() {
     roles.roles.insert(
         "reviewer".into(),
         Role {
+            title: None,
+            description: None,
             skill: "verify".into(),
             tools: vec![],
             reads: vec![],
@@ -200,6 +202,13 @@ fn loop_limit_then_fail() {
             worktree_glob: None,
         },
     );
+    roles
+}
+
+#[test]
+fn loop_limit_then_fail() {
+    // A workflow with on_exhausted: fail: step failed, run failed, record failed.
+    let roles = loop_roles();
     let wf = WorkflowFile {
         name: "wf-fail".into(),
         applies_to: "task".into(),

@@ -20,6 +20,20 @@ pub struct RolesFile {
 /// One role in roles.yaml.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Role {
+    /// Optional plain-text display title.
+    #[serde(
+        default,
+        deserialize_with = "role_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub title: Option<String>,
+    /// Optional plain-text description for the owner.
+    #[serde(
+        default,
+        deserialize_with = "role_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub description: Option<String>,
     /// Skill directory under `.hboard/skills/` this role's session follows.
     pub skill: String,
     /// Tool names granted to the role (`read`, `write`, `shell`, `test`, `spec`).
@@ -45,6 +59,23 @@ pub struct Role {
     pub check: Option<String>,
     /// The worktree glob Edit is scoped to for roles that write.
     pub worktree_glob: Option<String>,
+}
+
+fn role_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    match serde_yaml::Value::deserialize(deserializer)? {
+        serde_yaml::Value::Null => Ok(None),
+        serde_yaml::Value::String(text) if text.chars().count() <= 400 => Ok(Some(text)),
+        serde_yaml::Value::Bool(_)
+        | serde_yaml::Value::Number(_)
+        | serde_yaml::Value::String(_)
+        | serde_yaml::Value::Sequence(_)
+        | serde_yaml::Value::Mapping(_)
+        | serde_yaml::Value::Tagged(_) => Err(serde::de::Error::custom(
+            "E-CFG-045: role title and description must be strings of at most 400 characters",
+        )),
+    }
 }
 
 /// One model-family rule in roles.yaml `families`.
@@ -229,15 +260,22 @@ impl BoardConfig {
     /// # Errors
     ///
     /// Returns `E-CFG-001` when a file cannot be read and `E-CFG-002` when
-    /// YAML does not match the type.
+    /// YAML does not match the type. Invalid role display text returns `E-CFG-045`.
     pub fn load(dir: &Path) -> Result<Self, String> {
         let mut cfg = BoardConfig::default();
         let roles_path = dir.join("roles.yaml");
         if roles_path.exists() {
             let text = std::fs::read_to_string(&roles_path)
                 .map_err(|e| format!("E-CFG-001: {}: {}", roles_path.display(), e))?;
-            cfg.roles = serde_yaml::from_str(&text)
-                .map_err(|e| format!("E-CFG-002: {}: {}", roles_path.display(), e))?;
+            cfg.roles = serde_yaml::from_str(&text).map_err(|e: serde_yaml::Error| {
+                let message = e.to_string();
+                let code = if message.contains("E-CFG-045: role title and description") {
+                    "E-CFG-045"
+                } else {
+                    "E-CFG-002"
+                };
+                format!("{code}: {}: {message}", roles_path.display())
+            })?;
         }
         let teams_path = dir.join("teams.yaml");
         if teams_path.exists() {

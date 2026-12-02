@@ -418,3 +418,24 @@ fn device_idle_days_is_validated() {
         assert!(e.contains("E-CFG-044"), "{bad} -> {e}");
     }
 }
+
+#[test]
+fn role_metadata_is_optional_and_validates_unicode_length_and_type() {
+    let dir = dir_with(ROLES, TEAMS, &[("w.yaml", WF)]);
+    assert_eq!(run(&dir), "");
+    let write = |metadata: &str| {
+        let roles = ROLES.replace("skill: build,", &format!("skill: build, {metadata},"));
+        std::fs::write(dir.join("roles.yaml"), roles).unwrap();
+    };
+    write(&format!("title: Label, description: '{}'", "é".repeat(400)));
+    assert_eq!(run(&dir), "");
+    for metadata in [
+        format!("description: '{}'", "é".repeat(401)),
+        "title: 42".into(),
+        "description: [text]".into(),
+    ] {
+        write(&metadata);
+        assert!(run(&dir).starts_with("ERR E-CFG-045:"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
