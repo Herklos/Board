@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Work order 7: run the E2E tests (reality scenarios, volume, abuse). Tests
-# that would add more than 60 s to scripts/verify.sh live behind #[ignore] in
-# these files and are run here with --include-ignored. Fails if the number of
-# entries in the temp dir changes (leaked fixtures).
+# Work orders 7-8: run the E2E tests (reality scenarios, volume, abuse, the
+# W8-4 50-agents x 100-seeds concurrency redo). Tests that would add more
+# than 60 s to scripts/verify.sh live behind #[ignore] in these files and are
+# run here with --include-ignored. Fails if the number of entries in the
+# temp dir changes (leaked fixtures).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -82,6 +82,57 @@ struct Fx {
     child: tokio::process::Child,
 }
 
+/// Spawn the daemon on an existing home/project and read its address and UI
+/// secret. Shared by `Fx::spawn` and `Fx::restart`.
+async fn spawn_child(home: &Path, project: &Path) -> (tokio::process::Child, String, String) {
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .arg("daemon")
+        .env("HOME", home)
+        .env("RUST_LOG", "off")
+        .current_dir(project)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = tokio::io::BufReader::new(stdout);
+    let mut line = String::new();
+    {
+        use tokio::io::AsyncBufReadExt as _;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            reader.read_line(&mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt as _;
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    });
+    assert!(line.starts_with("listening on "), "first line: {line:?}");
+    let addr = line.trim().strip_prefix("listening on ").unwrap();
+    let mut secret = String::new();
+    for _ in 0..100 {
+        if let Ok(s) = std::fs::read_to_string(home.join(".hboard/ui-secret")) {
+            secret = s.trim().to_string();
+            if !secret.is_empty() {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    (child, format!("http://{addr}"), secret)
+}
+
 impl Fx {
     /// Start the daemon on the existing temp HOME (first call creates it).
     async fn start(tag: &str) -> Fx {
@@ -107,51 +158,7 @@ impl Fx {
     }
 
     async fn spawn(home: &Path, project: &Path) -> Fx {
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
-            .arg("daemon")
-            .env("HOME", home)
-            .env("RUST_LOG", "off")
-            .current_dir(project)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let mut reader = tokio::io::BufReader::new(stdout);
-        let mut line = String::new();
-        {
-            use tokio::io::AsyncBufReadExt as _;
-            tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                reader.read_line(&mut line),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        }
-        tokio::spawn(async move {
-            use tokio::io::AsyncReadExt as _;
-            let mut buf = [0u8; 4096];
-            loop {
-                match reader.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
-        });
-        assert!(line.starts_with("listening on "), "first line: {line:?}");
-        let addr = line.trim().strip_prefix("listening on ").unwrap();
-        let mut secret = String::new();
-        for _ in 0..100 {
-            if let Ok(s) = std::fs::read_to_string(home.join(".hboard/ui-secret")) {
-                secret = s.trim().to_string();
-                if !secret.is_empty() {
-                    break;
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        let (child, base, secret) = spawn_child(home, project).await;
         Fx {
             _clean: vec![
                 CleanDir(home.to_path_buf()),
@@ -159,10 +166,24 @@ impl Fx {
             ],
             home: home.to_path_buf(),
             project: project.to_path_buf(),
-            base: format!("http://{addr}"),
+            base,
             secret,
             child,
         }
+    }
+
+    /// W8-4: SIGKILL the daemon and start a new one on the SAME home and
+    /// database, keeping this fixture's cleanup guards. (Rebuilding an `Fx`
+    /// with `start_in` and dropping the old one would delete the temp dirs
+    /// under the running daemon.)
+    async fn restart(&mut self) {
+        self.kill9().await;
+        let home = self.home.clone();
+        let project = self.project.clone();
+        let (child, base, secret) = spawn_child(&home, &project).await;
+        self.child = child;
+        self.base = base;
+        self.secret = secret;
     }
 
     fn cli_ok(&self, args: &[&str]) -> String {
@@ -384,6 +405,213 @@ async fn e2_concurrent_claims_no_double_lease_seeded() {
     .unwrap();
 }
 
+/// E2 redone (W8-4): 50 agents x 100 seeds on one daemon, SIGKILL at random
+/// moments — the seeded PRNG picks a kill phase per seed (none, before
+/// filing, after filing, mid-claim, after the claims) and the daemon restarts
+/// on the same database each time. Invariants: within a seed every claimed
+/// step id is distinct; across the whole run every claim event carries a
+/// distinct step id (no step ever leased twice, even across kill -9); event
+/// seq stays monotonic; needs-you and board answer after every restart.
+/// Behind `#[ignore]` (> 60 s); run via `scripts/e2e.sh`. Seeds: `HBOARD_SEED`
+/// (default 7) + 0..`HBOARD_E2_SEEDS` (default 100); each seed is printed on
+/// failure.
+#[tokio::test]
+#[ignore = "W8-4: 50 agents x 100 seeds with random kill -9; run via scripts/e2e.sh"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one seed loop with five kill phases plus the final consistency check"
+)]
+async fn e2_50_agents_100_seeds_random_kill9() {
+    tokio::time::timeout(std::time::Duration::from_mins(25), async {
+        use std::collections::HashSet;
+
+        let base_seed: u64 = std::env::var("HBOARD_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(7);
+        let n_seeds: usize = std::env::var("HBOARD_E2_SEEDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(100);
+        let n_agents = 50_usize;
+        let n_records = 50_usize; // one per agent per seed
+        let mut fx = Fx::start("e2big").await;
+        let client = reqwest::Client::new();
+        // 50 agents: one token and one session each, created once. Sessions
+        // live in the project database, so they survive kill -9 + restart.
+        let tokens: Vec<String> = (0..n_agents)
+            .map(|i| fx.token("builder", &format!("fleet-{i}")))
+            .collect();
+        let mut sessions = Vec::new();
+        for (i, tok) in tokens.iter().enumerate() {
+            let (_, v) = fx
+                .call(
+                    &client,
+                    "join",
+                    tok,
+                    &format!("j{i}"),
+                    json!({"harness":"claude-code","model":"claude-sonnet-4","team":"implementation","role":"builder"}),
+                )
+                .await;
+            assert_eq!(v.json_field("ok"), true, "join agent {i}: {v}");
+            sessions.push(
+                v.json_field("result")
+                    .json_field("session_id")
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+        for s in 0..n_seeds {
+            let seed = base_seed.wrapping_add(u64::try_from(s).expect("seed index fits in u64"));
+            let mut rng = Rng(seed | 1);
+            // 0: no kill this seed, 1: before filing, 2: after filing,
+            // 3: mid-claim, 4: after the claims.
+            let kill_phase = rng.below(5);
+            if kill_phase == 1 {
+                fx.restart().await;
+            }
+            // File one record per agent through the UI route (JSON POST).
+            let (ui, cookie) = fx.ui().await;
+            let mut file_handles = Vec::new();
+            for i in 0..n_records {
+                let ui = ui.clone();
+                let cookie = cookie.clone();
+                let base = fx.base.clone();
+                file_handles.push(tokio::spawn(async move {
+                    let r = ui
+                        .post(format!("{base}/v1/records?project=default"))
+                        .header(reqwest::header::COOKIE, &cookie)
+                        .json(&json!({"kind":"task","title":format!("seed {seed} rec {i}"),"criterion":"[test] x","workflow":"coding-task","cited":"","source":"e2"}))
+                        .send()
+                        .await
+                        .unwrap();
+                    r.json::<Value>().await.unwrap()
+                }));
+            }
+            for h in file_handles {
+                let v = h.await.unwrap();
+                assert_eq!(v.json_field("ok"), true, "file seed {seed}: {v}");
+            }
+            if kill_phase == 2 {
+                fx.restart().await;
+            }
+            // 50 concurrent claim_next calls, seeded order.
+            let mut claims: Vec<(String, String, String)> = (0..n_agents)
+                .map(|i| {
+                    (
+                        sessions.get(i).expect("session").clone(),
+                        tokens.get(i).expect("token").clone(),
+                        format!("c{seed}-{i}"),
+                    )
+                })
+                .collect();
+            rng.shuffle(&mut claims);
+            let mut handles = Vec::new();
+            for (sid, tok, key) in claims {
+                let client = client.clone();
+                let base = fx.base.clone();
+                handles.push(tokio::spawn(async move {
+                    let resp = client
+                        .post(format!("{base}/v1/call/claim_next"))
+                        .header("Authorization", format!("Bearer {tok}"))
+                        .header("Idempotency-Key", key)
+                        .json(&json!({"session_id": sid}))
+                        .send()
+                        .await;
+                    match resp {
+                        Ok(r) => {
+                            let v: Value = r.json().await.unwrap();
+                            (
+                                v.json_field("ok").as_bool().unwrap_or(false),
+                                v.json_field("result")
+                                    .json_field("step_id")
+                                    .as_str()
+                                    .map(std::string::ToString::to_string),
+                            )
+                        }
+                        // The daemon was SIGKILLed mid-flight: the request may
+                        // or may not have been processed; the claim events are
+                        // the source of truth in the final check below.
+                        Err(_) => (false, None),
+                    }
+                }));
+            }
+            if kill_phase == 3 {
+                let delay_ms = u64::try_from(rng.below(40)).expect("40 fits in u64");
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                fx.restart().await;
+            }
+            let mut step_ids: Vec<String> = Vec::new();
+            for h in handles {
+                let (ok, sid) = h.await.unwrap();
+                if let Some(sid) = sid {
+                    assert!(ok, "claim answered with a step id but ok=false, seed {seed}");
+                    step_ids.push(sid);
+                }
+            }
+            let mut sorted = step_ids.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(
+                sorted.len(),
+                step_ids.len(),
+                "double lease within seed {seed}: {} claims, {} distinct",
+                step_ids.len(),
+                sorted.len()
+            );
+            if kill_phase == 4 {
+                fx.restart().await;
+            }
+            // Consistency check every 10 seeds and at the end.
+            if s % 10 == 9 || s + 1 == n_seeds {
+                let (ui, cookie) = fx.ui().await;
+                let _ny = fx.get(&ui, &cookie, "/v1/needs-you?project=default").await;
+                let _board = fx.get(&ui, &cookie, "/v1/board?project=default").await;
+                let ev = fx
+                    .get(&ui, &cookie, "/v1/events?project=default&limit=100000")
+                    .await;
+                let evs = ev.json_field("events").as_array().unwrap();
+                let seqs: Vec<i64> = evs
+                    .iter()
+                    .map(|e| e.json_field("seq").as_i64().unwrap())
+                    .collect();
+                let mut sorted_seqs = seqs.clone();
+                sorted_seqs.sort_unstable();
+                assert_eq!(sorted_seqs, seqs, "event seq not monotonic, seed {seed}");
+                let filed = evs
+                    .iter()
+                    .filter(|e| e.json_field("kind") == "file")
+                    .count();
+                assert_eq!(
+                    filed,
+                    n_records * (s + 1),
+                    "filed event count, seed {seed}"
+                );
+                // No step was ever leased twice, across all seeds and kills:
+                // the claim events carry one distinct step id each.
+                let n_claim_events = evs
+                    .iter()
+                    .filter(|e| e.json_field("kind") == "claim")
+                    .count();
+                let claim_steps: HashSet<&str> = evs
+                    .iter()
+                    .filter(|e| e.json_field("kind") == "claim")
+                    .filter_map(|e| e.json_field("step_id").as_str())
+                    .collect();
+                assert_eq!(
+                    claim_steps.len(),
+                    n_claim_events,
+                    "a step was claimed twice across the run, seed {seed}"
+                );
+            }
+        }
+        let () = fx.kill9().await;
+    })
+    .await
+    .unwrap();
+}
+
 /// E2b: SIGKILL the daemon with an approval pending, restart on the same
 /// database, decide it — and decide again: the second decide is a typed
 /// `already_decided` conflict, exactly one decide event exists.
@@ -391,8 +619,6 @@ async fn e2_concurrent_claims_no_double_lease_seeded() {
 async fn e2_kill9_restart_nothing_decided_twice() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
         let mut fx = Fx::start("kill9").await;
-        let home = fx.home.clone();
-        let project = fx.project.clone();
         let client = reqwest::Client::new();
         let b_tok = fx.token("builder", "laptop-a");
         let rec = fx.file("Kill9 task");
@@ -408,9 +634,9 @@ async fn e2_kill9_restart_nothing_decided_twice() {
             ny.json_field("approvals").get(0).expect("in range").json_field("id").as_str().unwrap().to_string()
         };
         // SIGKILL the daemon with the approval pending.
-        fx.kill9().await;
-        // Restart on the SAME home and database.
-        let mut fx = Fx::start_in(&home, &project).await;
+        // Restart on the SAME home and database (real files, not unlinked
+        // inodes: restart() keeps the cleanup guards).
+        fx.restart().await;
         let (ui, cookie) = fx.ui().await;
         let ny = fx.get(&ui, &cookie, "/v1/needs-you?project=default").await;
         let apprs = ny.json_field("approvals").as_array().unwrap();
