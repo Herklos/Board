@@ -22,6 +22,9 @@ pub enum ToolGate {
     /// Roles that list `coordinate` in `roles.yaml` get these tools.
     /// Shipped examples leave it unassigned.
     Coordinate,
+    /// Work-loop tools. Omitted from generated grants so existing files stay
+    /// byte-identical. The daemon still accepts them for every role.
+    Loop,
 }
 
 /// One board tool: name, role gate, description, and whether it is
@@ -112,6 +115,18 @@ pub const TOOLS: &[ToolSpec] = &[
         description: "Record the landing of one accepted record on a trunk.",
         experimental: true,
     },
+    ToolSpec {
+        name: "peek_work",
+        gate: ToolGate::Loop,
+        description: "Report claimable work for this session without leasing it.",
+        experimental: true,
+    },
+    ToolSpec {
+        name: "wait_for_work",
+        gate: ToolGate::Loop,
+        description: "Wait until claimable work appears or the wait ends.",
+        experimental: true,
+    },
 ];
 
 /// Names of every board tool, in table order.
@@ -185,6 +200,10 @@ pub fn board_tool_definitions(include_experimental: bool) -> Vec<Value> {
             "landing_record" => props(&json!({
                 "session_id": {"type":"string"}, "record_id": {"type":"string"},
                 "trunk": {"type":"string"}, "landed_commit": {"type":"string"}
+            })),
+            "peek_work" => props(&json!({ "session_id": {"type":"string"} })),
+            "wait_for_work" => props(&json!({
+                "session_id": {"type":"string"}, "seconds": {"type":"number"}
             })),
             other => props(&json!({ "session_id": {"type":"string"}, "_unknown": other })),
         }

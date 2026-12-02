@@ -400,12 +400,13 @@ async fn handle_inner(
             })
         }
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
-        "tools/list" => json!({
-            "jsonrpc": "2.0", "id": id,
-            "result": {
-                "tools": crate::tools::board_tool_definitions(crate::tools::experimental_enabled())
-            }
-        }),
+        "tools/list" => {
+            let tools = listed_tools(token, url, project).await;
+            json!({
+                "jsonrpc": "2.0", "id": id,
+                "result": { "tools": tools }
+            })
+        }
         "tools/call" => {
             let name = req
                 .pointer("/params/name")
@@ -423,6 +424,18 @@ async fn handle_inner(
                         .and_then(serde_json::Value::as_bool)
                         .unwrap_or(false) =>
                 {
+                    if name == "join" {
+                        if let Some(session_id) = v
+                            .pointer("/result/session_id")
+                            .and_then(|item| item.as_str())
+                        {
+                            let home = std::env::var("HOME").map_or_else(
+                                |_| std::path::PathBuf::from("."),
+                                std::path::PathBuf::from,
+                            );
+                            let _ = crate::session_file::write_joined_session(&home, session_id);
+                        }
+                    }
                     json!({
                         "jsonrpc": "2.0", "id": id,
                         "result": { "content": [{ "type": "text", "text": serde_json::to_string_pretty(v.get("result").unwrap_or(&Value::Null)).unwrap_or_default() }] }
@@ -445,6 +458,52 @@ async fn handle_inner(
             json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("method not found: {}", method) } })
         }
     }
+}
+
+async fn listed_tools(token: &str, url: &str, project: Option<&str>) -> Vec<Value> {
+    let mut tools = crate::tools::board_tool_definitions(crate::tools::experimental_enabled());
+    if tools
+        .iter()
+        .any(|tool| tool.get("name").and_then(Value::as_str) == Some("wait_for_work"))
+    {
+        return tools;
+    }
+    if idle_waiting_on(token, url, project).await {
+        if let Some(tool) = crate::tools::board_tool_definitions(true)
+            .into_iter()
+            .find(|tool| tool.get("name").and_then(Value::as_str) == Some("wait_for_work"))
+        {
+            tools.push(tool);
+        }
+    }
+    tools
+}
+
+/// Fail open: a dead daemon leaves the default list unchanged.
+async fn idle_waiting_on(token: &str, url: &str, project: Option<&str>) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(500))
+        .build()
+    else {
+        return false;
+    };
+    let mut req = client
+        .post(format!("{}/v1/loop/policy", url.trim_end_matches('/')))
+        .bearer_auth(token)
+        .header("Idempotency-Key", uuid_v4());
+    if let Some(project) = project {
+        req = req.header("X-HBoard-Project", project);
+    }
+    let Ok(resp) = req.json(&json!({})).send().await else {
+        return false;
+    };
+    let Ok(body) = resp.json::<Value>().await else {
+        return false;
+    };
+    body.pointer("/result/idle_wait_minutes")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        > 0
 }
 
 async fn call_daemon(

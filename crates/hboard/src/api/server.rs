@@ -70,6 +70,11 @@ pub struct ApiState {
     pub device_idle_secs: i64,
     /// Daemon configuration captured at startup, for settings and routing.
     pub daemon_config: hboard_core::config::daemon::DaemonConfig,
+    /// Wakes `wait_for_work` when a submit, file, release, or approval can
+    /// create claimable work. Also notified on shutdown.
+    pub work_wake: Arc<tokio::sync::Notify>,
+    /// Set when the daemon is shutting down so a wait returns promptly.
+    pub stopping: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for ApiState {
@@ -125,6 +130,8 @@ impl ApiState {
             active_devices: Arc::new(std::sync::Mutex::new(HashMap::new())),
             device_idle_secs: 90 * 86_400,
             daemon_config: hboard_core::config::daemon::DaemonConfig::default(),
+            work_wake: crate::work_wait::new_wake(),
+            stopping: crate::work_wait::new_stopping(),
         }
     }
 
@@ -266,6 +273,9 @@ pub fn router(state: Arc<ApiState>) -> Router {
     let mut r = Router::new()
         // Role-token endpoint: not peer-gated (S4), never the UI cookie.
         .route("/v1/call/{tool}", post(call_tool))
+        .route("/v1/loop/snapshot", post(loop_snapshot))
+        .route("/v1/loop/commit", post(loop_commit))
+        .route("/v1/loop/policy", post(loop_policy))
         // S1: the static app bundle on its own origin path, no login.
         .route("/app", get(crate::app::app_redirect))
         .route("/app/", get(crate::app::app_file))
@@ -988,6 +998,21 @@ async fn call_tool(
         Err((status, body)) => return (status, body).into_response(),
     };
 
+    if tool == "wait_for_work" {
+        let started = std::time::Instant::now();
+        let sid = body
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let requested = body.get("seconds").and_then(serde_json::Value::as_u64);
+        let result = if let Err(error) = engine.authenticate_call(token, sid) {
+            Err(error)
+        } else {
+            crate::work_wait::run_wait_call(&state, &engine, sid, requested).await
+        };
+        return finish_call(&engine, &tool, started, result);
+    }
+
     let started = std::time::Instant::now();
     let mut result = dispatch(&engine, &tool, token, &body, &idem);
     if tool == "join"
@@ -1009,8 +1034,22 @@ async fn call_tool(
         }));
     }
     // H1: the move is committed in the store; the HTTP response is not written yet.
+    if matches!(tool.as_str(), "submit" | "verify") {
+        if let Ok(value) = result.as_mut() {
+            annotate_queue(&engine, &body, value);
+            state.work_wake.notify_waiters();
+        }
+    }
     hboard_core::failpoint!("http_after_commit");
-    // H5: one info line per tool call — ids and codes only, never bodies or tokens.
+    finish_call(&engine, &tool, started, result)
+}
+
+fn finish_call(
+    engine: &Engine,
+    tool: &str,
+    started: std::time::Instant,
+    result: Result<Value, EngineError>,
+) -> Response {
     let (code, ok) = match &result {
         Ok(_) => ("ok".to_string(), true),
         Err(EngineError::Tool(t)) => (t.code.clone(), false),
@@ -1033,6 +1072,125 @@ async fn call_tool(
             (status, Json(json!({ "ok": false, "error": e }))).into_response()
         }
         Err(EngineError::Store(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": { "code": "store", "rule": e.to_string(), "next": "Check daemon logs." } }))).into_response(),
+    }
+}
+
+fn annotate_queue(engine: &Engine, body: &Value, value: &mut Value) {
+    let Some(session_id) = body.get("session_id").and_then(|item| item.as_str()) else {
+        return;
+    };
+    let Ok(peek) = hboard_core::engine::eligibility::peek_work(engine, session_id) else {
+        return;
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    obj.insert("queue".to_string(), json!({ "claimable": peek.claimable }));
+    if peek.claimable > 0 {
+        obj.insert("next".to_string(), json!("Call claim_next again."));
+    }
+}
+
+async fn loop_snapshot(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    loop_route(
+        &state,
+        &headers,
+        &body,
+        "snapshot",
+        |engine, token, body| {
+            let sid = body
+                .get("session_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            crate::work_wait::snapshot(engine, token, sid)
+        },
+    )
+}
+
+async fn loop_commit(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    loop_route(&state, &headers, &body, "commit", |engine, token, body| {
+        crate::work_wait::commit(engine, token, body)
+    })
+}
+
+async fn loop_policy(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    loop_route(&state, &headers, &body, "policy", |engine, token, _body| {
+        crate::work_wait::policy(engine, token)
+    })
+}
+
+fn loop_route(
+    state: &ApiState,
+    headers: &HeaderMap,
+    body: &[u8],
+    name: &str,
+    run: impl FnOnce(&Engine, &str, &Value) -> Result<Value, EngineError>,
+) -> Response {
+    if ui_authed(state, headers) {
+        return wrong_credential();
+    }
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if token.is_empty() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": { "code": "no_token", "rule": "A role token is required.", "next": "Set Authorization: Bearer <HBOARD_TOKEN>." } })),
+        )
+            .into_response();
+    }
+    let body: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(body) {
+            Ok(v) => v,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "error": { "code": "bad_json", "rule": "Body must be a JSON object.", "next": "Send application/json." } })),
+                )
+                    .into_response()
+            }
+        }
+    };
+    let header_project = headers
+        .get("x-hboard-project")
+        .and_then(|v| v.to_str().ok());
+    let engine = match state.resolve_header(header_project) {
+        Ok(engine) => engine,
+        Err((status, body)) => return (status, body).into_response(),
+    };
+    let result = run(&engine, token, &body);
+    let ok = result.is_ok();
+    crate::hlog!(
+        Info,
+        "loop_route",
+        json!({ "route": name, "project": engine.config.project, "ok": ok })
+    );
+    match result {
+        Ok(v) => (StatusCode::OK, Json(json!({ "ok": true, "result": v }))).into_response(),
+        Err(EngineError::Tool(e)) => {
+            (StatusCode::OK, Json(json!({ "ok": false, "error": e }))).into_response()
+        }
+        Err(EngineError::Store(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": { "code": "store", "rule": e.to_string(), "next": "Check daemon logs." } })),
+        )
+            .into_response(),
     }
 }
 
@@ -1123,6 +1281,10 @@ fn dispatch(
             body.get("trunk").and_then(|v| v.as_str()).unwrap_or("main"),
             key,
         ),
+        "peek_work" => {
+            let peek = hboard_core::engine::eligibility::peek_work(engine, sid)?;
+            Ok(peek.to_tool_json())
+        }
         "landing_record" => engine.landing_record(
             sid,
             body.get("record_id").and_then(|v| v.as_str()).unwrap_or(""),
@@ -1710,6 +1872,9 @@ where
     let key = format!("ui-hold:{action}:{target}");
     match f(&engine, &target, &key) {
         Ok(result) => {
+            if matches!(action, "release" | "reopen") {
+                state.work_wake.notify_waiters();
+            }
             Json(json!({ "ok": true, "action": action, "target": target, "result": result }))
                 .into_response()
         }
@@ -2057,11 +2222,14 @@ async fn create_record(
         &get("source"),
         &key,
     ) {
-        Ok(result) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "result": result })),
-        )
-            .into_response(),
+        Ok(result) => {
+            state.work_wake.notify_waiters();
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "result": result })),
+            )
+                .into_response()
+        }
         Err(EngineError::Tool(t)) => (
             StatusCode::CONFLICT,
             Json(
@@ -2210,10 +2378,15 @@ async fn decide_approval(
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let key = format!("ui-decide:{id}:{seq}");
     match engine.decide_approval(&id, decision, note, &key) {
-        Ok(result) => Json(json!({ "ok": true, "approval_id": id, "state": result.get("state").cloned().unwrap_or(Value::Null), "step_state": result.get("step_state").cloned().unwrap_or(Value::Null) })).into_response(),
+        Ok(result) => {
+            state.work_wake.notify_waiters();
+            Json(json!({ "ok": true, "approval_id": id, "state": result.get("state").cloned().unwrap_or(Value::Null), "step_state": result.get("step_state").cloned().unwrap_or(Value::Null) })).into_response()
+        }
         Err(hboard_core::engine::machine::EngineError::Tool(t)) => (
             StatusCode::CONFLICT,
-            Json(json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } })),
+            Json(
+                json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } }),
+            ),
         )
             .into_response(),
         Err(e) => (

@@ -73,6 +73,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(code);
         }
         Commands::Mcp => hboard_mcp::run_shim().await?,
+        Commands::Hook { action, harness } => {
+            let code = hboard::hook::run(action, &harness).await;
+            std::process::exit(code);
+        }
         Commands::Init => {
             hboard::first_run::ensure_project_cwd();
             cmd_init()?;
@@ -2067,6 +2071,10 @@ async fn run_daemon(
     // Bind first: H8's Origin/Host check on UI POSTs matches the bound address.
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
     let addr = listener.local_addr()?;
+    let stopping = hboard::work_wait::new_stopping();
+    let work_wake = hboard::work_wait::new_wake();
+    let shutdown_stopping = Arc::clone(&stopping);
+    let shutdown_wake = Arc::clone(&work_wake);
     let state = Arc::new(api::ApiState {
         engine: default,
         engines,
@@ -2091,6 +2099,8 @@ async fn run_daemon(
         active_devices,
         device_idle_secs,
         daemon_config: cfg.clone(),
+        work_wake,
+        stopping,
     });
     let app = api::server::router(state);
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
@@ -2137,6 +2147,8 @@ async fn run_daemon(
                 }
             } => {}
         }
+        shutdown_stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        shutdown_wake.notify_waiters();
     };
     // S4 + DN-42: the accept loop inserts ConnectInfo from the accepted
     // socket, and turns on HTTP/1 half-close so a client that shuts its

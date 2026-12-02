@@ -149,6 +149,8 @@ async fn start_projects(three: bool) -> Daemon {
         ), // S5
         device_idle_secs: 90 * 86_400, // S5
         daemon_config: hboard_core::config::DaemonConfig::default(),
+        work_wake: hboard::work_wait::new_wake(),
+        stopping: hboard::work_wait::new_stopping(),
     };
     let app = router(Arc::new(state));
     tokio::spawn(async move {

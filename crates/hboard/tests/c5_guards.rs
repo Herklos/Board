@@ -184,6 +184,7 @@ fn loop_roles() -> RolesFile {
             machine: None,
             check: Some("cargo test".into()),
             worktree_glob: None,
+            work_loop: None,
         },
     );
     roles.roles.insert(
@@ -201,6 +202,7 @@ fn loop_roles() -> RolesFile {
             machine: None,
             check: None,
             worktree_glob: None,
+            work_loop: None,
         },
     );
     roles

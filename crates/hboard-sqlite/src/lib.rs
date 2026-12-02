@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use hboard_core::store::{
     Agent, Approval, ContentDrift, Event, Fact, Hold, LandingLease, Record, RecordFilter,
-    ResourceLease, Run, Schedule, Session, Step, Store, StoreError, Verdict,
+    ResourceLease, Run, Schedule, Session, SessionLoop, Step, Store, StoreError, Verdict,
 };
 
 /// Convert any backend error into a `StoreError`.
@@ -105,10 +105,23 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (8, "approved content and publish outbox", content::MIGRATION),
     (9, "agents.memberships", "ALTER TABLE agents ADD COLUMN memberships TEXT;"),
     (10, "content drift", content::DRIFT_MIGRATION),
+    // 11 is the next free number after content drift. Applied by version id.
+    (
+        11,
+        "session_loops",
+        "CREATE TABLE session_loops (
+            session_id TEXT PRIMARY KEY,
+            continues_without_progress INTEGER NOT NULL DEFAULT 0,
+            idle_used_secs INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL DEFAULT 'working',
+            reason TEXT NOT NULL DEFAULT '',
+            progress_seq INTEGER NOT NULL DEFAULT 0
+        );",
+    ),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -149,6 +162,21 @@ impl std::fmt::Debug for SqliteStore {
             .field("pre_migration_backup", &self.pre_migration_backup)
             .finish_non_exhaustive()
     }
+}
+
+fn applied_versions(conn: &Connection) -> Result<std::collections::HashSet<i64>, StoreError> {
+    let mut out = std::collections::HashSet::new();
+    if !table_exists(conn, "schema_migrations")? {
+        return Ok(out);
+    }
+    let mut stmt = conn
+        .prepare("SELECT version FROM schema_migrations")
+        .map_err(sql_err)?;
+    let rows = stmt.query_map([], |row| row.get(0)).map_err(sql_err)?;
+    for row in rows {
+        out.insert(row.map_err(sql_err)?);
+    }
+    Ok(out)
 }
 
 fn table_exists(conn: &Connection, name: &str) -> Result<bool, StoreError> {
@@ -288,25 +316,23 @@ fn run_migrations(
         .map_err(sql_err)?;
         conn.execute_batch("COMMIT;").map_err(sql_err)?;
     }
-    let max_applied: i64 = if table_exists(conn, "schema_migrations")? {
-        conn.query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(sql_err)?
-    } else {
-        0
-    };
+    let applied = applied_versions(conn)?;
+    let max_applied = applied.iter().copied().max().unwrap_or(0);
     if max_applied > max_known {
         return Err(StoreError::Backend(format!(
             "database_newer_than_binary: schema version {max_applied} > binary {max_known}"
         )));
     }
+    // Apply every version that is not already recorded, including a number
+    // below max(version). A database stamped at 11 still receives 10
+    // when that migration lands.
+    let pending = migrations
+        .iter()
+        .any(|(version, _, _)| !applied.contains(version));
     // W4-2: one consistent copy before the first migration runs, named after
     // the SOURCE version; skipped when it already exists.
     let backup = if let Some(p) = path {
-        if max_applied < max_known && !database_is_empty(conn)? {
+        if pending && !database_is_empty(conn)? {
             backup_database(conn, p, max_applied)?
         } else {
             None
@@ -315,7 +341,7 @@ fn run_migrations(
         None
     };
     for (version, name, sql) in migrations {
-        if *version <= max_applied {
+        if applied.contains(version) {
             continue;
         }
         conn.execute_batch("BEGIN IMMEDIATE;").map_err(sql_err)?;
@@ -1029,6 +1055,31 @@ impl Store for SqliteStore {
     fn set_landing_lease(&self, l: &LandingLease) -> Result<(), StoreError> {
         let c = self.lock()?;
         set_landing_lease(&c, l)
+    }
+
+    fn get_session_loop(&self, session_id: &str) -> Result<Option<SessionLoop>, StoreError> {
+        let c = self.lock()?;
+        get_session_loop(&c, session_id)
+    }
+
+    fn upsert_session_loop(&self, row: &SessionLoop) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        upsert_session_loop(&c, row)
+    }
+
+    fn add_session_idle(&self, session_id: &str, seconds: i64) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        add_session_idle(&c, session_id, seconds)
+    }
+
+    fn session_submit_count(&self, session_id: &str) -> Result<i64, StoreError> {
+        let c = self.lock()?;
+        session_submit_count(&c, session_id)
+    }
+
+    fn session_progress_seq(&self, session_id: &str) -> Result<i64, StoreError> {
+        let c = self.lock()?;
+        session_progress_seq(&c, session_id)
     }
 
     fn transact(
@@ -1903,6 +1954,83 @@ pub(crate) fn get_landing_lease(
             .optional().map_err(sql_err)
 }
 
+pub(crate) fn get_session_loop(
+    c: &Connection,
+    session_id: &str,
+) -> Result<Option<SessionLoop>, StoreError> {
+    c.query_row(
+        "SELECT session_id, continues_without_progress, idle_used_secs, state, reason, progress_seq FROM session_loops WHERE session_id=?1",
+        params![session_id],
+        |row| {
+            Ok(SessionLoop {
+                session_id: row.get(0)?,
+                continues_without_progress: row.get(1)?,
+                idle_used_secs: row.get(2)?,
+                state: row.get(3)?,
+                reason: row.get(4)?,
+                progress_seq: row.get(5)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(sql_err)
+}
+
+pub(crate) fn upsert_session_loop(c: &Connection, row: &SessionLoop) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT INTO session_loops (session_id, continues_without_progress, idle_used_secs, state, reason, progress_seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(session_id) DO UPDATE SET
+           continues_without_progress=excluded.continues_without_progress,
+           state=excluded.state,
+           reason=excluded.reason,
+           progress_seq=excluded.progress_seq",
+        params![
+            row.session_id,
+            row.continues_without_progress,
+            row.idle_used_secs,
+            row.state,
+            row.reason,
+            row.progress_seq
+        ],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn add_session_idle(
+    c: &Connection,
+    session_id: &str,
+    seconds: i64,
+) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT INTO session_loops (session_id, continues_without_progress, idle_used_secs, state, reason, progress_seq)
+         VALUES (?1, 0, ?2, 'waiting', '', 0)
+         ON CONFLICT(session_id) DO UPDATE SET idle_used_secs = idle_used_secs + excluded.idle_used_secs",
+        params![session_id, seconds],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn session_submit_count(c: &Connection, session_id: &str) -> Result<i64, StoreError> {
+    c.query_row(
+        "SELECT COUNT(*) FROM events WHERE session_id=?1 AND kind='submit'",
+        params![session_id],
+        |row| row.get(0),
+    )
+    .map_err(sql_err)
+}
+
+pub(crate) fn session_progress_seq(c: &Connection, session_id: &str) -> Result<i64, StoreError> {
+    c.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id=?1 AND kind IN ('claim', 'submit', 'verify', 'heartbeat')",
+        params![session_id],
+        |row| row.get(0),
+    )
+    .map_err(sql_err)
+}
+
 pub(crate) fn set_landing_lease(c: &Connection, l: &LandingLease) -> Result<(), StoreError> {
     c.execute(
             "INSERT INTO landing_leases (project, trunk, holder_session, lease_expires_at) VALUES (?1,?2,?3,?4) ON CONFLICT(project, trunk) DO UPDATE SET holder_session=?3, lease_expires_at=?4",
@@ -2186,6 +2314,26 @@ impl Store for TxView<'_> {
 
     fn set_landing_lease(&self, l: &LandingLease) -> Result<(), StoreError> {
         set_landing_lease(self.0, l)
+    }
+
+    fn get_session_loop(&self, session_id: &str) -> Result<Option<SessionLoop>, StoreError> {
+        get_session_loop(self.0, session_id)
+    }
+
+    fn upsert_session_loop(&self, row: &SessionLoop) -> Result<(), StoreError> {
+        upsert_session_loop(self.0, row)
+    }
+
+    fn add_session_idle(&self, session_id: &str, seconds: i64) -> Result<(), StoreError> {
+        add_session_idle(self.0, session_id, seconds)
+    }
+
+    fn session_submit_count(&self, session_id: &str) -> Result<i64, StoreError> {
+        session_submit_count(self.0, session_id)
+    }
+
+    fn session_progress_seq(&self, session_id: &str) -> Result<i64, StoreError> {
+        session_progress_seq(self.0, session_id)
     }
 
     fn schema_version(&self) -> Result<i64, StoreError> {

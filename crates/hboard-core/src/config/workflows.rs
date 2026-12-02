@@ -61,6 +61,137 @@ pub struct Role {
     pub check: Option<String>,
     /// The worktree glob Edit is scoped to for roles that write.
     pub worktree_glob: Option<String>,
+    /// Optional work-loop limits. Absent means the role-kind defaults.
+    #[serde(
+        default,
+        rename = "loop",
+        deserialize_with = "deserialize_work_loop",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub work_loop: Option<WorkLoop>,
+}
+
+/// Limits for the harness Stop hook. Every field is optional.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WorkLoop {
+    /// Submits before the hook allows a stop. Default 20. Range 1..=1000.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tasks_per_session: Option<u32>,
+    /// Continues with no claim, submit, verdict, or heartbeat. Default 3. Range 1..=100.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_continues_without_progress: Option<u32>,
+    /// Minutes of idle waiting. Default 30 for a role with `independent_of`, otherwise 0.
+    /// Range 0..=10080. Explicit 0 turns waiting off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_wait_minutes: Option<u32>,
+    /// Seconds one `wait_for_work` call may block. Default 120. Range 1..=300.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_seconds: Option<u32>,
+}
+
+/// Loop limits after defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveLoop {
+    /// Submits before the hook allows a stop.
+    pub max_tasks_per_session: u32,
+    /// Continues with no progress before the hook allows a stop.
+    pub max_continues_without_progress: u32,
+    /// Idle-wait budget in minutes.
+    pub idle_wait_minutes: u32,
+    /// Cap for one `wait_for_work` call, in seconds.
+    pub wait_seconds: u32,
+}
+
+impl Role {
+    /// Limits the Stop hook uses. Omitted fields take the role-kind defaults.
+    #[must_use]
+    pub fn effective_loop(&self) -> EffectiveLoop {
+        let set = self.work_loop.as_ref();
+        let idle_default = if self.independent_of.is_some() { 30 } else { 0 };
+        EffectiveLoop {
+            max_tasks_per_session: set
+                .and_then(|loop_| loop_.max_tasks_per_session)
+                .unwrap_or(20),
+            max_continues_without_progress: set
+                .and_then(|loop_| loop_.max_continues_without_progress)
+                .unwrap_or(3),
+            idle_wait_minutes: set
+                .and_then(|loop_| loop_.idle_wait_minutes)
+                .unwrap_or(idle_default),
+            wait_seconds: set.and_then(|loop_| loop_.wait_seconds).unwrap_or(120),
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "only YAML null means the loop block is absent; every other value is parsed"
+)]
+fn deserialize_work_loop<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<WorkLoop>, D::Error> {
+    let value = serde_yaml::Value::deserialize(deserializer)?;
+    match value {
+        serde_yaml::Value::Null => Ok(None),
+        other => parse_work_loop(&other)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
+}
+
+fn parse_work_loop(value: &serde_yaml::Value) -> Result<WorkLoop, String> {
+    let Some(map) = value.as_mapping() else {
+        return Err("E-CFG-060: loop must be a mapping".into());
+    };
+    for key in map.keys() {
+        let name = key.as_str().unwrap_or("");
+        if !matches!(
+            name,
+            "max_tasks_per_session"
+                | "max_continues_without_progress"
+                | "idle_wait_minutes"
+                | "wait_seconds"
+        ) {
+            return Err(format!("E-CFG-060: unknown loop field '{name}'"));
+        }
+    }
+    Ok(WorkLoop {
+        max_tasks_per_session: loop_int(value, "max_tasks_per_session", 1, 1000, "E-CFG-056")?,
+        max_continues_without_progress: loop_int(
+            value,
+            "max_continues_without_progress",
+            1,
+            100,
+            "E-CFG-057",
+        )?,
+        idle_wait_minutes: loop_int(value, "idle_wait_minutes", 0, 10_080, "E-CFG-058")?,
+        wait_seconds: loop_int(value, "wait_seconds", 1, 300, "E-CFG-059")?,
+    })
+}
+
+fn loop_int(
+    value: &serde_yaml::Value,
+    key: &str,
+    min: i64,
+    max: i64,
+    code: &str,
+) -> Result<Option<u32>, String> {
+    let Some(raw) = value.get(key) else {
+        return Ok(None);
+    };
+    let Some(number) = raw.as_i64() else {
+        return Err(format!(
+            "{code}: loop.{key} must be an integer from {min} to {max}"
+        ));
+    };
+    if !(min..=max).contains(&number) {
+        return Err(format!(
+            "{code}: loop.{key} must be an integer from {min} to {max}"
+        ));
+    }
+    u32::try_from(number)
+        .map(Some)
+        .map_err(|_err| format!("{code}: loop.{key} must be an integer from {min} to {max}"))
 }
 
 fn role_text<'de, D: serde::Deserializer<'de>>(
@@ -354,6 +485,7 @@ fn resolve_roles(text: &str, path: &Path, directory: Option<&Path>) -> Result<Ro
                         role.independent_of.as_deref().is_none_or(|base| base == v)
                     }),
                     Some("description" | "title") => value.as_str().is_some(),
+                    Some("loop") => value.as_mapping().is_some(),
                     _ => false,
                 };
                 if !allowed {
@@ -399,8 +531,25 @@ fn roles_parse_error(path: &Path, error: &serde_yaml::Error) -> String {
     let message = error.to_string();
     let code = if message.contains("E-CFG-045: role title and description") {
         "E-CFG-045"
+    } else if message.contains("E-CFG-056") {
+        "E-CFG-056"
+    } else if message.contains("E-CFG-057") {
+        "E-CFG-057"
+    } else if message.contains("E-CFG-058") {
+        "E-CFG-058"
+    } else if message.contains("E-CFG-059") {
+        "E-CFG-059"
+    } else if message.contains("E-CFG-060") {
+        "E-CFG-060"
     } else {
         "E-CFG-002"
     };
+    if matches!(
+        code,
+        "E-CFG-056" | "E-CFG-057" | "E-CFG-058" | "E-CFG-059" | "E-CFG-060"
+    ) {
+        let line = error.location().map_or(1, |loc| loc.line());
+        return format!("{code}: {}:{}: {message}", path.display(), line);
+    }
     format!("{code}: {}: {message}", path.display())
 }

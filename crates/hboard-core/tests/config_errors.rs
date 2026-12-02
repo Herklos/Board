@@ -494,3 +494,87 @@ fn shared_roles_only_narrow_and_inherit_display_text() {
         .is_some_and(|role| role.tools == ["read", "write"]));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn loop_roles(extra: &str) -> String {
+    format!("roles:\n  builder:\n    skill: build\n    tools: [read]\n    loop:\n{extra}")
+}
+
+/// Out-of-range loop settings name the file and the code. Omitted loop loads.
+#[test]
+fn work_loop_settings_are_checked() {
+    case(
+        &loop_roles("      max_tasks_per_session: 0\n"),
+        TEAMS,
+        &[("w.yaml", WF)],
+        "E-CFG-056",
+    );
+    case(
+        &loop_roles("      max_tasks_per_session: 1001\n"),
+        TEAMS,
+        &[("w.yaml", WF)],
+        "E-CFG-056",
+    );
+    case(
+        &loop_roles("      max_continues_without_progress: 0\n"),
+        TEAMS,
+        &[("w.yaml", WF)],
+        "E-CFG-057",
+    );
+    case(
+        &loop_roles("      max_continues_without_progress: 101\n"),
+        TEAMS,
+        &[("w.yaml", WF)],
+        "E-CFG-057",
+    );
+    case(
+        &loop_roles("      idle_wait_minutes: 10081\n"),
+        TEAMS,
+        &[("w.yaml", WF)],
+        "E-CFG-058",
+    );
+    case(
+        &loop_roles("      wait_seconds: 0\n"),
+        TEAMS,
+        &[("w.yaml", WF)],
+        "E-CFG-059",
+    );
+    case(
+        &loop_roles("      wait_seconds: 301\n"),
+        TEAMS,
+        &[("w.yaml", WF)],
+        "E-CFG-059",
+    );
+    case(
+        &loop_roles("      extra: 1\n"),
+        TEAMS,
+        &[("w.yaml", WF)],
+        "E-CFG-060",
+    );
+    case(
+        "roles:\n  builder:\n    skill: build\n    tools: [read]\n    loop: 4\n",
+        TEAMS,
+        &[("w.yaml", WF)],
+        "E-CFG-060",
+    );
+
+    let roles = loop_roles("      max_tasks_per_session: 0\n");
+    let dir = dir_with(&roles, TEAMS, &[("w.yaml", WF)]);
+    let out = run(&dir);
+    assert!(
+        out.contains("roles.yaml"),
+        "loop error must name the file: {out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let plain = dir_with(ROLES, TEAMS, &[("w.yaml", WF)]);
+    let board = BoardConfig::load(&plain).unwrap();
+    let builder = board.roles.roles.get("builder").expect("builder role");
+    let reviewer = board.roles.roles.get("reviewer").expect("reviewer role");
+    assert!(builder.work_loop.is_none());
+    assert_eq!(builder.effective_loop().idle_wait_minutes, 0);
+    assert_eq!(builder.effective_loop().max_tasks_per_session, 20);
+    assert_eq!(builder.effective_loop().max_continues_without_progress, 3);
+    assert_eq!(builder.effective_loop().wait_seconds, 120);
+    assert_eq!(reviewer.effective_loop().idle_wait_minutes, 30);
+    let _ = std::fs::remove_dir_all(&plain);
+}

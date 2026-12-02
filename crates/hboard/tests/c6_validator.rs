@@ -26,6 +26,7 @@ fn role(independent_of: Option<&str>) -> Role {
         machine: None,
         check: None,
         worktree_glob: None,
+        work_loop: None,
     }
 }
 

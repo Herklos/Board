@@ -8,7 +8,7 @@
 
 use crate::store::{
     Agent, Approval, Event, Fact, Hold, LandingLease, Record, RecordFilter, Run, Schedule, Session,
-    Step, Store, StoreError, Verdict,
+    SessionLoop, Step, Store, StoreError, Verdict,
 };
 
 fn ok<T, E>(r: Result<T, E>) -> Result<T, String>
@@ -394,6 +394,30 @@ pub fn run_transaction_conformance<S: Store>(store: &S) -> Result<(), String> {
     match nested {
         Ok(v) if v.get("nested_refused").and_then(serde_json::Value::as_bool) == Some(true) => {}
         _ => return Err("nested transaction was not refused".into()),
+    }
+    // Work-loop counters survive as their own rows. This stays before the
+    // panic check: a panic inside transact poisons the connection mutex.
+    if ok(store.get_session_loop("sess-1"))?.is_some() {
+        return Err("missing session loop should be none".into());
+    }
+    ok(store.upsert_session_loop(&SessionLoop {
+        session_id: "sess-1".into(),
+        continues_without_progress: 2,
+        idle_used_secs: 0,
+        state: "working".into(),
+        reason: String::new(),
+        progress_seq: 4,
+    }))?;
+    ok(store.add_session_idle("sess-1", 15))?;
+    let row = ok(store.get_session_loop("sess-1"))?.ok_or("session loop missing")?;
+    if row.continues_without_progress != 2 || row.idle_used_secs != 15 || row.progress_seq != 4 {
+        return Err(format!("session loop roundtrip failed: {row:?}"));
+    }
+    if ok(store.session_submit_count("sess-1"))? != 0 {
+        return Err("submit count should start at 0".into());
+    }
+    if ok(store.session_progress_seq("sess-1"))? != 0 {
+        return Err("progress seq should start at 0".into());
     }
     // Panic rolls back.
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

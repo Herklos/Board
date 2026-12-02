@@ -160,6 +160,7 @@ fn validator_rejects_unknown_role() {
             machine: None,
             check: None,
             worktree_glob: None,
+            work_loop: None,
         },
     );
     cfg.workflows
@@ -201,6 +202,7 @@ fn validator_rejects_unknown_guard() {
             machine: None,
             check: None,
             worktree_glob: None,
+            work_loop: None,
         },
     );
     cfg.workflows
@@ -242,6 +244,7 @@ fn validator_rejects_unbounded_loop() {
             machine: None,
             check: None,
             worktree_glob: None,
+            work_loop: None,
         },
     );
     cfg.workflows

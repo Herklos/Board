@@ -197,6 +197,18 @@ fn session_status(session: &Session, now: i64, inactivity_secs: i64) -> &'static
     }
 }
 
+fn session_loop(engine: &Engine, session_id: &str) -> Value {
+    let row = engine.store.get_session_loop(session_id).ok().flatten();
+    let tasks = engine.store.session_submit_count(session_id).unwrap_or(0);
+    json!({
+        "state": row.as_ref().map_or("working", |item| item.state.as_str()),
+        "reason": row.as_ref().map_or("", |item| item.reason.as_str()),
+        "tasks": tasks,
+        "continues": row.as_ref().map_or(0, |item| item.continues_without_progress),
+        "idle_used_secs": row.as_ref().map_or(0, |item| item.idle_used_secs),
+    })
+}
+
 fn agent_directory(engine: &Engine, now: i64) -> Result<Value, StoreError> {
     let board = &engine.config.board;
     let project = &engine.config.project;
@@ -227,6 +239,7 @@ fn agent_directory(engine: &Engine, now: i64) -> Result<Value, StoreError> {
                     "started_at": session.joined_at,
                     "last_seen_at": session.last_call_at,
                     "health": session_status(&session, now, inactivity_secs),
+                    "loop": session_loop(engine, &session.id),
                 })
             })
             .collect();

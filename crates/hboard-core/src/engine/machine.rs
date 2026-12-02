@@ -866,52 +866,17 @@ impl Engine {
         // whole search; remember the first such error and keep looking.
         let mut blocked_err: Option<EngineError> = None;
         for mut step in queued {
-            if let Some(rid) = record_id {
-                if step.record_id != rid {
+            // Read-only filters shared with peek_work. Resource acquisition
+            // stays the next step, including the DN-92 older-waiter check.
+            match super::eligibility::select_queued(self, store, &step, record_id)? {
+                super::eligibility::QueuedSelect::Open => {}
+                super::eligibility::QueuedSelect::PassOver => continue,
+                super::eligibility::QueuedSelect::Blocked(block) => {
+                    if blocked_err.is_none() {
+                        blocked_err = block;
+                    }
                     continue;
                 }
-            }
-            // Hold check.
-            if store.get_hold(&step.record_id)?.is_some() {
-                continue;
-            }
-            if store.get_hold(&format!("team:{}", step.team))?.is_some() {
-                continue;
-            }
-            // Guard: spec_rows_approved — cited rows must be approved.
-            // A blocked candidate is skipped, not fatal (bug B2).
-            let rec = store.get_record(&step.record_id)?;
-            // N2: after ordering — skip until every predecessor's run is done.
-            let after_pending =
-                Self::after_of(&rec)
-                    .iter()
-                    .any(|pid| match store.get_record(pid) {
-                        Ok(prec) => prec
-                            .run_id
-                            .as_deref()
-                            .and_then(|rid| store.get_run(rid).ok())
-                            .is_none_or(|r| r.state != "done"),
-                        Err(_) => true,
-                    });
-            if after_pending {
-                if blocked_err.is_none() {
-                    blocked_err = Some(err(
-                        "after_pending",
-                        "This record waits on a predecessor (after) whose run is not done.",
-                        "Wait for the predecessor to finish, or withdraw it.",
-                    ));
-                }
-                continue;
-            }
-            let gctx = super::guards::GuardCtx {
-                record: Some(&rec),
-                ..super::guards::GuardCtx::empty(store, &self.config.project)
-            };
-            if let Err(f) = super::guards::evaluate(super::guards::SPEC_ROWS_APPROVED, &gctx) {
-                if blocked_err.is_none() {
-                    blocked_err = Some(err(&f.code, &f.rule, &f.next));
-                }
-                continue;
             }
             // N4: resources are acquired all-or-nothing; a full resource
             // leaves the step queued for a later claim.
@@ -994,26 +959,12 @@ impl Engine {
         // pinned flow; the claim leases it, the state stays "verifying".
         let verifying = store.list_steps_by_state(&self.config.project, "verifying")?;
         for mut step in verifying {
-            if step.team != sess.team {
-                continue;
-            }
-            if let Some(rid) = record_id {
-                if step.record_id != rid {
-                    continue;
-                }
-            }
-            if store.get_hold(&step.record_id)?.is_some() {
-                continue;
-            }
-            let Some(flow) = Self::flow_of_run(store, &step.run_id) else {
-                continue;
-            };
-            let Some(ventry) = self.verification_entry(&flow.flow, step.flow_index) else {
-                continue;
-            };
-            let vrole = ventry.step.split('.').next().unwrap_or("");
-            if vrole != sess.role {
-                continue;
+            match super::eligibility::select_verifying(
+                self, store, &step, &sess.role, &sess.team, record_id,
+            )? {
+                super::eligibility::VerifyingSelect::Open => {}
+                super::eligibility::VerifyingSelect::PassOver
+                | super::eligibility::VerifyingSelect::Held => continue,
             }
             // N4: same all-or-nothing acquisition for verification steps.
             let now_str = self.now();
@@ -3826,7 +3777,7 @@ pub fn compute_bar_digest(rec: &Record) -> String {
 }
 
 /// Parse our ISO-ish timestamp back to epoch seconds (approximate, for comparisons).
-fn parse_epoch(s: &str) -> Option<i64> {
+pub(crate) fn parse_epoch(s: &str) -> Option<i64> {
     // Expects "YYYY-MM-DDTHH:MM:SSZ".
     let s = s.strip_suffix('Z')?;
     let mut parts = s.split(['-', 'T', ':']);

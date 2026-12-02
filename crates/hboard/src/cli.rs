@@ -3,6 +3,16 @@
 
 use clap::{Parser, Subcommand};
 
+/// Work-loop hook subcommands. Each reads harness JSON on stdin.
+#[derive(Debug, Subcommand)]
+pub enum HookAction {
+    /// Decide whether the harness may stop.
+    Stop,
+    /// Print standing context when a session starts, resumes, or compacts.
+    #[command(name = "session-start")]
+    SessionStart,
+}
+
 /// `questions` subcommands: list passed questions, or answer one.
 #[derive(Debug, Subcommand)]
 pub enum QuestionsAction {
@@ -62,6 +72,15 @@ pub enum Commands {
     Stop,
     /// Run the stdio MCP shim (started by a harness).
     Mcp,
+    /// Answer a harness Stop or `SessionStart` hook on stdout.
+    Hook {
+        /// `stop` or `session-start`.
+        #[command(subcommand)]
+        action: HookAction,
+        /// `auto`, `claude-code`, or `codex`.
+        #[arg(long, default_value = "auto", global = true)]
+        harness: String,
+    },
     /// Create .hboard/ in the current repo with examples.
     Init,
     /// Validate .hboard/ configuration.

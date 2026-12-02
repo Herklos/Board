@@ -5,7 +5,7 @@
 )]
 //! C1: schema migrations — fresh, legacy upgrade, newer-than-binary refusal.
 
-use hboard_core::store::Store;
+use hboard_core::store::{SessionLoop, Store};
 use hboard_sqlite::{SqliteStore, SCHEMA_VERSION};
 
 fn temp_db(tag: &str) -> std::path::PathBuf {
@@ -26,10 +26,14 @@ fn database_at(tag: &str, version: i64) -> (std::path::PathBuf, rusqlite::Connec
         "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);",
     )
     .unwrap();
-    let end = usize::try_from(version).expect("schema version fits");
-    let migrations = hboard_sqlite::MIGRATIONS
-        .get(..end)
-        .expect("version is in range");
+    let migrations: Vec<_> = hboard_sqlite::MIGRATIONS
+        .iter()
+        .filter(|(number, _, _)| *number <= version)
+        .collect();
+    assert!(
+        !migrations.is_empty() || version == 0,
+        "version {version} is not a known migration"
+    );
     for (number, name, sql) in migrations {
         conn.execute_batch(sql).unwrap();
         conn.execute(
@@ -258,7 +262,12 @@ fn w4_2_fresh_database_makes_no_backup() {
 
 #[test]
 fn e7_every_historical_version_upgrades_with_one_own_version_backup() {
-    for v in 1..SCHEMA_VERSION {
+    let historical: Vec<i64> = hboard_sqlite::MIGRATIONS
+        .iter()
+        .map(|(version, _, _)| *version)
+        .filter(|version| *version < SCHEMA_VERSION)
+        .collect();
+    for v in historical {
         let (path, conn) = database_at(&format!("e7v{v}"), v);
         // realistic data: a record and an agent
         conn.execute(
@@ -389,4 +398,32 @@ fn v7_content_upgrade_keeps_legacy_data_and_pre_upgrade_copy() {
     drop(snapshot);
     drop(store);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn session_loops_upgrade_from_schema_9_and_reopen() {
+    let (path, conn) = database_at("loops9", 9);
+    drop(conn);
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(schema_version(&store), SCHEMA_VERSION);
+    store
+        .upsert_session_loop(&SessionLoop {
+            session_id: "sess-1".into(),
+            continues_without_progress: 2,
+            idle_used_secs: 15,
+            state: "waiting".into(),
+            reason: String::new(),
+            progress_seq: 4,
+        })
+        .unwrap();
+    drop(store);
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    let row = store.get_session_loop("sess-1").unwrap().unwrap();
+    assert_eq!(
+        row.continues_without_progress, 2,
+        "continues survive reopen"
+    );
+    assert_eq!(row.idle_used_secs, 15, "idle survives reopen");
+    assert_eq!(row.progress_seq, 4, "progress seq survives reopen");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

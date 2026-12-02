@@ -2,9 +2,11 @@
 //! Free of MCP and HTTP types so it can be tested directly.
 
 pub mod clock;
+pub mod eligibility;
 pub mod guards;
 pub mod lease;
 pub mod machine;
+pub mod work_loop;
 
 pub use clock::{Clock, FakeClock, RealClock};
 pub use machine::{CallResult, Engine, EngineError, ToolError};

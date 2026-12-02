@@ -803,6 +803,56 @@ pub trait Store: Send + Sync {
         Ok(0)
     }
 
+    /// Work-loop counters for one session. None when the session has not been hooked.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
+    fn get_session_loop(&self, session_id: &str) -> Result<Option<SessionLoop>, StoreError> {
+        let _ = session_id;
+        Ok(None)
+    }
+
+    /// Insert or replace the hook counters. Does not change `idle_used_secs` of an existing row.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write.
+    fn upsert_session_loop(&self, row: &SessionLoop) -> Result<(), StoreError> {
+        let _ = row;
+        Err(StoreError::Backend("session loops are unsupported".into()))
+    }
+
+    /// Add seconds to the idle-wait counter, creating the row when needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write.
+    fn add_session_idle(&self, session_id: &str, seconds: i64) -> Result<(), StoreError> {
+        let _ = (session_id, seconds);
+        Err(StoreError::Backend("session loops are unsupported".into()))
+    }
+
+    /// How many `submit` events this session has recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
+    fn session_submit_count(&self, session_id: &str) -> Result<i64, StoreError> {
+        let _ = session_id;
+        Ok(0)
+    }
+
+    /// Highest event seq of a claim, submit, verdict, or heartbeat for this session.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
+    fn session_progress_seq(&self, session_id: &str) -> Result<i64, StoreError> {
+        let _ = session_id;
+        Ok(0)
+    }
+
     // N4: resource leases. Adapters without resources return the unsupported
     // error; the SQLite adapter implements all of them.
     /// N4: leases currently held on `resource`, oldest acquisition first.
@@ -917,6 +967,23 @@ pub struct ContentDrift {
     pub external_digest: String,
     /// When the mismatch was stored, as decimal Unix seconds.
     pub detected_at: String,
+}
+
+/// Work-loop counters stored with a session. A harness restart does not clear them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionLoop {
+    /// Session these counters belong to.
+    pub session_id: String,
+    /// Continues recorded with no progress between them.
+    pub continues_without_progress: i64,
+    /// Idle-wait seconds already consumed.
+    pub idle_used_secs: i64,
+    /// `working`, `waiting`, or `stopped`.
+    pub state: String,
+    /// Why the session last stopped, or empty while it is working.
+    pub reason: String,
+    /// Highest progress-event seq seen by the previous hook call.
+    pub progress_seq: i64,
 }
 
 /// An N4 resource lease held by a step.

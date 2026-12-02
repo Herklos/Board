@@ -7,12 +7,14 @@ pub mod doctor;
 pub mod export;
 pub mod first_run;
 pub mod grants;
+pub mod hook;
 pub mod log;
 pub mod mirror;
 pub mod store;
 pub mod tokens;
 pub mod up;
 pub mod web;
+pub mod work_wait;
 
 /// H11: full version string, `<semver> (<git sha>[-dirty], schema <n>)`.
 /// The parts come from build.rs (git sha, schema parsed from hboard-sqlite).
@@ -165,7 +167,7 @@ pub fn build_engine(
 /// `write` -> submit, `test` -> verify, `coordinate` -> `answer_question` and
 /// `pass_up`, neither -> neither (planner); every role gets the `All` tools,
 /// including experimental `ask`. Landing tools are granted to no role today.
-/// The shipped examples do not list `coordinate`.
+/// Loop tools stay out of generated grants (DN-84). The shipped examples do not list `coordinate`.
 #[must_use]
 pub fn board_tools_for(role: &hboard_core::config::workflows::Role) -> Vec<String> {
     use hboard_mcp::tools::{ToolGate, TOOLS};
@@ -175,7 +177,7 @@ pub fn board_tools_for(role: &hboard_core::config::workflows::Role) -> Vec<Strin
             ToolGate::All => true,
             ToolGate::Write => role.tools.iter().any(|g| g == "write"),
             ToolGate::Test => role.tools.iter().any(|g| g == "test"),
-            ToolGate::Landing => false,
+            ToolGate::Landing | ToolGate::Loop => false,
             ToolGate::Coordinate => role.tools.iter().any(|g| g == "coordinate"),
         })
         .map(|t| t.name.to_string())
