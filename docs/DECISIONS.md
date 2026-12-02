@@ -356,7 +356,7 @@ retries with a capped exponential delay. An interrupted or competing
 publisher can replay a write, so adapters must make identical writes
 idempotent. Canon can read the verified approved mirror during an outage.
 
-## DN-60 — Named identities span project stores
+## DN-79 — Named identities span project stores
 
 - A named identity holds one token and one role in each explicitly assigned project. The CLI accepts `hboard token create --name relay --project alpha:builder --project beta:reviewer`. The legacy `--role --machine [--project]` form keeps its output and agent IDs. Named identities use an opaque agent ID and can be reissued after revocation. `hboard token show` lists the project rows and roles. `hboard token revoke --name relay` visits every store.
 - Migration 9 adds nullable `agents.memberships`. Each identity row carries the expected project-to-role map and the same SHA-256 hash. Legacy rows have NULL membership metadata. Each call authenticates against its selected project, and join can distinguish a credential active in another project from an unknown credential.
