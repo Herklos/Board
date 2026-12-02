@@ -42,7 +42,7 @@ The hook has a short timeout (default 10 seconds). It prints nothing that contai
 
 A new tool, `peek_work`, experimental like every new tool, gate All: returns `{leased: [...], claimable: n, held_back: n}` for the calling session, using the same eligibility rules as `claim_next` (holds, guards, after-ordering, resource limits) without leasing anything. It must share the code, not copy it, so the two cannot disagree.
 
-`wait_for_work` (experimental): blocks up to `wait_seconds` (default 60, maximum 300) and returns as soon as something is claimable or the time ends. It is how a reviewer stays alive while a builder works. Each call is one model turn, so a long timeout is much cheaper than a short one.
+`wait_for_work` (experimental): blocks up to `wait_seconds` (default 120, maximum 300) and returns as soon as something is claimable or the time ends. It is how a reviewer stays alive while a builder works. Each call is one model turn, so a long timeout is much cheaper than a short one.
 
 ### 3. Limits, so that autonomy stays bounded
 
@@ -52,8 +52,8 @@ Per role in `roles.yaml` (names for the agent to settle), with conservative defa
 | --- | --- | --- |
 | `max_tasks_per_session` | 20 | After this many submitted steps the hook allows the stop and records "limit reached" |
 | `max_continues_without_progress` | 3 | Consecutive hook continues with no claim, submit or verdict. Then the stop is allowed, the step stays leased until it lapses, and Needs you gets a "session stuck" item |
-| `idle_wait_minutes` | 0 | 0 means stop when the queue is empty. A positive number lets the session wait that long for new work |
-| `wait_seconds` | 60 | Length of one `wait_for_work` call |
+| `idle_wait_minutes` | 30 for a role with `independent_of` (a reviewer), 0 for other roles | 0 means stop when the queue is empty. A positive number lets the session wait that long for new work. Decided by the owner on 2026-12-02: waiting is on by default for reviewers, so a reviewer stays alive while a builder works. Any role can override it in `roles.yaml` |
+| `wait_seconds` | 120 | Length of one `wait_for_work` call. A reviewer idle for 30 minutes therefore costs at most 15 short turns |
 
 Counters live with the session on the daemon side, so a restart of the harness does not reset them and no file is needed. The user can always interrupt the harness by hand. Whether a Stop hook runs when the user interrupts is not stated in the pages I read; the agent tests it on the installed versions.
 
@@ -75,7 +75,7 @@ The Agents view (plan 02) shows per session: working on step X, waiting for work
 
 ## Cost and terms: what to be honest about
 
-- An autonomous loop uses the account's limits faster than a person typing. The defaults stop at an empty queue and at 20 tasks. Idle waiting is off by default and costs one cheap turn per wait.
+- An autonomous loop uses the account's limits faster than a person typing. The defaults stop at an empty queue and at 20 tasks for builders; reviewers wait up to 30 minutes for new work, at one cheap turn per two-minute wait.
 - The loop is built from documented hook features of the unmodified harnesses, in a session the user started. I did not find a text in Anthropic's or OpenAI's terms that addresses long hook-driven runs. Anthropic's pages say subscription limits assume ordinary, individual use, and the Consumer Terms restrict automated access except with an API key or where Anthropic permits it (see plan 09 for the quotes). Work that must run for hours unattended is safer on an API key. The defaults here are conservative, and the decision on how far to push them is the owner's.
 - HBoard still starts no harness and reads no credential.
 
@@ -88,7 +88,7 @@ Starting harnesses from the CLI (plan 09, on hold), headless loops, scheduling s
 All with a fake harness that feeds hook JSON on standard input, so tests are hermetic and need no real model:
 
 - Queue of three claimable items: the hook answers continue three times as the fake agent claims and submits, then allows the stop.
-- Empty queue and no idle waiting: allow. Empty queue with idle waiting: continue with `wait_for_work`, and allow once the time is used up.
+- Empty queue and no idle waiting (a builder by default): allow. Empty queue with idle waiting (a reviewer by default): continue with `wait_for_work`, and allow once the 30 minutes are used up. A reviewer role with no `idle_wait_minutes` set gets 30; a role without `independent_of` gets 0.
 - A leased, unsubmitted step: continue with its id. The same step with no progress for `max_continues_without_progress` rounds: allow, record the reason, raise the Needs you item.
 - `max_tasks_per_session` reached: allow and record.
 - Daemon down, timeout, garbage answer: allow, exit code 0, no output containing a secret (a canary test, as for the other secrets tests).
