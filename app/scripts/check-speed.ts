@@ -46,6 +46,9 @@ for (const name of worlds) {
       await first.waitFor({ timeout: 25_000 });
       const usable = await page.evaluate(() => performance.now());
       const paint = await page.evaluate(() => performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? null);
+      const reads = await page.evaluate(() => performance.getEntriesByType('resource')
+        .filter(entry => entry.name.includes('/v1/status') || entry.name.includes('/v1/needs-you'))
+        .map(entry => ({ path: new URL(entry.name).pathname, start: Math.round(entry.startTime), end: Math.round(entry.responseEnd) })));
       await first.tap();
       await page.getByTestId('inbox-detail').getByRole('heading').waitFor({ timeout: 25_000 });
       const timings = await page.evaluate(() => {
@@ -74,7 +77,7 @@ for (const name of worlds) {
       }));
       assert(frames.length > 0);
       await page.screenshot({ path: join(dir, name + '.png') });
-      console.log(JSON.stringify({ world: name, firstContentMs: paint, usableMs: usable, ...timings,
+      console.log(JSON.stringify({ world: name, firstContentMs: paint, usableMs: usable, reads, ...timings,
         scrollFrames: frames.length, longestFrameMs: Math.max(...frames), cpuSlowdown: 4,
         network: { latencyMs: 150, downBytesPerSecond: 200000, upBytesPerSecond: 93750 } }));
     } finally {

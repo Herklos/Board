@@ -299,7 +299,7 @@ component Ui
   task pollWhenVisible when session.signedIn and inboxRoute and page.visibilityState == "visible" key=session.project
     after(1, resumePolling)
   task pollTick when session.signedIn and inboxRoute and page.visibilityState == "visible" key=session.project
-    every(1000, tickPoll)
+    every(200, tickPoll)
   task slowRead when pending(inbox)
     after(3000, flagSlow)
   task lostSession when inbox.unauthorized or boardData.unauthorized or recordData.unauthorized

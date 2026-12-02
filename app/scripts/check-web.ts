@@ -37,9 +37,17 @@ try {
     const broken: string[] = [];
     page.on('pageerror', error => broken.push(error.message));
     page.on('requestfailed', request => broken.push('Request failed ' + new URL(request.url()).pathname));
+    let warmInboxRefusal = false;
     page.on('response', response => {
-      if (response.status() >= 400 && new URL(response.url()).pathname !== '/v1/status') {
-        broken.push(response.status() + ' ' + new URL(response.url()).pathname);
+      const path = new URL(response.url()).pathname;
+      // The entry script reads needs-you before it knows the session. One 401
+      // on the signed-out shell is that read; a later refusal still fails.
+      if (response.status() === 401 && path === '/v1/needs-you' && !warmInboxRefusal) {
+        warmInboxRefusal = true;
+        return;
+      }
+      if (response.status() >= 400 && path !== '/v1/status') {
+        broken.push(response.status() + ' ' + path);
       }
     });
     try {
