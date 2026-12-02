@@ -1,0 +1,11 @@
+# HBoard work order 12 (Rust agent): friendly pairing pages
+
+Written go for W12-1 only. Save as `docs/WORK_ORDER_12.md`. Progress `docs/OVERNIGHT_PROGRESS_12.md`, report `docs/OVERNIGHT_REPORT_12.md`, tags `checkpoint/start-12`, `checkpoint/W12-1`, `checkpoint/end-12`. Rules of work orders 2 and 7 apply. Work orders 10 and 11 are accepted: I re-ran the gate on `14865f2` (VERIFY OK 694) and the Chrome checks `aged` and `decisions` pass.
+
+## W12-1 (P3, 30 min) What the owner sees when a pairing link is spent or missing
+
+Since W10-3, after a successful pairing the browser's Back button returns to `GET /pair` with no code and no cookie, and the daemon answers `400` with the bare body `<p>Missing pairing code.</p>`: no viewport, no style, no title, no way forward. The same bare pages come back for a used or expired code. On a phone that is the page the owner lands on.
+
+Keep every status code and every security rule as they are (400 for a missing code, 403 for a bad, used or expired one, nothing consumed on GET, the limiter, the cookie handling). Change only the bodies. For `GET /pair` with a missing code, and for the 403 answers of `GET /pair` and `POST /pair` when they are rendered as HTML: a proper page built like the confirmation page (doctype, charset, viewport, `TOUCH_TARGET_CSS`, a title, an `h1`), with one short sentence that says what happened and what to do, and one link of at least 44 px to `/app/`. Wording, English, no jargon: missing code: "This pairing link is incomplete." then "Open HBoard"; used or expired code: "This pairing link was already used or has expired. Ask for a new one with `hboard pair`." then "Open HBoard". Do not print the code, the label or any detail that would tell an attacker which of used, expired or unknown it was: the three 403 cases share one sentence (check what the current code returns for each and keep their JSON bodies for the JSON path unchanged).
+
+Tests first (they fail on `main`): over real TCP, `GET /pair` with no code returns 400 and a body that contains `<meta name='viewport'`, the sentence, and `href="/app/"`; a spent link returns 403 with the shared sentence; the JSON `POST /pair` answers are unchanged byte for byte. Run `bash scripts/verify.sh` and `bash scripts/e2e.sh` with the owner's daemon still running, push to `main`, tag, report.
