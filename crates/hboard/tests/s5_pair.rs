@@ -207,6 +207,27 @@ async fn pair_get_page_never_consumes_the_code() {
     assert_eq!(status, 403);
 }
 
+/// W8-3: the /pair confirmation control is a 44 px touch target — the page
+/// is confirmed with a thumb on the pairing phone.
+#[tokio::test]
+async fn pair_page_controls_are_at_least_44px() {
+    let (base, _state, _clock) = serve_real().await;
+    let client = reqwest::Client::new();
+    let code = mint_code(&client, &base).await;
+    let r = client
+        .get(format!("{base}/pair?code={code}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body = r.text().await.unwrap();
+    assert!(body.contains("<button"), "pair button present: {body}");
+    assert!(
+        body.contains("min-height:44px"),
+        "44 px touch target CSS missing on /pair: {body}"
+    );
+}
+
 #[tokio::test]
 async fn pair_concurrent_posts_exactly_one_winner() {
     let (base, _state, _clock) = serve_real().await;

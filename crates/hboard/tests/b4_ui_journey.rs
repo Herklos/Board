@@ -219,6 +219,8 @@ async fn ui_full_journey_form_posts() {
         let body = resp.text().await.unwrap();
         assert!(body.contains("Needs you"), "{}", body);
         assert!(body.contains("waiting on the owner"), "hold visible: {body}");
+        // W8-3: 44 px touch targets on the server-rendered board (/legacy).
+        assert!(body.contains("min-height:44px"), "44 px controls on /legacy: {body}");
 
         // 4. New item through the form, with a <script> fixture in the title.
         let resp = no_redirect

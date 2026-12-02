@@ -2,4 +2,4 @@
 
 pub mod pages;
 
-pub use pages::{escape_html, render_index, render_login};
+pub use pages::{escape_html, render_index, render_login, TOUCH_TARGET_CSS};

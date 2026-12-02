@@ -2304,13 +2304,14 @@ async fn pair_page(
     let now = format_epoch(state.clock.now_epoch());
     match state.devices.pair_code_label(&hash, &now) {
         Ok(Some(label)) => Html(format!(
-            "<!doctype html><html><head><title>Pair this device</title></head><body>\
+            "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Pair this device</title>{}</head><body>\
              <h1>Pair this device</h1>\
              <p>Pair <strong>{}</strong> with this board?</p>\
              <form method=\"post\" action=\"/pair\">\
              <input type=\"hidden\" name=\"code\" value=\"{}\">\
              <button type=\"submit\">Pair</button>\
              </form></body></html>",
+            crate::web::TOUCH_TARGET_CSS,
             esc(&label),
             esc(&code)
         ))

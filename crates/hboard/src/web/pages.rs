@@ -27,6 +27,16 @@ pub fn escape_path(s: &str) -> String {
     out
 }
 
+/// W8-3: 44 px minimum touch targets (Apple HIG) on the server-rendered
+/// pages — /pair is confirmed with a thumb on the pairing phone and /legacy
+/// is the phone board. Included in the `<head>` of each page with controls.
+pub const TOUCH_TARGET_CSS: &str = concat!(
+    "<style>",
+    "button,input,select,textarea{min-height:44px;min-width:44px;box-sizing:border-box;font-size:16px}",
+    "nav a{display:inline-block;min-height:44px;line-height:44px;padding:0 8px}",
+    "</style>"
+);
+
 /// The login page.
 #[must_use]
 pub fn render_login() -> String {
@@ -46,8 +56,8 @@ pub fn render_index(
     project: &str,
     projects: &[String],
 ) -> String {
-    let mut html = String::from(
-        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>HBoard</title></head><body><h1>HBoard</h1>",
+    let mut html = format!(
+        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>HBoard</title>{TOUCH_TARGET_CSS}</head><body><h1>HBoard</h1>"
     );
     if projects.len() > 1 {
         html.push_str("<nav>Project: ");
