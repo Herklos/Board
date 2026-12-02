@@ -23,4 +23,6 @@ N7 status: partial. macOS launchd is covered by tests/n7_packaging.rs: the user 
 - N9, a phone-friendly web UI. Acceptance: the needs-you list and the approval page pass a 390 pixel wide layout check. Needs N8.
 - N13, fixes from docs/FIELD_NOTES.md. Needs the notes the owner returns after the field test. Each recorded failure gets a numbered entry in docs/KNOWN_GAPS.md, a test that reproduces it where possible, and a fix in its own commit.
 
+N13 status: blocked. No field notes yet. docs/FIELD_NOTES.md sections 1 through 10 are empty.
+
 New plans (settings, agents view, storage through adapters with a backup mirror, project management, product documents) are written in the plans folder next to this file and ordered in ROADMAP.md. They use their own ids (PL-nn) and do not replace the items above. The owner agreed on 2026-12-02 to re-scope N6 to a GitHub content adapter (PL-17); the N6 entry above stays as written until that work lands.
