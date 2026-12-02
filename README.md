@@ -429,9 +429,10 @@ bash app/scripts/e2e-ui.sh layout   # checks in a real Chrome (also: world, deci
 `CHROME`, and the `sqlite3` command line tool. See [app/README.md](app/README.md).
 
 The E2E runner reports temporary entries left by each test file in an isolated
-temp directory. To measure inbox latency at 500 pending approvals, run
+temp directory. The default volume run measures inbox latency at 5,000 pending
+approvals and keeps the debug p95 budget at 200 ms. Each approval `created_at`
+is parsed once (DN-91). To measure 500 pending approvals, run
 `HBOARD_E3_PENDING=500 cargo test -p hboard --test e2e_volume -- --ignored --nocapture`.
-The default is 5,000 pending approvals.
 
 ### Layout
 

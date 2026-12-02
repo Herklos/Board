@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use hboard_core::engine::clock::{format_epoch, parse_epoch, SharedClock};
 use hboard_core::engine::machine::{Engine, EngineError};
-use hboard_core::store::{Record, RecordFilter, Step, StoreError};
+use hboard_core::store::{Approval, Record, RecordFilter, Step, StoreError};
 
 use crate::hlog;
 
@@ -1155,23 +1155,56 @@ fn slim_record(rec: &Record) -> Value {
     v
 }
 
-/// Step context for the inbox.
-fn slim_step(step: &Step) -> Value {
-    json!({
-        "id": step.id,
-        "name": step.name,
-        "role": step.role,
-        "flow_index": step.flow_index,
-        "state": step.state,
-    })
-}
-
+/// Serde reference for the inbox body. The handler writes the bytes itself.
+/// The unit test compares those bytes to this struct.
+#[cfg(test)]
 #[derive(serde::Serialize)]
-struct NeedsYouResponse {
-    approvals: Vec<Value>,
+struct NeedsYouResponse<'a> {
+    approvals: Vec<NeedsYouApproval<'a>>,
     needs_check: Vec<Step>,
     holds: Vec<Value>,
     waiting_spec_rows: Vec<Record>,
+}
+
+/// Inbox approval. Field order matches `serde_json::Value` (sorted keys).
+#[derive(serde::Serialize)]
+struct NeedsYouApproval<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_at: Option<&'a str>,
+    decided_at: Option<&'a str>,
+    decided_by: Option<&'a str>,
+    id: &'a str,
+    note: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record: Option<NeedsYouRecord<'a>>,
+    state: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<NeedsYouStep<'a>>,
+    step_id: &'a str,
+    summary: &'a str,
+    summary_hash: &'a str,
+}
+
+/// Slim record nested on an approval. Keys stay in sorted order.
+#[derive(serde::Serialize)]
+struct NeedsYouRecord<'a> {
+    id: &'a str,
+    kind: &'a str,
+    status: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workflow: Option<&'a str>,
+}
+
+/// Slim step nested on an approval. Keys stay in sorted order.
+#[derive(serde::Serialize)]
+struct NeedsYouStep<'a> {
+    flow_index: i64,
+    id: &'a str,
+    name: &'a str,
+    role: &'a str,
+    state: &'a str,
 }
 
 /// GET /v1/needs-you. Approvals past `approval_reminder_hours` come first,
@@ -1189,7 +1222,7 @@ async fn needs_you(
     }
     let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
     let project = engine.config.project.clone();
-    let approvals = engine
+    let mut approvals = engine
         .store
         .list_pending_approvals(&project)
         .unwrap_or_default();
@@ -1262,72 +1295,278 @@ async fn needs_you(
         .list_records_by_ids(&record_ids)
         .unwrap_or_default();
     let record_by_id: HashMap<&str, &Record> = records.iter().map(|r| (r.id.as_str(), r)).collect();
-    let mut approvals_json: Vec<Value> = approvals
+    let titles: HashMap<&str, String> = records
         .iter()
-        .map(|a| {
-            let mut v = serde_json::to_value(a).unwrap_or_else(|_| json!({}));
-            if let Some(step) = step_by_id.get(a.step_id.as_str()) {
-                insert_field(&mut v, "step", slim_step(step));
-                if let Some(rec) = record_by_id.get(step.record_id.as_str()) {
-                    if rec.project == project {
-                        insert_field(&mut v, "record", slim_record(rec));
-                    }
-                }
-            }
-            v
-        })
+        .filter_map(|rec| record_title(rec).map(|title| (rec.id.as_str(), title)))
         .collect();
     // DN-37: aged approvals first (oldest first), then the rest (newest first).
+    // Each created_at is parsed once (DN-91).
     let reminder_secs = engine
         .config
         .lease
         .approval_reminder_hours
         .saturating_mul(3600);
-    order_needs_you_approvals(&mut approvals_json, state.clock.now_epoch(), reminder_secs);
-    // Axum serializes the payload directly, without copying each projection
-    // into another intermediate JSON value.
-    Json(NeedsYouResponse {
-        approvals: approvals_json,
-        needs_check,
-        holds,
-        waiting_spec_rows: waiting_spec,
-    })
-    .into_response()
+    order_pending_approvals(&mut approvals, state.clock.now_epoch(), reminder_secs);
+    let approval_rows: Vec<NeedsYouApproval<'_>> = approvals
+        .iter()
+        .map(|approval| project_approval(approval, &project, &step_by_id, &record_by_id, &titles))
+        .collect();
+    match write_needs_you_body(&approval_rows, &needs_check, &holds, &waiting_spec) {
+        Ok(bytes) => json_bytes(bytes),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
-/// Approval id used as the needs-you tie break. A missing id sorts first.
-fn approval_row_id(row: &Value) -> &str {
-    row.get("id").and_then(Value::as_str).unwrap_or("")
+/// `application/json` body. Same header `Json` would set.
+fn json_bytes(bytes: Vec<u8>) -> Response {
+    match Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(bytes))
+    {
+        Ok(response) => response,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
-/// Order `approvals` for GET /v1/needs-you (DN-37).
+/// Epoch seconds of an approval row. `0` means missing or unparseable.
+fn approval_epoch(row: &Approval) -> i64 {
+    row.created_at
+        .as_deref()
+        .map(parse_epoch)
+        .filter(|epoch| *epoch > 0)
+        .unwrap_or(0)
+}
+
+/// One pending approval plus the timestamp parsed for DN-37 ordering.
+struct RankedApproval {
+    epoch: i64,
+    approval: Approval,
+}
+
+/// DN-37 order, parsing each `created_at` once.
 ///
-/// Rows older than `reminder_secs` come first, oldest `created_at` first.
-/// The rest follow, newest first. An equal timestamp breaks the tie by id,
-/// ascending. A missing or unparseable `created_at` is not aged and sorts as
-/// the oldest of the newer group. Holds and the other sections are not touched.
-fn order_needs_you_approvals(rows: &mut [Value], now: i64, reminder_secs: i64) {
-    let epoch_of = |row: &Value| -> i64 {
-        row.get("created_at")
-            .and_then(Value::as_str)
-            .map(parse_epoch)
-            .filter(|epoch| *epoch > 0)
-            .unwrap_or(0)
-    };
-    let aged = |row: &Value| {
-        let epoch = epoch_of(row);
-        epoch > 0 && epoch.saturating_add(reminder_secs) < now
-    };
-    rows.sort_by(|left, right| match (aged(left), aged(right)) {
+/// Rows older than `reminder_secs` come first, oldest first. The rest follow,
+/// newest first. An equal timestamp breaks the tie by id, ascending. A missing
+/// or unparseable `created_at` is not aged and sorts as the oldest of the
+/// newer group.
+fn order_pending_approvals(rows: &mut Vec<Approval>, now: i64, reminder_secs: i64) {
+    let mut ranked = Vec::with_capacity(rows.len());
+    for approval in std::mem::take(rows) {
+        let epoch = approval_epoch(&approval);
+        ranked.push(RankedApproval { epoch, approval });
+    }
+    let aged = |epoch: i64| epoch > 0 && epoch.saturating_add(reminder_secs) < now;
+    ranked.sort_by(|left, right| match (aged(left.epoch), aged(right.epoch)) {
         (true, false) => std::cmp::Ordering::Less,
         (false, true) => std::cmp::Ordering::Greater,
-        (true, true) => epoch_of(left)
-            .cmp(&epoch_of(right))
-            .then_with(|| approval_row_id(left).cmp(approval_row_id(right))),
-        (false, false) => epoch_of(right)
-            .cmp(&epoch_of(left))
-            .then_with(|| approval_row_id(left).cmp(approval_row_id(right))),
+        (true, true) => left
+            .epoch
+            .cmp(&right.epoch)
+            .then_with(|| left.approval.id.cmp(&right.approval.id)),
+        (false, false) => right
+            .epoch
+            .cmp(&left.epoch)
+            .then_with(|| left.approval.id.cmp(&right.approval.id)),
     });
+    rows.extend(ranked.into_iter().map(|row| row.approval));
+}
+
+/// Title stored in `fields_json`, when that object has a string `title`.
+fn record_title(rec: &Record) -> Option<String> {
+    serde_json::from_str::<Value>(&rec.fields_json)
+        .ok()
+        .and_then(|fields| {
+            fields
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+}
+
+/// Project one approval the way `/v1/needs-you` has always written it.
+fn project_approval<'a>(
+    approval: &'a Approval,
+    project: &str,
+    step_by_id: &HashMap<&str, &'a Step>,
+    record_by_id: &HashMap<&str, &'a Record>,
+    titles: &'a HashMap<&str, String>,
+) -> NeedsYouApproval<'a> {
+    let step = step_by_id.get(approval.step_id.as_str()).copied();
+    let record = step.and_then(|step| {
+        record_by_id
+            .get(step.record_id.as_str())
+            .copied()
+            .filter(|rec| rec.project == project)
+    });
+    NeedsYouApproval {
+        created_at: approval.created_at.as_deref(),
+        decided_at: approval.decided_at.as_deref(),
+        decided_by: approval.decided_by.as_deref(),
+        id: approval.id.as_str(),
+        note: approval.note.as_deref(),
+        record: record.map(|rec| NeedsYouRecord {
+            id: rec.id.as_str(),
+            kind: rec.kind.as_str(),
+            status: rec.status.as_str(),
+            title: titles.get(rec.id.as_str()).map(String::as_str),
+            workflow: rec.workflow.as_deref(),
+        }),
+        state: approval.state.as_str(),
+        step: step.map(|step| NeedsYouStep {
+            flow_index: step.flow_index,
+            id: step.id.as_str(),
+            name: step.name.as_str(),
+            role: step.role.as_str(),
+            state: step.state.as_str(),
+        }),
+        step_id: approval.step_id.as_str(),
+        summary: approval.summary.as_str(),
+        summary_hash: approval.summary_hash.as_str(),
+    }
+}
+
+fn push_json_str(out: &mut Vec<u8>, raw: &str) {
+    out.push(b'"');
+    for byte in raw.bytes() {
+        match byte {
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            0x0c => out.extend_from_slice(b"\\f"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            control if control < 0x20 => {
+                out.extend_from_slice(b"\\u00");
+                out.push(json_hex(control >> 4));
+                out.push(json_hex(control & 0x0f));
+            }
+            other => out.push(other),
+        }
+    }
+    out.push(b'"');
+}
+
+fn json_hex(nibble: u8) -> u8 {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    HEX.get(usize::from(nibble)).copied().unwrap_or(b'0')
+}
+
+fn push_sep(out: &mut Vec<u8>, first: &mut bool) {
+    if *first {
+        *first = false;
+    } else {
+        out.push(b',');
+    }
+}
+
+fn push_key(out: &mut Vec<u8>, first: &mut bool, key: &[u8]) {
+    push_sep(out, first);
+    out.extend_from_slice(key);
+}
+
+fn write_record(out: &mut Vec<u8>, rec: &NeedsYouRecord<'_>) {
+    out.push(b'{');
+    let mut first = true;
+    push_key(out, &mut first, br#""id":"#);
+    push_json_str(out, rec.id);
+    push_key(out, &mut first, br#""kind":"#);
+    push_json_str(out, rec.kind);
+    push_key(out, &mut first, br#""status":"#);
+    push_json_str(out, rec.status);
+    if let Some(title) = rec.title {
+        push_key(out, &mut first, br#""title":"#);
+        push_json_str(out, title);
+    }
+    if let Some(workflow) = rec.workflow {
+        push_key(out, &mut first, br#""workflow":"#);
+        push_json_str(out, workflow);
+    }
+    out.push(b'}');
+}
+
+fn write_step(out: &mut Vec<u8>, step: &NeedsYouStep<'_>) {
+    out.push(b'{');
+    out.extend_from_slice(br#""flow_index":"#);
+    out.extend_from_slice(step.flow_index.to_string().as_bytes());
+    out.extend_from_slice(br#","id":"#);
+    push_json_str(out, step.id);
+    out.extend_from_slice(br#","name":"#);
+    push_json_str(out, step.name);
+    out.extend_from_slice(br#","role":"#);
+    push_json_str(out, step.role);
+    out.extend_from_slice(br#","state":"#);
+    push_json_str(out, step.state);
+    out.push(b'}');
+}
+
+fn write_opt_str(out: &mut Vec<u8>, value: Option<&str>) {
+    match value {
+        Some(text) => push_json_str(out, text),
+        None => out.extend_from_slice(b"null"),
+    }
+}
+
+fn write_approval(out: &mut Vec<u8>, row: &NeedsYouApproval<'_>) {
+    out.push(b'{');
+    let mut first = true;
+    if let Some(created_at) = row.created_at {
+        push_key(out, &mut first, br#""created_at":"#);
+        push_json_str(out, created_at);
+    }
+    push_key(out, &mut first, br#""decided_at":"#);
+    write_opt_str(out, row.decided_at);
+    push_key(out, &mut first, br#""decided_by":"#);
+    write_opt_str(out, row.decided_by);
+    push_key(out, &mut first, br#""id":"#);
+    push_json_str(out, row.id);
+    push_key(out, &mut first, br#""note":"#);
+    write_opt_str(out, row.note);
+    if let Some(record) = &row.record {
+        push_key(out, &mut first, br#""record":"#);
+        write_record(out, record);
+    }
+    push_key(out, &mut first, br#""state":"#);
+    push_json_str(out, row.state);
+    if let Some(step) = &row.step {
+        push_key(out, &mut first, br#""step":"#);
+        write_step(out, step);
+    }
+    push_key(out, &mut first, br#""step_id":"#);
+    push_json_str(out, row.step_id);
+    push_key(out, &mut first, br#""summary":"#);
+    push_json_str(out, row.summary);
+    push_key(out, &mut first, br#""summary_hash":"#);
+    push_json_str(out, row.summary_hash);
+    out.push(b'}');
+}
+
+/// Inbox JSON. Approval rows are written directly. The other sections use
+/// serde so their field order stays the struct order. The keys are
+/// `approvals`, `needs_check`, `holds`, then `waiting_spec_rows`.
+/// A later questions array appends after `waiting_spec_rows`.
+fn write_needs_you_body(
+    approvals: &[NeedsYouApproval<'_>],
+    needs_check: &[Step],
+    holds: &[Value],
+    waiting_spec_rows: &[Record],
+) -> Result<Vec<u8>, serde_json::Error> {
+    let mut out = Vec::with_capacity(approvals.len().saturating_mul(384).saturating_add(256));
+    out.extend_from_slice(br#"{"approvals":["#);
+    for (index, row) in approvals.iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
+        }
+        write_approval(&mut out, row);
+    }
+    out.extend_from_slice(br#"],"needs_check":"#);
+    serde_json::to_writer(&mut out, needs_check)?;
+    out.extend_from_slice(br#","holds":"#);
+    serde_json::to_writer(&mut out, holds)?;
+    out.extend_from_slice(br#","waiting_spec_rows":"#);
+    serde_json::to_writer(&mut out, waiting_spec_rows)?;
+    out.push(b'}');
+    Ok(out)
 }
 
 /// POST /v1/holds/{target}/release — the person releases a hold. UI cookie only.
@@ -2787,4 +3026,296 @@ pub fn summary_hash(summary: &str) -> String {
     let mut h = Sha256::new();
     h.update(summary.as_bytes());
     hex::encode(h.finalize())
+}
+
+#[cfg(test)]
+mod needs_you_order {
+    use super::{order_pending_approvals, project_approval};
+    use hboard_core::engine::clock::{format_epoch, parse_epoch};
+    use hboard_core::store::{Approval, Record, Step};
+    use serde_json::{json, Value};
+    use std::collections::HashMap;
+
+    fn approval(id: &str, created_at: Option<String>) -> Approval {
+        Approval {
+            id: id.to_string(),
+            step_id: format!("step-{id}"),
+            summary: format!("sum {id}"),
+            summary_hash: format!("hash {id}"),
+            state: "pending".to_string(),
+            decided_by: None,
+            decided_at: None,
+            note: None,
+            created_at,
+        }
+    }
+
+    fn step(id: &str, record_id: &str, name: &str) -> Step {
+        Step {
+            id: id.to_string(),
+            run_id: "run".to_string(),
+            record_id: record_id.to_string(),
+            flow_index: 3,
+            name: name.to_string(),
+            role: "builder".to_string(),
+            team: "implementation".to_string(),
+            state: "awaiting_approval".to_string(),
+            attempt: 1,
+            max_attempts: 3,
+            lease_owner: None,
+            lease_expires_at: None,
+            last_activity_at: None,
+            next_run_at: None,
+            commit_sha: None,
+            payload_json: None,
+        }
+    }
+
+    fn record(id: &str, project: &str, fields_json: &str, workflow: Option<&str>) -> Record {
+        Record {
+            id: id.to_string(),
+            project: project.to_string(),
+            kind: "task".to_string(),
+            status: "open".to_string(),
+            fields_json: fields_json.to_string(),
+            links_json: "[]".to_string(),
+            team: None,
+            workflow: workflow.map(str::to_owned),
+            run_id: None,
+            frozen_digest: None,
+            hold_json: None,
+            version: 1,
+            created_at: "2026-06-01T00:00:00Z".to_string(),
+            updated_at: "2026-06-01T00:00:00Z".to_string(),
+        }
+    }
+
+    /// The pre-DN-91 projection: one `serde_json::Value` per approval.
+    fn slim_step(step: &Step) -> Value {
+        json!({
+            "id": step.id,
+            "name": step.name,
+            "role": step.role,
+            "flow_index": step.flow_index,
+            "state": step.state,
+        })
+    }
+
+    fn approval_row_id(row: &Value) -> &str {
+        row.get("id").and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// Reference DN-37 sort. It parses `created_at` again on every comparison.
+    fn order_needs_you_approvals(rows: &mut [Value], now: i64, reminder_secs: i64) {
+        let epoch_of = |row: &Value| -> i64 {
+            row.get("created_at")
+                .and_then(Value::as_str)
+                .map(parse_epoch)
+                .filter(|epoch| *epoch > 0)
+                .unwrap_or(0)
+        };
+        let aged = |row: &Value| {
+            let epoch = epoch_of(row);
+            epoch > 0 && epoch.saturating_add(reminder_secs) < now
+        };
+        rows.sort_by(|left, right| match (aged(left), aged(right)) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (true, true) => epoch_of(left)
+                .cmp(&epoch_of(right))
+                .then_with(|| approval_row_id(left).cmp(approval_row_id(right))),
+            (false, false) => epoch_of(right)
+                .cmp(&epoch_of(left))
+                .then_with(|| approval_row_id(left).cmp(approval_row_id(right))),
+        });
+    }
+
+    fn old_bytes(
+        approval: &Approval,
+        project: &str,
+        step: Option<&Step>,
+        record: Option<&Record>,
+    ) -> String {
+        let mut value = serde_json::to_value(approval).unwrap();
+        if let Some(step) = step {
+            super::insert_field(&mut value, "step", slim_step(step));
+            if let Some(rec) = record {
+                if rec.project == project {
+                    super::insert_field(&mut value, "record", super::slim_record(rec));
+                }
+            }
+        }
+        serde_json::to_string(&value).unwrap()
+    }
+
+    fn new_bytes(
+        approval: &Approval,
+        project: &str,
+        step: Option<&Step>,
+        record: Option<&Record>,
+    ) -> String {
+        let mut steps = HashMap::new();
+        if let Some(step) = step {
+            steps.insert(step.id.as_str(), step);
+        }
+        let mut records = HashMap::new();
+        let mut titles = HashMap::new();
+        if let Some(rec) = record {
+            if let Some(title) = super::record_title(rec) {
+                titles.insert(rec.id.as_str(), title);
+            }
+            records.insert(rec.id.as_str(), rec);
+        }
+        let view = project_approval(approval, project, &steps, &records, &titles);
+        serde_json::to_string(&view).unwrap()
+    }
+
+    fn mix(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        *state
+    }
+
+    #[test]
+    fn pending_order_matches_the_value_sort_on_a_random_set() {
+        let now = 1_700_000_000_i64;
+        let reminder = 86_400_i64;
+        let mut state = 0x0d37_u64;
+        let mut rows = Vec::new();
+        for index in 0..240 {
+            let roll = mix(&mut state) % 10;
+            let created_at = match roll {
+                0 => None,
+                1 => Some("not-a-time".to_string()),
+                2 => Some(String::new()),
+                3 => Some("2026-13-40T99:99:99Z".to_string()),
+                4 => Some(format_epoch(0)),
+                9 => Some(format_epoch(now - 50_000)),
+                _ => {
+                    let span = mix(&mut state) % 400_000;
+                    let delta = i64::try_from(span).unwrap_or(0);
+                    let epoch = if roll < 7 {
+                        now - 100_000 - delta
+                    } else {
+                        now - delta / 4
+                    };
+                    Some(format_epoch(epoch))
+                }
+            };
+            rows.push(approval(&format!("a{index:04}"), created_at));
+        }
+        let mut values: Vec<Value> = rows
+            .iter()
+            .map(|row| serde_json::to_value(row).unwrap())
+            .collect();
+        order_needs_you_approvals(&mut values, now, reminder);
+        let mut pending = rows.clone();
+        order_pending_approvals(&mut pending, now, reminder);
+        let old_ids: Vec<String> = values
+            .iter()
+            .filter_map(|row| row.get("id").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        let new_ids: Vec<String> = pending.into_iter().map(|row| row.id).collect();
+        assert_eq!(old_ids, new_ids, "DN-37 order diverged on the random set");
+        assert_eq!(old_ids.len(), rows.len(), "every approval id is kept");
+    }
+
+    #[test]
+    fn approval_projection_matches_the_value_bytes() {
+        let fields = serde_json::to_string(&json!({"title": "say \"hi\"\n<script> é"})).unwrap();
+        let full_step = step("step-full", "rec-full", "builder.\"implement\"");
+        let full_record = record("rec-full", "default", &fields, Some("coding-task"));
+        let mut full = approval("full", Some("2026-06-01T00:00:00Z".to_string()));
+        full.note = Some("a\\b".to_string());
+        let bare = approval("bare", Some("2026-06-02T00:00:00Z".to_string()));
+        let foreign = approval("foreign", Some(format_epoch(10)));
+        let foreign_step = step("step-foreign", "rec-foreign", "review");
+        let foreign_record = record("rec-foreign", "other", r#"{"title":"no"}"#, Some("wf"));
+        let blank = approval("blank", Some(format_epoch(20)));
+        let blank_step = step("step-blank", "rec-blank", "review");
+        let blank_record = record("rec-blank", "default", "{}", None);
+        let bad = approval("bad", Some(format_epoch(30)));
+        let bad_step = step("step-bad", "rec-bad", "review");
+        let bad_record = record("rec-bad", "default", "not-json", Some("wf"));
+        let numeric = approval("num", Some(format_epoch(40)));
+        let number_step = step("step-num", "rec-num", "review");
+        let number_record = record("rec-num", "default", r#"{"title":1}"#, None);
+        let mut decided = approval("decided", None);
+        decided.decided_by = Some("owner".to_string());
+        decided.decided_at = Some("2026-06-03T00:00:00Z".to_string());
+        decided.note = Some(String::new());
+        let cases = [
+            ("full", &full, Some(&full_step), Some(&full_record)),
+            ("no-step", &bare, None, None),
+            (
+                "other-project",
+                &foreign,
+                Some(&foreign_step),
+                Some(&foreign_record),
+            ),
+            ("no-title", &blank, Some(&blank_step), Some(&blank_record)),
+            ("bad-fields", &bad, Some(&bad_step), Some(&bad_record)),
+            (
+                "numeric-title",
+                &numeric,
+                Some(&number_step),
+                Some(&number_record),
+            ),
+            ("no-created-at", &decided, None, None),
+        ];
+        for (name, row, row_step, row_record) in cases {
+            assert_eq!(
+                new_bytes(row, "default", row_step, row_record),
+                old_bytes(row, "default", row_step, row_record),
+                "{name} bytes diverged"
+            );
+        }
+    }
+
+    #[test]
+    fn hand_written_inbox_matches_serde() {
+        let mut row = approval("full", Some("2026-06-01T00:00:00Z".to_string()));
+        row.summary =
+            "line\nquote\"slash\\tab\tcr\rbs\u{0008}ff\u{000c}soh\u{0001}del\u{7f}é".to_string();
+        let fields = serde_json::to_string(&json!({"title": "a\u{0001}b"})).unwrap();
+        let row_step = step("step-full", "rec-full", "name\t");
+        let row_record = record("rec-full", "default", &fields, Some("wf"));
+        let mut steps = HashMap::new();
+        steps.insert(row_step.id.as_str(), &row_step);
+        let mut records = HashMap::new();
+        records.insert(row_record.id.as_str(), &row_record);
+        let mut titles = HashMap::new();
+        if let Some(title) = super::record_title(&row_record) {
+            titles.insert(row_record.id.as_str(), title);
+        }
+        let view = project_approval(&row, "default", &steps, &records, &titles);
+        let needs_check = vec![step("nc", "rec", "check")];
+        let holds = vec![json!({"reason": "h", "target": "default#x"})];
+        let waiting = vec![record("spec", "default", "{}", None)];
+        let hand = super::write_needs_you_body(
+            std::slice::from_ref(&view),
+            &needs_check,
+            &holds,
+            &waiting,
+        )
+        .unwrap();
+        let expected = serde_json::to_vec(&super::NeedsYouResponse {
+            approvals: vec![view],
+            needs_check,
+            holds,
+            waiting_spec_rows: waiting,
+        })
+        .unwrap();
+        assert_eq!(hand, expected, "hand-written inbox diverged from serde");
+        let empty = super::write_needs_you_body(&[], &[], &[], &[]).unwrap();
+        let empty_expected = serde_json::to_vec(&super::NeedsYouResponse {
+            approvals: vec![],
+            needs_check: vec![],
+            holds: vec![],
+            waiting_spec_rows: vec![],
+        })
+        .unwrap();
+        assert_eq!(empty, empty_expected, "empty inbox diverged from serde");
+    }
 }
