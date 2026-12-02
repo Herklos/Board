@@ -207,3 +207,7 @@ Z2 stopped on U-002. The Rust-rendered /legacy board measured 172 px wide in a 1
 Rebase sur `da9d324517a1a716ece42fa887e2d27d007dc6ca`. La reprise suit [les consignes reçues](UI_ORDER_5.md).
 
 Order 5 stopped on U-008, a reproducible P1 in the daemon’s native Pair form. Z3, Z4 and Z5 yielded partial evidence. The exact continuation and coverage are recorded in [UI_REPORT_5.md](UI_REPORT_5.md).
+
+## UI order 6
+
+Wait started 2026-12-02T09:33:02Z. The first fetch saw `origin/main` at `0277c16` without W9-1. See [the order](UI_ORDER_6.md).
