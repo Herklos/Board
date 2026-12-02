@@ -108,3 +108,16 @@ bash app/scripts/e2e-ui.sh faults
 ```bash
 bash app/scripts/e2e-ui.sh live 90
 ```
+
+### U-009 · P2 · Heap and DOM counters grow during a short live replay
+
+- **Screen and viewport.** Overnight inbox beside an approval with a half-typed note, Chrome at 1280 × 900 CSS px.
+- **Steps.** Run the live browser probe for 90 seconds. It files records, requests approvals and decides the prior generated approval while keeping the detail open.
+- **Expected.** Heap and DOM counts stay within the 20% growth checkpoint.
+- **Actual.** Across 17 iterations, Chrome’s used JavaScript heap rose from 6,320,264 to 7,877,672 bytes (+25%) and its DOM counter rose from 750 to 1,145 (+53%). No page exception occurred.
+- **Evidence.** `app/.work/order-5-published-live.log` records the start, every update and the end. It did not force garbage collection, and the 20-minute run did not finish, so the numbers do not establish persistent retention.
+- **Status.** Open.
+
+```bash
+bash app/scripts/e2e-ui.sh live 90
+```
