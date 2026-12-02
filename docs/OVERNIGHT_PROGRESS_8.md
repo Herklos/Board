@@ -1,0 +1,9 @@
+# Overnight progress 8
+
+- Start: 2026-12-02T07:24:21Z
+- Base: origin/main at `3dcf9027ca50698c9a8490caaf4a1ef7e49f5cda` ("Clone e2e temp dirs instead of to_path_buf"), recorded at start. Parent history includes `9192f64` "Deny the workspace lint floor" (missing_docs/pedantic/indexing/as_conversions/print_stdout deny; `#[expect]` exception form).
+- Baseline (last gate on `da9d324`, end of work order 7): `VERIFY OK 680 tests (357 default + 323 failpoint)`; `bash scripts/e2e.sh` = 13 E2E tests ok. Fresh baseline on `3dcf902` is run below before the first commit and never edited after writing.
+- Work order: docs/WORK_ORDER_8.md (saved verbatim; `*_ORDER*` files are excluded from b1_readme by name).
+
+| UTC | Item | Commit | Minutes | Tests | Notes |
+| --- | --- | --- | --- | --- | --- |
