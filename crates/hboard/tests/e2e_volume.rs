@@ -12,7 +12,7 @@
 //! 60 s budget; run it with `bash scripts/e2e.sh`.
 
 use hboard::JsonField;
-use hboard_core::store::{Approval, Event, Hold, Record, Store};
+use hboard_core::store::{Approval, Event, Hold, Record, Step, Store};
 use hboard_sqlite::SqliteStore;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -58,7 +58,7 @@ const N_EVENTS: usize = 100_000;
 const N_APPROVALS: usize = 5_000;
 const N_HOLDS: usize = 300;
 
-fn seed(db_path: &Path) {
+fn seed(db_path: &Path, pending: usize) {
     let store = SqliteStore::open(db_path.to_str().unwrap()).unwrap();
     store
         .transact(&mut |tx| {
@@ -97,12 +97,37 @@ fn seed(db_path: &Path) {
                 tx.append_event(&ev).map_err(|e| json!(format!("{e:?}")))?;
             }
             for i in 0..N_APPROVALS {
+                let step_id = format!("s{i}");
+                tx.create_step(&Step {
+                    id: step_id.clone(),
+                    run_id: format!("run{i}"),
+                    record_id: format!("default#r{i}"),
+                    flow_index: 0,
+                    name: "builder.implement".into(),
+                    role: "builder".into(),
+                    team: "implementation".into(),
+                    state: if i < pending {
+                        "awaiting_approval"
+                    } else {
+                        "accepted"
+                    }
+                    .into(),
+                    attempt: 1,
+                    max_attempts: 3,
+                    lease_owner: None,
+                    lease_expires_at: None,
+                    last_activity_at: None,
+                    next_run_at: None,
+                    commit_sha: None,
+                    payload_json: None,
+                })
+                .map_err(|e| json!(format!("{e:?}")))?;
                 let a = Approval {
                     id: format!("a{i}"),
-                    step_id: format!("s{i}"),
+                    step_id,
                     summary: format!("Approval {i}"),
                     summary_hash: format!("h{i}"),
-                    state: "pending".into(),
+                    state: if i < pending { "pending" } else { "approved" }.into(),
                     decided_by: None,
                     decided_at: None,
                     note: None,
@@ -163,9 +188,10 @@ async fn sample_n(
             .send()
             .await
             .unwrap();
-        let ms = t.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(r.status(), 200, "GET {path}: {:?}", r.status());
-        let _: Value = r.json().await.unwrap();
+        let body = r.bytes().await.unwrap();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let _: Value = serde_json::from_slice(&body).unwrap();
         out.push(ms);
     }
     out
@@ -189,7 +215,9 @@ async fn e3_volume_read_routes_p95_under_200ms() {
         let _g_project = CleanDir(project.clone());
         copy_dir(&repo_root().join("examples/hboard"), &project.join(".hboard"));
         let db_path = project.join("board.db");
-        seed(&db_path);
+        let pending = std::env::var("HBOARD_E3_PENDING").map_or(N_APPROVALS, |s| s.parse().unwrap());
+        assert!((1..=N_APPROVALS).contains(&pending));
+        seed(&db_path, pending);
         let db_size = std::fs::metadata(&db_path).unwrap().len();
         std::fs::create_dir_all(home.join(".hboard")).unwrap();
         let daemon_yaml = format!(
@@ -266,7 +294,7 @@ async fn e3_volume_read_routes_p95_under_200ms() {
             "/v1/records/default%23r5?project=default",
             "/v1/status?project=default",
         ];
-        println!("E3 route,p50_ms,p95_ms (n={n}, db={db_size} bytes)");
+        println!("E3 route,p50_ms,p95_ms (n={n}, pending={pending}, db={db_size} bytes)");
         for path in routes {
             let mut ms = sample_n(&client, &cookie, &base, path, n).await;
             ms.sort_by(|a, b| a.partial_cmp(b).unwrap());

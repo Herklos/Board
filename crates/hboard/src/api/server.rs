@@ -1078,6 +1078,14 @@ fn slim_step(step: &Step) -> Value {
     })
 }
 
+#[derive(serde::Serialize)]
+struct NeedsYouResponse {
+    approvals: Vec<Value>,
+    needs_check: Vec<Step>,
+    holds: Vec<Value>,
+    waiting_spec_rows: Vec<Record>,
+}
+
 async fn needs_you(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
@@ -1177,7 +1185,15 @@ async fn needs_you(
             v
         })
         .collect();
-    Json(json!({ "approvals": approvals_json, "needs_check": needs_check, "holds": holds, "waiting_spec_rows": waiting_spec })).into_response()
+    // Axum serializes the payload directly, without copying each projection
+    // into another intermediate JSON value.
+    Json(NeedsYouResponse {
+        approvals: approvals_json,
+        needs_check,
+        holds,
+        waiting_spec_rows: waiting_spec,
+    })
+    .into_response()
 }
 
 /// POST /v1/holds/{target}/release — the person releases a hold. UI cookie only.

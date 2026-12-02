@@ -328,6 +328,11 @@ bash scripts/verify.sh          # the full gate (tests + failpoint pass + lint +
 bash scripts/e2e.sh             # the E2E reality scenarios (work order 7); slow tests run here with --include-ignored
 ```
 
+The E2E runner reports temporary entries left by each test file in an isolated
+temp directory. To measure inbox latency at 500 pending approvals, run
+`HBOARD_E3_PENDING=500 cargo test -p hboard --test e2e_volume -- --ignored --nocapture`.
+The default is 5,000 pending approvals.
+
 ### Layout
 
 ```

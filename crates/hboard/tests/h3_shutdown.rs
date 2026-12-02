@@ -46,12 +46,17 @@ struct Daemon {
     home: PathBuf,
     proj: PathBuf,
     addr: String,
+    owns_dirs: bool,
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if self.owns_dirs {
+            let _ = std::fs::remove_dir_all(&self.home);
+            let _ = std::fs::remove_dir_all(&self.proj);
+        }
     }
 }
 
@@ -90,6 +95,7 @@ fn spawn_daemon(tag: &str) -> Daemon {
         "first stdout line: {line:?}"
     );
     Daemon {
+        owns_dirs: true,
         child,
         home,
         proj,
@@ -153,6 +159,7 @@ fn spawn_daemon_on(home: &Path, proj: &Path, _tag: &str) -> Daemon {
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     Daemon {
+        owns_dirs: false,
         child,
         home: home.to_path_buf(),
         proj: proj.to_path_buf(),

@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+const IDLE_CONNECTIONS: usize = 1_000;
+
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Fixture guard: removes the temp dir on drop, also on panic (W6-1 pattern).
@@ -402,18 +404,25 @@ async fn e4_hostile_input_and_protocol_abuse_no_500_no_hang_no_secret() {
             .unwrap();
         assert_eq!(r.status(), 200, "daemon hung behind a half-open connection");
         drop(half);
-        // 200 idle open connections, then a normal request still works
+        // A fresh HTTP probe after each batch gives the listener a chance to
+        // accept sockets without making this a connection-backlog stress test.
+        let probes = reqwest::Client::builder().pool_max_idle_per_host(0).build().unwrap();
         let mut socks = Vec::new();
-        for _ in 0..200 {
-            socks.push(tokio::net::TcpStream::connect(&addr).await.unwrap());
+        for i in 0..IDLE_CONNECTIONS {
+            let socket = tokio::net::TcpStream::connect(&addr).await
+                .unwrap_or_else(|error| panic!("idle connection {} of {IDLE_CONNECTIONS}: {error}", i + 1));
+            socks.push(socket);
+            if (i + 1).is_multiple_of(32) || i + 1 == IDLE_CONNECTIONS {
+                let response = probes
+                    .get(format!("{}/v1/status?project=default", fx.base))
+                    .header(reqwest::header::COOKIE, format!("hboard_ui={}", fx.secret))
+                    .send().await.unwrap();
+                assert_eq!(response.status(), 200, "daemon unresponsive with {} idle connections", i + 1);
+            }
         }
-        let r = client
-            .get(format!("{}/v1/status?project=default", fx.base))
-            .header(reqwest::header::COOKIE, format!("hboard_ui={}", fx.secret))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), 200, "daemon unresponsive with 200 idle connections");
+        for socket in &socks {
+            assert!(matches!(socket.try_read(&mut [0]), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+        }
         drop(socks);
 
         // --- scenario D: hostile content in agent-written fields ---

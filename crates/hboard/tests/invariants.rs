@@ -67,6 +67,14 @@ struct Proj {
     name: String,
     engine: Engine,
     store: Arc<SqliteStore>,
+    _dir: CleanDir,
+}
+
+struct CleanDir(std::path::PathBuf);
+impl Drop for CleanDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 struct World {
@@ -84,6 +92,7 @@ fn mk_project(name: &str, clock: Arc<FakeClock>, tokens: &[(&str, &str, &str, &s
     let dir = std::env::temp_dir().join(format!("hboard-h4-{}-{}-{}", name, std::process::id(), n));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let cleanup = CleanDir(dir.clone());
     let store = Arc::new(SqliteStore::open(dir.join("board.db").to_str().unwrap()).unwrap());
     let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
     // N4: give the invariant world one resource used by the coding-task
@@ -128,6 +137,7 @@ fn mk_project(name: &str, clock: Arc<FakeClock>, tokens: &[(&str, &str, &str, &s
         name: name.to_string(),
         engine,
         store,
+        _dir: cleanup,
     }
 }
 

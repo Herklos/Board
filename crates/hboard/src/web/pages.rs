@@ -37,6 +37,16 @@ pub const TOUCH_TARGET_CSS: &str = concat!(
     "</style>"
 );
 
+// Constrain the inputs' intrinsic width and wrap long IDs and form labels
+// without reducing the 44 px touch targets on the legacy page.
+const LEGACY_LAYOUT_CSS: &str = concat!(
+    "<style>",
+    "body{overflow-wrap:anywhere}",
+    "form{min-width:0}",
+    "form input,form select,form textarea,form button{max-width:100%}",
+    "</style>"
+);
+
 /// The login page.
 #[must_use]
 pub fn render_login() -> String {
@@ -57,7 +67,7 @@ pub fn render_index(
     projects: &[String],
 ) -> String {
     let mut html = format!(
-        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>HBoard</title>{TOUCH_TARGET_CSS}</head><body><h1>HBoard</h1>"
+        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>HBoard</title>{TOUCH_TARGET_CSS}{LEGACY_LAYOUT_CSS}</head><body><h1>HBoard</h1>"
     );
     if projects.len() > 1 {
         html.push_str("<nav>Project: ");
