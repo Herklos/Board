@@ -262,3 +262,11 @@ tools/list and tools/call carry resultType "complete" and _meta serverInfo.
 - Reason: VACUUM INTO is consistent under WAL and cannot be interrupted into a torn file the way fs::copy can; naming after the source version keeps exactly one copy per upgrade step.
 
 - DN-35: 2026-12-02 docs cleanup. Removed the verbatim work orders 1 and 3, the amendment, every progress log, the overnight reports 1 to 6 and prompt 3 / the UI agent order (all finished; they stay in git history). Kept docs/WORK_ORDER_2.md (its rules are referenced by later orders), WORK_ORDER_7.md, FINDINGS_E2E.md and OVERNIGHT_REPORT_7.md until work order 8 closes. The locked phase N items (N3, N6, N7, N9, N13) were copied to docs/BACKLOG.md before prompt 3 was removed. References to the removed files in older entries above are historical.
+
+## DN-36 — Archive completed work order 7 material
+
+Work order 9 removed WORK_ORDER_7.md and OVERNIGHT_REPORT_7.md from the
+working tree. The work order 7 progress file had already been removed.
+FINDINGS_E2E.md retains open finding F-001. Git history retains the resolved
+F-002 entry and its closure at `checkpoint/W8-2`. WORK_ORDER_2.md remains
+the source for the standing operating rules.
