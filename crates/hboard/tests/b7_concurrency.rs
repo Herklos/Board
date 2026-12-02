@@ -81,6 +81,7 @@ async fn start(tag: &str, n_records: usize) -> S {
                 project: String::new(),
                 created_at: None,
                 revoked_at: None,
+                memberships: None,
             })
             .unwrap();
     }

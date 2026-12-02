@@ -58,6 +58,7 @@ fn fixture(limits: LimitsConfig) -> F {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     store
@@ -70,6 +71,7 @@ fn fixture(limits: LimitsConfig) -> F {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     F { engine, store }
@@ -301,6 +303,7 @@ async fn http_state(limits: LimitsConfig) -> (String, Arc<FakeClock>) {
             project: "default".into(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     let engine = Arc::new(Engine::new(

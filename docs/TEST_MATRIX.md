@@ -249,3 +249,12 @@
 | PL-11 verify stored bytes on read | `published_body_tampering_is_refused_even_with_original_digest` |
 | PL-11 survive adapter outage and retry once due | `committed_approval_survives_adapter_outage_and_publishes_once` |
 | PL-11 recover after approval commit | `approval_commit_crash_keeps_pending_publication` (failpoints) |
+
+## Work order 18
+
+| Requirement | Test | Status |
+|---|---|---|
+| PL-50 named identity roles, third-project rejection, everywhere revocation, duplicate name and second-insert rollback | crates/hboard/tests/c8_projects.rs | pass |
+| PL-50 doctor compares memberships across databases without exposing secrets | crates/hboard/tests/h7_doctor.rs | pass |
+| PL-50 multi-project token canary across output, logs and database files | crates/hboard/tests/h5_logging.rs | pass |
+| PL-52 stable library error codes, inherited descriptions and legacy role loading | crates/hboard-core/tests/config_errors.rs | pass |

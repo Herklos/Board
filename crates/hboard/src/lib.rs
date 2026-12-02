@@ -87,8 +87,19 @@ pub fn config_dir_of(project: &ProjectConfig) -> PathBuf {
 /// Returns `ConfigError` when the project's `.hboard/` directory fails to
 /// load, or when validation reports one or more problems.
 pub fn build_engine_config(project: &ProjectConfig) -> Result<EngineConfig, ConfigError> {
+    build_engine_config_with_library(project, None)
+}
+
+/// Load and validate a project using the daemon's shared roles library.
+///
+/// # Errors
+/// Returns configuration loading and validation errors.
+pub fn build_engine_config_with_library(
+    project: &ProjectConfig,
+    library: Option<&std::path::Path>,
+) -> Result<EngineConfig, ConfigError> {
     let dir = config_dir_of(project);
-    let board = BoardConfig::load(&dir).map_err(|e| {
+    let board = BoardConfig::load_with_library(&dir, library).map_err(|e| {
         ConfigError(vec![Problem {
             file: dir.display().to_string(),
             line: 0,

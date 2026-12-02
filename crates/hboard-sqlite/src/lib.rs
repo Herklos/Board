@@ -103,10 +103,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
          CREATE INDEX steps_record_run_flow_id ON steps(record_id, run_id, flow_index, id);",
     ),
     (8, "approved content and publish outbox", content::MIGRATION),
+    (9, "agents.memberships", "ALTER TABLE agents ADD COLUMN memberships TEXT;"),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -831,6 +832,17 @@ impl Store for SqliteStore {
         list_agents(&c)
     }
 
+    fn revoke_agent_hash(&self, hash: &str, at: &str) -> Result<bool, StoreError> {
+        let c = self.lock()?;
+        let n = c
+            .execute(
+                "UPDATE agents SET revoked_at=?2 WHERE token_hash=?1 AND revoked_at IS NULL",
+                params![hash, at],
+            )
+            .map_err(sql_err)?;
+        Ok(n > 0)
+    }
+
     fn revoke_agent(&self, role: &str, machine: &str, at: &str) -> Result<bool, StoreError> {
         let c = self.lock()?;
         revoke_agent(&c, role, machine, at)
@@ -1406,7 +1418,7 @@ pub(crate) fn list_pending_approvals(
 }
 
 const AGENT_COLS: &str =
-    "id, role, machine, token_hash, last_seen_at, project, created_at, revoked_at";
+    "id, role, machine, token_hash, last_seen_at, project, created_at, revoked_at, memberships";
 
 fn row_to_agent(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
     Ok(Agent {
@@ -1418,13 +1430,25 @@ fn row_to_agent(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
         project: r.get(5)?,
         created_at: r.get(6)?,
         revoked_at: r.get(7)?,
+        memberships: r
+            .get::<_, Option<String>>(8)?
+            .map(|json| {
+                serde_json::from_str(&json).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        8,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })
+            })
+            .transpose()?,
     })
 }
 
 pub(crate) fn create_agent(c: &Connection, a: &Agent) -> Result<(), StoreError> {
     c.execute(
-        "INSERT INTO agents (id, role, machine, token_hash, last_seen_at, project, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        params![a.id, a.role, a.machine, a.token_hash, a.last_seen_at, a.project, a.created_at],
+        "INSERT INTO agents (id, role, machine, token_hash, last_seen_at, project, created_at, memberships) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![a.id, a.role, a.machine, a.token_hash, a.last_seen_at, a.project, a.created_at, a.memberships.as_ref().map(serde_json::to_string).transpose()?],
     )
     .map_err(sql_err)?;
     Ok(())
@@ -1441,6 +1465,26 @@ pub(crate) fn get_agent_by_token_hash(
     )
     .optional()
     .map_err(sql_err)
+}
+
+/// Read active identities for doctor without migrating the database.
+///
+/// # Errors
+/// Returns an error if the database cannot be opened or read.
+pub fn inspect_identity_agents(path: &std::path::Path) -> Result<Vec<Agent>, StoreError> {
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(sql_err)?;
+    let has_memberships: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agents') WHERE name='memberships')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_err)?;
+    if !has_memberships {
+        return Ok(Vec::new());
+    }
+    list_agents_where(&c, "revoked_at IS NULL AND memberships IS NOT NULL")
 }
 
 pub(crate) fn list_agents(c: &Connection) -> Result<Vec<Agent>, StoreError> {
@@ -1476,7 +1520,7 @@ pub(crate) fn revoke_agent(
 ) -> Result<bool, StoreError> {
     let n = c
         .execute(
-            "UPDATE agents SET revoked_at=?3 WHERE role=?1 AND machine=?2 AND revoked_at IS NULL",
+            "UPDATE agents SET revoked_at=?3 WHERE role=?1 AND machine=?2 AND revoked_at IS NULL AND memberships IS NULL",
             params![role, machine, at],
         )
         .map_err(sql_err)?;
@@ -1555,7 +1599,7 @@ pub(crate) fn delete_expired_resource_leases(c: &Connection, now: &str) -> Resul
 
 pub(crate) fn delete_agent(c: &Connection, role: &str, machine: &str) -> Result<(), StoreError> {
     c.execute(
-        "DELETE FROM agents WHERE role=?1 AND machine=?2",
+        "DELETE FROM agents WHERE role=?1 AND machine=?2 AND memberships IS NULL",
         params![role, machine],
     )
     .map_err(sql_err)?;

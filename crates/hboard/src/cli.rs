@@ -227,14 +227,14 @@ pub enum TokenAction {
     Create {
         /// Role the token is for. Must exist in `roles.yaml`.
         #[arg(long)]
-        role: String,
+        role: Option<String>,
         /// Machine name stamped on the token, for example `laptop`.
-        #[arg(long)]
+        #[arg(long, visible_alias = "name")]
         machine: String,
         /// The project this token belongs to (C8). Required when the daemon
         /// configures several projects.
         #[arg(long)]
-        project: Option<String>,
+        project: Vec<String>,
         /// S3: force the direct database path even when a daemon answers
         /// (prints a stderr warning and one {"`event":"direct_db`"} line).
         #[arg(long)]
@@ -244,15 +244,16 @@ pub enum TokenAction {
     Revoke {
         /// Role whose token is revoked.
         #[arg(long)]
-        role: String,
+        role: Option<String>,
         /// Machine whose token is revoked.
-        #[arg(long)]
+        #[arg(long, visible_alias = "name")]
         machine: String,
         /// S3: force the direct database path.
         #[arg(long)]
         direct: bool,
     },
     /// B8: list role tokens (never prints a secret, only hashes stay in the db).
+    #[command(visible_alias = "show")]
     List {
         /// Limit the list to this project.
         #[arg(long)]

@@ -38,6 +38,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     let rec = Record {

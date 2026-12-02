@@ -11,6 +11,8 @@ pub struct DaemonConfig {
     pub listen: String,
     /// Projects this daemon hosts. Empty means the single default project.
     pub projects: Vec<ProjectConfig>,
+    /// Shared roles directory, relative to daemon.yaml when not absolute.
+    pub roles_library: Option<std::path::PathBuf>,
     /// Minutes a builder step stays leased (default 120).
     pub lease_build_minutes: i64,
     /// Minutes a non-builder step stays leased (default 30).
@@ -63,6 +65,7 @@ impl Default for DaemonConfig {
         DaemonConfig {
             listen: "127.0.0.1:7878".into(),
             projects: vec![],
+            roles_library: None,
             lease_build_minutes: 120,
             lease_review_minutes: 30,
             inactivity_minutes: 40,
@@ -154,7 +157,11 @@ impl DaemonConfig {
         }
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("E-CFG-001: read {}: {}", path.display(), e))?;
-        serde_yaml::from_str(&text)
-            .map_err(|e| format!("E-CFG-002: parse {}: {}", path.display(), e))
+        let mut cfg: Self = serde_yaml::from_str(&text)
+            .map_err(|e| format!("E-CFG-002: parse {}: {}", path.display(), e))?;
+        if let (Some(parent), Some(library)) = (path.parent(), &mut cfg.roles_library) {
+            *library = parent.join(&*library);
+        }
+        Ok(cfg)
     }
 }

@@ -58,6 +58,7 @@ async fn start() -> D {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     let ui_secret = "test-ui-secret".to_string();

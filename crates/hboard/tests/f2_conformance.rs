@@ -40,6 +40,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
                 project: String::new(),
                 created_at: None,
                 revoked_at: None,
+                memberships: None,
             })
             .unwrap();
     }
@@ -175,6 +176,7 @@ fn claim_survives_restart() {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     store1
@@ -308,6 +310,7 @@ fn loop_limit_then_human() {
                 project: String::new(),
                 created_at: None,
                 revoked_at: None,
+                memberships: None,
             })
             .unwrap();
     }

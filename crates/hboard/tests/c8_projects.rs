@@ -51,6 +51,7 @@ fn agent(id: &str, role: &str, token: &str, project: &str) -> Agent {
         project: project.into(),
         created_at: None,
         revoked_at: None,
+        memberships: None,
     }
 }
 
@@ -82,6 +83,10 @@ struct Daemon {
 }
 
 async fn start_two_projects() -> Daemon {
+    start_projects(false).await
+}
+
+async fn start_projects(three: bool) -> Daemon {
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let store_a = Arc::new(SqliteStore::in_memory().unwrap());
     let store_b = Arc::new(SqliteStore::in_memory().unwrap());
@@ -95,7 +100,7 @@ async fn start_two_projects() -> Daemon {
     store_b
         .create_agent(&agent("a-in-b", "builder", "a-tok", "alpha"))
         .unwrap();
-    let engines = vec![
+    let mut engines = vec![
         mk_engine(
             "alpha",
             std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store_a),
@@ -107,6 +112,13 @@ async fn start_two_projects() -> Daemon {
             std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
         ),
     ];
+    if three {
+        engines.push(mk_engine(
+            "gamma",
+            Arc::new(SqliteStore::in_memory().unwrap()),
+            Arc::clone(&clock),
+        ));
+    }
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -415,4 +427,120 @@ async fn sweeper_runs_per_project() {
             .state,
         "leased"
     );
+}
+
+#[tokio::test]
+async fn named_identity_joins_each_assigned_role_and_revokes_everywhere() {
+    let d = start_projects(true).await;
+    let client = reqwest::Client::new();
+    let create = || {
+        client.post(format!("{}/v1/owner/tokens", d.base))
+            .header("Cookie", format!("hboard_ui={}", d.ui_secret))
+            .json(&serde_json::json!({"machine": "shared", "memberships": {"alpha": "builder", "beta": "reviewer"}}))
+    };
+    let created: serde_json::Value = create().send().await.unwrap().json().await.unwrap();
+    let token = created
+        .json_field("result")
+        .json_field("token")
+        .as_str()
+        .unwrap();
+    let duplicate: serde_json::Value = create().send().await.unwrap().json().await.unwrap();
+    assert_eq!(duplicate.json_field("error").json_field("code"), "exists");
+
+    let mut sessions = Vec::new();
+    for (project, role) in [("alpha", "builder"), ("beta", "reviewer")] {
+        let (_, joined) = call(
+            &d,
+            "join",
+            token,
+            Some(project),
+            serde_json::json!({
+                "harness": "test", "model": "claude-sonnet", "team": "implementation", "role": role
+            }),
+        )
+        .await;
+        assert_eq!(joined.json_field("ok"), true, "{joined}");
+        assert_eq!(
+            d.engines
+                .iter()
+                .find(|e| e.config.project == project)
+                .unwrap()
+                .authenticate(token)
+                .unwrap()
+                .role,
+            role
+        );
+        sessions.push((
+            project,
+            joined.json_field("result").json_field("session_id").clone(),
+        ));
+    }
+    let wrong = join(&d, token, Some("gamma")).await;
+    assert_eq!(
+        wrong.json_field("error").json_field("code"),
+        "wrong_project"
+    );
+
+    let listing = client
+        .get(format!("{}/v1/owner/tokens", d.base))
+        .header("Cookie", format!("hboard_ui={}", d.ui_secret))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!listing.contains(token));
+    assert!(!listing.contains(&hash_token(token)));
+
+    let revoked: serde_json::Value = client
+        .post(format!("{}/v1/owner/tokens/revoke", d.base))
+        .header("Cookie", format!("hboard_ui={}", d.ui_secret))
+        .json(&serde_json::json!({"machine": "shared", "role": "builder", "project": "alpha"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(revoked.json_field("ok"), true, "{revoked}");
+    for (project, session) in sessions {
+        let (_, refused) = call(
+            &d,
+            "list_items",
+            token,
+            Some(project),
+            serde_json::json!({"session_id": session}),
+        )
+        .await;
+        assert_eq!(refused.json_field("error").json_field("code"), "bad_token");
+    }
+}
+
+#[test]
+fn second_insert_failure_soft_revokes_the_first() {
+    let store = SqliteStore::in_memory().unwrap();
+    // Two entries pointing at one SQLite database force the second INSERT
+    // to fail on its unique token hash, after the first INSERT succeeded.
+    let stores: [(&str, &dyn Store); 2] = [("alpha", &store), ("beta", &store)];
+    let memberships = [
+        ("alpha".into(), "builder".into()),
+        ("beta".into(), "reviewer".into()),
+    ]
+    .into();
+    let result = hboard::tokens::create_identity(
+        &stores,
+        "duplicate-db",
+        &memberships,
+        "2023-11-14T22:13:20Z",
+    );
+    assert_eq!(result.unwrap_err().code(), "store");
+    let rows = store.list_agents_with_revoked().unwrap();
+    assert_eq!(rows.len(), 1);
+    let agent = rows.first().unwrap();
+    assert!(agent.revoked_at.is_some());
+    assert!(store
+        .get_agent_by_token_hash(&agent.token_hash)
+        .unwrap()
+        .is_none());
 }

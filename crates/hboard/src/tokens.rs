@@ -90,6 +90,7 @@ fn make_agent(
         project: project.to_string(),
         created_at: Some(created_at.to_string()),
         revoked_at: None,
+        memberships: None,
     }
 }
 
@@ -209,4 +210,129 @@ pub fn list_tokens(store: &dyn Store) -> Result<Vec<Agent>, TokenError> {
 /// Returns `TokenError::Store` when the store cannot list agents.
 pub fn list_tokens_with_revoked(store: &dyn Store) -> Result<Vec<Agent>, TokenError> {
     Ok(store.list_agents_with_revoked()?)
+}
+
+/// Resolve a cross-project token's project-to-role assignments.
+pub type Memberships = std::collections::BTreeMap<String, String>;
+
+/// Open a lock shared by CLI and daemon operations across the configured stores.
+///
+/// # Errors
+/// Returns an error when the lock cannot be opened or acquired.
+pub fn lock_identities(db_path: &str) -> Result<std::fs::File, TokenError> {
+    let path = std::path::Path::new(db_path).with_extension("identities.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|e| TokenError::Store(e.to_string()))?;
+    file.lock().map_err(|e| TokenError::Store(e.to_string()))?;
+    Ok(file)
+}
+
+/// Create one credential across the requested stores. The caller serializes
+/// named identity mutations and validates the roles against project configs.
+///
+/// # Errors
+/// Returns an error for duplicate names, unknown projects, or a store failure.
+/// On an insert failure, attempts to revoke every preceding insert by hash.
+pub fn create_identity(
+    stores: &[(&str, &dyn Store)],
+    name: &str,
+    memberships: &Memberships,
+    at: &str,
+) -> Result<String, TokenError> {
+    if name.trim().is_empty() || memberships.is_empty() {
+        return Err(TokenError::ProjectRequired);
+    }
+    let mut targets = Vec::new();
+    for (project, role) in memberships {
+        let (_, store) = stores
+            .iter()
+            .find(|(candidate, _)| candidate == project)
+            .ok_or_else(|| TokenError::UnknownProject(project.clone()))?;
+        targets.push((project, role, *store));
+    }
+    for (_, store) in stores {
+        if store
+            .list_agents()?
+            .iter()
+            .any(|a| a.memberships.is_some() && a.machine == name)
+        {
+            return Err(TokenError::Exists);
+        }
+    }
+
+    let token = new_token("identity");
+    let hash = hash_token(&token);
+    let id = format!("identity:{}", hex::encode(rand::random::<[u8; 16]>()));
+    for (index, (project, role, store)) in targets.iter().enumerate() {
+        let mut agent = make_agent(role, name, project, hash.clone(), at);
+        agent.id.clone_from(&id);
+        agent.memberships = Some(memberships.clone());
+        if let Err(error) = store.create_agent(&agent) {
+            let mut failures = vec![format!("project {project}: {error}")];
+            for (project, _, store) in targets.iter().take(index) {
+                if let Err(error) = store.revoke_agent_hash(&hash, at) {
+                    failures.push(format!("rollback in {project}: {error}"));
+                }
+            }
+            return Err(TokenError::Store(failures.join(", ")));
+        }
+    }
+    Ok(token)
+}
+
+/// Revoke legacy role/machine rows and all memberships of matching identities.
+/// An empty role selects a named identity. A project filter scopes selection,
+/// while matching named identities are revoked in all their projects.
+///
+/// # Errors
+/// Returns all store failures after trying every store.
+pub fn revoke_across(
+    stores: &[(&str, &dyn Store)],
+    role: &str,
+    machine: &str,
+    at: &str,
+    project_filter: Option<&str>,
+) -> Result<(), TokenError> {
+    let mut hashes = std::collections::BTreeSet::new();
+    let mut failures = Vec::new();
+    for (project, store) in stores {
+        match store.list_agents() {
+            Ok(agents) => hashes.extend(
+                agents
+                    .into_iter()
+                    .filter(|a| {
+                        a.machine == machine
+                            && a.memberships.as_ref().is_some_and(|memberships| {
+                                memberships.iter().any(|(project, assigned_role)| {
+                                    project_filter.is_none_or(|filter| filter == project)
+                                        && (role.is_empty() || assigned_role == role)
+                                })
+                            })
+                    })
+                    .map(|a| a.token_hash),
+            ),
+            Err(e) => failures.push(format!("{project}: {e}")),
+        }
+    }
+    for (project, store) in stores {
+        if !role.is_empty() && project_filter.is_none_or(|filter| filter == *project) {
+            if let Err(e) = revoke_token(*store, role, machine, at) {
+                failures.push(format!("{project}: {}", e.message()));
+            }
+        }
+        for hash in &hashes {
+            if let Err(e) = store.revoke_agent_hash(hash, at) {
+                failures.push(format!("{project}: {e}"));
+            }
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(TokenError::Store(failures.join(", ")))
+    }
 }

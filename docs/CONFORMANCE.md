@@ -89,3 +89,10 @@ Status: done / partial / missing. A feature with no test is partial at best.
 |---|---|---|
 | PL-10 content adapter | done | Core `ContentStore`, capability flags, canonical SHA-256 vectors, and the adapter-independent content conformance suite behind `testing`. |
 | PL-11 SQLite content storage | done | SQLite runs the content suite. The v7 upgrade fixture checks the automatic backup. Engine integration tests cover a committed approval during an outage, one successful publication after recovery, and a crash before publication. |
+
+## Multi-project identities (work order 18)
+
+| Step | Status | Evidence |
+|---|---|---|
+| PL-50 named token identities across project stores | done | Create, show, revoke, per-project roles, wrong-project join, insert rollback and doctor reconciliation |
+| PL-52 shared roles library | done | Resolve role references, inherit display text and reject widening |

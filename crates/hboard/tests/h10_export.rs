@@ -76,6 +76,7 @@ fn scenario() -> F {
                 project: String::new(),
                 created_at: None,
                 revoked_at: None,
+                memberships: None,
             })
             .unwrap();
     }

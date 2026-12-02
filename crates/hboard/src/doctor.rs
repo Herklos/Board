@@ -363,7 +363,7 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         let name = &p.name;
         // Config validates (D1: config_dir override, else <repo_path>/.hboard/).
         let hb = crate::config_dir_of(p);
-        match BoardConfig::load(&hb) {
+        match BoardConfig::load_with_library(&hb, cfg.roles_library.as_deref()) {
             Ok(board) => check_board_roles(name, &board, &mut out),
             Err(e) => out.push(Check::fail(format!("project {name}: .hboard loads"), e)),
         }
@@ -580,7 +580,69 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
             ));
         }
     }
+    check_identity_memberships(&projects, &mut out);
     out
+}
+
+fn check_identity_memberships(
+    projects: &[hboard_core::config::daemon::ProjectConfig],
+    out: &mut Vec<Check>,
+) {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut agents = BTreeMap::<String, BTreeMap<String, hboard_core::store::Agent>>::new();
+    let mut unavailable = BTreeSet::new();
+    for p in projects {
+        if !Path::new(&p.db_path).is_file() {
+            continue;
+        }
+        let result = hboard_sqlite::inspect_identity_agents(Path::new(&p.db_path));
+        match result {
+            Ok(rows) => {
+                for agent in rows {
+                    agents
+                        .entry(agent.token_hash.clone())
+                        .or_default()
+                        .insert(p.name.clone(), agent);
+                }
+            }
+            Err(_) => {
+                unavailable.insert(p.name.as_str());
+            }
+        }
+    }
+    for rows in agents.values() {
+        let mut missing = BTreeSet::new();
+        for agent in rows.values() {
+            if let Some(expected) = &agent.memberships {
+                for (project, role) in expected {
+                    if rows.get(project).is_none_or(|row| {
+                        row.role != *role
+                            || row.project != *project
+                            || row.memberships.as_ref() != Some(expected)
+                    }) {
+                        missing.insert(project.as_str());
+                    }
+                }
+            }
+        }
+        if let Some(agent) = rows.values().next() {
+            for project in missing {
+                let reason = if unavailable.contains(project) {
+                    "project database unreadable"
+                } else {
+                    "matching active membership missing"
+                };
+                out.push(Check::warn(
+                    format!(
+                        "incomplete identity '{}': project '{project}'",
+                        agent.machine
+                    ),
+                    reason,
+                ));
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -67,6 +67,7 @@ fn fixture_with(dir: &std::path::Path) -> F {
                 project: String::new(),
                 created_at: None,
                 revoked_at: None,
+                memberships: None,
             })
             .unwrap();
     }

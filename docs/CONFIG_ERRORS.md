@@ -45,3 +45,7 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-043 | `listen` is not loopback/tailnet and `listen_all_interfaces` is not set (daemon refuses to start, binds nothing) | Listen on 127.0.0.1/::1/100.64.0.0/10/fd7a:115c:a1e0::/48, or set `listen_all_interfaces: true` |
 | E-CFG-044 | `device_idle_days` in daemon.yaml is below 1 (a paired device session would expire at once) | Set an integer >= 1, e.g. `device_idle_days: 90` |
 | E-CFG-045 | A role title or description is not text or exceeds 400 characters | Use a YAML string with at most 400 characters, or omit the field |
+| E-CFG-046 | Project override widens or changes a protected library role field | Narrow tools, reads or writes, add independence, or override role display text |
+| E-CFG-047 | Project references an unknown library role | Use a name from the shared roles.yaml |
+| E-CFG-048 | Project uses a shared role without an existing library directory | Set roles_library in daemon.yaml to the library directory |
+| E-CFG-049 | Shared role is missing a nonblank description | Add a description to the library role |

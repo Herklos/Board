@@ -97,6 +97,7 @@ async fn start() -> D {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     store.create_record(&record("default#1")).unwrap();

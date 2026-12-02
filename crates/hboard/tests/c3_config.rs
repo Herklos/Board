@@ -122,6 +122,7 @@ fn planner_session_can_claim_next() {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     store

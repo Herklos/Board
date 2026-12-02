@@ -195,6 +195,9 @@ pub struct Agent {
     /// S3: when the token was revoked (soft delete), if ever.
     #[serde(default)]
     pub revoked_at: Option<String>,
+    /// Expected project-to-role memberships for a named identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memberships: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// A joined session.
@@ -615,6 +618,15 @@ pub trait Store: Send + Sync {
         let _ = at;
         self.delete_agent(role, machine)?;
         Ok(true)
+    }
+    /// Revoke the exact credential, leaving any replacement untouched.
+    ///
+    /// # Errors
+    /// Returns an error when the adapter cannot revoke the credential.
+    fn revoke_agent_hash(&self, _hash: &str, _at: &str) -> Result<bool, StoreError> {
+        Err(StoreError::Backend(
+            "revocation by token hash is unsupported".into(),
+        ))
     }
     /// B8: all registered agents (token hashes included — never print them).
     /// Active rows only: revoked rows are invisible here.

@@ -130,6 +130,7 @@ fn mk_project(name: &str, clock: Arc<FakeClock>, tokens: &[(&str, &str, &str, &s
                 project: String::new(),
                 created_at: None,
                 revoked_at: None,
+                memberships: None,
             })
             .unwrap();
     }

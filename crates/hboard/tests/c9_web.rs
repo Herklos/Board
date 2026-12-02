@@ -100,6 +100,7 @@ async fn start() -> D {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     // Records: a held task, a spec row waiting, and one with hostile title text.

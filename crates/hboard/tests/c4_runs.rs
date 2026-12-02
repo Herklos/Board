@@ -56,6 +56,7 @@ fn fixture() -> F {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     store
@@ -68,6 +69,7 @@ fn fixture() -> F {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     F {

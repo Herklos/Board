@@ -150,6 +150,7 @@ fn scenario(home: &Path, project: &Path) -> (Arc<SqliteStore>, Engine, String, S
             project: "default".into(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     let r = engine
@@ -565,4 +566,45 @@ fn doctor_reports_pre_migration_backup_as_info() {
         "info row missing: {:?}",
         lines(&checks)
     );
+}
+
+#[test]
+fn doctor_reports_missing_identity_membership_without_credentials() {
+    let (home, project) = make_home("identity", "127.0.0.1:0");
+    let path = home.join(".hboard/daemon.yaml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    let config = format!(
+        "{original}  - name: beta\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+        project.display(), project.join("beta.db").display()
+    );
+    std::fs::write(&path, config).unwrap();
+    let a = SqliteStore::open(project.join("board.db").to_str().unwrap()).unwrap();
+    let b = SqliteStore::open(project.join("beta.db").to_str().unwrap()).unwrap();
+    let stores: [(&str, &dyn Store); 2] = [("default", &a), ("beta", &b)];
+    let memberships = [
+        ("default".into(), "builder".into()),
+        ("beta".into(), "reviewer".into()),
+    ]
+    .into();
+    let token =
+        hboard::tokens::create_identity(&stores, "shared", &memberships, "2023-11-14T22:13:20Z")
+            .unwrap();
+    let hash = hash_token(&token);
+    assert!(!has(
+        &run_doctor(&home, None),
+        &Level::Warn,
+        "incomplete identity"
+    ));
+    assert!(b.revoke_agent_hash(&hash, "2023-11-14T22:13:21Z").unwrap());
+    let checks = run_doctor(&home, Some("default"));
+    assert!(has(
+        &checks,
+        &Level::Warn,
+        "incomplete identity 'shared': project 'beta'"
+    ));
+    for line in lines(&checks) {
+        assert!(!line.contains(&token) && !line.contains(&hash));
+    }
+    drop((a, b));
+    std::fs::remove_dir_all(home).unwrap();
 }

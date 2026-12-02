@@ -262,20 +262,20 @@ impl BoardConfig {
     /// Returns `E-CFG-001` when a file cannot be read and `E-CFG-002` when
     /// YAML does not match the type. Invalid role display text returns `E-CFG-045`.
     pub fn load(dir: &Path) -> Result<Self, String> {
+        Self::load_with_library(dir, None)
+    }
+
+    /// Load project config, resolving shared roles from the daemon library.
+    ///
+    /// # Errors
+    /// Returns stable configuration codes for unreadable or invalid configuration.
+    pub fn load_with_library(dir: &Path, library: Option<&Path>) -> Result<Self, String> {
         let mut cfg = BoardConfig::default();
         let roles_path = dir.join("roles.yaml");
         if roles_path.exists() {
             let text = std::fs::read_to_string(&roles_path)
                 .map_err(|e| format!("E-CFG-001: {}: {}", roles_path.display(), e))?;
-            cfg.roles = serde_yaml::from_str(&text).map_err(|e: serde_yaml::Error| {
-                let message = e.to_string();
-                let code = if message.contains("E-CFG-045: role title and description") {
-                    "E-CFG-045"
-                } else {
-                    "E-CFG-002"
-                };
-                format!("{code}: {}: {message}", roles_path.display())
-            })?;
+            cfg.roles = resolve_roles(&text, &roles_path, library)?;
         }
         let teams_path = dir.join("teams.yaml");
         if teams_path.exists() {
@@ -307,4 +307,98 @@ impl BoardConfig {
         }
         Ok(cfg)
     }
+}
+
+fn resolve_roles(text: &str, path: &Path, directory: Option<&Path>) -> Result<RolesFile, String> {
+    use serde_yaml::Value;
+    let parse_error = |e| roles_parse_error(path, &e);
+    let mut document: Value = serde_yaml::from_str(text).map_err(parse_error)?;
+    let has_reference = document
+        .get("roles")
+        .and_then(Value::as_mapping)
+        .is_some_and(|roles| roles.values().any(|role| role.get("use").is_some()));
+    if !has_reference {
+        return serde_yaml::from_str(text).map_err(parse_error);
+    }
+    let mut library = None;
+    if let Some(roles) = document.get_mut("roles").and_then(Value::as_mapping_mut) {
+        for local in roles.values_mut().filter_map(Value::as_mapping_mut) {
+            let Some(reference) = local.remove("use") else {
+                continue;
+            };
+            let name = reference
+                .as_str()
+                .ok_or_else(|| format!("E-CFG-002: {}: use must be a role name", path.display()))?;
+            if library.is_none() {
+                library = Some(load_roles_library(directory)?);
+            }
+            let role = library
+                .as_ref()
+                .and_then(|roles: &RolesFile| roles.roles.get(name))
+                .ok_or_else(|| format!("E-CFG-047: unknown library role '{name}'"))?;
+            let mut merged = serde_yaml::to_value(role).map_err(parse_error)?;
+            for (key, value) in local.iter() {
+                let allowed = match key.as_str() {
+                    Some("tools" | "reads" | "writes") => {
+                        let base = merged.get(key).and_then(Value::as_sequence);
+                        value
+                            .as_sequence()
+                            .zip(base)
+                            .is_some_and(|(requested, base)| {
+                                requested.iter().all(|entry| base.contains(entry))
+                            })
+                    }
+                    Some("independent_of") => value.as_str().is_some_and(|v| {
+                        role.independent_of.as_deref().is_none_or(|base| base == v)
+                    }),
+                    Some("description" | "title") => value.as_str().is_some(),
+                    _ => false,
+                };
+                if !allowed {
+                    return Err(format!(
+                        "E-CFG-046: override of {key:?} is forbidden for library role '{name}'"
+                    ));
+                }
+                if let Some(mapping) = merged.as_mapping_mut() {
+                    mapping.insert(key.clone(), value.clone());
+                }
+            }
+            if let Value::Mapping(merged) = merged {
+                *local = merged;
+            }
+        }
+    }
+    serde_yaml::from_value(document).map_err(parse_error)
+}
+
+fn load_roles_library(directory: Option<&Path>) -> Result<RolesFile, String> {
+    let directory = directory
+        .filter(|p| p.is_dir())
+        .ok_or("E-CFG-048: use requires an existing roles_library directory")?;
+    let path = directory.join("roles.yaml");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("E-CFG-001: {}: {e}", path.display()))?;
+    let roles: RolesFile = serde_yaml::from_str(&text).map_err(|e| roles_parse_error(&path, &e))?;
+    for (name, role) in &roles.roles {
+        if role
+            .description
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(format!(
+                "E-CFG-049: library role '{name}' needs a description"
+            ));
+        }
+    }
+    Ok(roles)
+}
+
+fn roles_parse_error(path: &Path, error: &serde_yaml::Error) -> String {
+    let message = error.to_string();
+    let code = if message.contains("E-CFG-045: role title and description") {
+        "E-CFG-045"
+    } else {
+        "E-CFG-002"
+    };
+    format!("{code}: {}: {message}", path.display())
 }

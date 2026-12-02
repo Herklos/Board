@@ -52,6 +52,7 @@ async fn start_daemon() -> Daemon {
                 project: String::new(),
                 created_at: None,
                 revoked_at: None,
+                memberships: None,
             })
             .unwrap();
     }

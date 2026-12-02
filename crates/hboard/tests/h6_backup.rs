@@ -63,6 +63,7 @@ fn scenario_store(dir: &Path) -> (Arc<SqliteStore>, Engine, Arc<FakeClock>) {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     let r = engine

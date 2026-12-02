@@ -11,6 +11,7 @@
 
 use hboard_core::config::daemon::DaemonConfig;
 use hboard_core::config::validator::validate_dir;
+use hboard_core::config::workflows::BoardConfig;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -437,5 +438,58 @@ fn role_metadata_is_optional_and_validates_unicode_length_and_type() {
         write(&metadata);
         assert!(run(&dir).starts_with("ERR E-CFG-045:"));
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shared_roles_only_narrow_and_inherit_display_text() {
+    let dir = dir_with(
+        "roles:\n  local:\n    use: builder\n    tools: [read]\n",
+        "teams: {}\n",
+        &[],
+    );
+    let library = dir.join("library");
+    std::fs::create_dir(&library).unwrap();
+    let roles = library.join("roles.yaml");
+    let base = "roles:\n  builder:\n    skill: build\n    tools: [read, write]\n";
+    std::fs::write(&roles, format!("{base}    description: Shared builder\n")).unwrap();
+    let board = BoardConfig::load_with_library(&dir, Some(&library)).unwrap();
+    let Some(role) = board.roles.roles.get("local") else {
+        panic!("resolved local role missing")
+    };
+    assert_eq!(role.description.as_deref(), Some("Shared builder"));
+    assert_eq!(role.tools, ["read"]);
+    assert!(BoardConfig::load(&dir).unwrap_err().contains("E-CFG-048"));
+
+    for (local, code) in [
+        ("use: builder\n    tools: [shell]", "E-CFG-046"),
+        ("use: other", "E-CFG-047"),
+    ] {
+        std::fs::write(
+            dir.join("roles.yaml"),
+            format!("roles:\n  local:\n    {local}\n"),
+        )
+        .unwrap();
+        assert!(BoardConfig::load_with_library(&dir, Some(&library))
+            .unwrap_err()
+            .contains(code));
+    }
+    std::fs::write(
+        dir.join("roles.yaml"),
+        "roles:\n  local:\n    use: builder\n",
+    )
+    .unwrap();
+    std::fs::write(&roles, base).unwrap();
+    assert!(BoardConfig::load_with_library(&dir, Some(&library))
+        .unwrap_err()
+        .contains("E-CFG-049"));
+
+    std::fs::write(dir.join("roles.yaml"), base).unwrap();
+    let board = BoardConfig::load(&dir).unwrap();
+    assert!(board
+        .roles
+        .roles
+        .get("builder")
+        .is_some_and(|role| role.tools == ["read", "write"]));
     std::fs::remove_dir_all(dir).unwrap();
 }

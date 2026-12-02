@@ -52,6 +52,7 @@ fn seed_agent(store: &SqliteStore, id: &str, revoked_at: Option<String>) {
             project: "other".into(),
             created_at: Some(NOW.to_string()),
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     store

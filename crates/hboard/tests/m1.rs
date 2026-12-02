@@ -45,6 +45,7 @@ fn fixture() -> Fixture {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     store
@@ -57,6 +58,7 @@ fn fixture() -> Fixture {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     // One task record with a queued builder step and a queued reviewer step.

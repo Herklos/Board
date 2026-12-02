@@ -38,6 +38,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>) {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     store
@@ -50,6 +51,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>) {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     let rec = Record {
@@ -274,6 +276,7 @@ fn judgement_fact_only_from_holder_or_coordinator() {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     // Builder claims step-1: it is the lease holder of the record.

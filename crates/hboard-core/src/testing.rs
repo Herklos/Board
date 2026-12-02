@@ -205,6 +205,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
         project: String::new(),
         created_at: None,
         revoked_at: None,
+        memberships: None,
     };
     ok(store.create_agent(&agent))?;
     if ok(store.get_agent_by_token_hash("hash-of-token"))?.is_none() {
@@ -226,6 +227,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
         project: String::new(),
         created_at: Some("1700000000".into()),
         revoked_at: None,
+        memberships: None,
     }))?;
     ok(store.revoke_agent("reviewer", "desktop", "1700000100"))?;
     if ok(store.get_agent_by_token_hash("hash-of-token-2"))?.is_some() {

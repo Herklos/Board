@@ -74,6 +74,7 @@ async fn fixture(tag: &str) -> D {
             project: "default".into(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     let r = engine

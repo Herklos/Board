@@ -984,7 +984,25 @@ async fn call_tool(
     };
 
     let started = std::time::Instant::now();
-    let result = dispatch(&engine, &tool, token, &body, &idem);
+    let mut result = dispatch(&engine, &tool, token, &body, &idem);
+    if tool == "join"
+        && matches!(&result, Err(EngineError::Tool(error)) if error.code == "bad_token")
+        && state.engines.iter().any(|other| {
+            other.config.project != engine.config.project
+                && other.authenticate(token).is_ok_and(|agent| {
+                    agent
+                        .memberships
+                        .as_ref()
+                        .is_none_or(|memberships| !memberships.contains_key(&engine.config.project))
+                })
+        })
+    {
+        result = Err(EngineError::Tool(hboard_core::engine::machine::ToolError {
+            code: "wrong_project".into(),
+            rule: "This token belongs to another project.".into(),
+            next: "Set HBOARD_PROJECT to an assigned project.".into(),
+        }));
+    }
     // H1: the move is committed in the store; the HTTP response is not written yet.
     hboard_core::failpoint!("http_after_commit");
     // H5: one info line per tool call — ids and codes only, never bodies or tokens.
@@ -1997,6 +2015,9 @@ async fn owner_create_token(
     }
     let role = body.get("role").and_then(Value::as_str).unwrap_or("");
     let machine = body.get("machine").and_then(Value::as_str).unwrap_or("");
+    if let Some(value) = body.get("memberships") {
+        return owner_create_identity(&state, machine, value);
+    }
     if role.is_empty() || machine.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -2025,6 +2046,51 @@ async fn owner_create_token(
             .into_response(),
         Err(e) => token_err(&e),
     }
+}
+
+fn owner_create_identity(state: &ApiState, name: &str, value: &Value) -> Response {
+    use crate::tokens::{create_identity, Memberships, TokenError};
+    let Ok(memberships) = serde_json::from_value::<Memberships>(value.clone()) else {
+        return token_err(&TokenError::ProjectRequired);
+    };
+    if name.trim().is_empty() || memberships.is_empty() {
+        return token_err(&TokenError::ProjectRequired);
+    }
+    for (project, role) in &memberships {
+        let engine = match owner_token_engine(state, Some(project)) {
+            Ok(engine) => engine,
+            Err(response) => return *response,
+        };
+        if !engine.config.board.roles.roles.contains_key(role) {
+            return token_err(&TokenError::UnknownRole(role.clone()));
+        }
+    }
+    let _guard = match owner_identity_lock(state) {
+        Ok(guard) => guard,
+        Err(e) => return token_err(&e),
+    };
+    match create_identity(&identity_stores(&state.engines), name, &memberships, &owner_now(state)) {
+        Ok(token) => Json(json!({ "ok": true, "result": { "token": token, "machine": name, "memberships": memberships } })).into_response(),
+        Err(e) => token_err(&e),
+    }
+}
+
+fn identity_stores(engines: &[Arc<Engine>]) -> Vec<(&str, &dyn hboard_core::store::Store)> {
+    engines
+        .iter()
+        .map(|e| (e.config.project.as_str(), &*e.store))
+        .collect()
+}
+
+fn owner_identity_lock(
+    state: &ApiState,
+) -> Result<Option<std::fs::File>, crate::tokens::TokenError> {
+    state
+        .engines
+        .first()
+        .and_then(|e| state.db_paths.get(&e.config.project))
+        .map(|path| crate::tokens::lock_identities(path))
+        .transpose()
 }
 
 /// S3: GET /v1/owner/tokens?project= — role, machine, project, created, last
@@ -2081,25 +2147,31 @@ async fn owner_revoke_token(
     }
     let role = body.get("role").and_then(Value::as_str).unwrap_or("");
     let machine = body.get("machine").and_then(Value::as_str).unwrap_or("");
-    if role.is_empty() || machine.is_empty() {
+    if machine.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": { "code": "bad_request", "rule": "role and machine are required.", "next": "Pass both." } })),
+            Json(json!({ "ok": false, "error": { "code": "bad_request", "rule": "machine is required.", "next": "Pass a machine or identity name." } })),
         )
             .into_response();
     }
-    let engines: Vec<Arc<Engine>> = match body.get("project").and_then(Value::as_str) {
-        Some(name) => match state.engines.iter().find(|e| e.config.project == name) {
-            Some(e) => vec![Arc::clone(e)],
-            None => return token_err(&crate::tokens::TokenError::UnknownProject(name.to_string())),
-        },
-        None => state.engines.clone(),
-    };
-    let at = owner_now(&state);
-    for e in &engines {
-        if let Err(err) = crate::tokens::revoke_token(&*e.store, role, machine, &at) {
-            return token_err(&err);
+    let project = body.get("project").and_then(Value::as_str);
+    if let Some(name) = project {
+        if !state.engines.iter().any(|e| e.config.project == name) {
+            return token_err(&crate::tokens::TokenError::UnknownProject(name.to_string()));
         }
+    }
+    let _guard = match owner_identity_lock(&state) {
+        Ok(guard) => guard,
+        Err(e) => return token_err(&e),
+    };
+    if let Err(e) = crate::tokens::revoke_across(
+        &identity_stores(&state.engines),
+        role,
+        machine,
+        &owner_now(&state),
+        project,
+    ) {
+        return token_err(&e);
     }
     (
         StatusCode::OK,

@@ -355,3 +355,10 @@ approved mirror, releases the database lock before adapter calls, and
 retries with a capped exponential delay. An interrupted or competing
 publisher can replay a write, so adapters must make identical writes
 idempotent. Canon can read the verified approved mirror during an outage.
+
+## DN-60 — Named identities span project stores
+
+- A named identity holds one token and one role in each explicitly assigned project. The CLI accepts `hboard token create --name relay --project alpha:builder --project beta:reviewer`. The legacy `--role --machine [--project]` form keeps its output and agent IDs. Named identities use an opaque agent ID and can be reissued after revocation. `hboard token show` lists the project rows and roles. `hboard token revoke --name relay` visits every store.
+- Migration 9 adds nullable `agents.memberships`. Each identity row carries the expected project-to-role map and the same SHA-256 hash. Legacy rows have NULL membership metadata. Each call authenticates against its selected project, and join can distinguish a credential active in another project from an unknown credential.
+- A file lock beside the first configured project database serializes named identity creation and revocation across the daemon and direct CLI. SQLite transactions stay local to each database. If an insert fails, creation revokes preceding inserts by hash and withholds the secret. An interruption or failed rollback can leave rows behind. Doctor checks surviving active rows against their declared memberships, including when a single project was restored. It reports names and projects without credential material.
+- `~/.hboard/daemon.yaml` accepts `roles_library`, a directory relative to the daemon YAML when given as a relative path. The directory contains a roles.yaml file with named roles and nonblank descriptions. A project role can refer to one with `use: builder`. Its tools, reads and writes can be reduced, and it can add an independence requirement or override title and description. The role resolves before project validation.

@@ -10,6 +10,7 @@ use clap::Parser;
 use engine::clock::real_clock;
 use engine::lease::LeaseConfig;
 
+use hboard_core::store::Store;
 use hboard_sqlite::SqliteStore;
 use std::sync::Arc;
 
@@ -451,18 +452,17 @@ fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
-    let problems = config::validator::validate_dir(&hboard_dir())?;
-    // S4: daemon.yaml is validated too (public_url shape).
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
-    let mut daemon_err = None;
-    if daemon_path.exists() {
-        match config::DaemonConfig::load(&daemon_path)
-            .and_then(|cfg| config::validator::validate_daemon(&cfg))
-        {
-            Ok(()) => {}
-            Err(e) => daemon_err = Some(e),
-        }
-    }
+    let daemon = config::DaemonConfig::load(&daemon_path);
+    let library = daemon
+        .as_ref()
+        .ok()
+        .and_then(|cfg| cfg.roles_library.as_deref());
+    let board = config::workflows::BoardConfig::load_with_library(&hboard_dir(), library)?;
+    let problems = config::validator::validate(&board);
+    let daemon_err = daemon
+        .and_then(|cfg| config::validator::validate_daemon(&cfg))
+        .err();
     if problems.is_empty() && daemon_err.is_none() {
         stdout_println(format_args!("OK"));
     } else {
@@ -541,6 +541,10 @@ enum TokenOp {
         machine: String,
         project: Option<String>,
     },
+    CreateIdentity {
+        name: String,
+        memberships: hboard::tokens::Memberships,
+    },
     Revoke {
         role: String,
         machine: String,
@@ -567,19 +571,18 @@ async fn cmd_token(action: TokenAction) -> Result<i32, Box<dyn std::error::Error
             machine,
             project,
             direct,
-        } => (
-            direct,
-            TokenOp::Create {
-                role,
-                machine,
-                project,
-            },
-        ),
+        } => (direct, token_create_op(role, machine, project)?),
         TokenAction::Revoke {
             role,
             machine,
             direct,
-        } => (direct, TokenOp::Revoke { role, machine }),
+        } => (
+            direct,
+            TokenOp::Revoke {
+                role: role.unwrap_or_default(),
+                machine,
+            },
+        ),
         TokenAction::List { project, direct } => (direct, TokenOp::List { project }),
         TokenAction::Rotate {
             role,
@@ -608,6 +611,43 @@ async fn cmd_token(action: TokenAction) -> Result<i32, Box<dyn std::error::Error
     }
     eprintln!("{}", serde_json::json!({"event": "direct_db"}));
     cmd_token_direct(&op)
+}
+
+fn token_create_op(
+    role: Option<String>,
+    machine: String,
+    projects: Vec<String>,
+) -> Result<TokenOp, Box<dyn std::error::Error>> {
+    if let Some(role) = role {
+        if projects.len() > 1 {
+            return Err("use --project name:role for each membership, without --role".into());
+        }
+        return Ok(TokenOp::Create {
+            role,
+            machine,
+            project: projects.into_iter().next(),
+        });
+    }
+    if machine.trim().is_empty() || projects.is_empty() {
+        return Err("pass --role or provide a name and at least one --project name:role".into());
+    }
+    let mut memberships = hboard::tokens::Memberships::new();
+    for value in &projects {
+        let (project, role) = value
+            .split_once(':')
+            .filter(|(p, r)| !p.is_empty() && !r.is_empty())
+            .ok_or("expected --project name:role")?;
+        if memberships
+            .insert(project.to_owned(), role.to_owned())
+            .is_some()
+        {
+            return Err(format!("exists: duplicate membership for project '{project}'").into());
+        }
+    }
+    Ok(TokenOp::CreateIdentity {
+        name: machine,
+        memberships,
+    })
 }
 
 /// S3: the client path — call the daemon's owner routes and print exactly the
@@ -668,6 +708,22 @@ async fn cmd_token_client(
                 Ok(Some(1))
             }
         }
+        TokenOp::CreateIdentity { name, memberships } => {
+            let body = serde_json::json!({"machine": name, "memberships": memberships});
+            let Ok(resp) = owner_post(&client, url, &cookie, "/v1/owner/tokens", &body).await
+            else {
+                return Ok(None);
+            };
+            let v: serde_json::Value = resp.json().await?;
+            if let Some(token) = v.json_field("result").json_field("token").as_str() {
+                print_identity_token(token, memberships);
+                Ok(Some(0))
+            } else {
+                let error = v.json_field("error");
+                eprintln!("{}: {}", error.json_field("code"), error.json_field("rule"));
+                Ok(Some(1))
+            }
+        }
         TokenOp::Revoke { role, machine } => {
             let body = serde_json::json!({"role": role, "machine": machine});
             let Ok(resp) =
@@ -677,7 +733,7 @@ async fn cmd_token_client(
             };
             let v: serde_json::Value = resp.json().await?;
             if v.json_field("ok").as_bool() == Some(true) {
-                stdout_println(format_args!("revoked {role}/{machine}"));
+                print_revoked(role, machine);
                 Ok(Some(0))
             } else {
                 let e = v.json_field("error");
@@ -816,16 +872,48 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
             stdout_println(format_args!("token: {token}"));
             stdout_println(format_args!("project: {}", p.name));
         }
-        TokenOp::Revoke { role, machine } => {
-            // Revoke in every hosted project's database. The token is refused
-            // on its next call (bad_token); a lease it holds is NOT freed at
-            // once — it expires normally (docs/CONFORMANCE.md, B8).
-            for p in &projects {
-                if let Ok(store) = SqliteStore::open(&p.db_path) {
-                    let _ = hboard::tokens::revoke_token(&store, role, machine, &now);
+        TokenOp::CreateIdentity { name, memberships } => {
+            for (project, role) in memberships {
+                let p = projects
+                    .iter()
+                    .find(|p| &p.name == project)
+                    .ok_or_else(|| format!("unknown_project '{project}'"))?;
+                let board =
+                    hboard::build_engine_config_with_library(p, cfg.roles_library.as_deref())?
+                        .board;
+                if !board.roles.roles.contains_key(role) {
+                    return Err(format!("unknown_role '{role}' in project '{project}'").into());
                 }
             }
-            stdout_println(format_args!("revoked {role}/{machine}"));
+            let _guard = identity_lock(&projects)?;
+            let stores = open_identity_stores(&projects)?;
+            let token =
+                hboard::tokens::create_identity(&store_refs(&stores), name, memberships, &now)
+                    .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
+            print_identity_token(&token, memberships);
+        }
+        TokenOp::Revoke { role, machine } => {
+            let _guard = identity_lock(&projects)?;
+            let mut failures = Vec::new();
+            let stores = projects
+                .iter()
+                .filter_map(|p| match SqliteStore::open(&p.db_path) {
+                    Ok(store) => Some((p.name.as_str(), store)),
+                    Err(e) => {
+                        failures.push(format!("{}: {e}", p.name));
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            if let Err(e) =
+                hboard::tokens::revoke_across(&store_refs(&stores), role, machine, &now, None)
+            {
+                failures.push(e.message());
+            }
+            if !failures.is_empty() {
+                return Err(failures.join(", ").into());
+            }
+            print_revoked(role, machine);
         }
         TokenOp::List { project } => {
             // B8: list never prints a secret — only id/role/machine/project/
@@ -895,6 +983,58 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
         }
     }
     Ok(0)
+}
+
+fn identity_lock(
+    projects: &[config::daemon::ProjectConfig],
+) -> Result<std::fs::File, Box<dyn std::error::Error>> {
+    let first = projects.first().ok_or("no projects configured")?;
+    if let Some(parent) = std::path::Path::new(&first.db_path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    hboard::tokens::lock_identities(&first.db_path).map_err(|e| e.message().into())
+}
+
+fn open_identity_stores(
+    projects: &[config::daemon::ProjectConfig],
+) -> Result<Vec<(&str, SqliteStore)>, Box<dyn std::error::Error>> {
+    projects
+        .iter()
+        .map(|p| {
+            if let Some(parent) = std::path::Path::new(&p.db_path)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            Ok((p.name.as_str(), SqliteStore::open(&p.db_path)?))
+        })
+        .collect()
+}
+
+fn store_refs<'a>(stores: &'a [(&'a str, SqliteStore)]) -> Vec<(&'a str, &'a dyn Store)> {
+    stores
+        .iter()
+        .map(|(name, store)| -> (&str, &dyn Store) { (*name, store) })
+        .collect()
+}
+
+fn print_identity_token(token: &str, memberships: &hboard::tokens::Memberships) {
+    stdout_println(format_args!("token: {token}"));
+    for (project, role) in memberships {
+        stdout_println(format_args!("project: {project} role: {role}"));
+    }
+}
+
+fn print_revoked(role: &str, machine: &str) {
+    if role.is_empty() {
+        stdout_println(format_args!("revoked {machine}"));
+    } else {
+        stdout_println(format_args!("revoked {role}/{machine}"));
+    }
 }
 
 /// Arguments of `hboard enroll` (S3), bundled to stay under the argument limit.
@@ -1672,7 +1812,9 @@ async fn run_daemon(
     // C3: each engine is built from its project's .hboard/ (D1).
     if check {
         for p in &projects {
-            if let Err(e) = hboard::build_engine_config(p) {
+            if let Err(e) =
+                hboard::build_engine_config_with_library(p, cfg.roles_library.as_deref())
+            {
                 eprint!("{e}");
                 std::process::exit(2);
             }
@@ -1724,18 +1866,21 @@ async fn run_daemon(
             );
         }
         stores.push(Arc::clone(&store));
-        let engine =
-            match hboard::build_engine(project_cfg, store, Arc::clone(&clock), lease.clone()) {
-                Ok(mut e) => {
-                    // H2: the daemon config's [limits] apply to every engine.
-                    e.config.limits = cfg.limits.clone();
-                    Arc::new(e)
-                }
-                Err(e) => {
-                    eprint!("{e}");
-                    std::process::exit(2);
-                }
-            };
+        let engine = match hboard::build_engine_config_with_library(
+            project_cfg,
+            cfg.roles_library.as_deref(),
+        ) {
+            Ok(mut config) => {
+                // H2: the daemon config's [limits] apply to every engine.
+                config.limits = cfg.limits.clone();
+                config.lease = lease.clone();
+                Arc::new(engine::Engine::new(store, Arc::clone(&clock), config))
+            }
+            Err(e) => {
+                eprint!("{e}");
+                std::process::exit(2);
+            }
+        };
         // C4: create schedule rows for schedule-triggered workflows at start.
         if let Ok(r) = engine.ensure_schedules() {
             hlog!(

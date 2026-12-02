@@ -42,7 +42,20 @@ fn logs_never_contain_secrets() {
     let log_path = dir.join("hboard.log");
     set_sink_for_test(log_path.to_str().unwrap(), Level::Debug);
 
-    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let store = Arc::new(SqliteStore::open(dir.join("default.db").to_str().unwrap()).unwrap());
+    let other = SqliteStore::open(dir.join("other.db").to_str().unwrap()).unwrap();
+    let identity = hboard::tokens::create_identity(
+        &[("default", &*store), ("other", &other)],
+        "shared-canary",
+        &[
+            ("default".into(), "builder".into()),
+            ("other".into(), "reviewer".into()),
+        ]
+        .into(),
+        "2023-11-14T22:13:20Z",
+    )
+    .unwrap();
+    let identity_hash = hash_token(&identity);
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let board = BoardConfig::load(
         &std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -68,6 +81,7 @@ fn logs_never_contain_secrets() {
             project: String::new(),
             created_at: None,
             revoked_at: None,
+            memberships: None,
         })
         .unwrap();
     let mut state = ApiState::single(engine, clock, CANARY_SECRET.to_string());
@@ -155,6 +169,12 @@ fn logs_never_contain_secrets() {
         assert_eq!(r.status(), 200);
         let body = r.text().await.unwrap();
         assert!(!body.contains(&enrolled), "list must not contain the token");
+        assert!(!body.contains(&identity) && !body.contains(&identity_hash));
+        let shared: serde_json::Value = client.post(format!("{base}/v1/call/join"))
+            .bearer_auth(&identity)
+            .json(&serde_json::json!({"harness":"test","model":"claude-sonnet","team":"implementation","role":"builder"}))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(shared.json_field("ok"), true, "{shared}");
         // S5: a pairing code and the device token it mints are credentials.
         // Neither the code, nor the token, nor a "?code=" query string may
         // land in the log. The link redirects before the confirmation page.
@@ -234,6 +254,13 @@ fn logs_never_contain_secrets() {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&log_path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "log file mode is {:o}", mode & 0o777);
+    }
+    assert!(!log.contains(&identity) && !log.contains(&identity_hash));
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        assert!(!bytes
+            .windows(identity.len())
+            .any(|window| window == identity.as_bytes()));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
