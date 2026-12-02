@@ -3,6 +3,7 @@
 pub mod api;
 pub mod app;
 pub mod cli;
+pub mod design_tokens;
 pub mod doctor;
 pub mod export;
 pub mod first_run;
@@ -165,9 +166,10 @@ pub fn build_engine(
 /// shared table in hboard-mcp (`hboard_mcp::tools::TOOLS`) so the shim's
 /// tools/list and the generated grants share one source:
 /// `write` -> submit, `test` -> verify, `coordinate` -> `answer_question` and
-/// `pass_up`, neither -> neither (planner); every role gets the `All` tools,
-/// including experimental `ask`. Landing tools are granted to no role today.
-/// Loop tools stay out of generated grants (DN-84). The shipped examples do not list `coordinate`.
+/// `pass_up`, product write -> `propose_document`, neither -> neither (planner);
+/// every role gets the `All` tools, including experimental `ask`. Landing tools
+/// are granted to no role today. Loop tools stay out of generated grants (DN-84).
+/// The shipped examples do not list `coordinate`.
 #[must_use]
 pub fn board_tools_for(role: &hboard_core::config::workflows::Role) -> Vec<String> {
     use hboard_mcp::tools::{ToolGate, TOOLS};
@@ -179,6 +181,12 @@ pub fn board_tools_for(role: &hboard_core::config::workflows::Role) -> Vec<Strin
             ToolGate::Test => role.tools.iter().any(|g| g == "test"),
             ToolGate::Landing | ToolGate::Loop => false,
             ToolGate::Coordinate => role.tools.iter().any(|g| g == "coordinate"),
+            ToolGate::Product => {
+                role.writes
+                    .iter()
+                    .any(|kind| hboard_core::product::is_product_kind(kind))
+                    && role.tools.iter().any(|gate| gate == "write")
+            }
         })
         .map(|t| t.name.to_string())
         .collect()

@@ -320,6 +320,17 @@ impl From<serde_json::Error> for StoreError {
     }
 }
 
+/// The engine record's pointer to its current approved revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentPointer {
+    /// Approved revision id.
+    pub revision_id: String,
+    /// SHA-256 of that revision.
+    pub digest: String,
+    /// Adapter that publication will write.
+    pub adapter: String,
+}
+
 /// Filter for listing records.
 #[derive(Debug, Clone, Default)]
 pub struct RecordFilter {
@@ -381,6 +392,37 @@ pub trait Store: Send + Sync {
     /// Returns a store error when the pointer cannot be read.
     fn content_pointer_verifies(&self, _doc_id: &str) -> Result<bool, StoreError> {
         Ok(true)
+    }
+
+    /// The record's current approved revision, when one has been promoted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Backend`] when the adapter cannot read the pointer.
+    fn document_pointer(&self, _doc_id: &str) -> Result<Option<DocumentPointer>, StoreError> {
+        Ok(None)
+    }
+
+    /// Approved revisions of one document, oldest mirror row first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Backend`] when the adapter cannot read the mirror.
+    fn list_mirrored_revisions(&self, _doc_id: &str) -> Result<Vec<content::Revision>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    /// Digest of a revision that has been published to the content adapter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Backend`] when the adapter cannot read the row.
+    fn published_digest(
+        &self,
+        _doc_id: &str,
+        _revision_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(None)
     }
 
     // Records

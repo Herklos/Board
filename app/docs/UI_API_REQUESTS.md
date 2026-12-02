@@ -209,3 +209,53 @@ After, `GET /v1/releases/rel-1?project=default`:
 ```
 
 `content.tasks` are records with a typed `ships_in` to the release. `content.epics` are records with a typed `targets` to the release. `state` is the record status when that status is `frozen` or `released`, and `fields.state` otherwise. `notes_ref` is the notes draft reference. Checklist progress counts `{done: true}` entries in `fields.checklist`. When that array is absent and `checklist_ref` names a record, the progress is 1/1 if that record is `done` or `approved`, and 0/1 otherwise. With neither, it is 0/0. A paged release list adds `next_after` the same way the roadmap does.
+
+## PL-30 · Product documents
+
+Owner cookie only. A role-token bearer on these routes is 403 `wrong_credential`. No cookie is 401 `no_ui_cookie`. Record ids contain `#` and must be percent-encoded in the path. `project` selects the daemon project, as on the other owner routes.
+
+`GET /v1/documents?project=default&kind=design`
+
+An unknown or empty `kind` returns an empty `documents` array when the name is not a product kind. Omit `kind` to list vision, decision, persona, design, and experience. The response is the engine JSON, not wrapped in `ok`.
+
+```json
+{"documents":[{"id":"default#1","kind":"design","status":"current","revision_id":"rev-1","digest":"sha256:abc","title":"Source Sans 3"}]}
+```
+
+`title` is the first non-empty of `fields.title`, `fields.name`, and `fields.statement`. `status` is `current`, `pending`, `drifted`, or `superseded`. `pending` means there is no approved pointer yet, or a run is `running` or `held`. `drifted` means the published digest differs from the current pointer.
+
+`GET /v1/documents/default%231?project=default`
+
+While a later edit is pending, this still returns the approved body and fields, with `status` `pending`.
+
+```json
+{"id":"default#1","kind":"design","status":"pending","body":"Approved body.","fields":{"tokens":{}},"revision_id":"rev-1","digest":"sha256:abc"}
+```
+
+`GET /v1/documents/default%231/revisions?project=default`
+
+Approved revisions, oldest first. `diff` is a line diff against the previous revision. The first revision has an empty diff.
+
+```json
+{"revisions":[{"revision_id":"rev-1","digest":"sha256:abc","created_at":"2026-12-02T00:00:00Z","author":"owner","diff":""}]}
+```
+
+`POST /v1/documents?project=default`
+
+Files an owner draft and leaves it for the critic. Send `Idempotency-Key`. The body is `{kind, body, fields}` and an optional `record_id` when editing an existing document. Success is wrapped. A pending edit does not replace the approved body.
+
+```json
+{"kind":"vision","body":"People can see the work.","fields":{"statement":"A board people trust.","principles":["plain"],"non_goals":["canon"]}}
+```
+
+```json
+{"ok":true,"result":{"record_id":"default#1","workflow":"product-change","run_id":"run-1","step_id":"step-1","kind":"vision"}}
+```
+
+Refusal:
+
+```json
+{"ok":false,"error":{"code":"schema_invalid","rule":"vision needs a statement.","next":"Add the missing field."}}
+```
+
+`schema_invalid`, `bad_fields`, `tokens_invalid`, `contrast_failed`, `orphan_token`, `kind_not_writable`, and `reference_missing` are 400. `decision_immutable` and `document_busy` are 409. `not_found` and `not_product_kind` are 404. `too_large` is 413. A store failure is 500. An accepted decision is not edited in place: file a new decision whose `supersedes` names it.

@@ -232,6 +232,12 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Export approved design tokens from the project database.
+    Tokens {
+        /// `export` writes the approved revision.
+        #[command(subcommand)]
+        action: TokensAction,
+    },
     /// Export one project's board as NDJSON files plus manifest.json.
     Export {
         /// Project whose board is exported.
@@ -302,6 +308,23 @@ pub enum DevicesAction {
     Revoke {
         /// Device id or unique prefix.
         target: String,
+    },
+}
+
+/// `tokens export` writes the approved design revision. This is not `token`.
+#[derive(Debug, Subcommand)]
+pub enum TokensAction {
+    /// Write the approved design tokens to stdout.
+    Export {
+        /// Project whose approved design is exported.
+        #[arg(long)]
+        project: String,
+        /// Output format: `json`, `css`, or `dtcg`.
+        #[arg(long)]
+        format: String,
+        /// Approved revision id. Required when several designs are approved.
+        #[arg(long)]
+        revision: Option<String>,
     },
 }
 

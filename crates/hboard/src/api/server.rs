@@ -22,6 +22,9 @@ use crate::hlog;
 
 use super::owner_info;
 
+#[path = "documents.rs"]
+mod documents;
+
 /// Shared API state. `engine` is the default (first) project; `engines` holds
 /// every hosted project in config order (C8).
 pub struct ApiState {
@@ -221,6 +224,9 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/agents", &["GET"]),
     ("/v1/records", &["POST"]),
     ("/v1/records/{id}", &["GET"]),
+    ("/v1/documents", &["GET", "POST"]),
+    ("/v1/documents/{id}", &["GET"]),
+    ("/v1/documents/{id}/revisions", &["GET"]),
     ("/v1/documents/{id}/drift", &["POST"]),
     ("/v1/records/{id}/proposals", &["POST"]),
     ("/v1/roadmap", &["GET"]),
@@ -255,6 +261,10 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/agents", "GET") => get(owner_info::agents),
         ("/v1/records", "POST") => post(create_record),
         ("/v1/records/{id}", "GET") => get(record_detail),
+        ("/v1/documents", "GET") => get(documents::list_documents),
+        ("/v1/documents", "POST") => post(documents::post_document),
+        ("/v1/documents/{id}", "GET") => get(documents::get_document),
+        ("/v1/documents/{id}/revisions", "GET") => get(documents::document_revisions),
         ("/v1/documents/{id}/drift", "POST") => post(choose_drift),
         ("/v1/records/{id}/proposals", "POST") => post(propose_record),
         ("/v1/roadmap", "GET") => get(roadmap),
@@ -1244,6 +1254,7 @@ fn dispatch(
             body.get("evidence").and_then(|v| v.as_str()).unwrap_or(""),
             key,
         ),
+        "propose_document" => documents::propose_from_call(engine, sid, body, key),
         "verify" => engine.verify(
             sid,
             body.get("step_id").and_then(|v| v.as_str()).unwrap_or(""),

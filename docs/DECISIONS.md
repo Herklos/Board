@@ -552,3 +552,45 @@ idempotent. Canon can read the verified approved mirror during an outage.
 - Release gates keep `then.status: approved`. The record status stays `approved`.
 - When `release-prepare` is approved, the engine sets `fields.state` to `frozen`. The last gate of `release-run` sets `fields.state` to `released`.
 - A client field edit cannot set `frozen` or `released` (`pm_field_enum`). HBoard does not push tags.
+
+## DN-69 — Planner decisions map at read time
+
+- Question: product decisions gain `proposed`, `accepted`, and `superseded`, and an accepted decision is never edited in place. Rows the planner already wrote have `title`, `criterion`, and `cited`, and no product field. Schema version is 11. Migration 9 is `agents.memberships`. Migration 10 is `content_drift`. Migration 11 is `session_loops`.
+- Choice: do not add a migration. If `fields.status` is `proposed`, `accepted`, or `superseded`, that value is the decision status. Any other `fields.status`, including a missing one, uses the record status: `approved` or `done` maps to `accepted`, and every other record status maps to `proposed`. A decision whose fields contain none of `context`, `decision`, `consequences`, `status`, and `supersedes` still passes `schema_valid`. `cited` is not treated as `cites`.
+- Rejected: rewriting migration 8, 9, 10, or 11; adding migration 12 for a status column.
+- Limits: the mapped status is not written back until a product approval sets `accepted` or a supersede sets `superseded`. An approved planner row with no content mirror has document status `pending` and decision status `accepted`.
+
+## DN-70 — Critic independence stays one role
+
+- Question: the critic must be independent of the strategist and the designer. `independent_of` is one role name. A list grammar belongs to the project-management order.
+- Choice: `critic` has `independent_of: strategist`. Verification still compares the verifier's model family with the session that submitted the step. A designer draft is covered because the designer session is the submitter. The owner path stores submitter `owner`, which has no session, so that check is skipped. A named submitter with no session does not fall back to the lease owner.
+- Rejected: a second `independent_of` field; listing both drafting roles; treating the critic who claims a verifying step as the submitter.
+- Limits: two critics in the same family as the drafter still get `same_family`. The grammar stays a single string.
+
+## DN-71 — product matches the five kinds only when a workflow is named
+
+- Question: `product-change` applies to vision, persona, design, experience, and decision. Filing a decision with no workflow name must stay `ambiguous_workflow` when another workflow also applies to `decision`.
+- Choice: `applies_to: product` matches those five kinds only inside `start_run` when the caller names the workflow. `file_record` auto-select stays an exact kind match. Design and experience drafts are rewritten from `strategist.draft` to `designer.draft` at start, and the pinned snapshot still says `strategist.draft`. The example `design` team is the only team that lists `product-change`.
+- Rejected: changing auto-select to the product group; putting `product-change` on the product or implementation team.
+- Limits: `roadmap-change` is on main and lists `roadmap_phase,epic,milestone,risk,idea`. It does not apply to `decision`. Auto-select stays an exact kind match, so an unnamed decision stays `ambiguous_workflow`. The example uses the shipped step, gate, `on_reject`, `max_loops`, `on_exhausted`, and `requires` grammar.
+
+## DN-72 — Token export is HBoard JSON, CSS, and DTCG 2025.10
+
+- Question: export the approved design tokens as HBoard's schema and, if the published specification can be read, as W3C Design Tokens Community Group JSON.
+- Choice: `hboard tokens export --format json` writes HBoard's schema. `--format css` writes custom properties. `--format dtcg` follows Design Tokens Format Module 2025.10 (Final Community Group Report, 28 October 2025, stable, not a W3C Standard). Color, dimension, fontFamily, number, and duration tokens are the matched types. The schema is `docs/DESIGN_TOKENS.md`.
+- Rejected: guessing field names from the draft that says not to implement it; adding a parser dependency; exporting a pending revision.
+- Limits: the export does not emit aliases, `$extends`, `$root`, or composite shadows. Several approved designs require a revision id.
+
+## DN-73 — A successor supersedes the old decision in the approval transaction
+
+- Question: a change to an accepted decision is a new decision with `supersedes`. The old one becomes `superseded` when the new one is approved, and a crash must not leave one write done and the other undone.
+- Choice: approval stages the proposal, sets the new revision's decision status to `accepted`, promotes the pointer, then marks the named decision `superseded`, in one engine transaction. The failpoint `decision_supersede_mid` sits after the pointer write and before the old-row write, and only when `supersedes` names another record. An epic citation resolves and is not marked superseded. The old approved revision stays readable.
+- Rejected: editing the accepted row in place; a second transaction after approval; deleting the old revision.
+- Limits: a missing target after the failpoint returns `reference_missing` and the transaction rolls back. A decision that supersedes itself returns before the failpoint.
+
+## DN-74 — Document reads and token export use the approved mirror
+
+- Question: the read API must show the current approved revision, including while a later edit is pending, and must say when that revision has drifted or been superseded.
+- Choice: `GET /v1/documents` and `GET /v1/documents/{id}` are owner routes. Status is `superseded`, else `drifted` when the published digest differs from the pointer, else `pending` when there is no pointer or the run is `running` or `held`, else `current`. The body is the approved mirror when a pointer exists. History is the approved revisions with a line diff computed in process. Token export reads that mirror only.
+- Rejected: returning the pending draft body as current; exporting a proposal id; a diff dependency.
+- Limits: drift compares the published content revision with the pointer. No published row is not drift. This status is not the `content_drift` row from DN-55. Canon selection and injection are a later order.

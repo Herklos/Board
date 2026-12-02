@@ -6,8 +6,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
 use hboard_core::store::{
-    Agent, Approval, ContentDrift, Event, Fact, Hold, LandingLease, Record, RecordFilter,
-    ResourceLease, Run, Schedule, Session, SessionLoop, Step, Store, StoreError, Verdict,
+    Agent, Approval, ContentDrift, DocumentPointer, Event, Fact, Hold, LandingLease, Record,
+    RecordFilter, ResourceLease, Run, Schedule, Session, SessionLoop, Step, Store, StoreError,
+    Verdict,
 };
 
 /// Convert any backend error into a `StoreError`.
@@ -732,6 +733,19 @@ pub fn inspect_database(path: &std::path::Path) -> Result<DbInspection, String> 
     })
 }
 
+fn read_document_pointer(
+    conn: &Connection,
+    doc_id: &str,
+) -> Result<Option<DocumentPointer>, StoreError> {
+    content::read_pointer(conn, doc_id).map(|found| {
+        found.map(|current| DocumentPointer {
+            revision_id: current.current_revision,
+            digest: current.current_digest,
+            adapter: current.content_adapter,
+        })
+    })
+}
+
 impl Store for SqliteStore {
     fn schema_version(&self) -> Result<i64, StoreError> {
         SqliteStore::schema_version(self)
@@ -759,6 +773,28 @@ impl Store for SqliteStore {
     fn content_pointer_verifies(&self, doc_id: &str) -> Result<bool, StoreError> {
         let conn = self.lock()?;
         content::pointer_verifies(&conn, doc_id)
+    }
+
+    fn document_pointer(&self, doc_id: &str) -> Result<Option<DocumentPointer>, StoreError> {
+        let conn = self.lock()?;
+        read_document_pointer(&conn, doc_id)
+    }
+
+    fn list_mirrored_revisions(
+        &self,
+        doc_id: &str,
+    ) -> Result<Vec<hboard_core::store::content::Revision>, StoreError> {
+        let conn = self.lock()?;
+        content::list_approved(&conn, doc_id)
+    }
+
+    fn published_digest(
+        &self,
+        doc_id: &str,
+        revision_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let conn = self.lock()?;
+        content::published_digest(&conn, doc_id, revision_id)
     }
 
     fn create_record(&self, rec: &Record) -> Result<(), StoreError> {
@@ -2107,6 +2143,25 @@ impl Store for TxView<'_> {
 
     fn content_pointer_verifies(&self, doc_id: &str) -> Result<bool, StoreError> {
         content::pointer_verifies(self.0, doc_id)
+    }
+
+    fn document_pointer(&self, doc_id: &str) -> Result<Option<DocumentPointer>, StoreError> {
+        read_document_pointer(self.0, doc_id)
+    }
+
+    fn list_mirrored_revisions(
+        &self,
+        doc_id: &str,
+    ) -> Result<Vec<hboard_core::store::content::Revision>, StoreError> {
+        content::list_approved(self.0, doc_id)
+    }
+
+    fn published_digest(
+        &self,
+        doc_id: &str,
+        revision_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        content::published_digest(self.0, doc_id, revision_id)
     }
 
     fn create_record(&self, rec: &Record) -> Result<(), StoreError> {

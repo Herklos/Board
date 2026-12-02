@@ -140,3 +140,12 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | PL-24 decomposition | done | Filing a task whose source is an unapproved epic returns `epic_not_approved`. An approved epic's brief files tasks with `part_of`. An epic is done only when every such task is accepted, evaluated by code. DN-63. tests/pl20_pm.rs: `epic_is_done_only_by_its_tasks_and_decomposition_files_them`. |
 | PL-25 roadmap and release reads | done | `GET /v1/roadmap`, `GET /v1/releases`, and `GET /v1/releases/{id}` take the owner credential, send `Cache-Control: no-store`, and page like `/v1/board`. tests/pl20_pm.rs: `roadmap_and_releases_reads_follow_the_board`. app/docs/UI_API_REQUESTS.md. |
 | Doctor without a PM drafter | done | A valid board whose workflows name the new kinds, and whose roles do not write them, still passes `daemon --check` and `hboard doctor` warns `PM items have no drafter`. tests/pl20_pm.rs: `doctor_warns_when_pm_kinds_have_no_drafter`. |
+
+## Product documents (work order 21)
+
+| Step | Status | Evidence |
+|---|---|---|
+| PL-30 product kinds and decision lifecycle | done | `vision`, `persona`, `design`, `experience`, and `decision` with `supersedes`. An accepted decision is not edited in place. Approving a successor marks the old decision superseded in the same transaction. Planner rows with none of the product keys stay valid and map to accepted or proposed. DN-69, DN-73. No new migration. Schema stays 11. Migration 11 `session_loops` is not rewritten. tests/d1_product.rs and product unit tests. |
+| PL-31 product-change, roles, guards | done | Example workflow `examples/hboard/workflows/product-change.yaml`. Roles strategist, designer, and critic. Critic is `independent_of` strategist only. The design team lists the workflow. Guards `schema_valid`, `references_resolve`, `tokens_valid`, `contrast_ok`, and `no_orphan_tokens`. DN-70, DN-71. |
+| PL-33 document read API | done | Owner `GET /v1/documents`, `GET /v1/documents/{id}`, and `GET /v1/documents/{id}/revisions`. Status is current, pending, drifted, or superseded. The approved body stays while an edit is pending. A line diff is computed in process. DN-74. |
+| PL-34 token export | done | `hboard tokens export` of the approved revision in json, css, and dtcg. Pending revisions are not exported. DTCG matches Design Tokens Format Module 2025.10. DN-72. `docs/DESIGN_TOKENS.md`. |

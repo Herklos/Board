@@ -18,7 +18,7 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-016 | A step names a role that roles.yaml does not define | Add the role or fix the step's role prefix |
 | E-CFG-017 | `max_loops` is below 1 | Set `max_loops: 1` or more |
 | E-CFG-018 | `on_exhausted` is not `human` or `fail` | Use one of the two |
-| E-CFG-019 | `requires` names an unknown guard | See the guard list in docs/ARCHITECTURE.md (spec_rows_approved, tests_pass, human.approve, verifier.accept, within_loop_limit, links_resolve, no_dependency_cycle, dates_ordered, epic_has_acceptance, release_content_done) |
+| E-CFG-019 | `requires` names an unknown guard | Use a name from the fixed list: spec_rows_approved, tests_pass, human.approve, verifier.accept, within_loop_limit, links_resolve, no_dependency_cycle, dates_ordered, epic_has_acceptance, release_content_done, schema_valid, references_resolve, tokens_valid, contrast_ok, no_orphan_tokens |
 | E-CFG-020 | `requires: [human.approve]` but no earlier human.approve gate in the flow | Add the gate before the requiring step |
 | E-CFG-021 | `requires: [verifier.accept]` but no verification stage precedes the entry | Add an independent-role step before it |
 | E-CFG-022 | `on_reject` names a step that is not in this flow | Name an existing step |

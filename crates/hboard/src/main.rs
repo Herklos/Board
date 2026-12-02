@@ -1,7 +1,7 @@
 //! hboard: the `HBoard` v0 binary. Subcommands: daemon, mcp, init, validate, token, grants, status.
 
 use hboard::api;
-use hboard::cli::{Cli, Commands, DevicesAction, MirrorAction, TokenAction};
+use hboard::cli::{Cli, Commands, DevicesAction, MirrorAction, TokenAction, TokensAction};
 
 mod questions;
 mod session_cmd;
@@ -175,6 +175,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             std::process::exit(hboard::doctor::exit_code(&checks));
         }
+        Commands::Tokens { action } => match action {
+            TokensAction::Export {
+                project,
+                format,
+                revision,
+            } => {
+                let text = hboard::design_tokens::export_approved(
+                    &home_dir(),
+                    &project,
+                    &format,
+                    revision.as_deref(),
+                )?;
+                stdout_print(format_args!("{text}"));
+            }
+        },
         Commands::Export {
             project,
             out,

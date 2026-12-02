@@ -5,6 +5,9 @@ roles:
   roadmapper: { title: Roadmapper, description: "Drafts and revises phases, epics, milestones, risks and ideas.", skill: plan, tools: [read, spec], reads: [roadmap_phase, epic, release, milestone, risk, idea, decision, task], writes: [roadmap_phase, epic, milestone, risk, idea], check: "hboard validate" }
   releaser: { title: Releaser, description: "Assembles a release from finished work and runs the checklist.", skill: plan, tools: [read, spec], reads: [roadmap_phase, epic, release, milestone, task, decision], writes: [release], check: "hboard validate" }
   challenger: { title: Challenger, description: "Reviews project-management revisions against the frozen bar.", skill: verify, tools: [read, test], reads: [roadmap_phase, epic, release, milestone, risk, idea, decision, task], writes: [], independent_of: roadmapper, check: "hboard validate" }
+  strategist: { title: "Strategist", description: "Drafts vision, decisions, and personas.", skill: strategize, tools: [read, write], reads: [vision, decision, persona, design, experience], writes: [vision, decision, persona] }
+  designer: { title: "Designer", description: "Drafts design tokens and experience documents.", skill: design, tools: [read, write], reads: [vision, decision, persona, design, experience], writes: [design, experience] }
+  critic: { title: "Critic", description: "Checks product drafts independently of the strategist.", skill: critique, tools: [read, test], reads: [vision, decision, persona, design, experience], writes: [], independent_of: strategist }
 families:
   - { contains: claude, family: anthropic }
   - { contains: gpt,    family: openai }

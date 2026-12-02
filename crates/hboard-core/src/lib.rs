@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod engine;
+pub mod product;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;

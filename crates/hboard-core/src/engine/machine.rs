@@ -10,6 +10,9 @@ use crate::store::{
     Record, RecordFilter, ResourceLease, Session, Step, Store, StoreError, Verdict,
 };
 
+#[path = "documents.rs"]
+mod documents;
+
 /// A structured refusal: code, rule, next.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolError {
@@ -1149,19 +1152,22 @@ impl Engine {
     }
 
     /// D5: the model family of the session that last submitted the step.
-    /// Falls back to the lease owner for legacy rows.
+    ///
+    /// A named submitter with no session, including the owner, has no family.
+    /// Only a legacy row with no submitter falls back to the lease owner.
     fn submitter_family_of(store: &dyn Store, step: &Step) -> Option<String> {
         if let Some(sid) = Self::submitter_of(step) {
-            if let Ok(s) = store.get_session(&sid) {
-                return Some(s.model_family);
-            }
+            return store
+                .get_session(&sid)
+                .ok()
+                .map(|session| session.model_family);
         }
-        if let Some(owner) = &step.lease_owner {
-            if let Ok(s) = store.get_session(owner) {
-                return Some(s.model_family);
-            }
-        }
-        None
+        step.lease_owner.as_deref().and_then(|owner| {
+            store
+                .get_session(owner)
+                .ok()
+                .map(|session| session.model_family)
+        })
     }
 
     /// Advance a run past an accepted step: create the next real step, or mark
@@ -1558,7 +1564,7 @@ impl Engine {
         // H2: evidence size limit; sanitize before storing.
         Self::limit_bytes(evidence, self.config.limits.max_text_bytes, "evidence")?;
         let evidence = sanitize_text(evidence);
-        let _sess = self.session(store, session_id)?;
+        let sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let mut step = store
             .get_step(step_id)
@@ -1571,6 +1577,22 @@ impl Engine {
             ));
         }
         let rec = store.get_record(&step.record_id)?;
+        if crate::product::is_product_kind(&rec.kind) {
+            let allowed = self
+                .config
+                .board
+                .roles
+                .roles
+                .get(&sess.role)
+                .is_some_and(|role| role.writes.iter().any(|kind| kind == &rec.kind));
+            if !allowed {
+                return Err(err(
+                    "kind_not_writable",
+                    &format!("Role '{}' cannot write a {} document.", sess.role, rec.kind),
+                    "Use a role whose writes list includes this kind.",
+                ));
+            }
+        }
         if let Some(d) = &rec.frozen_digest {
             let current = compute_bar_digest(&rec);
             if &current != d {
@@ -2095,6 +2117,9 @@ impl Engine {
             let result = self.decide_approval_inner(store, approval_id, decision, note, key)?;
             if decision.eq_ignore_ascii_case("approve") {
                 promoted = store.promote_approval_content(approval_id, self.clock.now_epoch())?;
+                if promoted {
+                    self.supersede_replaced_decision(store, approval_id)?;
+                }
             }
             Ok(result)
         })?;
@@ -2156,6 +2181,9 @@ impl Engine {
         appr.decided_by = Some("person".into());
         appr.decided_at = Some(now);
         appr.note = note.map(std::string::ToString::to_string);
+        if decision == "approve" {
+            self.stage_product_revision(store, &appr.id, &step)?;
+        }
         store.update_approval(&appr)?;
         crate::failpoint!("decide_mid");
         if step.name.starts_with("gate:") {
@@ -3631,7 +3659,9 @@ impl Engine {
         let mut rec = store
             .get_record(record_id)
             .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
-        if !super::pm::kind_covered(&wf.applies_to, &rec.kind) {
+        if !super::pm::kind_covered(&wf.applies_to, &rec.kind)
+            && !crate::product::workflow_matches(&wf.applies_to, &rec.kind)
+        {
             return Err(err(
                 "workflow_kind_mismatch",
                 &format!(
@@ -3639,6 +3669,13 @@ impl Engine {
                     wf.name, wf.applies_to, rec.kind
                 ),
                 "Pick a workflow whose applies_to matches the record kind.",
+            ));
+        }
+        if let Some(rule) = crate::product::decision_edit_block(&rec) {
+            return Err(err(
+                "decision_immutable",
+                rule,
+                "File a new decision whose supersedes field names this one.",
             ));
         }
         // Team: the team listing this workflow.
@@ -3692,13 +3729,19 @@ impl Engine {
                 ))
             }
         };
-        let role = step_entry.step.split('.').next().unwrap_or("").to_string();
+        let declared = step_entry.step.split('.').next().unwrap_or("");
+        let (role, name) =
+            if (rec.kind == "design" || rec.kind == "experience") && declared == "strategist" {
+                ("designer".to_string(), "designer.draft".to_string())
+            } else {
+                (declared.to_string(), step_entry.step.clone())
+            };
         let step = Step {
             id: self.uid("step"),
             run_id: run_id.clone(),
             record_id: rec.id.clone(),
             flow_index: 0,
-            name: step_entry.step.clone(),
+            name,
             role,
             team: team.clone(),
             state: "queued".into(),

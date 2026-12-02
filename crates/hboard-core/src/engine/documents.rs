@@ -1,0 +1,649 @@
+//! Product documents: propose a draft, read the approved mirror, and
+//! publish a revision in the same transaction as its approval.
+//!
+//! Canon selection is a later order. This module files and reads the
+//! documents that order will inject.
+
+use serde_json::{Map, Value};
+
+use crate::product::{self, is_product_kind};
+use crate::store::content::{content_digest, Revision};
+use crate::store::{Record, Step, Store, StoreError};
+
+use super::{err, CallResult, Engine, EngineError};
+
+const WORKFLOW: &str = "product-change";
+const ADAPTER: &str = "sqlite";
+
+struct Draft {
+    session_id: Option<String>,
+    kind: String,
+    fields: Value,
+    record_id: Option<String>,
+    enter_review: bool,
+    key: String,
+    evidence: String,
+}
+
+impl Engine {
+    /// File a product document and start `product-change`.
+    ///
+    /// An owner call (`session_id` none, `skip_draft`) leaves the draft
+    /// verifying for the critic. An agent call leaves the draft queued.
+    /// Accepted and superseded decisions are refused. A live run is refused.
+    /// Guards run before any write.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the document is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
+    pub fn propose_document(
+        &self,
+        session_id: Option<&str>,
+        kind: &str,
+        body: &str,
+        fields: &Value,
+        record_id: Option<&str>,
+        skip_draft: bool,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if !is_product_kind(kind) {
+            return Err(err(
+                "not_product_kind",
+                &format!("'{kind}' is not a product document."),
+                "Use vision, persona, design, experience, or decision.",
+            ));
+        }
+        if !fields.is_object() {
+            return Err(err(
+                "bad_fields",
+                "fields must be a JSON object.",
+                "Send the kind's fields as an object.",
+            ));
+        }
+        let mut clean = sanitize_value(fields);
+        if kind == "decision" {
+            if let Some(map) = clean.as_object_mut() {
+                map.remove("status");
+            }
+        }
+        let body = super::sanitize_text(body);
+        Self::limit_bytes(&body, self.config.limits.max_text_bytes, "body")?;
+        let evidence = serde_json::json!({ "body": body, "fields": clean }).to_string();
+        Self::limit_bytes(&evidence, self.config.limits.max_text_bytes, "evidence")?;
+        let draft = Draft {
+            session_id: session_id.map(str::to_string),
+            kind: kind.to_string(),
+            fields: clean,
+            record_id: record_id.map(str::to_string),
+            enter_review: skip_draft,
+            key: key.to_string(),
+            evidence,
+        };
+        self.run_tx(|store| self.propose_inner(store, &draft))
+    }
+
+    /// Product documents in this project, optionally one kind.
+    ///
+    /// An unknown kind returns an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] when the store read fails.
+    pub fn list_documents(&self, kind: Option<&str>) -> Result<CallResult, EngineError> {
+        if kind.is_some_and(|name| !name.is_empty() && !is_product_kind(name)) {
+            return Ok(serde_json::json!({ "documents": [] }));
+        }
+        let records = self
+            .store
+            .list_records_page(&self.config.project, None, None)?;
+        let mut documents = Vec::new();
+        for rec in records {
+            if !is_product_kind(&rec.kind) {
+                continue;
+            }
+            if kind.is_some_and(|name| !name.is_empty() && name != rec.kind) {
+                continue;
+            }
+            let view = self.document_view(&rec)?;
+            documents.push(serde_json::json!({
+                "id": rec.id,
+                "kind": rec.kind,
+                "status": view.status,
+                "revision_id": view.revision_id,
+                "digest": view.digest,
+                "title": view.title,
+            }));
+        }
+        Ok(serde_json::json!({ "documents": documents }))
+    }
+
+    /// One product document. The body is the approved revision when one
+    /// exists, including while a later edit is still pending.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the id is missing or not a product
+    /// document, and [`EngineError::Store`] when the store read fails.
+    pub fn get_document(&self, id: &str) -> Result<CallResult, EngineError> {
+        let rec = self.product_record(id)?;
+        let view = self.document_view(&rec)?;
+        Ok(serde_json::json!({
+            "id": rec.id,
+            "kind": rec.kind,
+            "status": view.status,
+            "body": view.body,
+            "fields": view.fields,
+            "revision_id": view.revision_id,
+            "digest": view.digest,
+        }))
+    }
+
+    /// Approved revisions, oldest first, with a line diff against the previous one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the id is missing or not a product
+    /// document, and [`EngineError::Store`] when the store read fails.
+    pub fn document_revisions(&self, id: &str) -> Result<CallResult, EngineError> {
+        let rec = self.product_record(id)?;
+        let revisions = self.store.list_mirrored_revisions(&rec.id)?;
+        let mut previous: Option<String> = None;
+        let mut out = Vec::new();
+        for rev in &revisions {
+            let text = revision_text(rev);
+            let diff = previous
+                .as_deref()
+                .map_or_else(String::new, |before| product::line_diff(before, &text));
+            out.push(serde_json::json!({
+                "revision_id": rev.revision_id,
+                "digest": rev.digest,
+                "created_at": rev.created_at,
+                "author": rev.author,
+                "diff": diff,
+            }));
+            previous = Some(text);
+        }
+        Ok(serde_json::json!({ "revisions": out }))
+    }
+
+    /// Stage the draft as a content proposal while the gate is still pending.
+    ///
+    /// Non-product approvals return without writing, so an existing content
+    /// proposal is left for its own promote. A product kind whose pending
+    /// gate is the only step in the run is the same case: `decision` is also
+    /// the content-document kind used by drift fixtures, and that gate has
+    /// no separate draft to read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the separate draft has no proposal
+    /// evidence and [`EngineError::Store`] when staging fails.
+    pub(super) fn stage_product_revision(
+        &self,
+        store: &dyn Store,
+        approval_id: &str,
+        step: &Step,
+    ) -> Result<(), EngineError> {
+        let mut record = store.get_record(&step.record_id)?;
+        if !is_product_kind(&record.kind) {
+            return Ok(());
+        }
+        let steps = store.list_steps_for_record(&record.id)?;
+        let draft = steps.iter().find(|candidate| {
+            candidate.id != step.id && candidate.run_id == step.run_id && candidate.flow_index == 0
+        });
+        let Some(draft) = draft else {
+            return Ok(());
+        };
+        let Some(evidence) = evidence_text(draft) else {
+            return Err(err(
+                "bad_evidence",
+                "The draft has no proposal evidence.",
+                "Submit the body and fields as JSON evidence.",
+            ));
+        };
+        let (body, mut fields) = product::proposal_parts(&record, Some(&evidence));
+        if record.kind == "decision" {
+            if let Some(map) = fields.as_object_mut() {
+                map.insert("status".to_string(), Value::String("accepted".into()));
+            }
+        }
+        let digest = content_digest(&body, &fields);
+        let links =
+            serde_json::from_str(&record.links_json).unwrap_or_else(|_| Value::Array(Vec::new()));
+        let revision = Revision {
+            doc_id: record.id.clone(),
+            revision_id: self.uid("rev"),
+            digest,
+            kind: record.kind.clone(),
+            body,
+            fields: fields.clone(),
+            links,
+            author: Self::submitter_of(draft).unwrap_or_else(|| "owner".to_string()),
+            created_at: self.now(),
+        };
+        record.fields_json = fields.to_string();
+        record.version += 1;
+        record.updated_at = self.now();
+        store.update_record(&record)?;
+        store.stage_content_proposal(approval_id, ADAPTER, &revision)?;
+        Ok(())
+    }
+
+    /// Mark the decision named by `supersedes` as superseded.
+    ///
+    /// The failpoint sits after the current pointer write and before this
+    /// write, and only when `supersedes` names another record. An epic
+    /// citation is left unchanged. A decision with no `supersedes` returns
+    /// before the failpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the cited decision is missing and
+    /// [`EngineError::Store`] when the store read or write fails.
+    pub(super) fn supersede_replaced_decision(
+        &self,
+        store: &dyn Store,
+        approval_id: &str,
+    ) -> Result<(), EngineError> {
+        let approval = store.get_approval(approval_id)?;
+        let step = store.get_step(&approval.step_id)?;
+        let record = store.get_record(&step.record_id)?;
+        if record.kind != "decision" {
+            return Ok(());
+        }
+        let fields: Value = serde_json::from_str(&record.fields_json).unwrap_or(Value::Null);
+        let Some(target_id) = fields
+            .get("supersedes")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            return Ok(());
+        };
+        if target_id == record.id {
+            return Ok(());
+        }
+        crate::failpoint!("decision_supersede_mid");
+        let mut target = match store.get_record(target_id) {
+            Ok(row) => row,
+            Err(StoreError::NotFound(_)) => {
+                return Err(err(
+                    "reference_missing",
+                    &format!("supersedes '{target_id}' does not name an existing record."),
+                    "Cite an existing decision.",
+                ));
+            }
+            Err(error) => return Err(EngineError::Store(error)),
+        };
+        if target.kind != "decision" {
+            return Ok(());
+        }
+        let mut target_fields: Value =
+            serde_json::from_str(&target.fields_json).unwrap_or_else(|_| object());
+        if !target_fields.is_object() {
+            target_fields = object();
+        }
+        if let Some(map) = target_fields.as_object_mut() {
+            map.insert("status".to_string(), Value::String("superseded".into()));
+        }
+        target.fields_json = target_fields.to_string();
+        target.status = "superseded".into();
+        target.version += 1;
+        target.updated_at = self.now();
+        store.update_record(&target)?;
+        Ok(())
+    }
+
+    fn propose_inner(&self, store: &dyn Store, draft: &Draft) -> Result<CallResult, EngineError> {
+        if let Some(stored) = Self::check_idem(store, &draft.key)? {
+            return Ok(stored);
+        }
+        self.require_writer(store, draft)?;
+        let existing = Self::load_target(store, draft)?;
+        let guard_record = existing.clone().unwrap_or_else(|| {
+            open_record(
+                &self.config.project,
+                "pending",
+                &draft.kind,
+                &draft.fields,
+                &self.now(),
+            )
+        });
+        self.run_product_guards(store, &guard_record, &draft.evidence)?;
+        let id = self.write_target(store, draft, existing)?;
+        let started = self.start_run_inner(store, &id, WORKFLOW, &format!("{}:run", draft.key))?;
+        if draft.enter_review {
+            self.mark_owner_draft(store, &id, &draft.evidence, &started)?;
+        }
+        let mut result = started;
+        if let Some(map) = result.as_object_mut() {
+            map.insert("kind".to_string(), Value::String(draft.kind.clone()));
+        }
+        self.log_event(
+            store,
+            &self.config.project,
+            Some(&id),
+            None,
+            draft.session_id.as_deref(),
+            "propose_document",
+            Some(&draft.key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    fn require_writer(&self, store: &dyn Store, draft: &Draft) -> Result<(), EngineError> {
+        let Some(session_id) = draft.session_id.as_deref() else {
+            return Ok(());
+        };
+        let session = self.session(store, session_id)?;
+        let allowed = self
+            .config
+            .board
+            .roles
+            .roles
+            .get(&session.role)
+            .is_some_and(|role| role.writes.iter().any(|kind| kind == &draft.kind));
+        if allowed {
+            Ok(())
+        } else {
+            Err(err(
+                "kind_not_writable",
+                &format!(
+                    "Role '{}' cannot write a {} document.",
+                    session.role, draft.kind
+                ),
+                "Use a role whose writes list includes this kind.",
+            ))
+        }
+    }
+
+    fn load_target(store: &dyn Store, draft: &Draft) -> Result<Option<Record>, EngineError> {
+        let Some(id) = draft.record_id.as_deref() else {
+            return Ok(None);
+        };
+        let rec = match store.get_record(id) {
+            Ok(row) => row,
+            Err(StoreError::NotFound(_)) => {
+                return Err(err(
+                    "not_found",
+                    "No such document.",
+                    "Check the document id.",
+                ));
+            }
+            Err(error) => return Err(EngineError::Store(error)),
+        };
+        if rec.kind != draft.kind {
+            return Err(err(
+                "bad_fields",
+                &format!(
+                    "Record '{}' is a {}, not a {}.",
+                    rec.id, rec.kind, draft.kind
+                ),
+                "Propose against the record's own kind.",
+            ));
+        }
+        if let Some(rule) = product::decision_edit_block(&rec) {
+            return Err(err(
+                "decision_immutable",
+                rule,
+                "File a new decision whose supersedes field names this one.",
+            ));
+        }
+        if let Some(run_id) = rec.run_id.as_deref() {
+            if let Ok(run) = store.get_run(run_id) {
+                if run.state == "running" || run.state == "held" {
+                    return Err(err(
+                        "document_busy",
+                        "This document already has a run in progress.",
+                        "Wait until the current run is approved or withdrawn.",
+                    ));
+                }
+            }
+        }
+        Ok(Some(rec))
+    }
+
+    fn write_target(
+        &self,
+        store: &dyn Store,
+        draft: &Draft,
+        existing: Option<Record>,
+    ) -> Result<String, EngineError> {
+        let Some(mut rec) = existing else {
+            let id = format!("{}#{}", self.config.project, self.uid("rec"));
+            let rec = open_record(
+                &self.config.project,
+                &id,
+                &draft.kind,
+                &draft.fields,
+                &self.now(),
+            );
+            store.create_record(&rec)?;
+            return Ok(id);
+        };
+        if !fields_locked(store, &rec)? {
+            rec.fields_json = draft.fields.to_string();
+            rec.version += 1;
+            rec.updated_at = self.now();
+            store.update_record(&rec)?;
+        }
+        Ok(rec.id)
+    }
+
+    fn mark_owner_draft(
+        &self,
+        store: &dyn Store,
+        record_id: &str,
+        evidence: &str,
+        started: &Value,
+    ) -> Result<(), EngineError> {
+        let Some(step_id) = started.get("step_id").and_then(Value::as_str) else {
+            return Err(err(
+                "empty_flow",
+                "product-change did not create a draft step.",
+                "Check the workflow file.",
+            ));
+        };
+        let mut step = store.get_step(step_id)?;
+        step.state = "verifying".into();
+        step.commit_sha = Some("owner-draft".into());
+        step.payload_json =
+            Some(serde_json::json!({ "evidence": evidence, "submitter": "owner" }).to_string());
+        store.update_step(&step)?;
+        let mut rec = store.get_record(record_id)?;
+        if rec.frozen_digest.is_none() {
+            let digest = super::compute_bar_digest(&rec);
+            rec.frozen_digest = Some(digest);
+            rec.version += 1;
+            rec.updated_at = self.now();
+            store.update_record(&rec)?;
+        }
+        Ok(())
+    }
+
+    fn run_product_guards(
+        &self,
+        store: &dyn Store,
+        record: &Record,
+        evidence: &str,
+    ) -> Result<(), EngineError> {
+        for name in product::PRODUCT_GUARDS {
+            let ctx = crate::engine::guards::GuardCtx {
+                record: Some(record),
+                evidence: Some(evidence),
+                ..crate::engine::guards::GuardCtx::empty(store, &self.config.project)
+            };
+            if let Err(failure) = crate::engine::guards::evaluate(name, &ctx) {
+                return Err(err(&failure.code, &failure.rule, &failure.next));
+            }
+        }
+        Ok(())
+    }
+
+    fn product_record(&self, id: &str) -> Result<Record, EngineError> {
+        match self.store.get_record(id) {
+            Ok(rec) if is_product_kind(&rec.kind) => Ok(rec),
+            Ok(_) => Err(err(
+                "not_product_kind",
+                "That record is not a product document.",
+                "Read a vision, persona, design, experience, or decision.",
+            )),
+            Err(StoreError::NotFound(_)) => Err(err(
+                "not_found",
+                "No such document.",
+                "Check the document id.",
+            )),
+            Err(error) => Err(EngineError::Store(error)),
+        }
+    }
+
+    fn document_view(&self, rec: &Record) -> Result<DocumentView, EngineError> {
+        let record_fields: Value = serde_json::from_str(&rec.fields_json).unwrap_or(Value::Null);
+        let pointer = self.store.document_pointer(&rec.id)?;
+        let published = match &pointer {
+            Some(current) => self.store.published_digest(&rec.id, &current.revision_id)?,
+            None => None,
+        };
+        let run_state = rec
+            .run_id
+            .as_deref()
+            .and_then(|run_id| self.store.get_run(run_id).ok().map(|run| run.state));
+        let status = product::document_status(
+            &rec.kind,
+            &rec.status,
+            &record_fields,
+            pointer.is_some(),
+            published.as_deref(),
+            pointer.as_ref().map(|current| current.digest.as_str()),
+            run_state.as_deref(),
+        );
+        let (body, fields) = if let Some(current) = &pointer {
+            mirrored_parts(self.store.as_ref(), &rec.id, &current.revision_id)?
+                .unwrap_or_else(|| (String::new(), record_fields.clone()))
+        } else {
+            let evidence = draft_evidence(self.store.as_ref(), rec)?;
+            product::proposal_parts(rec, evidence.as_deref())
+        };
+        let title = document_title(&fields);
+        Ok(DocumentView {
+            status,
+            revision_id: pointer.as_ref().map(|current| current.revision_id.clone()),
+            digest: pointer.map(|current| current.digest),
+            body,
+            fields,
+            title,
+        })
+    }
+}
+
+struct DocumentView {
+    status: &'static str,
+    revision_id: Option<String>,
+    digest: Option<String>,
+    body: String,
+    fields: Value,
+    title: String,
+}
+
+fn open_record(project: &str, id: &str, kind: &str, fields: &Value, now: &str) -> Record {
+    Record {
+        id: id.to_string(),
+        project: project.to_string(),
+        kind: kind.to_string(),
+        status: "open".into(),
+        fields_json: fields.to_string(),
+        links_json: "[]".into(),
+        team: None,
+        workflow: None,
+        run_id: None,
+        frozen_digest: None,
+        hold_json: None,
+        version: 1,
+        created_at: now.to_string(),
+        updated_at: now.to_string(),
+    }
+}
+
+fn fields_locked(store: &dyn Store, rec: &Record) -> Result<bool, EngineError> {
+    if rec.status == "approved" || rec.status == "done" {
+        return Ok(true);
+    }
+    Ok(store.document_pointer(&rec.id)?.is_some())
+}
+
+fn evidence_text(step: &Step) -> Option<String> {
+    let payload = step.payload_json.as_deref()?;
+    let value: Value = serde_json::from_str(payload).ok()?;
+    value
+        .get("evidence")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn draft_evidence(store: &dyn Store, rec: &Record) -> Result<Option<String>, StoreError> {
+    let run_id = rec.run_id.as_deref();
+    let steps = store.list_steps_for_record(&rec.id)?;
+    Ok(steps
+        .iter()
+        .find(|step| run_id.is_some_and(|id| step.run_id == id) && step.flow_index == 0)
+        .and_then(evidence_text))
+}
+
+fn mirrored_parts(
+    store: &dyn Store,
+    doc_id: &str,
+    revision_id: &str,
+) -> Result<Option<(String, Value)>, StoreError> {
+    let revisions = store.list_mirrored_revisions(doc_id)?;
+    Ok(revisions
+        .into_iter()
+        .find(|rev| rev.revision_id == revision_id)
+        .map(|rev| (rev.body, rev.fields)))
+}
+
+fn document_title(fields: &Value) -> String {
+    for key in ["title", "name", "statement"] {
+        if let Some(text) = fields.get(key).and_then(Value::as_str) {
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn revision_text(rev: &Revision) -> String {
+    let fields = serde_json::to_string(&rev.fields).unwrap_or_else(|_| "{}".to_string());
+    let mut text = rev.body.clone();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&fields);
+    text.push('\n');
+    text
+}
+
+fn object() -> Value {
+    Value::Object(Map::new())
+}
+
+fn sanitize_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(super::sanitize_text(text)),
+        Value::Array(items) => Value::Array(items.iter().map(sanitize_value).collect()),
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (key, child) in map {
+                out.insert(super::sanitize_text(key), sanitize_value(child));
+            }
+            Value::Object(out)
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+    }
+}

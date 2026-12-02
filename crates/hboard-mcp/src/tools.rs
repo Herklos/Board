@@ -25,6 +25,8 @@ pub enum ToolGate {
     /// Work-loop tools. Omitted from generated grants so existing files stay
     /// byte-identical. The daemon still accepts them for every role.
     Loop,
+    /// Roles that have `write` and a product kind in `writes`.
+    Product,
 }
 
 /// One board tool: name, role gate, description, and whether it is
@@ -104,6 +106,12 @@ pub const TOOLS: &[ToolSpec] = &[
         experimental: false,
     },
     ToolSpec {
+        name: "propose_document",
+        gate: ToolGate::Product,
+        description: "Propose a product document draft for the product-change workflow.",
+        experimental: false,
+    },
+    ToolSpec {
         name: "landing_acquire",
         gate: ToolGate::Landing,
         description: "Take the per-trunk landing lease for one accepted record.",
@@ -179,6 +187,10 @@ pub fn board_tool_definitions(include_experimental: bool) -> Vec<Value> {
             "verify" => props(&json!({
                 "session_id": {"type":"string"}, "step_id": {"type":"string"}, "decision": {"type":"string"},
                 "note": {"type":"string"}, "reason_code": {"type":"string"}, "failing_clause": {"type":"string"}
+            })),
+            "propose_document" => props(&json!({
+                "session_id": {"type":"string"}, "kind": {"type":"string"}, "body": {"type":"string"},
+                "fields": {"type":"object"}, "record_id": {"type":"string"}
             })),
             "request_approval" => props(&json!({
                 "session_id": {"type":"string"}, "step_id": {"type":"string"}, "summary": {"type":"string"}

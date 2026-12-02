@@ -343,3 +343,19 @@
 | doctor_warns_when_pm_kinds_have_no_drafter | crates/hboard/tests/pl20_pm.rs | pass |
 | roadmap_and_releases_reads_follow_the_board | crates/hboard/tests/pl20_pm.rs | pass |
 | I13 every ships_in target exists; I14 approved revision matches the pointer | crates/hboard/tests/invariants.rs | pass |
+
+## Work order 21
+
+| Requirement | Test | Status |
+|---|---|---|
+| PL-30 each product kind round-trips and a missing field is schema_invalid | `each_kind_round_trips_and_a_gap_is_refused` in crates/hboard/tests/d1_product.rs, plus `each_kind_accepts_a_complete_revision_and_refuses_a_gap` | pass |
+| PL-30 approving a successor supersedes the old decision in one transaction | `approving_a_successor_supersedes_the_old_decision` | pass |
+| PL-30 a crash between the pointer write and the supersede write leaves no half state | `decision_supersede_crash_rolls_back` (failpoints) | pass |
+| PL-30 planner decisions still load | `legacy_planner_decisions_still_load` and `legacy_decision_maps_and_loads` | pass |
+| PL-31 each new guard accepts and refuses | `guards_refuse_and_a_bad_submit_does_not_publish`, `contrast_pair_refuses_undefined_role_and_low_ratio`, `dark_set_must_match_light_roles`, `orphan_citation_fails_and_known_citation_passes`, `wcag_vectors_and_boundary` | pass |
+| PL-31 product trio independence for strategist and designer | `product_trio_is_independent_for_strategist_and_designer` | pass |
+| PL-31 a builder token cannot write a product kind, on the route and on the tool | `builder_cannot_write_a_product_kind` and `owner_routes_and_the_builder_call_refuse_product_writes` | pass |
+| PL-33 owner edit enters after draft and the approved revision stays while pending | `owner_edit_keeps_the_approved_revision_while_pending` | pass |
+| PL-34 export is deterministic and a pending revision is never exported | `export_is_deterministic_and_a_pending_design_is_not_exported` and `exports_are_deterministic` | pass |
+| PL-34 adapter outage at approval, then one publish | `approval_stands_when_the_adapter_is_down_and_publishes_once` | pass |
+| A project with no product documents is unchanged | `a_project_without_product_documents_is_unchanged` | pass |

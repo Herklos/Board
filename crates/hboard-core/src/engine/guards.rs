@@ -27,6 +27,16 @@ pub const DATES_ORDERED: &str = "dates_ordered";
 pub const EPIC_HAS_ACCEPTANCE: &str = "epic_has_acceptance";
 /// Guard: tasks that ship in a release, and epics that target it, are accepted.
 pub const RELEASE_CONTENT_DONE: &str = "release_content_done";
+/// Guard: product document fields match the kind schema.
+pub const SCHEMA_VALID: &str = "schema_valid";
+/// Guard: product citations name existing decisions, epics, or personas.
+pub const REFERENCES_RESOLVE: &str = "references_resolve";
+/// Guard: a design document's tokens match the `HBoard` token schema.
+pub const TOKENS_VALID: &str = "tokens_valid";
+/// Guard: declared contrast pairs meet their minimum ratio.
+pub const CONTRAST_OK: &str = "contrast_ok";
+/// Guard: component notes cite only tokens that exist.
+pub const NO_ORPHAN_TOKENS: &str = "no_orphan_tokens";
 
 /// All guard names.
 pub const ALL_GUARDS: &[&str] = &[
@@ -40,6 +50,11 @@ pub const ALL_GUARDS: &[&str] = &[
     DATES_ORDERED,
     EPIC_HAS_ACCEPTANCE,
     RELEASE_CONTENT_DONE,
+    SCHEMA_VALID,
+    REFERENCES_RESOLVE,
+    TOKENS_VALID,
+    CONTRAST_OK,
+    NO_ORPHAN_TOKENS,
 ];
 
 /// Check a guard name is valid.
@@ -71,6 +86,10 @@ impl GuardFailure {
             next: next.to_string(),
         }
     }
+}
+
+fn product_failure(guard: &str, error: crate::product::ProductError) -> GuardFailure {
+    GuardFailure::new(guard, &error.code, error.rule, &error.next)
 }
 
 /// Input to [`evaluate`]. Each caller sets only the fields its guard reads.
@@ -349,6 +368,16 @@ pub fn evaluate(guard: &str, ctx: &GuardCtx) -> Result<(), GuardFailure> {
                 "Retry the check.",
             )),
         },
+        SCHEMA_VALID => crate::product::check_schema(ctx.record, ctx.evidence)
+            .map_err(|error| product_failure(guard, error)),
+        REFERENCES_RESOLVE => crate::product::check_references(ctx.record, ctx.evidence, ctx.store)
+            .map_err(|error| product_failure(guard, error)),
+        TOKENS_VALID => crate::product::check_tokens(ctx.record, ctx.evidence)
+            .map_err(|error| product_failure(guard, error)),
+        CONTRAST_OK => crate::product::check_contrast(ctx.record, ctx.evidence)
+            .map_err(|error| product_failure(guard, error)),
+        NO_ORPHAN_TOKENS => crate::product::check_orphans(ctx.record, ctx.evidence)
+            .map_err(|error| product_failure(guard, error)),
         _ => Err(GuardFailure::new(
             guard,
             "unknown_guard",

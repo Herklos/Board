@@ -170,21 +170,8 @@ impl SqliteStore {
     ///
     /// Returns a store error on query failure.
     pub fn current_content(&self, doc_id: &str) -> Result<Option<CurrentContent>, StoreError> {
-        self.lock()?
-            .query_row(
-                "SELECT current_revision,current_digest,content_adapter FROM records
-             WHERE id=?1 AND current_revision IS NOT NULL",
-                [doc_id],
-                |r| {
-                    Ok(CurrentContent {
-                        current_revision: r.get(0)?,
-                        current_digest: r.get(1)?,
-                        content_adapter: r.get(2)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(sql_err)
+        let conn = self.lock()?;
+        read_pointer(&conn, doc_id)
     }
 
     /// Read an approved revision from the engine's mirror.
@@ -674,6 +661,58 @@ pub(super) fn pointer_verifies(conn: &Connection, doc_id: &str) -> Result<bool, 
         Err(StoreError::NotFound(_) | StoreError::Conflict(_)) => Ok(false),
         Err(other) => Err(other),
     }
+}
+
+pub(super) fn read_pointer(
+    conn: &Connection,
+    doc_id: &str,
+) -> Result<Option<CurrentContent>, StoreError> {
+    conn.query_row(
+        "SELECT current_revision,current_digest,content_adapter FROM records
+         WHERE id=?1 AND current_revision IS NOT NULL",
+        [doc_id],
+        |row| {
+            Ok(CurrentContent {
+                current_revision: row.get(0)?,
+                current_digest: row.get(1)?,
+                content_adapter: row.get(2)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(sql_err)
+}
+
+pub(super) fn list_approved(conn: &Connection, doc_id: &str) -> Result<Vec<Revision>, StoreError> {
+    let mut statement = conn
+        .prepare(
+            "SELECT revision_id,digest,revision_json FROM approved_revisions
+             WHERE doc_id=?1 ORDER BY rowid",
+        )
+        .map_err(sql_err)?;
+    let mut rows = statement.query([doc_id]).map_err(sql_err)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(sql_err)? {
+        let revision_id: String = row.get(0).map_err(sql_err)?;
+        let digest: String = row.get(1).map_err(sql_err)?;
+        let json: String = row.get(2).map_err(sql_err)?;
+        out.push(decode_revision(&(digest, json), (doc_id, &revision_id))?);
+    }
+    Ok(out)
+}
+
+pub(super) fn published_digest(
+    conn: &Connection,
+    doc_id: &str,
+    revision_id: &str,
+) -> Result<Option<String>, StoreError> {
+    conn.query_row(
+        "SELECT digest FROM content_revisions WHERE doc_id=?1 AND revision_id=?2",
+        params![doc_id, revision_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(sql_err)
 }
 
 pub(super) fn promote(conn: &Connection, approval_id: &str, now: i64) -> Result<bool, StoreError> {
