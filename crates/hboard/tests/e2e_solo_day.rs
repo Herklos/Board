@@ -53,18 +53,20 @@ fn copy_dir(src: &Path, dst: &Path) {
 const EV_OK: &str = r#"{"check":"cargo test","exit_code":0}"#;
 
 struct Fx {
+    child: tokio::process::Child,
     _clean: Vec<CleanDir>,
     home: PathBuf,
     project: PathBuf,
     base: String,
     secret: String,
-    child: tokio::process::Child,
 }
 
 impl Fx {
     async fn start(tag: &str) -> Fx {
         let home = temp_dir(&format!("{tag}-home"));
+        let home_guard = CleanDir(home.clone());
         let project = temp_dir(&format!("{tag}-proj"));
+        let project_guard = CleanDir(project.clone());
         copy_dir(
             &repo_root().join("examples/hboard"),
             &project.join(".hboard"),
@@ -123,7 +125,7 @@ impl Fx {
         }
         assert!(!secret.is_empty(), "ui-secret not created");
         Fx {
-            _clean: vec![CleanDir(home.clone()), CleanDir(project.clone())],
+            _clean: vec![home_guard, project_guard],
             home,
             project,
             base: format!("http://{addr}"),
@@ -260,6 +262,68 @@ impl Fx {
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
     }
+}
+
+#[tokio::test]
+async fn native_form_pages_keep_same_origin_and_reject_null_origin() {
+    let mut fx = Fx::start("native-forms").await;
+    let client = reqwest::Client::new();
+    let cookie = format!("hboard_ui={}", fx.secret);
+    let mint = client
+        .post(format!("{}/v1/owner/pair-codes", fx.base))
+        .header("Cookie", &cookie)
+        .header("Origin", &fx.base)
+        .json(&json!({"label": "native form"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mint.status(), 200);
+    let pair: Value = mint.json().await.unwrap();
+    let code = pair.json_field("code").as_str().unwrap();
+    let mut policies = Vec::new();
+    for (path, label) in [
+        (format!("/pair?code={code}"), "/pair"),
+        ("/login".into(), "/login"),
+        ("/legacy".into(), "/legacy"),
+    ] {
+        let response = client
+            .get(format!("{}{path}", fx.base))
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap_or_else(|_| panic!("GET {label} failed"));
+        assert_eq!(response.status(), 200, "{label}");
+        policies.push((label, referrer_policy(&response)));
+    }
+    let refusal = client
+        .post(format!("{}/pair", fx.base))
+        .header("Origin", "null")
+        .form(&[("code", code)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refusal.status(), 403);
+    policies.push(("403", referrer_policy(&refusal)));
+    let error: Value = refusal.json().await.unwrap();
+    assert_eq!(
+        error.json_field("error").json_field("code"),
+        "foreign_origin"
+    );
+    fx.child.kill().await.unwrap();
+    assert!(
+        policies
+            .iter()
+            .all(|(_, policy)| matches!(policy.as_deref(), Some("origin" | "same-origin"))),
+        "daemon response referrer policies: {policies:?}"
+    );
+}
+
+fn referrer_policy(response: &reqwest::Response) -> Option<String> {
+    response
+        .headers()
+        .get("referrer-policy")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
 }
 
 /// Scenario A + H: a solo day on one real daemon — file records across

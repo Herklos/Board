@@ -81,7 +81,7 @@ fn assert_headers(h: &reqwest::header::HeaderMap, page: &str) {
     );
     assert_eq!(
         h.get("referrer-policy").and_then(|v| v.to_str().ok()),
-        Some("no-referrer"),
+        Some("origin"),
         "{page}"
     );
     assert_eq!(

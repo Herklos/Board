@@ -173,7 +173,7 @@ async fn security_headers_on_every_page() {
         );
         assert_eq!(
             h.get("referrer-policy").and_then(|v| v.to_str().ok()),
-            Some("no-referrer"),
+            Some("origin"),
             "{path}"
         );
         assert_eq!(

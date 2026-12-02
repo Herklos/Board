@@ -286,7 +286,9 @@ fn add_security_headers(resp: Response) -> Response {
     };
     ins(header::CONTENT_SECURITY_POLICY, CSP);
     ins(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-    ins(header::REFERRER_POLICY, "no-referrer");
+    // Keep the browser's real Origin on native form POSTs without sending
+    // the referrer's path or query, which can contain a pairing code.
+    ins(header::REFERRER_POLICY, "origin");
     ins(header::CACHE_CONTROL, "no-store");
     Response::from_parts(parts, body)
 }
