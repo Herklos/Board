@@ -1,5 +1,6 @@
 //! Storage adapter trait and SQLite implementation.
 
+pub mod content;
 pub mod devices;
 
 use serde::{Deserialize, Serialize};

@@ -543,3 +543,80 @@ pub fn check_invariants<S: Store>(store: &S, project: &str) -> Vec<String> {
     }
     violations
 }
+
+/// Check the durable immutable-write and verified-read content contract.
+///
+/// # Errors
+///
+/// Propagates adapter failures for operations required to succeed.
+///
+/// # Panics
+///
+/// Panics if the adapter violates the content contract.
+pub fn content_conformance(
+    store: &dyn crate::store::content::ContentStore,
+) -> Result<(), StoreError> {
+    use crate::store::content::{content_digest, Revision};
+
+    let mut revision = Revision {
+        doc_id: "content-suite-doc".into(),
+        revision_id: "first".into(),
+        digest: content_digest("hello", &serde_json::json!({"rank": 1})),
+        kind: "fixture".into(),
+        body: "hello".into(),
+        fields: serde_json::json!({"rank": 1}),
+        links: serde_json::json!([{"kind": "cites", "target": "other"}]),
+        author: "author".into(),
+        created_at: "2026-12-02T00:00:00Z".into(),
+    };
+    assert!(
+        store.content_capabilities().durable_write,
+        "writes must be durable"
+    );
+    assert!(
+        matches!(
+            store.read_revision(&revision.doc_id, &revision.revision_id, &revision.digest),
+            Err(StoreError::NotFound(_))
+        ),
+        "a missing revision must be reported"
+    );
+    store.put_revision(&revision)?;
+    store.put_revision(&revision)?;
+    assert_eq!(
+        store.read_revision(&revision.doc_id, &revision.revision_id, &revision.digest)?,
+        revision,
+        "round trips preserve the complete revision"
+    );
+    assert!(
+        matches!(
+            store.read_revision(&revision.doc_id, &revision.revision_id, "wrong"),
+            Err(StoreError::Conflict(_))
+        ),
+        "an unexpected digest must be refused"
+    );
+    let mut same_content = revision.clone();
+    same_content.doc_id = "content-suite-other-doc".into();
+    same_content.revision_id = "second".into();
+    same_content.digest = content_digest(&same_content.body, &same_content.fields);
+    store.put_revision(&same_content)?;
+    assert_eq!(
+        store.read_revision(
+            &same_content.doc_id,
+            &same_content.revision_id,
+            &revision.digest
+        )?,
+        same_content,
+        "identical content must have the same digest across document and revision IDs"
+    );
+    revision.body = "changed".into();
+    assert!(
+        matches!(store.put_revision(&revision), Err(StoreError::Conflict(_))),
+        "content must match the supplied digest"
+    );
+    revision.digest = content_digest(&revision.body, &revision.fields);
+    assert!(
+        matches!(store.put_revision(&revision), Err(StoreError::Conflict(_))),
+        "an existing revision cannot be replaced"
+    );
+    Ok(())
+}
