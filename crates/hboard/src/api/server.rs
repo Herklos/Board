@@ -1359,15 +1359,26 @@ fn dispatch(
             let peek = hboard_core::engine::eligibility::peek_work(engine, sid)?;
             Ok(peek.to_tool_json())
         }
-        "landing_record" => engine.landing_record(
-            sid,
-            body.get("record_id").and_then(|v| v.as_str()).unwrap_or(""),
-            body.get("trunk").and_then(|v| v.as_str()).unwrap_or("main"),
-            body.get("landed_commit")
-                .and_then(|v| v.as_str())
-                .unwrap_or(""),
-            key,
-        ),
+        "landing_record" => {
+            let check = body.get("check");
+            let proof = hboard_core::engine::machine::LandingProof {
+                step_id: body.get("step_id").and_then(Value::as_str).unwrap_or(""),
+                trunk: body.get("trunk").and_then(Value::as_str).unwrap_or("main"),
+                trunk_sha: body.get("trunk_sha").and_then(Value::as_str).unwrap_or(""),
+                tree_sha: body.get("tree_sha").and_then(Value::as_str).unwrap_or(""),
+                check_command: check
+                    .and_then(|c| c.get("command"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                check_exit_code: check
+                    .and_then(|c| c.get("exit_code"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(-1),
+                result: body.get("result").and_then(Value::as_str).unwrap_or(""),
+                detail: body.get("detail").and_then(Value::as_str),
+            };
+            engine.landing_record(sid, &proof, key)
+        }
         _ => Err(EngineError::Tool(hboard_core::engine::machine::ToolError {
             code: "unknown_tool".into(),
             rule: format!("No tool named '{tool}'."),

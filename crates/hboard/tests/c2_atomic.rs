@@ -1099,11 +1099,40 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
             c.engine
                 .landing_acquire(&b, "default#1", "main", "pre-acq")
                 .unwrap();
+            // The step is accepted and its run waits to land at the land entry.
+            c.sqlite
+                .create_run(&hboard_core::store::Run {
+                    id: "run-1".into(),
+                    record_id: "default#1".into(),
+                    workflow: "coding-task".into(),
+                    yaml_snapshot: serde_json::json!({
+                        "name": "coding-task", "applies_to": "task", "trigger": "created",
+                        "flow": [{"step": "builder.implement"}, {"land": {"by": "reviewer"}}]
+                    })
+                    .to_string(),
+                    yaml_hash: "landing-fixture".into(),
+                    state: "awaiting_landing".into(),
+                    created_at: "2026-11-30T00:00:00Z".into(),
+                })
+                .unwrap();
+            let mut step = c.sqlite.get_step("step-build").unwrap();
+            step.state = "accepted".into();
+            c.sqlite.update_step(&step).unwrap();
         }),
         Box::new(|c| {
             let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
-            c.engine
-                .landing_record(&b, "default#1", "main", "c0ffee", "k")
+            let zeros = "0".repeat(40);
+            let proof = hboard_core::engine::machine::LandingProof {
+                step_id: "step-build",
+                trunk: "main",
+                trunk_sha: &zeros,
+                tree_sha: &zeros,
+                check_command: "",
+                check_exit_code: 0,
+                result: "conflict",
+                detail: Some("merge conflict"),
+            };
+            c.engine.landing_record(&b, &proof, "k")
         }),
     );
     add(

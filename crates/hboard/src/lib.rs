@@ -138,6 +138,10 @@ pub fn build_engine_config_with_library(
     }
     Ok(EngineConfig {
         project: project.name.clone(),
+        landing_repo: Some(hboard_core::engine::landing::LandingRepo {
+            path: std::path::PathBuf::from(&project.repo_path),
+            trunk: project.trunk.clone(),
+        }),
         canon: project.canon,
         families,
         role_tools,

@@ -99,7 +99,10 @@ fn file_creates_task_in_other_workflow() {
 
 #[test]
 fn landing_lease_serializes_second_landing() {
-    let (engine, _store, _clock) = fixture();
+    // The lease is exclusive while held and free once it expires. Recording a
+    // landing (which releases it) needs a real accepted step and repository:
+    // see tests/wo30_landing.rs.
+    let (engine, _store, clock) = fixture();
     let c1 = join(
         &engine,
         "c-tok",
@@ -108,11 +111,9 @@ fn landing_lease_serializes_second_landing() {
         "implementation",
         "j1",
     );
-    // First landing acquires the lease.
     engine
         .landing_acquire(&c1, "default#1", "main", "l1")
         .unwrap();
-    // Second session cannot acquire while held.
     let c2 = join(
         &engine,
         "c-tok",
@@ -123,32 +124,11 @@ fn landing_lease_serializes_second_landing() {
     );
     let r = engine.landing_acquire(&c2, "default#2", "main", "l2");
     r.unwrap_err();
-    // First records the landing, releasing the lease.
-    // Need a record to land.
-    let rec = hboard_core::store::Record {
-        id: "default#1".into(),
-        project: "default".into(),
-        kind: "task".into(),
-        status: "accepted".into(),
-        fields_json: "{}".into(),
-        links_json: "[]".into(),
-        team: None,
-        workflow: None,
-        run_id: None,
-        frozen_digest: None,
-        hold_json: None,
-        version: 1,
-        created_at: "2026-11-30T00:00:00Z".into(),
-        updated_at: "2026-11-30T00:00:00Z".into(),
-    };
-    engine.store.create_record(&rec).unwrap();
-    let lr = engine
-        .landing_record(&c1, "default#1", "main", "deadbeef", "lr1")
+    // After the 30 minute lease runs out, the second session can acquire.
+    clock.advance(31 * 60);
+    engine
+        .landing_acquire(&c2, "default#2", "main", "l3")
         .unwrap();
-    assert_eq!(lr.json_field("status"), "landed");
-    // Now the second can acquire.
-    let r2 = engine.landing_acquire(&c2, "default#2", "main", "l3");
-    r2.unwrap();
 }
 
 #[test]
@@ -201,20 +181,8 @@ fn full_pipeline_file_build_verify_land() {
         .verify(&r, &step_id, "accept", Some("ok"), None, None, "v1")
         .unwrap();
     assert_eq!(v.json_field("state"), "accepted");
-    // Coordinator lands it.
-    let c = join(
-        &engine,
-        "c-tok",
-        "claude-sonnet",
-        "coordinator",
-        "implementation",
-        "j3",
-    );
-    engine.landing_acquire(&c, &rec_id, "main", "la1").unwrap();
-    let lr = engine
-        .landing_record(&c, &rec_id, "main", "merged123", "lr1")
-        .unwrap();
-    assert_eq!(lr.json_field("status"), "landed");
+    // This flow has no land entry, so the run ends here. Landing with a real
+    // repository is covered by tests/wo30_landing.rs.
     let rec = store.get_record(&rec_id).unwrap();
-    assert_eq!(rec.status, "landed");
+    assert_eq!(rec.status, "done");
 }

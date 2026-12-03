@@ -138,7 +138,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "landing_record",
         gate: ToolGate::Landing,
-        description: "Record the landing of one accepted record on a trunk.",
+        description: "Record a landing proof for the accepted step the run reached last: landed (checked against git on the daemon) or conflict (the step is reopened with the failure).",
         experimental: true,
     },
     ToolSpec {
@@ -240,8 +240,13 @@ pub fn board_tool_definitions(include_experimental: bool) -> Vec<Value> {
                 "session_id": {"type":"string"}, "record_id": {"type":"string"}, "trunk": {"type":"string"}
             })),
             "landing_record" => props(&json!({
-                "session_id": {"type":"string"}, "record_id": {"type":"string"},
-                "trunk": {"type":"string"}, "landed_commit": {"type":"string"}
+                "session_id": {"type":"string"}, "step_id": {"type":"string"},
+                "trunk": {"type":"string"}, "trunk_sha": {"type":"string"},
+                "tree_sha": {"type":"string"},
+                "check": {"type":"object", "properties": {
+                    "command": {"type":"string"}, "exit_code": {"type":"number"}}},
+                "result": {"type":"string", "enum": ["landed", "conflict"]},
+                "detail": {"type":"string"}
             })),
             "peek_work" => props(&json!({ "session_id": {"type":"string"} })),
             "wait_for_work" => props(&json!({

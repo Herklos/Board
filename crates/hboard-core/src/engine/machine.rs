@@ -21,6 +21,8 @@ const QUESTION_MAX_BYTES: usize = 2 * 1024;
 const ANSWER_MAX_BYTES: usize = 8 * 1024;
 /// N3: `pass_up` note, before sanitizing. The note is not stored.
 const PASS_NOTE_MAX_BYTES: usize = 2 * 1024;
+/// N5: landing failure text kept on the step, in characters.
+const LANDING_DETAIL_MAX: usize = 2 * 1024;
 /// N3: open and passed questions on one step.
 const MAX_UNANSWERED_QUESTIONS: usize = 5;
 
@@ -177,6 +179,9 @@ pub struct EngineConfig {
     pub limits: crate::config::LimitsConfig,
     /// Per-project settings for approved product context.
     pub canon: crate::config::daemon::CanonConfig,
+    /// N5: the repository and trunk `landing_record` checks `landed` proofs against.
+    /// Absent means a `landed` proof is refused.
+    pub landing_repo: Option<super::landing::LandingRepo>,
 }
 
 impl Default for EngineConfig {
@@ -217,6 +222,7 @@ impl Default for EngineConfig {
             board: crate::config::workflows::BoardConfig::default(),
             limits: crate::config::LimitsConfig::default(),
             canon: crate::config::daemon::CanonConfig::default(),
+            landing_repo: None,
         }
     }
 }
@@ -332,6 +338,27 @@ pub struct Engine {
     /// Project, leases, roles, and limits loaded at start.
     pub config: EngineConfig,
     inherited_sources: Vec<canon::InheritedSource>,
+}
+
+/// One `landing_record` call: the proof the landing role reports (N5).
+#[derive(Debug, Clone, Copy)]
+pub struct LandingProof<'a> {
+    /// The accepted step whose output is landed (the step before the land entry).
+    pub step_id: &'a str,
+    /// Trunk branch the lease is taken on.
+    pub trunk: &'a str,
+    /// Commit the landing reports as landed on the trunk.
+    pub trunk_sha: &'a str,
+    /// Tree of `trunk_sha`, as the landing role read it.
+    pub tree_sha: &'a str,
+    /// The check command the landing role ran.
+    pub check_command: &'a str,
+    /// Exit code of the check command.
+    pub check_exit_code: i64,
+    /// `landed` or `conflict`.
+    pub result: &'a str,
+    /// Free text. Stored as data, never interpreted.
+    pub detail: Option<&'a str>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -1761,6 +1788,18 @@ impl Engine {
                 obj.insert("loop_base".into(), lb.into());
             }
         }
+        // N5: a landing failure and its conflict count survive the rework.
+        if let Some(old) = step
+            .payload_json
+            .as_ref()
+            .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+        {
+            for key in ["landing_failure", "landing_conflicts"] {
+                if let (Some(v), Some(obj)) = (old.get(key), payload.as_object_mut()) {
+                    obj.insert(key.to_string(), v.clone());
+                }
+            }
+        }
         step.payload_json = Some(payload.to_string());
         store.update_step(&step)?;
         // N4: submitting releases the step's resource leases.
@@ -2434,6 +2473,40 @@ impl Engine {
                     object.insert("notes".into(), serde_json::json!(notes));
                 }
             }
+            // N5: failures from landing conflicts, and the step to land while
+            // the run waits. Keys appear only when they have something to say.
+            let steps = store.list_steps_for_record(record_id)?;
+            let failures: Vec<serde_json::Value> = steps
+                .iter()
+                .filter_map(|s| {
+                    let p: serde_json::Value =
+                        serde_json::from_str(s.payload_json.as_deref()?).ok()?;
+                    let text = p.get("landing_failure")?.as_str()?;
+                    Some(serde_json::json!({
+                        "step_id": s.id, "attempt": s.attempt, "failure": text,
+                        "landing_conflicts": p.get("landing_conflicts").cloned()
+                            .unwrap_or(serde_json::Value::Null),
+                    }))
+                })
+                .collect();
+            let awaiting: Option<String> = steps
+                .iter()
+                .filter(|s| s.state == "accepted")
+                .filter(|s| {
+                    store
+                        .get_run(&s.run_id)
+                        .is_ok_and(|r| r.state == "awaiting_landing")
+                })
+                .max_by_key(|s| s.flow_index)
+                .map(|s| s.id.clone());
+            if let Some(object) = result.as_object_mut() {
+                if !failures.is_empty() {
+                    object.insert("landing_failures".into(), serde_json::json!(failures));
+                }
+                if let Some(id) = awaiting {
+                    object.insert("landing_step_id".into(), serde_json::json!(id));
+                }
+            }
             canon::inject(&mut result, canon);
             Ok(result)
         })
@@ -2586,6 +2659,31 @@ impl Engine {
                             None,
                             Some(&serde_json::json!({"loop_base": rejects}).to_string()),
                         )?;
+                    }
+                }
+            }
+        }
+        // N5: releasing a landing_conflicts hold gives the step fresh tries.
+        if let Some(h) = &hold {
+            if h.reason == "landing_conflicts" {
+                for mut st in store.list_steps_for_record(target)? {
+                    if st.state != "queued" {
+                        continue;
+                    }
+                    let mut payload: serde_json::Value = st
+                        .payload_json
+                        .as_ref()
+                        .and_then(|p| serde_json::from_str(p).ok())
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("landing_conflicts".into(), 0.into());
+                    }
+                    st.payload_json = Some(payload.to_string());
+                    store.update_step(&st)?;
+                    if let Ok(run) = store.get_run(&st.run_id) {
+                        if run.state == "held" {
+                            store.update_run_state(&run.id, "running")?;
+                        }
                     }
                 }
             }
@@ -4107,7 +4205,12 @@ impl Engine {
         Ok(result)
     }
 
-    /// `landing_record`: store the landed commit and release the lease.
+    /// `landing_record`: record the landing proof for one accepted step (N5).
+    ///
+    /// `landed` is proved against git before anything is written: the daemon
+    /// checks that `trunk_sha` is reachable from the trunk and that its tree is
+    /// `tree_sha`. `conflict` sends the producing step back to `queued` with the
+    /// failure text in its payload.
     ///
     /// # Errors
     ///
@@ -4116,32 +4219,72 @@ impl Engine {
     pub fn landing_record(
         &self,
         session_id: &str,
-        record_id: &str,
-        trunk: &str,
-        landed_commit: &str,
+        proof: &LandingProof<'_>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        self.run_tx(|store| {
-            self.landing_record_inner(store, session_id, record_id, trunk, landed_commit, key)
-        })
+        if !matches!(proof.result, "landed" | "conflict") {
+            return Err(err(
+                "bad_result",
+                "Result must be landed or conflict.",
+                "Use one of those two.",
+            ));
+        }
+        if !super::landing::is_full_sha(proof.trunk_sha)
+            || !super::landing::is_full_sha(proof.tree_sha)
+        {
+            return Err(err(
+                "bad_sha",
+                "trunk_sha and tree_sha must be 40 to 64 lowercase hex digits.",
+                "Pass the full commit and tree ids.",
+            ));
+        }
+        if proof.result == "landed" {
+            let repo = self.config.landing_repo.as_ref().ok_or_else(|| {
+                err(
+                    "no_landing_repo",
+                    "This project has no repository configured for landing proofs.",
+                    "Set repo_path and trunk for the project.",
+                )
+            })?;
+            if repo.trunk != proof.trunk {
+                return Err(err(
+                    "bad_trunk",
+                    "The trunk does not match the project's trunk branch.",
+                    "Use the project's trunk.",
+                ));
+            }
+            super::landing::verify_landed_tree(repo, proof.trunk_sha, proof.tree_sha)
+                .map_err(EngineError::Tool)?;
+        }
+        self.run_tx(|store| self.landing_record_inner(store, session_id, proof, key))
     }
 
     fn landing_record_inner(
         &self,
         store: &dyn Store,
         session_id: &str,
-        record_id: &str,
-        trunk: &str,
-        landed_commit: &str,
+        proof: &LandingProof<'_>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
         if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         let _sess = self.session(store, session_id)?;
-        let lease = store.get_landing_lease(&self.config.project, trunk)?;
-        match lease {
-            Some(l) if l.holder_session.as_deref() == Some(session_id) => {}
+        let now_ep = self.clock.now_epoch();
+        match store.get_landing_lease(&self.config.project, proof.trunk)? {
+            Some(l) if l.holder_session.as_deref() == Some(session_id) => {
+                let live = l
+                    .lease_expires_at
+                    .as_deref()
+                    .is_some_and(|e| parse_epoch(e).is_some_and(|t| t > now_ep));
+                if !live {
+                    return Err(err(
+                        "lease_expired",
+                        "The landing lease has expired.",
+                        "Call landing_acquire again.",
+                    ));
+                }
+            }
             _ => {
                 return Err(err(
                     "not_lease_holder",
@@ -4150,43 +4293,234 @@ impl Engine {
                 ))
             }
         }
-        let mut rec = store
-            .get_record(record_id)
-            .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
+        let step = store
+            .get_step(proof.step_id)
+            .map_err(|_err| err("no_step", "No such step.", "Check the step id."))?;
+        if step.state != "accepted" {
+            return Err(err(
+                "not_accepted",
+                "The step is not accepted.",
+                "Only an accepted step can be landed.",
+            ));
+        }
+        let run = store.get_run(&step.run_id)?;
+        if run.state != "awaiting_landing" {
+            return Err(err(
+                "not_awaiting_landing",
+                "The run is not waiting to land.",
+                "Only a run in awaiting_landing can be landed.",
+            ));
+        }
+        let flow = Self::flow_of_run(store, &run.id).ok_or_else(|| {
+            err(
+                "no_flow",
+                "The run has no pinned flow.",
+                "Check the run's workflow.",
+            )
+        })?;
+        let land = flow.flow.iter().enumerate().find_map(|(j, entry)| {
+            let j = i64::try_from(j).ok()?;
+            match entry {
+                crate::config::workflows::FlowEntry::Land(l) if j > step.flow_index => {
+                    Some((j, l.land.by.clone()))
+                }
+                crate::config::workflows::FlowEntry::Step(_)
+                | crate::config::workflows::FlowEntry::Gate(_)
+                | crate::config::workflows::FlowEntry::File(_)
+                | crate::config::workflows::FlowEntry::Land(_) => None,
+            }
+        });
+        let Some((land_index, land_by)) = land else {
+            return Err(err(
+                "no_land_entry",
+                "The run has no land entry after this step.",
+                "Check the workflow.",
+            ));
+        };
+        let later = store
+            .list_steps_for_record(&step.record_id)?
+            .iter()
+            .any(|s| s.run_id == run.id && s.flow_index > step.flow_index);
+        if later {
+            return Err(err(
+                "not_last_step",
+                "This step is not the last step before the land entry.",
+                "Land the step that the run reached last.",
+            ));
+        }
+        if proof.result == "landed" {
+            self.check_landing_check(&land_by, proof)?;
+            self.land_step(store, session_id, step, land_index, proof, key)
+        } else {
+            self.reopen_step_on_conflict(store, session_id, step, &run.id, proof, key)
+        }
+    }
+
+    /// N5: the landed proof must name the landing role's configured check, run to exit 0.
+    fn check_landing_check(
+        &self,
+        land_by: &str,
+        proof: &LandingProof<'_>,
+    ) -> Result<(), EngineError> {
+        let configured = self
+            .config
+            .board
+            .roles
+            .roles
+            .get(land_by)
+            .and_then(|r| r.check.clone())
+            .ok_or_else(|| {
+                err(
+                    "no_role_check",
+                    "The landing role has no configured check.",
+                    "Set check on the role in roles.yaml.",
+                )
+            })?;
+        if proof.check_command != configured {
+            return Err(err(
+                "check_mismatch",
+                "The check command is not the landing role's configured check.",
+                "Run the role's configured check.",
+            ));
+        }
+        if proof.check_exit_code != 0 {
+            return Err(err(
+                "check_failed",
+                "The check did not exit 0 on the landed tree.",
+                "Fix the tree and land again.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// N5: record `landed`, release the lease and continue the run after the land entry.
+    fn land_step(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        step: Step,
+        land_index: i64,
+        proof: &LandingProof<'_>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        let now = self.now();
+        let mut rec = store.get_record(&step.record_id)?;
         rec.fields_json = {
             let mut f: serde_json::Value =
                 serde_json::from_str(&rec.fields_json).unwrap_or_else(|_err| serde_json::json!({}));
             if let Some(obj) = f.as_object_mut() {
                 obj.insert(
                     "landed_commit".into(),
-                    serde_json::Value::String(landed_commit.to_string()),
+                    serde_json::Value::String(proof.trunk_sha.to_string()),
                 );
             }
             f.to_string()
         };
         rec.status = "landed".into();
         rec.version += 1;
-        rec.updated_at = self.now();
+        rec.updated_at = now;
         store.update_record(&rec)?;
-        // Release the lease.
+        self.release_landing_lease(store, proof.trunk)?;
+        store.update_run_state(&step.run_id, "running")?;
+        let result = serde_json::json!({
+            "record_id": step.record_id, "step_id": step.id,
+            "landed_commit": proof.trunk_sha, "status": "landed"
+        });
+        self.log_event(
+            store,
+            &self.config.project,
+            Some(&step.record_id),
+            Some(&step.id),
+            Some(session_id),
+            "landing_recorded",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        // Continue the run after the land entry.
+        let mut anchor = step;
+        anchor.flow_index = land_index;
+        self.advance_run(store, &anchor)?;
+        Ok(result)
+    }
+
+    /// N5: `conflict` queues the producing step again as a new attempt. It is
+    /// not a reject verdict, so it does not move the reject loop count. The
+    /// third conflict on one step holds the record.
+    fn reopen_step_on_conflict(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        step: Step,
+        run_id: &str,
+        proof: &LandingProof<'_>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        let now = self.now();
+        let text: String = proof
+            .detail
+            .unwrap_or("landing conflict")
+            .chars()
+            .take(LANDING_DETAIL_MAX)
+            .collect();
+        let mut payload: serde_json::Value = step
+            .payload_json
+            .as_ref()
+            .and_then(|p| serde_json::from_str(p).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        let conflicts = payload
+            .get("landing_conflicts")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0)
+            + 1;
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("landing_failure".into(), serde_json::Value::String(text));
+            obj.insert("landing_conflicts".into(), conflicts.into());
+        }
+        let record_id = step.record_id.clone();
+        let step_id = step.id.clone();
+        let mut st = step;
+        st.state = "queued".into();
+        st.attempt += 1;
+        st.lease_owner = None;
+        st.lease_expires_at = None;
+        st.payload_json = Some(payload.to_string());
+        store.update_step(&st)?;
+        self.release_landing_lease(store, proof.trunk)?;
+        store.update_run_state(run_id, "running")?;
+        if conflicts >= 3 {
+            store.set_hold(&crate::store::Hold {
+                target: record_id.clone(),
+                reason: "landing_conflicts".into(),
+                who: session_id.to_string(),
+                since: now,
+            })?;
+            store.update_run_state(run_id, "held")?;
+        }
+        let result = serde_json::json!({
+            "record_id": record_id, "step_id": step_id,
+            "status": "conflict", "landing_conflicts": conflicts
+        });
+        self.log_event(
+            store,
+            &self.config.project,
+            Some(&record_id),
+            Some(&step_id),
+            Some(session_id),
+            "landing_conflict",
+            Some(key),
+            Some(&result.to_string()),
+        )?;
+        Ok(result)
+    }
+
+    fn release_landing_lease(&self, store: &dyn Store, trunk: &str) -> Result<(), EngineError> {
         store.set_landing_lease(&crate::store::LandingLease {
             project: self.config.project.clone(),
             trunk: trunk.to_string(),
             holder_session: None,
             lease_expires_at: None,
         })?;
-        let result = serde_json::json!({ "record_id": record_id, "landed_commit": landed_commit, "status": "landed" });
-        self.log_event(
-            store,
-            &self.config.project,
-            Some(record_id),
-            None,
-            Some(session_id),
-            "landing_record",
-            Some(key),
-            Some(&result.to_string()),
-        )?;
-        Ok(result)
+        Ok(())
     }
 
     // ---- M5: facts, rules, sentinels ----
