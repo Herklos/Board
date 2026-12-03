@@ -14,6 +14,7 @@ Files:
 | [06-tasks.md](06-tasks.md) | The task list: id, owner agent, dependencies, size, testable acceptance |
 | [07-open-questions.md](07-open-questions.md) | What still needs the owner |
 | [10-autonomous-work-loop.md](10-autonomous-work-loop.md) | A session keeps claiming and working items until the queue is empty, through the harness's own Stop hook, with limits and visibility |
+| [11-session-adapters.md](11-session-adapters.md) | `attach` (the default, renamed) and `drive` through a separate owner-started runner; adapter contract; T3 Code as the first candidate; terms and billing; `/loop` and `/goal` recipes |
 | [09-run-harnesses.md](09-run-harnesses.md) | (On hold.) Starting Claude Code, Codex and others from the CLI in interactive mode, what is safe with respect to the providers' terms, and what is refused |
 | [08-multi-project-agents.md](08-multi-project-agents.md) | One agent identity across projects, a shared roles library, organization-level documents inherited by projects |
 
@@ -41,6 +42,12 @@ These come from the owner and are not reopened by the plans. An agent that lands
 16. **The proposed role names are accepted** as defaults.
 17. **One agent identity can work in several projects**, with a role per project. A session still belongs to exactly one project.
 18. **Both sharing and independence.** Roles and product documents can be shared across projects through a roles library and an organization project that others inherit from; a project that shares nothing behaves as today.
+
+## Decisions taken on 2026-12-03
+
+19. **The current way agents connect is named `attach` and stays the default.** Other session adapters are allowed, with `drive` adapters started only by a separate owner-run process, never by the daemon or the web app.
+20. **T3 Code is studied as the first driving adapter instead of OpenCode.** It is built only after a spike (PL-80).
+21. **`/loop` and `/goal` are documented as recipes in the shipped skills**, with no code (PL-77).
 
 ## The same process for dev, PM and product
 

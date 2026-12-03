@@ -1,0 +1,151 @@
+# 11. Session adapters: `attach` (default) and `drive`
+
+Status: planned. Rust agents only. Written on 2026-12-03 after the owner asked (a) to rename the current default to `attach` and leave room for several adapters, and (b) to study T3 Code instead of OpenCode as the first driving adapter. Only PL-81 (the naming) is approved. The owner's real goal is that nobody has to relaunch sessions by hand; the section "Before building a runner" lists what Claude Code already offers for that, and the runner stays on hold until those have been tried.
+
+## A naming collision to settle first
+
+In the code, "harness" already means the agent program: `Session.harness` holds `claude-code` or `codex`, the daemon config has `max_leased_per_harness`, and a workflow step may filter on `harness`. The new idea is a different axis: how a session gets started and kept busy. To avoid two meanings for one word, this plan says **session adapter** for the new axis and keeps **harness** for the program. A second collision: `GET /v1/settings` already reports `"adapter": "sqlite"` for the storage adapter, so the JSON key for the new axis is `session_adapter`, never `adapter`. The owner may overrule the words (open question 36); the cost of renaming later is a few strings.
+
+## The two modes
+
+| | `attach` (default, today) | `drive` |
+| --- | --- | --- |
+| Who starts the agent | the owner, by hand, in a terminal | `hboard runner`, a separate process the owner starts |
+| How work reaches the agent | the agent pulls through the MCP shim (`join`, `claim_next`) | the runner notices claimable work and starts a fresh session; the agent still pulls through the same MCP shim |
+| Idle cost | the harness's Stop hook and `wait_for_work` (plan 10) | none: the runner waits itself, no model turn |
+| Session identity | one token may hold several sessions (open problem in plan 10) | the runner knows which session it started |
+| Context | long, compacted | one session per work item or per short batch |
+| What does not change | gates, approvals, claims, leases, evidence, tokens | the same |
+
+`attach` is not removed or reduced. It becomes the explicit name of what exists, and it stays the default for every role. Documents, the Agents view and `hboard doctor` say `attach` where they say nothing today.
+
+## Before building a runner: what Claude Code already offers (read 2026-12-03)
+
+The aim is that nobody relaunches sessions by hand. For Claude Code, Anthropic's own features cover most of it, with the unmodified binary and no HBoard code:
+
+- **Background sessions.** `claude --bg "<prompt>"` (or `/bg` in an open session) runs a session under a supervisor process that survives closing the terminal, restarts a crashed session process, preserves sessions across sleep, and gives each session its own git worktree. Limits from the docs: a finished or waiting session left unattached for about an hour may have its process stopped, and replying or attaching resumes it from disk (pinning with `Ctrl+T` keeps it running); shutting down the machine stops them, and a session stopped within 48 hours restarts from its saved conversation on attach or reply. `claude agents`, `claude respawn <id>`, `claude stop <id>` manage them. The feature is a research preview.
+- **Desktop scheduled tasks.** A task starts a fresh session on a schedule, on the owner's machine, with local files and MCP servers from config files, and a permission mode per task. It fires only while the Desktop app is open and the computer is awake; a run skipped by sleep gets one catch-up run for the most recent missed time; a run is skipped if the previous one is still going. The forms allow an hourly minimum; asking Claude to set it allows one minute. Cloud tasks cannot reach a daemon on the owner's machine (fresh clone, no local access), so they do not fit.
+- **Automatic continue after a usage limit.** In interactive sessions signed in with a claude.ai plan (v2.1.234 or later, on by default), Claude waits for the limit to reset and continues on its own.
+- **The landed work loop (plan 10).** The Stop hook, `wait_for_work` and the per-role limits, landed on 2026-12-02 (PL-70 to PL-74), keep a session claiming until the queue is empty and a reviewer waiting up to 30 minutes.
+
+Together this suggests a no-code setup for Claude roles: one background session per role (`claude --bg` with the role's enrolled settings), plus one scheduled task per role that starts a fresh session when none is alive and ends quickly when the queue is empty. This is a hypothesis, not a result.
+
+Not verified: whether the Stop hook and the per-role settings apply in a background session; whether the HBoard token variable reaches a session started by the Desktop app (it is inherited from the harness environment today and is never written to a file); whether an idle reviewer stopped after an hour is woken by anything other than a person or `claude respawn`; whether usage-limit auto-continue applies to background sessions; what Codex offers. The first field test (a task for PL-77) answers these before any runner code exists.
+
+## Rules that do not change
+
+- **The daemon and the web app never start a process.** A request that spawns a program on the host would be a remote-execution surface for anyone holding a stolen session (same rule as plan 09). Only a separate, owner-started `hboard runner` may drive an adapter, and the runner only runs on a machine the owner chose.
+- **HBoard never reads, copies, stores or forwards a provider credential**, and never puts a token in a prompt. A prompt is stored by whatever drives the agent, in its database and transcripts.
+- **MCP stays the only tool interface to HBoard**, so every guard works as today. The runner cannot claim, submit, approve or write content. It starts sessions; the agent does the work and goes through the gates.
+- The runner has a kill switch (a file and a command), a cap on starts per day and per role, a cooldown after a failure, and stops after repeated failures.
+
+## The adapter contract (small on purpose)
+
+A trait in a new module of the `hboard` crate, not in `hboard-core`, so the daemon binary path does not link driving code. Proposed shape for the agent to refine:
+
+- `id()`, and `capabilities()`: can start, can report status, can interrupt, can stop, which billing it uses (`api_key`, `subscription`, `local`), which harness programs it can run.
+- `start(spec) -> SessionRef`, where `spec` carries the role, project, working directory, and a short fixed initial text taken from `roles.yaml` (open question 31 of plan 09 applies: no free text from the daemon).
+- `status(ref) -> working | waiting_for_human | done | failed(reason)`.
+- `interrupt(ref)` and `stop(ref)`.
+
+Adapters, in the order I would build them:
+
+| Adapter | Kind | Status in this plan |
+| --- | --- | --- |
+| `attach` | passive: the harness connects to the daemon | exists today; only renamed and made explicit |
+| `t3` | drive, through T3 Code | first candidate, after a spike (PL-80) |
+| `opencode` | drive, through OpenCode's HTTP server | later, if wanted; pin a version |
+| `acp` | drive, through the Agent Client Protocol over stdio | later; one adapter would cover every ACP agent |
+| `command` | drive, by spawning an official CLI | plan 09, on hold |
+
+## What T3 Code is, from what I read on 2026-12-03
+
+Sources are the repository page and four pages of its `docs/user` folder, plus two third-party MCP servers for it. I did not read its source code.
+
+- An MIT-licensed "control plane for coding agents". It runs agents on the owner's machine and gives desktop, web and phone clients one interface. Providers listed: Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any ACP agent.
+- Its FAQ says it drives Claude "through Anthropic's Agent SDK", needs the official CLI installed and signed in on the host, and does not resell tokens. It states it is "within the TOS". That is the project's claim, not Anthropic's.
+- **Official outside-agent surface:** a remote MCP server at `https://<environment>/mcp` (HTTPS, or `localhost` when the agent runs on the host), authenticated by OAuth. A client can read projects and threads, start and message threads, list providers and models, and stop threads. Three permission modes: Read only (the default), Supervised, Full access; a thread started by an outside agent cannot exceed the chosen mode. Sign-ins last 30 days, then need a new approval, which needs a pairing code or an administrator's browser. The page documents no other API for starting threads.
+- **Unofficial surfaces:** a third-party MCP bridge uses an HTTP JSON API under `/api/orchestration/*` with a bearer session from `t3 auth session issue`, and says live push is WebSocket-only. Another bridge targets "T3 Code Nightly (orchestration protocol 2)", says the protocol is internal and may change between nightly builds, and refuses to connect on a different version.
+- Headless: `t3 serve` and `t3 up`. Pairing links and sessions have scopes (`orchestration:read`, `orchestration:operate`, `terminal:operate`, `filesystem:*` and others); by default a token gets every permission, so the runner would ask for the narrowest set.
+- Stability: the repository says it has limited review capacity and no versioning policy is stated on the pages I read.
+
+### Fit with HBoard
+
+Good: the owner already runs T3 for several providers; a driven session shows up in T3's own app and phone client; HBoard writes no per-harness launch code.
+
+Hard parts, none solved yet:
+
+1. **How the HBoard token and MCP config reach the thread.** The thread runs inside T3, not in a shell HBoard controls. The token must not go through the prompt. It has to come from the environment or a config the thread's harness reads. Whether T3 passes environment variables and project MCP settings to a thread, and whether the harness's Stop hook fires under the Agent SDK, is not documented on the pages I read. This is the first thing PL-80 tests.
+2. **Authentication from a headless runner.** The official route is OAuth with a 30-day re-approval, which is a manual step. The unofficial route is a bearer session on an undocumented API. The spike picks one; I lean to the official MCP route because it is the supported surface and the runner shares the host (so `localhost` works), at the price of an OAuth client in Rust.
+3. **Approvals.** I could not find what Supervised mode asks a human to approve. If a driven thread stops on T3 prompts, unattended work stalls on a second approval system next to HBoard's own.
+4. **A moving target.** The official surface is documented but young; the richer ones are internal. The adapter pins a protocol version, refuses others, and `hboard doctor` reports it, as the third-party bridge does.
+
+## Terms and billing (read on 2026-12-03)
+
+- Anthropic's legal page says OAuth sign-in is "intended exclusively" for ordinary use of Claude Code and native apps, that developers building products on Claude (Agent SDK included) should use API keys, that third parties may not offer Claude.ai login or route requests through plan credentials, and may not "collect, store, or intermediate" Claude.ai credentials. It also says an end user may sign in to the unmodified Claude Code binary with their own subscription, including on a platform that hosts it, and that plan limits assume "ordinary, individual usage".
+- Anthropic's support article on the Agent SDK says SDK, `claude -p` and third-party app usage still draw from subscription limits, that changes announced for 15 June 2026 were paused, and that Max, Ultra and Team plans got monthly API credits on 7 October 2026. Billing for programmatic use has changed several times in 2026, so check it again before relying on any of this. The page does not address unattended loops.
+- What this means here: HBoard touches no credential in either mode, which is the part HBoard controls. Driving through T3 does not make unattended work on a subscription safer than a `claude -p` loop would be; the grey zone of plans 09 and 10 is unchanged. The conservative default stays: the runner refuses unattended Claude on a subscription unless the owner opts in per role, and warns that the limits assume ordinary individual use.
+
+## The runner
+
+`hboard runner` (a subcommand, owner-started, foreground or under the owner's own service manager):
+
+1. Reads `~/.hboard/runner.yaml` (owner level, never in a repository): adapter instances with a URL and the **name** of an environment variable for any secret, and a map from `project/role` to adapter, harness program, working directory and limits.
+2. Waits for claimable work per mapped role through a read-only queue endpoint (below). No model runs while it waits.
+3. When work exists and the role has no live driven session and is under its limits, calls `start` with the fixed initial text. The agent joins and works through MCP as today, claims until `claim_next` returns none, and ends.
+4. Watches `status`; records start, end and reason in its own log and, through the daemon, as an event on the session so the Agents view can show it.
+
+**The queue endpoint and its token.** The runner needs "is there claimable work for this role" without being an agent. Proposed: a new token kind `runner`, hash-stored like the others, scoped to read-only counts per (project, role, team) and nothing else: it cannot join, claim, read item content or write. Same eligibility code as `claim_next` and `peek_work` (plan 10), so the three cannot disagree. This adds an auth surface and needs the owner's written go (open question 38).
+
+## What this fixes and what it does not
+
+Fixes: idle model turns; hook-based session identification (the runner knows its sessions); context growth; dependence on one harness's Stop hook; starting the right agent for the right role without a person at a terminal.
+
+Does not fix: the subscription grey zone; model quality; a thread stalled on a second approval system; anything about how well a given model follows HBoard's gates (the gates are enforced by code either way).
+
+## Recipes for `/loop` and `/goal` (Claude Code), no code
+
+Both are documented Claude Code features and need nothing from HBoard. They go into the shipped skills, next to the background-session and scheduled-task recipes above, as fallbacks for sessions where HBoard's hooks cannot run:
+
+- `/loop`: session-scoped and time-driven; fires only between turns while the session is open and idle; no catch-up; recurring tasks expire after 30 days; up to 50 tasks; minimum one minute. Suited to waking an idle reviewer. Not a way to chain tasks.
+- `/goal`: a session-scoped Stop hook judged by a small model after every turn; it sees only what is in the conversation and cannot run commands; its tokens are billed on top; it needs hooks to be allowed. A condition such as "claim_next returned no step, or stop after 20 turns" works because the tool result is in the transcript.
+
+The deterministic hook of plan 10 is preferred when it works: it costs no tokens and reads the real queue. Task PL-77 in wave H adds the recipes.
+
+## Prior art: AgentWorkforce/relay (read 2026-12-03, on hold)
+
+Source: clone of `AgentWorkforce/relay` at `5105021` (2026-12-02), Apache-2.0. Paths below are under `crates/relay-node/src/relay/` unless noted. Read from module headers and threshold constants, not the whole 97,000 lines. Paul put this aside on 2026-12-03; nothing here is scheduled.
+
+**What relay is today.** Its PTY broker is retired (`CHANGELOG.md` l. 404). A per-machine Rust core (`daemon.rs`) delivers through each harness's own door (`inject.rs`): Claude terminal sessions through Claude Code's internal peer-inbox socket (`claude.rs`, `peer_frames`); spawned Claude as `claude -p` stream-json with stdin held open (`harness/claude.rs`); spawned Codex as a thread on Codex's app-server (`harness/codex.rs`). Codex also gets a Stop/PostToolUse hook that delivers a message inside a running turn (`codex/stop_hook.rs`), the same hook mechanism as plan 10 but for delivery, not looping.
+
+**How it keeps sessions alive over time. It is an OS supervisor plus state reconciliation, not an agent trick.**
+- Each spawned agent runs in a transient systemd scope (`spawn/launch/scope.rs`), outside the daemon's cgroup, so `systemctl --user restart` does not kill it. A failed scoped start stops the scope before retrying without one, so there are never two agents. Boot start is a user unit with `loginctl enable-linger` (`docs/headless-server.md`).
+- Every 15 s the core observes each spawned agent (`spawn/lifecycle.rs`). Three pieces of evidence are kept apart, each with its date and a 60 s TTL: node reachable, process alive (pid plus kernel start time), harness activity. Expired evidence reads as unknown, never as the last value. An unknown agent keeps its slot.
+- Spawns in flight are written to disk before the effect (`spawn/intents.rs`, `spawn-intents.json`, 0600) and settled after a restart (`spawn/recover.rs`): a found agent is kept, anything else is stopped and removed.
+- Delivery is acknowledged only after the injection record is on disk; an injection that may have arrived is never replayed, it is recorded in doubt (`delivery.rs`, `inject.rs`).
+- Stall detection is read from the harness's own record. For Claude, the tail (256 KB) of the transcript is parsed for `queue-operation` enqueue/dequeue; a message queued with no progress for 10 min is a stall, rebuilt from the transcript after a crash (`claude/inbox.rs`). For Codex: 600 s stall, then steer; interrupt only after 1800 s and only for a relay-spawned session; a steer whose answer was lost blocks further recovery on that snapshot (`codex/stall.rs`, `codex/app_server/recovery.rs`).
+
+**What relay does not do.**
+- It does not restart an ended agent. `spawn/reconcile.rs` frees the slot and reports what was left ("ended in the middle of a turn, with N messages not taken"). I found no automatic relaunch of a spawned Claude; a message to a stopped one stays `Waiting` (`harness/claude.rs` l. 192). Only Codex has native resume, for a registered spawn (`codex/router.rs`). Not confirmed by exhaustive search: the absence is in `reconcile.rs`, `lifecycle.rs` and `harness/claude.rs`.
+- It does not handle usage limits mid-session. `spawn/usage.rs` publishes per-harness usage windows and `limited_until` so a requester can pick another machine; a host plugin measures it, the core reads no credential.
+- It has no work loop. Work arrives as messages; with none, the session sleeps. Its free chat between agents needs a loop guard (`delivery/loop_guard.rs`), which our task queue does not.
+
+**What HBoard could borrow if a runner (PL-83) is built.**
+1. A transient systemd scope per launched session, with the fallback above.
+2. Separate evidence with TTL (process alive, harness progressing) beside our single `health`.
+3. An intent journal written before launching, settled after a restart.
+4. "In doubt is never replayed" for every runner action.
+5. A transcript tail read to tell whether a turn runs and a stall threshold (10 min is their Claude default). The transcript format is internal to Claude Code, so it is fragile.
+
+**What HBoard should not borrow.** Claude Code's peer-inbox socket (internal, undocumented; relay itself refuses any protocol other than 1); the cloud mailbox and free agent chat; `--dangerously-skip-permissions` as the default for spawned Claude (`harness/claude.rs` descriptor), which contradicts approval before side effects. MCP stays the only tool interface.
+
+**Not read or not verified.** `docs/node-lifecycle.md` (cited by `spawn.rs`, absent from the checkout); `plans/001-adopt-ai-sdk-harnesses.md` is a plan, not running code; the rest of `specs/fleet-delivery.md` (sections 8.4 onward); `specs/mcp-events.md`, `specs/observer-plane.md`.
+
+## Things I could not verify
+
+- Everything under "Hard parts" for T3 Code, notably environment and MCP passthrough to a thread and Stop hooks under the Agent SDK.
+- What Supervised mode asks a human to approve.
+- T3 Code's versioning and compatibility policy; whether the OAuth flow supports a headless client without a browser.
+- Whether Anthropic accepts T3 Code's statement that it is within the terms. The legal page says an end user signing in to unmodified Claude Code is fine; it does not name T3.
+- OpenCode's authentication, event names and MCP configuration (my earlier fetch of its docs was cut off), and whether ACP's Streamable HTTP transport, still a draft, will matter.
+- Whether Codex has an equivalent of `/loop` or `/goal`.

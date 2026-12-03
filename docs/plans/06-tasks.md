@@ -88,6 +88,21 @@ Size is S (under a day), M (one to three days), L (more than three days) of agen
 | PL-74 | R | S | PL-70 | `queue` and `next` fields in `submit` and `verify` results | Present when work remains; absent keys do not break existing tests |
 | PL-75 | R | S | PL-71 | Update the shipped skills (build, verify, plan) with the loop and idle rules and one shared standing text used by the session-start hook | Skill text and hook text come from one source (test) |
 | PL-76 | U | S | PL-02, PL-70 | Agents view shows loop state and reason for stopping; Needs you shows a stuck session | Browser check with a fixture world |
+| PL-77 | R | S | PL-75 | Recipes for keeping roles alive without a person (plan 11): `claude --bg`, a Desktop scheduled task, `/loop`, `/goal`, in the shipped skills and the field-test checklist, from the same single source as the standing text of PL-75; plus a field-test script that answers the "not verified" list of plan 11 | Skill text carries each recipe with its limits; the single-source test still passes; the checklist has one line per unverified question with its observed answer once run |
+
+## Wave I: session adapters and the runner (plan 11)
+
+ON HOLD except PL-81 (approved on 2026-12-03). The owner's goal is that nobody relaunches sessions by hand. The official features listed in plan 11 are tried first (PL-77); the runner is built only if they fall short.
+
+| Id | Agent | Size | Depends on | What | Acceptance |
+| --- | --- | --- | --- | --- | --- |
+| PL-80 | R | S | none | Spike, no merge to the product code: against a real T3 Code server, answer the "hard parts" of plan 11 (token and MCP config reaching a thread, Stop hook under the Agent SDK, what Supervised mode asks, headless OAuth, protocol version) and write the findings with the exact versions | A notes file with each question answered yes, no or untested, with the command or screen that shows it; a recommendation on the authentication route |
+| PL-81 | R | S | none | Name the current behaviour `attach`: a `SessionAdapter` enum with one variant, an additive `session_adapter: "attach"` on each session of `GET /v1/agents`, docs wording. No trait, no migration, no config key until a second adapter exists | No behaviour change: existing tests and golden files pass unchanged except the one added key; the key is `session_adapter`, never `adapter` (storage already uses it); docs name the default |
+| PL-82 | R | S | PL-70 | `runner` token kind and a read-only long-poll queue endpoint (counts per project, role, team), sharing the eligibility code of `claim_next` and `peek_work`. Needs the owner's go (new auth surface) | Property test: the count is above zero exactly when `claim_next` would return a step; a runner token cannot join, claim, read content or write; revoke works at once |
+| PL-83 | R | M | PL-81, PL-82 | `hboard runner`: `~/.hboard/runner.yaml` validation with codes, kill switch file and command, caps per day and per role, cooldown, stop after repeated failures, a fake adapter for tests; the daemon crates do not link the driving code | Fake-adapter tests for every limit with injected time; a test fails if the daemon binary path pulls the adapter module |
+| PL-84 | R | M | PL-80, PL-83 | `t3` adapter as PL-80 recommends: start, status, interrupt, stop; protocol version pinned and others refused; no secret in a prompt or log | A fake T3 server in tests; version mismatch refused with its code; a canary token never appears in any output |
+| PL-85 | R | S | PL-83 | Billing guard and doctor: each adapter instance declares `api_key`, `subscription` or `local`; unattended Claude on a subscription refused without a per-role opt-in; doctor reports adapter reachability, version and limits | One test per refusal and per doctor warning; the opt-in text names the terms issue |
+| PL-86 | U | S | PL-02, PL-83 | Agents view shows `attach` or driven-by, runner status and the exact command to start the runner, read only | Browser check with a fixture world; nothing in the app starts a process |
 
 ## Wave E: later
 
@@ -97,6 +112,8 @@ Size is S (under a day), M (one to three days), L (more than three days) of agen
 | PL-41 | R, U | L | Portfolio view across projects |
 | PL-42 | R | M | Native S3-compatible mirror target, after the shared HTTP client decision |
 | PL-43 | R | M | Built-in encryption for mirror sets |
+| PL-44 | R | M | `opencode` adapter on OpenCode's HTTP server with a pinned version, if wanted |
+| PL-45 | R | M | `acp` adapter over stdio, one adapter for every ACP agent, if wanted |
 
 ## Suggested order and parallelism
 

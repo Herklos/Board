@@ -39,6 +39,14 @@ Status: four answered on 2026-12-02 (marked Decided), the rest waiting for the o
 | 33 | **Decided: on by default for reviewers.** Idle waiting for a reviewer staying alive for new work | 30 minutes for roles with `independent_of`, 0 for other roles, overridable per role | PL-73 |
 | 34 | How far to push unattended loops on a subscription, given the grey zone described in plans 09 and 10 | Keep the conservative defaults; use an API key for long unattended work | PL-70 |
 | 35 | Where hooks are written (user level or project level) | The role's own directory created by enroll, so nothing global changes | PL-72 |
+| 36 | **Decided: the current default is named `attach`, and several adapters are possible.** Word for the new axis: "session adapter", because `harness` already means the agent program in the code (`Session.harness`, `max_leased_per_harness`) | Keep `harness` for the program, say "session adapter" for the axis; overrule if you prefer another word | PL-81 |
+| 37 | **Decided: study T3 Code, not OpenCode, as the first driving adapter.** Build it only after the spike says the token and MCP config can reach a thread | Spike first (PL-80); `opencode` and `acp` stay later (PL-44, PL-45) | PL-80, PL-84 |
+| 38 | A new `runner` token kind with read-only queue counts, or reuse an agent token for the runner | New kind: it cannot join, claim or write. Adds an auth surface, so it needs your go | PL-82 |
+| 39 | Runner limits | One live driven session per role, 20 starts per day per role, 5 minutes cooldown after a failure, stop after 3 failures in a row | PL-83 |
+| 40 | T3 permission mode and authentication route for the runner | Supervised, official MCP with OAuth on localhost; decided after the spike | PL-80, PL-84 |
+| 41 | Unattended Claude on a subscription through a driven session | Refused unless opted in per role, same stance as questions 29 and 34 | PL-85 |
+| 42 | Where the runner configuration lives | `~/.hboard/runner.yaml`, owner level, never in a repository, secrets by environment variable name only | PL-83 |
+| 43 | Try the official features (background sessions, Desktop scheduled tasks, usage-limit auto-continue) before building any runner | Yes: PL-77 field test first; the runner and the `t3` adapter stay on hold until it shows what is missing | PL-77, PL-83 |
 
 ## Anytype through its MCP server instead of its REST API
 
