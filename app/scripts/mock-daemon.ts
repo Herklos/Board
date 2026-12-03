@@ -1,3 +1,5 @@
+import { loopWorld, type WorldName } from './world';
+
 const fixtureSecret = 'fake-ui-secret';
 
 const errorStatus: Record<string, number> = {
@@ -39,7 +41,7 @@ const events = [41, 42].map(seq => ({
   session_id: null, kind: 'fixture', idempotency_key: null, result_json: null,
 }));
 
-export async function mockDaemon(request: Request): Promise<Response> {
+export async function mockDaemon(request: Request, world: WorldName = 'solo-day'): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
   const method = request.method;
@@ -78,7 +80,7 @@ export async function mockDaemon(request: Request): Promise<Response> {
     } });
   }
   const bearer = request.headers.get('Authorization')?.startsWith('Bearer ') === true;
-  const ownerInfo = pathname === '/v1/settings' || pathname === '/v1/about' || pathname === '/v1/agents';
+  const ownerInfo = pathname === '/v1/settings' || pathname === '/v1/about' || pathname === '/v1/agents' || pathname === '/v1/needs-you';
   if (ownerInfo && bearer && !fakeSession) {
     return Response.json({
       ok: false,
@@ -86,10 +88,12 @@ export async function mockDaemon(request: Request): Promise<Response> {
     }, { status: 403 });
   }
   if (pathname.startsWith('/v1/') && !fakeSession) return error('no_ui_cookie');
+  const loop = loopWorld(world);
   if (method === 'GET' && pathname === '/v1/needs-you') {
     return Response.json({
       approvals, needs_check: [], waiting_spec_rows: [],
       holds: [{ target: 'default#r1', reason: 'Verifier evidence pending', who: 'owner', since: epoch, record: recordContext[1] }],
+      questions: [], ...loop.inbox,
     });
   }
   const since = Number(url.searchParams.get('since') ?? 0);
@@ -163,18 +167,19 @@ export async function mockDaemon(request: Request): Promise<Response> {
       ],
       identities: [
         {
-          id: 'builder-fixture', live_session_count: 2,
+          id: 'builder-fixture', live_session_count: loop.sessions.length - (world === 'solo-day' ? 1 : 0),
           machines: [
             { name: 'fixture', created_at: epoch, last_seen_at: epoch, revoked_at: null },
             { name: 'old-laptop', created_at: '1780000000', last_seen_at: null, revoked_at: epoch },
           ],
           projects: [
-            { project, role: 'builder', unknown_role: false, sessions: [
-              { id: 'session-active', harness: 'ui-fixture', model: 'claude-sonnet', model_family: 'anthropic', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'active' },
-              { id: 'session-quiet', harness: hostile, model: long, model_family: 'fixture', machine: 'fixture', started_at: 'not-a-time', last_seen_at: 1780000000, health: 'quiet' },
+            { project, role: loop.role, unknown_role: false, sessions: world === 'empty' ? [] : [
+              ...(world === 'solo-day' ? [] : [loop.sessions[2]]),
+              { loop: loop.sessions[0]?.loop, id: 'session-active', harness: 'ui-fixture', model: 'claude-sonnet', model_family: 'anthropic', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'active' },
+              { loop: loop.sessions[1]?.loop, id: 'session-quiet', harness: hostile, model: long, model_family: 'fixture', machine: 'fixture', started_at: 'not-a-time', last_seen_at: 1780000000, health: 'quiet' },
             ] },
-            { project: 'secondary', role: 'planner', unknown_role: false, sessions: [
-              { id: 'session-risk', harness: 'ui-fixture', model: 'gpt-test', model_family: 'openai', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'at_risk' },
+            { project: 'secondary', role: 'planner', unknown_role: false, sessions: world === 'empty' ? [] : [
+              { loop: loop.sessions[3]?.loop, id: 'loop-3', harness: 'ui-fixture', model: 'gpt-test', model_family: 'openai', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'at_risk' },
             ] },
           ],
         },
@@ -194,6 +199,6 @@ export async function mockDaemon(request: Request): Promise<Response> {
 }
 
 if (import.meta.main) {
-  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: mockDaemon });
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => mockDaemon(request) });
   console.log(server.url.href);
 }

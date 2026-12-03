@@ -1,7 +1,7 @@
 import type { BoardRecord, Inbox, RecordContext } from './api';
-import { parseObject, sanitizeText } from './text';
+import { asObject, parseObject, sanitizeText } from './text';
 import { holdExplanation } from './strings';
-import { relativeAge } from './time';
+import { shownTime, relativeAge } from './time';
 
 export function recordTitle(record: BoardRecord): string {
   const title = parseObject(record.fields_json).title;
@@ -21,6 +21,27 @@ function evidenceFrom(summary: string): string {
   return typeof structured === 'string'
     ? sanitizeText(structured)
     : /^test evidence:\s*(.+)$/im.exec(summary)?.[1]?.trim() ?? '';
+}
+
+export function presentStuckSessions(value: unknown, project: string, now: number) {
+  if (!Array.isArray(value)) return [];
+  const text = (input: unknown) => typeof input === 'string' ? sanitizeText(input) : '';
+  return value.flatMap((row, index) => {
+    const item = asObject(row);
+    if (item.kind !== 'stuck_session' || typeof item.id !== 'string' || !item.id) return [];
+    const record = typeof item.record_id === 'string' ? item.record_id : '';
+    const source = typeof item.project === 'string' && item.project ? item.project : project;
+    return [{
+      key: 'stuck:' + index,
+      who: [item.identity, item.role, item.harness, item.machine].map(text).filter(Boolean).join(' · ') || 'Unknown session',
+      step: text(item.step_id),
+      record: text(record),
+      recordId: record,
+      projectQuery: '?project=' + encodeURIComponent(source.toWellFormed()),
+      age: shownTime(item.stopped_at, now),
+      evidence: text(item.evidence),
+    }];
+  });
 }
 
 export function presentInbox(
@@ -51,6 +72,7 @@ export function presentInbox(
   });
   return {
     items: [...approvals, ...holds],
+    stuckSessions: presentStuckSessions(inbox.stuck_sessions, project, now()),
     waiting: [
       ...(inbox.needs_check ?? []).map(step => ({ id: 'step:' + step.id, title: sanitizeText(step.name || step.id) })),
       ...(inbox.waiting_spec_rows ?? []).map(record => ({ id: 'record:' + record.id, title: recordTitle(record) })),

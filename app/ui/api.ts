@@ -96,6 +96,7 @@ export interface BoardEvent {
   result_json: string;
 }
 export interface Inbox {
+  stuck_sessions?: unknown;
   approvals: Approval[];
   holds: Hold[];
   needs_check: Step[];

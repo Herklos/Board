@@ -250,6 +250,16 @@ shape Waiting
   id: string
   title: string
 
+shape StuckSession
+  key: string
+  who: string
+  step: string
+  record: string
+  recordId: string
+  projectQuery: string
+  age: string
+  evidence: string
+
 shape Inbox
   ok: bool
   unauthorized: bool
@@ -257,6 +267,7 @@ shape Inbox
   next: string
   items: InboxItem[]
   waiting: Waiting[]
+  stuckSessions: StuckSession[]
   allCount: number
   approvalCount: number
   holdCount: number
@@ -357,6 +368,9 @@ shape AgentSession
   lastSeen: string
   health: string
   healthKey: string
+  loopState: string
+  loopCounters: string
+  stuck: bool
 
 shape AgentProject
   key: string
@@ -981,7 +995,7 @@ component InboxView
               text `${labels.approvals} ${data.approvalCount}`
             button class=Filter aria-pressed=(filter == "hold") press=choose("hold") testId="filter-holds"
               text `${labels.holds} ${data.holdCount}`
-          if shown.length == 0
+          if shown.length == 0 and data.stuckSessions.length == 0
             text labels.emptyInbox color="muted" padding=12 role="status"
           for item in shown key=item.key
             link class=InboxCard href=(path("needsItem", item.key) + projectQuery) aria-current=(item.key == selected ? "page" : "false") testId=`inbox-${item.key}`
@@ -997,6 +1011,22 @@ component InboxView
               text labels.waiting role="heading" aria-level=2 font-weight=600
               for item in data.waiting key=item.id
                 text item.title color="ink-3" overflow-wrap="anywhere"
+          if data.stuckSessions.length > 0
+            column gap=8 min-width=0 testId="stuck-sessions"
+              text "Stuck sessions" role="heading" aria-level=2 font-weight=600 overflow-wrap="anywhere"
+              for item in data.stuckSessions key=item.key
+                column class=Card gap=6 padding=12 min-width=0
+                  text item.who font-weight=600 overflow-wrap="anywhere"
+                  text (item.age == "unknown" ? "Stop time unknown" : "Stopped " + item.age) color="muted" overflow-wrap="anywhere"
+                  text (item.step == "" ? "Step unavailable" : "Step " + item.step) overflow-wrap="anywhere"
+                  if item.recordId != ""
+                    link class=NavLink href=(path("record", item.recordId) + item.projectQuery)
+                      text ("Record " + item.record) overflow-wrap="anywhere"
+                  else
+                    text "Record unavailable"
+                  if item.evidence != ""
+                    text item.evidence overflow-wrap="anywhere"
+                  text "The session stopped asking for work after rounds without progress. The step stays leased until it lapses." overflow-wrap="anywhere"
       if wide or selected != ""
         column class=Card flex=1 width="100%" min-width=0 box-sizing="border-box" padding=20 gap=12 testId="inbox-detail"
           if not wide
@@ -1561,6 +1591,8 @@ component AgentsScreen
                     text `${labels.createdAt} ${session.started}` overflow-wrap="anywhere"
                     text `${labels.lastSeen} ${session.lastSeen}` overflow-wrap="anywhere"
                     text `${labels.health} ${session.health}` color=(session.healthKey == "active" ? "accent-ink" : session.healthKey == "quiet" ? "amber-ink" : session.healthKey == "at_risk" ? "red-ink" : "ink") overflow-wrap="anywhere"
+                    text session.loopState color=(session.stuck ? "red-ink" : "ink") background-color=(session.stuck ? "red-wash" : "ground") border-radius=4 overflow-wrap="anywhere" testId="session-loop"
+                    text session.loopCounters color="ink-3" overflow-wrap="anywhere"
             column gap=4 min-width=0 testId=`identity-status-${identity.key}`
 
 style SectionTitle

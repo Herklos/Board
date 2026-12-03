@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { presentAgents, quietLine } from '../ui/agents';
+import { presentAgents, presentLoop, quietLine } from '../ui/agents';
 import { mockDaemon } from './mock-daemon';
 
 const now = Date.parse('2026-12-01T08:30:00Z');
@@ -77,5 +77,47 @@ test('a role bearer is refused the owner info routes', async () => {
     const body = await response.text();
     expect(body).toContain('wrong_credential');
     expect(body.includes(token)).toBe(false);
+  }
+});
+
+
+test('loop projection names all known stops and preserves a future reason as text', () => {
+  for (const [reason, plain] of Object.entries({
+    queue_empty: 'queue empty', task_limit: 'task limit reached', no_progress: 'no progress',
+    idle_expired: 'idle wait expired', daemon_down_never_recorded: 'daemon unavailable',
+    '<img onerror="canary">': '<img onerror="canary">',
+  })) {
+    expect(presentLoop({ state: 'stopped', reason })).toMatchObject({
+      loopState: 'Stopped: ' + plain, stuck: reason === 'no_progress',
+    });
+  }
+  expect(presentLoop({ state: 'waiting', idle_used_secs: 95, tasks: 2, continues: 3 })).toEqual({
+    loopState: 'Waiting for work (1 min 35 sec so far)',
+    loopCounters: '2 submitted, 3 rounds without progress', stuck: false,
+  });
+  for (const value of [undefined, [], false, { state: 3, tasks: -1, continues: '3' }]) {
+    expect(presentLoop(value)).toEqual({
+      loopState: 'Loop state unavailable', loopCounters: '0 submitted, 0 rounds without progress', stuck: false,
+    });
+  }
+});
+
+test('loop worlds preserve the old inbox shape and exercise all states in busy worlds', async () => {
+  for (const world of ['solo-day', 'overnight', 'crowded', 'empty', 'degraded', 'hostile', 'multilingual', 'many-projects'] as const) {
+    const read = async (path: string) => (await mockDaemon(new Request('http://fixture' + path, {
+      headers: { Cookie: 'hboard_ui=fake-session' },
+    }), world)).json();
+    const inbox = await read('/v1/needs-you');
+    const directory = await read('/v1/agents');
+    const sessions = directory.identities[0].projects.flatMap((project: { sessions: unknown[] }) => project.sessions);
+    expect(sessions.every((session: { loop?: unknown }) => session.loop)).toBe(true);
+    if (world === 'solo-day') expect(inbox).not.toHaveProperty('stuck_sessions');
+    if (world === 'empty' || world === 'degraded') expect(inbox.stuck_sessions).toEqual([]);
+    if (world === 'overnight' || world === 'crowded') {
+      expect(sessions.map((session: { loop: unknown }) => presentLoop(session.loop).loopState)).toEqual(
+        expect.arrayContaining(['Working', 'Waiting for work (1 min 35 sec so far)', 'Stopped: queue empty', 'Stopped: no progress']),
+      );
+      expect(inbox.stuck_sessions).toHaveLength(1);
+    }
   }
 });

@@ -22,16 +22,41 @@ const hostile = [
   'Donaudampfschifffahrtsgesellschaftskapitän'.repeat(4),
 ];
 
+// These payloads exercise loop states the real fixture daemon does not seed.
+export function loopWorld(name: WorldName) {
+  const working = { state: 'working', reason: '', tasks: 0, continues: 0, idle_used_secs: 0 };
+  const waiting = { ...working, state: 'waiting', tasks: 2, idle_used_secs: 95 };
+  const stopped = { ...working, state: 'stopped', reason: 'queue_empty', tasks: 1 };
+  const stuck = { ...working, state: 'stopped', reason: 'no_progress', continues: 3 };
+  const stress = name === 'hostile';
+  const role = stress ? '<img onerror="canary">' : 'builder';
+  const machine = stress ? 'A'.repeat(400) : name === 'multilingual' ? 'Montréal · 東京' : 'fixture';
+  const loops = name === 'empty' ? [] : [
+    working, waiting, stress ? { ...stopped, reason: 'javascript:canary' } : stopped, stuck,
+  ];
+  const sessions = loops.map((loop, index) => ({
+    id: 'loop-' + index, harness: 'ui-fixture', model: 'gpt-test', model_family: 'openai',
+    machine, started_at: 1780000000, last_seen_at: 1780000000, health: 'active', loop,
+  }));
+  const items = sessions.length ? [{
+    id: 'loop-3', kind: 'stuck_session', project: 'default', session_id: 'loop-3',
+    identity: 'builder-fixture', role, harness: 'ui-fixture', machine, step_id: 's0', record_id: 'r0',
+    reason: 'no_progress', continues: 3, stopped_at: 1780000000, last_call_at: 1780000000,
+    evidence: stress ? '<script>canary evidence</script>' : 'Three rounds without progress on step s0.',
+  }] : [];
+  return { sessions, role, inbox: name === 'solo-day' ? {} : { stuck_sessions: name === 'degraded' ? [] : items } };
+}
+
 function clip(value: string) {
   return Array.from(value).slice(0, 400).join('');
 }
 
-// JSON is valid YAML. Only the hostile and multilingual worlds replace the
-// example roles, and only with strings the daemon accepts (title and
+// Only the hostile and multilingual worlds override selected example roles
+// using strings the daemon accepts (title and
 // description at most 400 characters). An omitted families list keeps the
 // built-in model families. Planner has no description in the hostile world
 // so the missing-description flag is real data.
-function fixtureRoles(name: WorldName): string | null {
+function fixtureRoles(name: WorldName) {
   if (name !== 'hostile' && name !== 'multilingual') return null;
   const corpus = name === 'hostile' ? hostile : multilingual;
   const mark = name === 'hostile' ? 'A'.repeat(400) : clip(corpus[6] ?? 'note');
@@ -60,7 +85,7 @@ function fixtureRoles(name: WorldName): string | null {
     independent_of: 'builder',
   };
   const planner = name === 'hostile' ? base('plan') : { ...base('plan'), description };
-  return JSON.stringify({ roles: { planner, builder, reviewer } });
+  return { planner, builder, reviewer };
 }
 
 class World {
@@ -310,7 +335,11 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
           'name: world-gate\napplies_to: task\nflow:\n  - step: builder.implement\n  - gate: human.approve\n    then: { status: approved }\n');
       }
       const roles = fixtureRoles(name);
-      if (roles && project !== 'Broken') await writeFile(join(path, '.hboard/roles.yaml'), roles);
+      if (roles && project !== 'Broken') {
+        const rolesPath = join(path, '.hboard/roles.yaml');
+        const example = Bun.YAML.parse(await readFile(rolesPath, 'utf8')) as { roles: Record<string, unknown> };
+        await writeFile(rolesPath, JSON.stringify({ ...example, roles: { ...example.roles, ...roles } }));
+      }
       configs.push({ name: project, repo_path: path, trunk: 'main', adapter: 'sqlite', db_path: join(path, 'board.db') });
     }
     // JSON is a subset of YAML. Raise the fixture's rate limit so bulk seeding

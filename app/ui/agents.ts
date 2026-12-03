@@ -1,5 +1,6 @@
 import type { ApiResult } from './api';
 import { asObject, sanitizeText } from './text';
+import { loopCopy, loopReasons } from './strings';
 import { shownTime } from './time';
 
 export interface AgentFlag { text: string }
@@ -31,6 +32,9 @@ export interface AgentSession {
   lastSeen: string;
   health: string;
   healthKey: string;
+  loopState: string;
+  loopCounters: string;
+  stuck: boolean;
 }
 export interface AgentProject {
   key: string;
@@ -79,6 +83,24 @@ function health(value: unknown): { health: string; healthKey: string } {
   if (value === 'at_risk') return { health: 'At risk', healthKey: 'at_risk' };
   const shown = text(value);
   return { health: shown || 'unknown', healthKey: 'other' };
+}
+
+export function presentLoop(value: unknown) {
+  const loop = asObject(value);
+  const number = (input: unknown) => typeof input === 'number' && Number.isSafeInteger(input) && input >= 0 ? input : 0;
+  const seconds = number(loop.idle_used_secs);
+  const elapsed = seconds < 60 ? seconds + ' sec' : Math.floor(seconds / 60) + ' min ' + seconds % 60 + ' sec';
+  const reason = text(loop.reason);
+  const state = text(loop.state);
+  let loopState = loopCopy.unknown;
+  if (state === 'working') loopState = loopCopy.working;
+  if (state === 'waiting') loopState = loopCopy.waiting(elapsed);
+  if (state === 'stopped') loopState = loopCopy.stopped(loopReasons.get(reason) ?? reason);
+  return {
+    loopState,
+    loopCounters: loopCopy.counters(number(loop.tasks), number(loop.continues)),
+    stuck: state === 'stopped' && reason === 'no_progress',
+  };
 }
 
 export function presentAgents(result: ApiResult<unknown>, now = Date.now()): AgentsView {
@@ -133,6 +155,7 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now()): Age
           started: shownTime(session.started_at, now),
           lastSeen: shownTime(session.last_seen_at, now),
           ...health(session.health),
+          ...presentLoop(session.loop),
         };
       });
       return {

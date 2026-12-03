@@ -1,5 +1,22 @@
 import type { ApiError } from './api';
 
+export const loopCopy = {
+  working: 'Working',
+  waiting: (elapsed: string) => 'Waiting for work (' + elapsed + ' so far)',
+  stopped: (reason: string) => reason ? 'Stopped: ' + reason : 'Stopped',
+  counters: (tasks: number, continues: number) => tasks + ' submitted, ' + continues + ' rounds without progress',
+  unknown: 'Loop state unavailable',
+};
+
+export const loopReasons = new Map([
+  ['queue_empty', 'queue empty'],
+  ['task_limit', 'task limit reached'],
+  ['no_progress', 'no progress'],
+  ['idle_expired', 'idle wait expired'],
+  ['daemon_down', 'daemon unavailable'],
+  ['daemon_down_never_recorded', 'daemon unavailable'],
+]);
+
 export const strings = {
   brand: 'HBoard',
   signIn: 'Sign in',

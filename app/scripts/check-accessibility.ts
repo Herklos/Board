@@ -74,3 +74,38 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
   await signedIn.close();
   console.log('Keyboard order and 320px checks passed for sign-in and signed-in routes.');
 }
+
+export async function checkLoopAccessibility(browser: Browser, origin: string | URL, hostile: boolean) {
+  const context = await browser.newContext({ reducedMotion: 'reduce' });
+  try {
+    await context.request.post(new URL('/login', origin).href, { data: { secret: 'fake-ui-secret' } });
+    for (const width of [160, 320, 768, 1280]) {
+      const page = await context.newPage();
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(new URL('/app/agents', origin).href);
+      for (const state of ['Working', 'Waiting for work (1 min 35 sec so far)',
+        hostile ? 'Stopped: javascript:canary' : 'Stopped: queue empty', 'Stopped: no progress']) {
+        await page.getByText(state, { exact: true }).waitFor();
+      }
+      await page.getByText('0 submitted, 3 rounds without progress', { exact: true }).waitFor();
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      await page.goto(new URL('/app/', origin).href);
+      const section = page.getByTestId('stuck-sessions');
+      await section.getByRole('heading', { name: 'Stuck sessions', exact: true }).waitFor();
+      const record = section.getByRole('link', { name: 'Record r0', exact: true });
+      await record.focus();
+      assert(await record.evaluate(node => node === document.activeElement));
+      assert.equal(await section.getByRole('button').count(), 0);
+      if (hostile) {
+        await section.getByText('<script>canary evidence</script>', { exact: true }).waitFor();
+        assert.equal(await section.locator('script,img[onerror]').count(), 0);
+      }
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      assert(!(await page.content()).includes('fake-ui-secret'));
+      console.log(JSON.stringify({ width, hostile, loopStates: 4, stuckSections: 1 }));
+      await page.close();
+    }
+  } finally {
+    await context.close();
+  }
+}

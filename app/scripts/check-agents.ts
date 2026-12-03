@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { chromium } from '../.exact/node_modules/playwright-core/index.mjs';
+import { presentLoop } from '../ui/agents';
 import { pairForTest } from './native-pair';
 import { withWorld, worlds, type WorldName } from './world';
 
@@ -39,9 +40,14 @@ await withWorld(name, async world => {
         await page.getByText('No identities are enrolled for this project.').waitFor();
       } else {
         await page.getByText(directory.identities[0].id, { exact: false }).first().waitFor();
-        const session = directory.identities.flatMap((identity: { projects: { sessions: { health: string }[] }[] }) =>
+        const session = directory.identities.flatMap((identity: { projects: { sessions: { health: string; loop: unknown }[] }[] }) =>
           identity.projects.flatMap(project => project.sessions))[0];
-        if (session) await page.getByText(session.health === 'active' ? 'Active' : session.health, { exact: false }).first().waitFor();
+        if (session) {
+          assert(session.loop, 'The daemon omitted session loop state');
+          await page.getByText(session.health === 'active' ? 'Active' : session.health, { exact: false }).first().waitFor();
+          await page.getByTestId('session-loop').filter({ hasText: presentLoop(session.loop).loopState }).first().waitFor();
+          await page.getByText(presentLoop(session.loop).loopCounters, { exact: true }).first().waitFor();
+        }
       }
       await page.getByText(/A session is quiet after/).waitFor();
       const measured = await page.evaluate(() => ({
@@ -59,10 +65,14 @@ await withWorld(name, async world => {
         assert.equal(canary, undefined);
       }
     }
+    const inbox = await world.owner('/v1/needs-you');
+    await page.goto(world.url + '/app/');
+    await page.getByTestId('inbox-list').waitFor();
+    assert.equal(await page.getByTestId('stuck-sessions').count(), inbox.stuck_sessions?.length ? 1 : 0);
     const probe = world.command(['token', 'create', '--role', 'builder', '--machine', 'agents-probe', '--project', 'default']);
     const token = probe.split('\n').find(line => line.startsWith('token: '))?.slice('token: '.length).trim() ?? '';
     assert(token.startsWith('hb-'), 'The probe did not return a role token');
-    for (const path of ['/v1/settings', '/v1/about', '/v1/agents?project=default']) {
+    for (const path of ['/v1/settings', '/v1/about', '/v1/agents?project=default', '/v1/needs-you']) {
       const response = await context.request.get(world.url + path, { headers: { Authorization: 'Bearer ' + token } });
       assert.equal(response.status(), 403, path);
       const body = await response.text();
