@@ -14,7 +14,7 @@ use axum::{
     Json,
 };
 use hboard_core::{
-    config::daemon::ProjectConfig,
+    config::daemon::{ProjectConfig, TIMING_KEYS},
     config::routing::{route_views, routed_adapter_names},
     engine::{clock::parse_epoch, machine::Engine},
     store::content::{capability_names, sqlite_content_capabilities},
@@ -102,6 +102,10 @@ pub(super) async fn settings(
         return response;
     }
     let paths = &state.settings_paths;
+    let timing = match timing_settings(paths, &state.daemon_config) {
+        Ok(timing) => timing,
+        Err(_) => return page_store_error(),
+    };
     let projects: Vec<_> = state
         .engines
         .iter()
@@ -159,9 +163,56 @@ pub(super) async fn settings(
         "projects": projects,
         "roles_library": roles_library(&state),
         "backup": backup,
+        "timing": timing,
         "versions": versions(),
     }))
     .into_response()
+}
+
+fn timing_settings(
+    paths: &SettingsPaths,
+    config: &hboard_core::config::daemon::DaemonConfig,
+) -> Result<BTreeMap<&'static str, Value>, StoreError> {
+    let mut overrides = BTreeMap::new();
+    let mut explicit = serde_yaml::Mapping::new();
+    if let Some(dir) = paths.data_dir() {
+        let db = Path::new(dir).join("settings.db");
+        if db.exists() {
+            overrides = hboard_sqlite::settings::read_overrides(&db)?;
+        }
+    }
+    if let Some(path) = &paths.daemon_config {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            explicit = serde_yaml::from_str(&text).unwrap_or_default();
+        }
+    }
+    Ok(TIMING_KEYS
+        .iter()
+        .map(|key| {
+            let (value, source) = if let Some(&value) = overrides.get(key.name) {
+                (value, "app")
+            } else {
+                let source = if explicit.contains_key(key.name) {
+                    "file"
+                } else {
+                    "default"
+                };
+                ((key.read)(config), source)
+            };
+            (
+                key.name,
+                json!({
+                    "value": value,
+                    "source": source,
+                    "editable": true,
+                    "min": 1,
+                    "max": key.max,
+                    "unit": key.unit,
+                    "restart_required": true,
+                }),
+            )
+        })
+        .collect())
 }
 
 fn roles_library(state: &ApiState) -> Value {
