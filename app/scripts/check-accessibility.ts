@@ -40,7 +40,10 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
     '/app/settings/account', '/app/settings/devices', '/app/settings/projects',
     '/app/settings/network', '/app/settings/timing', '/app/settings/about',
   ];
+  // The mock's solo-day world passes two questions up. They sit above the filters, each with
+  // its record link and an Answer button.
   const inboxControls = [
+    '/app/board/r0', 'Answer', '/app/board/r1', 'Answer',
     'All 5', 'Approvals 4', 'Holds 1',
     '/app/needs/approval%3Aa0', '/app/needs/approval%3Aa1', '/app/needs/approval%3Aa2',
     '/app/needs/approval%3Aa3', '/app/needs/hold%3Adefault%23r1',

@@ -137,6 +137,14 @@ shape Labels
   whyHold: string
   nextItem: string
   testEvidence: string
+  questions: string
+  answerButton: string
+  answerText: string
+  sendAnswer: string
+  answerRequired: string
+  answerLimit: string
+  storedAnswer: string
+  askedBy: string
 
 shape Session
   state: string
@@ -195,6 +203,7 @@ shape RecordDetails
   fields: FieldRow[]
   links: FieldRow[]
   steps: RecordLine[]
+  questions: RecordQuestion[]
   verdicts: RecordLine[]
 
 shape Device
@@ -252,6 +261,35 @@ shape Waiting
   id: string
   title: string
 
+shape QuestionRow
+  key: string
+  id: string
+  who: string
+  step: string
+  record: string
+  recordId: string
+  projectQuery: string
+  age: string
+  question: string
+
+shape QuestionAnswer
+  id: string
+  ok: bool
+  message: string
+  next: string
+  retry: bool
+  unauthorized: bool
+  refresh: bool
+  stored: string
+  alreadyAnswered: bool
+
+shape RecordQuestion
+  id: string
+  step: string
+  stateLabel: string
+  question: string
+  answer: string
+
 shape StuckSession
   key: string
   who: string
@@ -271,6 +309,7 @@ shape Inbox
   waiting: Waiting[]
   stuckSessions: StuckSession[]
   stuckUnknown: bool
+  questions: QuestionRow[]
   allCount: number
   approvalCount: number
   holdCount: number
@@ -886,7 +925,7 @@ component Ui
                   button class=Primary press=retryInbox align-self="start"
                     text labels.retry
               else
-                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision, retryInbox=retryInbox)
+                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, project=session.project, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision, retryInbox=retryInbox, lostSession=retry)
             else if current.name == "record"
               text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
               RecordView(data=recordData, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
@@ -986,6 +1025,7 @@ component InboxView
     labels: Labels
     selected: string
     wide: bool
+    project: string
     projectQuery: string
     verdict: Verdict
     result: option<Decision>
@@ -993,6 +1033,7 @@ component InboxView
     decide: action
     retryDecision: action
     retryInbox: action
+    lostSession: action
   state filter = "all"
   derive shown = data.items.filter(item => filter == "all" or item.kind == filter)
   derive selection = first(data.items.filter(item => item.key == selected))
@@ -1003,6 +1044,8 @@ component InboxView
     row display="flex" flex-direction=(wide ? "row" : "column") align-items="start" gap=16
       if wide or selected == ""
         column flex=1 min-width=0 width="100%" gap=12 testId="inbox-list"
+          if data.questions.length > 0
+            QuestionsSection(questions=data.questions, labels=labels, project=project, refreshInbox=retryInbox, lostSession=lostSession)
           row gap=4 flex-wrap="wrap"
             button class=Filter aria-pressed=(filter == "all") press=choose("all") testId="filter-all"
               text `${labels.all} ${data.allCount}`
@@ -1010,7 +1053,7 @@ component InboxView
               text `${labels.approvals} ${data.approvalCount}`
             button class=Filter aria-pressed=(filter == "hold") press=choose("hold") testId="filter-holds"
               text `${labels.holds} ${data.holdCount}`
-          if shown.length == 0 and data.stuckSessions.length == 0 and not data.stuckUnknown
+          if shown.length == 0 and data.stuckSessions.length == 0 and not data.stuckUnknown and data.questions.length == 0
             text labels.emptyInbox color="muted" padding=12 role="status"
           for item in shown key=item.key
             link class=InboxCard href=(path("needsItem", item.key) + projectQuery) aria-current=(item.key == selected ? "page" : "false") testId=`inbox-${item.key}`
@@ -1165,6 +1208,106 @@ component DecisionControls
             button class=Secondary press=begin("withdraw") disabled=busy
               text labels.withdraw
 
+component QuestionsSection
+  props
+    questions: QuestionRow[]
+    labels: Labels
+    project: string
+    refreshInbox: action
+    lostSession: action
+  state active = ""
+  state draft = ""
+  state missing = false
+  mutation answered as shape QuestionAnswer then onAnswered
+  derive busy = pending(answered)
+  action begin(id: string)
+    active = id
+    draft = ""
+    missing = false
+  action writeDraft(value: string)
+    draft = value
+    missing = false
+  action cancelAnswer
+    active = ""
+    draft = ""
+    missing = false
+  action keydown(key: string)
+    if key == "Escape"
+      cancelAnswer()
+  action sendAnswer(id: string)
+    if not busy
+      if draft.trim() == ""
+        missing = true
+      else
+        missing = false
+        send answered = questionAnswer(project, id, draft)
+  action retryAnswer
+    match answered
+      case some(result)
+        if result.retry and not busy
+          send answered = questionAnswer(project, result.id, draft)
+      case none
+        missing = false
+  action onAnswered
+    match answered
+      case some(result)
+        if result.unauthorized
+          lostSession()
+        else if result.refresh
+          refreshInbox()
+        if result.ok
+          active = ""
+          draft = ""
+          focus("answer-status")
+      case none
+        missing = false
+  view
+    column gap=10 min-width=0 testId="questions"
+      text labels.questions role="heading" aria-level=2 font-weight=600
+      match answered
+        case some(result)
+          column gap=8 background-color=(result.ok ? "accent-wash" : "amber-wash") padding=12 border-radius=10 min-width=0
+            text result.message id="answer-status" tabindex=-1 role="status" aria-live="polite" color="ink" overflow-wrap="anywhere"
+            if result.next != ""
+              text result.next color="ink-3" overflow-wrap="anywhere"
+            if result.alreadyAnswered and result.stored != ""
+              text labels.storedAnswer font-weight=600
+              text result.stored white-space="pre-wrap" overflow-wrap="anywhere"
+            if result.retry
+              button class=Secondary press=retryAnswer disabled=busy align-self="start"
+                text labels.retry
+        case none
+          box
+      column gap=10 testId="questions-list"
+        for item in questions key=item.key
+          column class=Card gap=8 padding=14 min-width=0 testId=`question-${item.id}`
+            row justify-content="space-between" align-items="center" gap=8 flex-wrap="wrap"
+              text labels.askedBy color="muted" font-size=12 overflow-wrap="anywhere"
+              if item.age != ""
+                text item.age color="muted" font-size=12
+            text item.who color="muted" font-size=12 overflow-wrap="anywhere"
+            if item.recordId != ""
+              link class=NavLink href=(path("record", item.recordId) + item.projectQuery)
+                text item.record overflow-wrap="anywhere"
+            else
+              text item.record font-weight=600 overflow-wrap="anywhere"
+            text item.step font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
+            text item.question white-space="pre-wrap" overflow-wrap="anywhere"
+            if active == item.id
+              text labels.answerText font-weight=600
+              textarea class=Field aria-label=labels.answerText value=draft input=writeDraft key=keydown disabled=busy rows=4
+              text labels.answerLimit color="muted" font-size=13
+              if missing
+                text labels.answerRequired role="status" color="danger"
+              row gap=8 flex-wrap="wrap"
+                button class=Secondary press=cancelAnswer key=keydown disabled=busy
+                  text labels.cancel
+                button class=Primary press=sendAnswer(item.id) key=keydown disabled=busy
+                  text labels.sendAnswer
+            else
+              button class=Secondary press=begin(item.id) disabled=busy align-self="start"
+                text labels.answerButton
+
 component BoardView
   props
     data: Board
@@ -1260,6 +1403,15 @@ component RecordView
             for line in data.steps key=line.id
               text line.title font-weight=600 overflow-wrap="anywhere"
               text line.state overflow-wrap="anywhere"
+          if data.questions.length > 0
+            text labels.questions font-weight=600 role="heading" aria-level=3
+            for line in data.questions key=line.id
+              text line.step font-weight=600 overflow-wrap="anywhere"
+              text line.stateLabel color="muted" overflow-wrap="anywhere"
+              text line.question white-space="pre-wrap" overflow-wrap="anywhere"
+              if line.answer != ""
+                text labels.storedAnswer font-weight=600
+                text line.answer white-space="pre-wrap" overflow-wrap="anywhere"
 
 component FieldsSection
   props

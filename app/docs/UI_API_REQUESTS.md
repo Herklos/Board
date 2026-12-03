@@ -389,3 +389,56 @@ workflow name through and displays a refusal from the daemon.
 A claimed task returns `frozen: true` and its saved selection. An epic or unclaimed task returns the live selection. Each dropped entry has the same metadata as an extract, with `reason: "budget"` in place of `text`. `drifted` contains document ids. Priority is `linked`, `always_on`, `persona`, or `decision`. Missing or unsupported items return `task_required` or `not_canon_item` (400) or `not_found` (404). Auth refusals use the owner route error envelope.
 
 When filing a task with `POST /v1/records`, optional `fields.personas` and `fields.tags` arrays provide canon references. Optional `links` takes typed `informs` or `part_of` links to product documents and `part_of` links to approved epics. Epic files already accept fields and typed links.
+
+## N3 · Questions (UI-14)
+
+The Needs you Questions section and the answer form use `docs/N3_UI_CONTRACT.md`. The gaps below are fields the UI needs and the daemon does not send at `origin/main` 880c20f. The UI handles each one without the field, as noted.
+
+### N3-1 · Record detail questions
+
+`GET /v1/records/{id}?project=default`
+
+The owner record response has `record`, `verdicts`, `steps` and `drifted`, and no questions. The record screen cannot show a step's question, its state or its answer, so it shows none.
+
+Wanted: a `questions` array on the same response, one object per question on this record, with the fields `read_item` already sends:
+
+```json
+{"questions":[{"id":"q-1","record_id":"default#1","step_id":"step-1","asked_by_session":"sess-1","state":"answered","question":"which file?","answer":"src/lib.rs","answered_by":"person","created_at":"2026-01-01T00:00:00Z","answered_at":"2026-01-01T00:01:00Z"}]}
+```
+
+- Every state (`open`, `passed`, `answered`, `withdrawn`) is returned, so the record screen can show answered and withdrawn questions read only. Open questions stay visible to the owner here only.
+- The field is omitted when the record has no questions, or present as `[]`.
+- UI fallback: the record screen reads `questions` when present and shows nothing when absent. It projects `id`, `step_id`, `state`, `question` and `answer` (`app/ui/questions.ts`, `presentRecordQuestions`).
+
+### N3-2 · Pass-up note
+
+`POST /v1/call/pass_up` takes `note` (at most 2 KiB) and `pass_up_inner` checks its length but does not store it. The needs-you item and `GET /v1/owner/questions` cannot show it.
+
+Wanted: a `pass_up_note` string on each passed question item in needs-you and the owner list, omitted when the coordinator gave no note:
+
+```json
+{"id":"q-1","state":"passed","pass_up_note":"The builder needs the file path before it can continue.", "...": "..."}
+```
+
+- UI fallback: no note is shown. The question text is shown alone.
+
+### N3-3 · Role of the asker
+
+`asked_by_session` is the session id only. The inbox has no role to show, so the Questions card reads "Asked by sess-1".
+
+Wanted: `asked_by_role` on each question item in needs-you and the owner list, the role of the asking session (`"builder"`).
+
+- UI fallback: the session id only.
+
+### N3-4 · Answer that was answered elsewhere
+
+`POST /v1/owner/questions/answer` on a question that is already `answered` returns HTTP 200 with the first stored answer, and no error. The UI cannot tell from the status code that the person's text was not stored.
+
+The UI compares the returned `answer` with the text sent. When they differ it shows "This question was already answered", shows the stored answer, and reloads the list. That comparison uses the UI's cleaning, so a text that differs only in characters the daemon strips can show this message when the person's answer was in fact stored.
+
+Wanted, if the owner wants a refusal instead: HTTP 409 with code `already_answered`, `rule` set to the stored answer, when the sent `answer` differs from the stored one. Same-text replays stay HTTP 200.
+
+### Not requested
+
+- No `Idempotency-Key` is needed. The daemon makes the answer idempotent by question state.
+- No question hash. The contract binds an answer by `question_id` only; the question text does not change after it is passed.

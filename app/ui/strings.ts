@@ -156,6 +156,32 @@ export const strings = {
   whyHold: 'Why it is on hold',
   nextItem: 'Next item',
   testEvidence: 'Test evidence',
+  questions: 'Questions',
+  answerButton: 'Answer',
+  answerText: 'Answer',
+  sendAnswer: 'Send answer',
+  answerRequired: 'Write an answer before sending.',
+  answerLimit: 'Answers can be up to 8 KiB (8192 bytes).',
+  storedAnswer: 'Stored answer',
+  askedBy: 'Asked by',
+};
+
+// Copy used only by the question code, not by the contract's Labels shape.
+export const questionCopy = {
+  answerSaved: 'Answer sent. The agent can read it now.',
+  answerAlreadyGiven: 'This question was already answered. The stored answer is shown below and the list is reloaded.',
+  answerTooLarge: 'This answer is over 8 KiB. Shorten it and send again.',
+  answerFailed: 'The answer could not be saved.',
+  questionEmpty: 'The question text is empty.',
+  stepUnavailable: 'Step unavailable',
+  recordUnavailable: 'Record unavailable',
+  unknownSessionName: 'Unknown session',
+  questionStates: {
+    open: 'Open with a coordinator',
+    passed: 'Waiting for you in Needs you',
+    answered: 'Answered',
+    withdrawn: 'Withdrawn',
+  } as Record<string, string>,
 };
 
 const ownerErrors: Record<string, { rule: string; next: string }> = {
