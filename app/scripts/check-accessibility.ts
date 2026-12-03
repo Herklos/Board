@@ -73,6 +73,39 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
   }
   await signedIn.close();
   console.log('Keyboard order and 320px checks passed for sign-in and signed-in routes.');
+  const hostile = await browser.newContext({
+    extraHTTPHeaders: { 'X-HBoard-Fixture-World': 'hostile' }, reducedMotion: 'reduce',
+  });
+  try {
+    await hostile.request.post(new URL('/login', origin).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await hostile.newPage();
+    for (const width of [160, 320, 768, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const [path, ready] of [
+        ['/app/settings/projects', 'roles-library'],
+        ['/app/needs/approval%3Aa0', 'inheritance-impact'],
+        ['/app/product/document/persona-fixture', 'inheritance-impact'],
+        ['/app/agents', 'agents-body'],
+      ]) {
+        await page.goto(new URL(path, origin).href);
+        const content = page.getByTestId(ready);
+        await content.waitFor({ timeout: 7500 });
+        assert.match(await content.innerText(), /builder|canary/);
+        assert.equal(await page.locator('img[onerror]').count(), 0);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+          path + ' overflows at ' + width);
+        if (path.endsWith('/projects')) {
+          const link = page.getByRole('link', { name: /onerror="canary"/ }).locator('visible=true');
+          await link.focus();
+          assert(await link.evaluate(element => element === document.activeElement && element.matches(':focus-visible')));
+        }
+      }
+    }
+    console.log('Hostile organization screens passed at 160, 320, 768 and 1280px.');
+  } finally {
+    await hostile.close();
+  }
+
 }
 
 export async function checkLoopAccessibility(browser: Browser, origin: string | URL, hostile: boolean) {

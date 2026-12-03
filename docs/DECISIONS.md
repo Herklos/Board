@@ -672,3 +672,19 @@ The first task claim stores the full selection in its existing freeze event in t
 - The item requires a live session with a recorded `stopped/no_progress` decision. The stop event captures the step and record IDs when the session holds a lease. An inbox read checks the recorded lease owner, identity revocation, session inactivity, and progress after the stop's progress sequence.
 - Stop event identity includes the progress sequence so a new episode after progress can carry its own time and lease. Earlier events can still supply an item with null step and record IDs.
 - The inbox uses one SQLite projection and emits bounded evidence from identifiers, counters, and timestamps. The wire shape and lifecycle are in `docs/LOOP_UI_CONTRACT.md`.
+
+## DN-100 — Inherit direct sources by product kind
+
+Each `inherits` entry names one other hosted project and lists whole kinds. The allowed kinds are vision, decision, persona, design, and experience. Source names are explicit. Rules are direct, and the graph must be acyclic.
+
+## DN-101 — An approved override replaces canon in the consuming project
+
+An `overrides` link runs from a local product document to a document of a configured kind in a direct source. The local product-change workflow approves the link along with the revision. Canon reads the links from the approved mirror. An eligible inherited entry yields its priority to a local replacement that would otherwise be unselected.
+
+## DN-102 — Source lookup uses the daemon's hosted stores
+
+Each engine receives only the configured direct source stores. The lookup reads their approved mirrors and excludes drifted revisions. An unavailable source produces a preview warning. Claim stores the context in the existing freeze event, including source project, document ID, revision ID, revision digest and extract text. The consuming project can read that freeze event after it is restored on its own.
+
+## DN-103 — Doctor warns above 64 MiB of canon snapshots per project
+
+Doctor counts freeze events with a canon object and sums the UTF-8 bytes of those objects. It warns above 64 MiB to flag accumulated history that can increase backup size, even though each claim has a section budget.

@@ -95,7 +95,12 @@ async fn serve(mut state: ApiState) -> String {
 async fn get_owner_views(base: &str) -> Vec<Value> {
     let client = reqwest::Client::new();
     let mut views = Vec::new();
-    for route in ["/v1/settings", "/v1/about", "/v1/agents?project=other"] {
+    for route in [
+        "/v1/settings",
+        "/v1/about",
+        "/v1/agents?project=other",
+        "/v1/agents/all",
+    ] {
         let url = format!("{base}{route}");
         let refused = client
             .get(&url)
@@ -141,11 +146,9 @@ async fn get_owner_views(base: &str) -> Vec<Value> {
 async fn owner_views_project_health_and_redact_credentials() {
     let fake_clock = Arc::new(FakeClock::new(NOW));
     let clock: SharedClock = Arc::<FakeClock>::clone(&fake_clock);
-    let default = engine(
-        "default",
-        SharedClock::clone(&clock),
-        Arc::new(SqliteStore::in_memory().unwrap()),
-    );
+    let default_store = Arc::new(SqliteStore::in_memory().unwrap());
+    seed_agent(&default_store, "active-machine", None);
+    let default = engine("default", SharedClock::clone(&clock), default_store);
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     seed_agent(&store, "active-machine", None);
     seed_agent(&store, "revoked-machine", Some(NOW.to_string()));
@@ -168,9 +171,15 @@ async fn owner_views_project_health_and_redact_credentials() {
     fake_clock.advance(elapsed);
     let base = serve(state).await;
     let views = get_owner_views(&base).await;
-    let [settings, about, agents] = views.as_slice() else {
+    let [settings, about, agents, all] = views.as_slice() else {
         panic!("one response per owner view");
     };
+    let all = all.json_field("identities").as_array().unwrap();
+    let first = all.first().unwrap();
+    assert_eq!(first.json_field("id"), "active-machine");
+    assert_eq!(first.json_field("total_live_sessions"), 2);
+    assert_eq!(first.json_field("projects").as_array().unwrap().len(), 2);
+    assert_eq!(first.json_field("machines").as_array().unwrap().len(), 1);
     assert_eq!(settings.json_field("editable"), false);
     assert_eq!(settings.json_field("projects").as_array().unwrap().len(), 2);
     assert_eq!(
@@ -238,6 +247,7 @@ fn settings_paths_omit_project_paths_outside_the_data_dir() {
         config_dir: Some(data.join("linked-config").to_string_lossy().into()),
         content: std::collections::BTreeMap::new(),
         canon: hboard_core::config::daemon::CanonConfig::default(),
+        inherits: Vec::new(),
     };
     let paths = format!("{:?}", hboard::api::SettingsPaths::new(&data, &[project]));
     std::fs::remove_dir_all(dir).unwrap();

@@ -422,3 +422,15 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | One-word launch lines | `crates/hboard/tests/w13_first_run.rs` | Claude Code and Codex launch lines both end in `go` |
 | Inbox append order | `crates/hboard/src/api/server.rs` | Original fields serialize in their existing order, with an empty `stuck_sessions` appended |
 | No progress, lease release, inactive session, other stops, hostile title, and authorization | `hook_decision_table_against_a_real_daemon` | One bounded item, removed on release or inactivity, and HTTP 403 for a role bearer |
+
+## Organization documents (WO-24)
+
+| Test | Location | Result |
+|---|---|---|
+| inheritance_configuration_reports_each_invalid_rule | crates/hboard/tests/c3_config.rs | pass |
+| inherited_persona_freezes_and_survives_without_its_source | crates/hboard/tests/d1_product.rs | pass |
+| approved_override_is_local_to_its_consuming_project | crates/hboard/tests/d1_product.rs | pass |
+| inherited_drift_is_excluded_without_observing_the_adapter | crates/hboard/tests/pl13_drift.rs | pass |
+| doctor_warns_about_missing_inherited_source | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_warns_above_canon_snapshot_byte_limit | crates/hboard/tests/h7_doctor.rs | pass |
+| owner_views_project_health_and_redact_credentials | crates/hboard/tests/owner_info.rs | pass |

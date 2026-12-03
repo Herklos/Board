@@ -331,6 +331,7 @@ pub struct Engine {
     pub clock: SharedClock,
     /// Project, leases, roles, and limits loaded at start.
     pub config: EngineConfig,
+    inherited_sources: Vec<canon::InheritedSource>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -348,6 +349,7 @@ impl Engine {
             store,
             clock,
             config,
+            inherited_sources: Vec::new(),
         }
     }
 
@@ -2926,6 +2928,7 @@ impl Engine {
             .unwrap_or_else(|| serde_json::json!([]))
             .to_string();
         let links = super::pm::parse_links(&links_json);
+        self.validate_overrides(&kind, &links)?;
         super::pm::validate_links(store, &kind, &links)
             .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
         let now = self.now();
@@ -3030,6 +3033,7 @@ impl Engine {
             }
         }
         let links = super::pm::parse_links(&links_value.to_string());
+        self.validate_overrides(&rec.kind, &links)?;
         super::pm::validate_links(store, &rec.kind, &links)
             .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
         let workflow = if change.workflow.is_empty() {
@@ -3437,7 +3441,7 @@ impl Engine {
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| StoreError::Backend("Filed task has no record id.".into()))?;
             let mut task = store.get_record(id)?;
-            canon::apply_task_context(store, &mut task, file.fields.as_ref(), file.links.as_ref())?;
+            self.apply_task_context(store, &mut task, file.fields.as_ref(), file.links.as_ref())?;
             store.update_record(&task)?;
             Ok(result)
         })

@@ -209,6 +209,7 @@ fn projects_of(cfg: &DaemonConfig, home: &Path) -> Vec<hboard_core::config::daem
             config_dir: None,
             content: std::collections::BTreeMap::new(),
             canon: hboard_core::config::daemon::CanonConfig::default(),
+            inherits: Vec::new(),
         }]
     } else {
         cfg.projects.clone()
@@ -229,6 +230,50 @@ pub fn embedded_app_check(source: &str) -> Check {
     }
 }
 
+const CANON_SNAPSHOT_WARNING_BYTES: i64 = 64 * 1024 * 1024;
+
+fn check_inheritance(
+    project: &hboard_core::config::daemon::ProjectConfig,
+    cfg: &DaemonConfig,
+    out: &mut Vec<Check>,
+) {
+    for rule in &project.inherits {
+        let source = cfg.projects.iter().find(|source| source.name == rule.from);
+        let readable = source.is_some_and(|source| {
+            hboard_sqlite::inspect_canon_snapshots(Path::new(&source.db_path), &source.name).is_ok()
+        });
+        if !readable {
+            out.push(Check::warn(
+                format!(
+                    "project {}: inherited source {} is unavailable",
+                    project.name, rule.from
+                ),
+                "host the source project with a readable database to use its canon in new claims",
+            ));
+        }
+    }
+}
+
+fn check_canon_snapshots(path: &Path, project: &str, out: &mut Vec<Check>) {
+    match hboard_sqlite::inspect_canon_snapshots(path, project) {
+        Ok((count, bytes)) => {
+            let subject = format!("project {project}: {count} canon snapshots ({bytes} bytes)");
+            if bytes > CANON_SNAPSHOT_WARNING_BYTES {
+                out.push(Check::warn(
+                    subject,
+                    "canon snapshots exceed 64 MiB; review disk and backup capacity",
+                ));
+            } else {
+                out.push(Check::info(subject));
+            }
+        }
+        Err(error) => out.push(Check::warn(
+            format!("project {project}: canon snapshot size unavailable"),
+            error.to_string(),
+        )),
+    }
+}
+
 /// Run all checks against the daemon home `home` (the directory that holds
 /// `.hboard/`). `project` filters to one project's checks where applicable.
 #[expect(
@@ -239,7 +284,7 @@ pub fn embedded_app_check(source: &str) -> Check {
 pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
     let mut out = vec![embedded_app_check(crate::app::EMBEDDED_SOURCE)];
     let daemon_yaml = home.join(".hboard/daemon.yaml");
-    let cfg = match DaemonConfig::load(&daemon_yaml) {
+    let cfg = match DaemonConfig::load_for_doctor(&daemon_yaml) {
         Ok(c) => {
             out.push(Check::ok("daemon.yaml parses"));
             c
@@ -414,6 +459,9 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         }
     }
     for p in &selected {
+        check_inheritance(p, &cfg, &mut out);
+    }
+    for p in &selected {
         let name = &p.name;
         // Config validates (D1: config_dir override, else <repo_path>/.hboard/).
         let hb = crate::config_dir_of(p);
@@ -439,6 +487,7 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         // Database opens, integrity, schema version.
         match SqliteStore::open(db.to_str().unwrap_or("")) {
             Ok(store) => {
+                check_canon_snapshots(&db, name, &mut out);
                 match store.integrity_check() {
                     Ok(ic) if ic == "ok" => {
                         out.push(Check::ok(format!("project {name}: db integrity ok")));

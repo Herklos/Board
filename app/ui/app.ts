@@ -127,10 +127,11 @@ const sources: Sources = {
   documentsView: async ([project]) => presentDocuments(project ? await api.documents(project) : undefined),
   documentView: async ([project, id, includeHistory]) => {
     if (!project || !id) return presentDocument();
-    const [document, revisions] = await Promise.all([
+    const [document, revisions, record] = await Promise.all([
       api.document(project, id), includeHistory ? api.revisions(project, id) : undefined,
+      includeHistory ? api.record(project, id) : undefined,
     ]);
-    return presentDocument(document, revisions, !includeHistory);
+    return presentDocument(document, revisions, !includeHistory, record?.ok ? record.data.inherited_by : undefined);
   },
   themeView: async ([project, id]) => presentTheme(project && id ? await api.document(project, id) : undefined),
   pmDraft: async ([project, id]) => presentPmDraft(project && id ? await api.record(project, id) : undefined),
@@ -254,11 +255,14 @@ const sources: Sources = {
   settingsView: async ([flag]) => flag === '' ? {
     ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
     listen: '', publicUrl: '', reachable: false, phoneOrigin: '', projects: [],
-    version: '', commit: '', schema: '', appSource: '', uptime: '',
+    version: '', commit: '', schema: '', appSource: '', uptime: '', rolesLibrary: '',
   } : presentSettings(await api.settings(), await api.about()),
-  agentsView: async ([project]) => project === ''
-    ? { ok: true, unavailable: false, unauthorized: false, rule: '', next: '', quietLine: '', roles: [], identities: [] }
-    : presentAgents(await api.agents(project)),
+  agentsView: async ([project]) => {
+    if (!project) return { ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
+      quietLine: '', projectOnly: false, roles: [], identities: [] };
+    const [local, all] = await Promise.all([api.agents(project), api.allAgents()]);
+    return presentAgents(local, Date.now(), all, project);
+  },
   login: async ([secret]) => {
     const reply = await api.login(secret);
     return { ok: reply.ok, message: reply.ok ? '' : signInMessage(reply.error), isLogout: false };

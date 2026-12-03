@@ -1,6 +1,11 @@
 //! Allow-listed metadata for the owner settings and about screens.
 
-use std::{collections::HashMap, net::SocketAddr, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::SocketAddr,
+    path::Path,
+    sync::Arc,
+};
 
 use axum::{
     extract::{ConnectInfo, Query, State},
@@ -16,6 +21,8 @@ use hboard_core::{
     store::{Session, StoreError},
 };
 use serde_json::{json, Value};
+
+use crate::JsonField;
 
 use super::server::{gate, page_store_error, ApiState};
 
@@ -101,14 +108,32 @@ pub(super) async fn settings(
             let name = &engine.config.project;
             let (engine_adapter, content_adapters, content_routing) =
                 project_routing(&state.daemon_config, name);
-            json!({
+            let mut view = json!({
                 "name": name,
                 "engine_adapter": engine_adapter,
                 "content_adapters": content_adapters,
                 "content_routing": content_routing,
                 "config_dir": paths.config_dirs.get(name),
                 "db_path": paths.databases.get(name),
-            })
+            });
+            if let Some(project) = state
+                .daemon_config
+                .projects
+                .iter()
+                .find(|p| p.name == *name)
+            {
+                if let Some(object) = view
+                    .as_object_mut()
+                    .filter(|_| !project.inherits.is_empty())
+                {
+                    object.insert("inherits".into(), json!(project.inherits));
+                }
+            }
+            let inherited_by = state.daemon_config.inherited_by(name, None);
+            if let Some(object) = view.as_object_mut().filter(|_| !inherited_by.is_empty()) {
+                object.insert("inherited_by".into(), json!(inherited_by));
+            }
+            view
         })
         .collect();
     let backup = match paths.data_dir() {
@@ -131,10 +156,31 @@ pub(super) async fn settings(
         "data_dir": paths.data_dir,
         "daemon_config": paths.daemon_config,
         "projects": projects,
+        "roles_library": roles_library(&state),
         "backup": backup,
         "versions": versions(),
     }))
     .into_response()
+}
+
+fn roles_library(state: &ApiState) -> Value {
+    let Some(directory) = &state.daemon_config.roles_library else {
+        return Value::Null;
+    };
+    let path = directory.canonicalize().ok().filter(|path| {
+        state
+            .settings_paths
+            .data_dir()
+            .is_some_and(|root| path.starts_with(root))
+    });
+    let mut roles = std::fs::read_to_string(directory.join("roles.yaml"))
+        .ok()
+        .and_then(|text| {
+            serde_yaml::from_str::<hboard_core::config::workflows::RolesFile>(&text).ok()
+        })
+        .map_or_else(Vec::new, |file| file.roles.into_keys().collect::<Vec<_>>());
+    roles.sort_unstable();
+    json!({ "path": path, "roles": roles })
 }
 
 fn project_routing(
@@ -183,6 +229,88 @@ pub(super) async fn agents(
     match agent_directory(&engine, state.clock.now_epoch()) {
         Ok(directory) => Json(directory).into_response(),
         Err(_) => page_store_error(),
+    }
+}
+
+pub(super) async fn agents_all(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Some(response) = gate(&state, &headers, peer.ip()) {
+        return response;
+    }
+    let mut identities = BTreeMap::<String, AllIdentity>::new();
+    for engine in &state.engines {
+        let Ok(directory) = agent_directory(engine, state.clock.now_epoch()) else {
+            return page_store_error();
+        };
+        let Some(rows) = directory.json_field("identities").as_array() else {
+            return page_store_error();
+        };
+        for row in rows {
+            let Some(id) = row.json_field("id").as_str() else {
+                return page_store_error();
+            };
+            identities.entry(id.to_owned()).or_default().add(row);
+        }
+    }
+    let rows: Vec<_> = identities
+        .into_iter()
+        .map(|(id, row)| {
+            json!({
+                "id": id,
+                "machines": row.machines.into_values().collect::<Vec<_>>(),
+                "projects": row.projects,
+                "total_live_sessions": row.total_live_sessions,
+            })
+        })
+        .collect();
+    Json(json!({ "identities": rows })).into_response()
+}
+
+#[derive(Default)]
+struct AllIdentity {
+    machines: BTreeMap<String, Value>,
+    projects: Vec<Value>,
+    total_live_sessions: u64,
+}
+
+impl AllIdentity {
+    fn add(&mut self, row: &Value) {
+        self.total_live_sessions += row
+            .json_field("live_session_count")
+            .as_u64()
+            .unwrap_or_default();
+        if let Some(projects) = row.json_field("projects").as_array() {
+            self.projects.extend(projects.iter().cloned());
+        }
+        let Some(machine) = row
+            .json_field("machines")
+            .as_array()
+            .and_then(|machines| machines.first())
+        else {
+            return;
+        };
+        let name = machine.json_field("name").as_str().unwrap_or_default();
+        let existing = self
+            .machines
+            .entry(name.to_owned())
+            .or_insert_with(|| machine.clone());
+        for key in ["created_at", "last_seen_at", "revoked_at"] {
+            let current = existing.json_field(key).as_str();
+            let incoming = machine.json_field(key).as_str();
+            let value = match key {
+                "created_at" => current.min(incoming),
+                "last_seen_at" => current.max(incoming),
+                _ if current.is_some() && incoming.is_some() => current.max(incoming),
+                _ => None,
+            };
+            let value = json!(value);
+            if let Some(object) = existing.as_object_mut() {
+                object.insert(key.into(), value);
+            }
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+import { inheritedBy } from './inheritance';
 import type { BoardRecord, Inbox, RecordContext } from './api';
 import { asObject, parseObject, sanitizeText } from './text';
 import { holdExplanation } from './strings';
@@ -56,7 +57,7 @@ export function presentInbox(
       flow: sanitizeText(approval.step?.name || approval.step_id),
       age: approval.created_at ? relativeAge(approval.created_at, now) : '',
       summary, hash: approval.summary_hash, recordId: approval.record?.id ?? '',
-      evidence: evidenceFrom(summary),
+      evidence: evidenceFrom(summary), impact: inheritedBy(approval.inherited_by),
     };
   });
   const holds = (inbox.holds ?? []).map(hold => {
@@ -67,7 +68,7 @@ export function presentInbox(
       key: 'hold:' + hold.target, id: hold.target, kind: 'hold',
       title: sanitizeText(contextTitle(hold.record) || records.get(id) || hold.target),
       why: first(reason), flow: '', age: relativeAge(hold.since, now), summary: reason,
-      hash: '', evidence: '', recordId: hold.record?.id ?? id,
+      hash: '', evidence: '', impact: '', recordId: hold.record?.id ?? id,
     };
   });
   return {

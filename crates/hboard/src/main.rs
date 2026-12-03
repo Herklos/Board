@@ -1813,6 +1813,7 @@ fn daemon_projects(cfg: &config::DaemonConfig) -> Vec<config::daemon::ProjectCon
             config_dir: None,
             content: std::collections::BTreeMap::new(),
             canon: hboard_core::config::daemon::CanonConfig::default(),
+            inherits: Vec::new(),
         }]
     } else {
         cfg.projects.clone()
@@ -1905,7 +1906,7 @@ async fn run_daemon(
     // C8: one store + one engine per project. H3: one lock file per database,
     // held for the daemon's lifetime; a second daemon on the same database
     // exits 3 naming the holder.
-    let mut engines: Vec<Arc<Engine>> = vec![];
+    let mut engines: Vec<Engine> = vec![];
     let mut stores: Vec<Arc<SqliteStore>> = vec![];
     let mut locks: Vec<std::fs::File> = vec![];
     for project_cfg in &projects {
@@ -1935,7 +1936,27 @@ async fn run_daemon(
             );
             std::process::exit(3);
         }
-        let store = Arc::new(SqliteStore::open(&project_cfg.db_path)?);
+        let store = match SqliteStore::open(&project_cfg.db_path) {
+            Ok(store) => Arc::new(store),
+            Err(error)
+                if projects.iter().any(|project| {
+                    project
+                        .inherits
+                        .iter()
+                        .any(|rule| rule.from == project_cfg.name)
+                }) =>
+            {
+                hlog!(
+                    Warn,
+                    "inheritance_source_unreadable",
+                    serde_json::json!({
+                        "project": project_cfg.name, "error": error.to_string(),
+                    })
+                );
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         // W4-2: one log line when this start wrote a pre-migration backup copy.
         if let Some(bak) = store.pre_migration_backup() {
             hlog!(
@@ -1953,7 +1974,7 @@ async fn run_daemon(
                 // H2: the daemon config's [limits] apply to every engine.
                 config.limits = cfg.limits.clone();
                 config.lease = lease.clone();
-                Arc::new(engine::Engine::new(store, Arc::clone(&clock), config))
+                engine::Engine::new(store, Arc::clone(&clock), config)
             }
             Err(e) => {
                 eprint!("{e}");
@@ -1970,6 +1991,28 @@ async fn run_daemon(
         }
         engines.push(engine);
     }
+
+    let hosted_stores = engines
+        .iter()
+        .map(|engine| (engine.config.project.clone(), Arc::clone(&engine.store)))
+        .collect();
+    let engines: Vec<_> = engines
+        .into_iter()
+        .map(|mut engine| {
+            if let Some(project) = projects
+                .iter()
+                .find(|project| project.name == engine.config.project)
+            {
+                engine.configure_inheritance(&project.inherits, &hosted_stores);
+            }
+            Arc::new(engine)
+        })
+        .collect();
+
+    let projects: Vec<_> = projects
+        .into_iter()
+        .filter(|project| hosted_stores.contains_key(&project.name))
+        .collect();
 
     // Sweeper task: tick every engine every minute. H3: the shutdown path
     // waits until no sweep is in progress. B5: last_sweep feeds /v1/status.

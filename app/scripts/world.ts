@@ -6,7 +6,7 @@ import type { Approval } from '../ui/api';
 const app = resolve(import.meta.dir, '..');
 const root = resolve(app, '..');
 export const worlds = {
-  empty: [0, 0, 0], 'solo-day': [20, 6, 2], overnight: [60, 25, 3], crowded: [500, 200, 50],
+  'org-sharing': [0, 0, 0], empty: [0, 0, 0], 'solo-day': [20, 6, 2], overnight: [60, 25, 3], crowded: [500, 200, 50],
   hostile: [16, 8, 2], multilingual: [16, 8, 2], 'many-projects': [8, 2, 1], degraded: [3, 1, 0],
 } as const;
 export type WorldName = keyof typeof worlds;
@@ -102,7 +102,7 @@ class World {
 
   get url() { return this.origin; }
   private get home() { return join(this.folder, 'home'); }
-  private get project() { return join(this.folder, 'default'); }
+  private get project() { return join(this.folder, this.projects[0]); }
 
   command(args: string[], input?: string) {
     const result = Bun.spawnSync({
@@ -175,10 +175,10 @@ class World {
     }
   }
 
-  private async json(path: string, body?: object, token?: string) {
+  private async json(path: string, body?: object, token?: string, project = 'default') {
     const response = await fetch(new URL(path, this.origin), {
       headers: {
-        ...(token ? { Authorization: 'Bearer ' + token, 'X-HBoard-Project': 'default' } : { Cookie: 'hboard_ui=' + this.secret }),
+        ...(token ? { Authorization: 'Bearer ' + token, 'X-HBoard-Project': project } : { Cookie: 'hboard_ui=' + this.secret }),
         ...(body && { Origin: this.origin, 'Content-Type': 'application/json',
           'Idempotency-Key': 'world-' + ++this.sequence }),
       },
@@ -211,19 +211,35 @@ class World {
     return step_id;
   }
 
-  async joinRole(role: string, team: string) {
+  async joinRole(role: string, team: string, project = 'default') {
     const token = this.field(this.command(['token', 'create', '--role', role, '--machine',
-      'world-' + role, '--project', 'default']), 'token');
+      'world-' + role, '--project', project]), 'token');
     const { session_id } = (await this.json('/v1/call/join', {
       harness: 'ui-world-review', model: 'gpt-test', role, team,
-    }, token)).result;
+    }, token, project)).result;
     return async (name: string, args: object) =>
-      (await this.json('/v1/call/' + name, { session_id, ...args }, token)).result;
+      (await this.json('/v1/call/' + name, { session_id, ...args }, token, project)).result;
   }
 
   async reviewer() {
     const call = await this.joinRole('reviewer', 'implementation');
     return (step_id: string, note: string) => call('verify', { step_id, decision: 'blocked', note });
+  }
+
+  async proposeSharedPersona() {
+    const { result } = await this.owner('/v1/documents?project=org', {
+      kind: 'persona', body: 'Ada reviews releases.',
+      fields: { name: 'Ada', goals: ['Review releases'], frustrations: [], context: 'Release team', priority: 'primary' },
+    });
+    const id = String(result.record_id);
+    const critic = await this.joinRole('critic', 'design', 'org');
+    const { step_id } = await critic('claim_next', { record_id: id });
+    assert(step_id, 'Shared persona was not claimed for review');
+    await critic('verify', { step_id, decision: 'accept', note: 'Checked the persona.' });
+    const { approvals } = await this.owner('/v1/needs-you?project=org');
+    const approval = approvals.find(item => item.record?.id === id);
+    assert(approval, 'Missing owner gate for the shared persona');
+    return { id, approval };
   }
 
   async seed() {
@@ -310,7 +326,9 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
   await mkdir(work, { recursive: true });
   const folder = await mkdtemp(join(work, 'world-'));
   const projects = name === 'many-projects'
-    ? ['default', 'team-2', 'Team3', 'équipe', '東京', '2026', 'North', 'Broken'] : ['default'];
+    ? ['default', 'org', 'web', 'scratch', 'team-2', 'Team3', 'équipe', '東京', '2026', 'North', 'Broken']
+    : name === 'org-sharing' ? ['org', 'web'] : ['default'];
+  const hasLibrary = name === 'many-projects' || name === 'org-sharing';
   const world = new World(folder, binary, name, projects);
   let cleanup: Promise<void> | undefined;
   const dispose = () => cleanup ??= world.stop().finally(() => world.retainFixture ? undefined : rm(folder, { recursive: true, force: true }));
@@ -340,12 +358,19 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
         const example = Bun.YAML.parse(await readFile(rolesPath, 'utf8')) as { roles: Record<string, unknown> };
         await writeFile(rolesPath, JSON.stringify({ ...example, roles: { ...example.roles, ...roles } }));
       }
-      configs.push({ name: project, repo_path: path, trunk: 'main', adapter: 'sqlite', db_path: join(path, 'board.db') });
+      configs.push({ name: project, repo_path: path, trunk: 'main', adapter: 'sqlite', db_path: join(path, 'board.db'),
+        ...(project === 'web' && { inherits: [{ from: 'org', kinds: ['persona'] }] }) });
+    }
+    if (hasLibrary) {
+      const library = join(folder, 'home/.hboard/library');
+      await mkdir(library);
+      await cp(join(root, 'examples/hboard/roles.yaml'), join(library, 'roles.yaml'));
     }
     // JSON is a subset of YAML. Raise the fixture's rate limit so bulk seeding
     // completes without changing the engine's approval limits.
     await writeFile(join(folder, 'home/.hboard/daemon.yaml'), JSON.stringify({
       listen: '127.0.0.1:0', limits: { rate_limit_burst: 2000, rate_limit_rps: 2000 }, projects: configs,
+      ...(hasLibrary && { roles_library: 'library' }),
     }));
     await world.start();
     await world.seed();

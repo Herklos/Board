@@ -1,3 +1,4 @@
+import { inheritedBy } from './inheritance';
 import type { ApiResult } from './api';
 import { displayText as text, readOk, readProblem } from './roadmap';
 import { asObject, type JsonObject } from './text';
@@ -46,7 +47,7 @@ export function presentDocuments(reply?: ApiResult<unknown>) {
   };
 }
 
-export function presentDocument(document?: ApiResult<unknown>, history?: ApiResult<unknown>, editing = false) {
+export function presentDocument(document?: ApiResult<unknown>, history?: ApiResult<unknown>, editing = false, impact?: unknown) {
   const body = document?.ok ? asObject(document.data) : {};
   const fields = asObject(body.fields);
   const id = text(body.id);
@@ -64,7 +65,7 @@ export function presentDocument(document?: ApiResult<unknown>, history?: ApiResu
   return {
     ...state,
     unauthorized: state.unauthorized || Boolean(history && !history.ok && readProblem(history).unauthorized),
-    id, kind, approved, immutable, status: text(body.status),
+    id, kind, approved, immutable, impact: inheritedBy(impact), status: text(body.status),
     title: text(fields.title) || text(fields.name) || text(fields.statement) || id,
     body: editing ? rawBody : text(rawBody), fields: editing ? fieldsJson : text(fieldsJson),
     historyError: history && !history.ok ? text(history.error.rule) || 'Could not load revision history.' : '',

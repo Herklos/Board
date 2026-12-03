@@ -57,6 +57,10 @@ fn fixture() -> F {
 }
 
 fn open_fixture(store: Arc<SqliteStore>) -> F {
+    project_fixture("default", store)
+}
+
+fn project_fixture(project: &str, store: Arc<SqliteStore>) -> F {
     let clock = Arc::new(FakeClock::new(NOW));
     let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
     let engine = Engine::new(
@@ -64,7 +68,7 @@ fn open_fixture(store: Arc<SqliteStore>) -> F {
         clock,
         EngineConfig {
             board,
-            project: "default".into(),
+            project: project.into(),
             ..EngineConfig::default()
         },
     );
@@ -212,7 +216,10 @@ fn accept_and_approve(f: &F, drafted: &Drafted, key: &str) {
             &format!("{key}-v"),
         )
         .unwrap();
-    let approvals = f.store.list_pending_approvals("default").unwrap();
+    let approvals = f
+        .store
+        .list_pending_approvals(&f.engine.config.project)
+        .unwrap();
     let approval = approvals
         .iter()
         .find(|item| {
@@ -1561,4 +1568,153 @@ async fn canon_preview_is_owner_and_builder_read_only() {
         401,
         "anonymous previews are refused"
     );
+}
+
+fn inheritance_task(fixture: &F, key: &str) -> String {
+    fixture
+        .engine
+        .file_task_with_canon(
+            &hboard_core::engine::pm::OwnerFile {
+                kind: "task".into(),
+                workflow: "coding-task".into(),
+                title: "Keep drafts".into(),
+                criterion: "Reopen a saved draft offline".into(),
+                fields: Some(json!({"personas": ["Ada"]})),
+                links: None,
+                key: key.into(),
+            },
+            &[],
+            "",
+        )
+        .unwrap()
+        .json_field("record_id")
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn inheritance_extracts(fixture: &F, task: &str) -> Vec<Value> {
+    fixture
+        .engine
+        .canon_preview(task)
+        .unwrap()
+        .json_field("canon")
+        .json_field("extracts")
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn inherited_persona_freezes_and_survives_without_its_source() {
+    let org = project_fixture("org", Arc::new(SqliteStore::in_memory().unwrap()));
+    let mut web = project_fixture("web", Arc::new(SqliteStore::in_memory().unwrap()));
+    let rule = hboard_core::config::daemon::Inheritance {
+        from: "org".into(),
+        kinds: vec!["persona".into()],
+    };
+    web.engine.configure_inheritance(
+        std::slice::from_ref(&rule),
+        &std::collections::BTreeMap::from([("org".into(), Arc::clone(&org.engine.store))]),
+    );
+
+    let first = draft(
+        &org,
+        "persona",
+        "Original persona",
+        &persona_fields(),
+        "org-first",
+    );
+    let task = inheritance_task(&web, "web-first");
+    assert!(
+        inheritance_extracts(&web, &task).is_empty(),
+        "pending content is invisible"
+    );
+    accept_and_approve(&org, &first, "org-first");
+    let before = inheritance_extracts(&web, &task);
+    assert!(before
+        .iter()
+        .any(|entry| entry.json_field("source_project") == "org"
+            && entry.json_field("text") == "Original persona"));
+    let claim = web
+        .engine
+        .claim_next(&web.builder, Some(&task), "web-claim")
+        .unwrap();
+    assert_eq!(
+        claim.json_field("canon").json_field("extracts"),
+        &json!(before)
+    );
+
+    let edited = org
+        .engine
+        .propose_document(
+            None,
+            "persona",
+            "New persona guidance",
+            &persona_fields(),
+            Some(&first.record_id),
+            true,
+            "org-next",
+        )
+        .unwrap();
+    let next = Drafted {
+        record_id: first.record_id,
+        step_id: edited.json_field("step_id").as_str().unwrap().into(),
+    };
+    accept_and_approve(&org, &next, "org-next");
+    let fresh = inheritance_task(&web, "web-next");
+    assert!(inheritance_extracts(&web, &fresh)
+        .iter()
+        .any(|entry| entry.json_field("doc_id") == &next.record_id
+            && entry.json_field("text") == "New persona guidance"));
+    assert_eq!(inheritance_extracts(&web, &task), before);
+    web.engine
+        .configure_inheritance(&[rule], &std::collections::BTreeMap::new());
+    assert_eq!(inheritance_extracts(&web, &task), before);
+    let preview = web.engine.canon_preview(&fresh).unwrap();
+    assert_eq!(
+        preview.json_field("canon").json_field("warnings"),
+        &json!([{"source_project":"org","code":"source_unavailable"}])
+    );
+
+    web.engine
+        .claim_next(&web.builder, Some(&fresh), "web-missing-source")
+        .unwrap();
+    assert_eq!(inheritance_extracts(&web, &fresh), Vec::<Value>::new());
+}
+
+#[test]
+fn approved_override_is_local_to_its_consuming_project() {
+    let org = project_fixture("org", Arc::new(SqliteStore::in_memory().unwrap()));
+    let mut web = project_fixture("web", Arc::new(SqliteStore::in_memory().unwrap()));
+    let mut mobile = project_fixture("mobile", Arc::new(SqliteStore::in_memory().unwrap()));
+    let rules = [hboard_core::config::daemon::Inheritance {
+        from: "org".into(),
+        kinds: vec!["persona".into()],
+    }];
+    let stores = std::collections::BTreeMap::from([("org".into(), Arc::clone(&org.engine.store))]);
+    web.engine.configure_inheritance(&rules, &stores);
+    mobile.engine.configure_inheritance(&rules, &stores);
+    let source = draft(&org, "persona", "Shared", &persona_fields(), "org-persona");
+    accept_and_approve(&org, &source, "org-persona");
+    let mut fields = persona_fields();
+    fields.as_object_mut().unwrap().insert(
+        "links".into(),
+        json!([{"type":"overrides","target":source.record_id}]),
+    );
+    let replacement = draft(&web, "persona", "Override", &fields, "web-persona");
+    let task = inheritance_task(&web, "web-task");
+    assert!(inheritance_extracts(&web, &task)
+        .iter()
+        .any(|entry| entry.json_field("doc_id") == &source.record_id));
+    accept_and_approve(&web, &replacement, "web-persona");
+    let web_extracts = inheritance_extracts(&web, &task);
+    assert_ne!(web_extracts, Vec::<Value>::new());
+    assert!(web_extracts
+        .iter()
+        .all(|entry| entry.json_field("doc_id") == &replacement.record_id));
+    let task = inheritance_task(&mobile, "mobile-task");
+    assert!(inheritance_extracts(&mobile, &task)
+        .iter()
+        .any(|entry| entry.json_field("doc_id") == &source.record_id));
 }
