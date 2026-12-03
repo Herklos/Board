@@ -239,15 +239,22 @@ pub fn board_tool_definitions(include_experimental: bool) -> Vec<Value> {
             "landing_acquire" => props(&json!({
                 "session_id": {"type":"string"}, "record_id": {"type":"string"}, "trunk": {"type":"string"}
             })),
-            "landing_record" => props(&json!({
-                "session_id": {"type":"string"}, "step_id": {"type":"string"},
-                "trunk": {"type":"string"}, "trunk_sha": {"type":"string"},
-                "tree_sha": {"type":"string"},
-                "check": {"type":"object", "properties": {
-                    "command": {"type":"string"}, "exit_code": {"type":"number"}}},
-                "result": {"type":"string", "enum": ["landed", "conflict"]},
-                "detail": {"type":"string"}
-            })),
+            "landing_record" => json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type":"string"},
+                    "step_id": {"type":"string"},
+                    "trunk_sha": {"type":"string", "pattern":"^[0-9a-f]{40,64}$"},
+                    "tree_sha": {"type":"string", "pattern":"^[0-9a-f]{40,64}$"},
+                    "check": {"type":"object", "required": ["command", "exit_code"], "properties": {
+                        "command": {"type":"string"}, "exit_code": {"type":"integer"}}},
+                    "result": {"type":"string", "enum": ["landed", "conflict"]},
+                    "detail": {"type":"string"}
+                },
+                "required": ["session_id", "step_id", "result"],
+                "if": {"properties": {"result": {"const": "landed"}}},
+                "then": {"required": ["trunk_sha", "tree_sha", "check"]}
+            }),
             "peek_work" => props(&json!({ "session_id": {"type":"string"} })),
             "wait_for_work" => props(&json!({
                 "session_id": {"type":"string"}, "seconds": {"type":"number"}

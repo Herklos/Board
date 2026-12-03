@@ -173,7 +173,7 @@ pub fn build_engine(
 /// `write` -> submit, `test` -> verify, `coordinate` -> `answer_question` and
 /// `pass_up`, product write -> `propose_document`, neither -> neither (planner);
 /// every role gets the `All` tools, including experimental `ask`. Landing tools
-/// are granted to no role today. Loop tools stay out of generated grants (DN-84).
+/// require an explicit `land` capability. Loop tools stay out of generated grants (DN-84).
 /// The shipped examples do not list `coordinate`.
 #[must_use]
 pub fn board_tools_for(role: &hboard_core::config::workflows::Role) -> Vec<String> {
@@ -184,7 +184,8 @@ pub fn board_tools_for(role: &hboard_core::config::workflows::Role) -> Vec<Strin
             ToolGate::All => true,
             ToolGate::Write => role.tools.iter().any(|g| g == "write"),
             ToolGate::Test => role.tools.iter().any(|g| g == "test"),
-            ToolGate::Landing | ToolGate::Loop => false,
+            ToolGate::Landing => role.tools.iter().any(|g| g == "land"),
+            ToolGate::Loop => false,
             ToolGate::Coordinate => role.tools.iter().any(|g| g == "coordinate"),
             ToolGate::Product => {
                 role.writes

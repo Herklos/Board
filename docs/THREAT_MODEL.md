@@ -45,6 +45,12 @@ test proves each row.
   server-rendered pages are `/login` and `/pair` (and the pairing notices).
 - **Daemon to git**: the daemon is the single writer to the repository
   (one-writer rule, enforced by transactions and leases).
+- **Landing proof**: the daemon uses argv-only, read-only Git plumbing
+  against the configured project repository. Object IDs are validated before
+  use, each invocation has a ten-second limit, and the proof path disables
+  replacement objects, lazy fetch and Git transport protocols. The reported
+  check command and conflict text are data. The daemon verifies the tree and
+  reachability, and relies on the landing role for the reported check result.
 - **Harness permission files**: guardrails, not boundaries (see below).
 
 ## Threat table

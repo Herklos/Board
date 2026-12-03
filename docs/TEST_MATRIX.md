@@ -478,3 +478,7 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | field_loop_scripts_parse | crates/hboard/tests/wo29_field_loop.rs | pass |
 | dry_run_prints_the_checklist_and_writes_nothing | crates/hboard/tests/wo29_field_loop.rs | pass |
 | recorded_run_writes_only_the_chosen_file_and_never_overwrites | crates/hboard/tests/wo29_field_loop.rs | pass |
+| N5 proof, conflicts, holds, SHA refusals, racing leases, timeout and replay | crates/hboard/tests/wo30_landing.rs | Real temporary Git repositories |
+| N5 HTTP proof on a configured non-default trunk | landing_proof_round_trip_through_real_daemon | Real daemon process and Git repository |
+| N5 atomic landing rollback and retry | crates/hboard/tests/c2_atomic.rs | Injected store write failures with real Git proof |
+| N5 MCP schema and skill copies | scripts/probe-shim.sh, scripts/probe-shim.fish, shipped_roles_keep_loop_defaults_and_skills_share_one_text | Experimental schema, mirrored instructions |

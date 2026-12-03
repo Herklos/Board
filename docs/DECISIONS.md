@@ -716,3 +716,18 @@ Doctor counts freeze events with a canon object and sums the UTF-8 bytes of thos
 - Choice: a second constant, `ROLE_RECIPES_TEXT`, in `crates/hboard-core/src/engine/work_loop.rs`, next to `STANDING_TEXT`. The six skill copies get it before the untrusted-text heading, byte-identical, and `shipped_roles_keep_loop_defaults_and_skills_share_one_text` checks it. Every recipe names its official source URL, its read date and what it does not do. The hook does not print the recipes, so its injected text and `STANDING_TEXT` are unchanged. The field-test script `scripts/field-loop.sh` asks the owner the five unverified questions, records the answers into a new file the owner names, and refuses to overwrite a file. Its fish twin hands off to the bash script, the same pattern as `scripts/verify.fish`.
 - Rejected: appending the recipes to `STANDING_TEXT`, which the hook prints on every session start and which must stay a short fixed paragraph; a generated copy in the skills from a build step, since the existing test already fails on divergence and no generator exists; writing the answers into the repository automatically, since the owner decides what is committed.
 - Limits: the recipes were read from the official pages on 2026-12-03; whether the hook and role settings apply in a background session, and whether the token reaches a Desktop session, are open until the owner runs the field test. fish is not installed on the build machine, so `fish -n` was not run.
+
+## DN-108: Landing proof binds to the configured trunk and an accepted step
+
+With experimental tools enabled, grant landing explicitly via `land` in
+the role's tool list. The record request has no trunk selector. The daemon
+uses the hosted project's repository and configured trunk. It verifies
+the full commit and tree IDs using read-only Git and checks the submitted
+command and exit code against the pinned land entry's role. Git runs
+outside the SQLite transaction. The transaction rechecks the lease before
+recording, and a replay returns the stored result before running Git.
+
+A conflict needs the same lease and accepted step. It queues a new
+attempt, retains up to 2,048 characters of failure text and creates a
+hold at three conflicts. Reject counts still come from verdicts. The
+existing lease, step payload and event tables hold all state.

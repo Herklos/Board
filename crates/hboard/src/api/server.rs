@@ -1041,7 +1041,22 @@ async fn call_tool(
     }
 
     let started = std::time::Instant::now();
-    let mut result = dispatch(&engine, &tool, token, &body, &idem);
+    let mut result = if tool == "landing_record" {
+        let engine = std::sync::Arc::clone(&engine);
+        let token = token.to_owned();
+        let body = body.clone();
+        tokio::task::spawn_blocking(move || {
+            dispatch(&engine, "landing_record", &token, &body, &idem)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(EngineError::Store(hboard_core::store::StoreError::Backend(
+                "Landing proof worker did not finish.".into(),
+            )))
+        })
+    } else {
+        dispatch(&engine, &tool, token, &body, &idem)
+    };
     if tool == "join"
         && matches!(&result, Err(EngineError::Tool(error)) if error.code == "bad_token")
         && state.engines.iter().any(|other| {
@@ -1066,6 +1081,9 @@ async fn call_tool(
             annotate_queue(&engine, &body, value);
             state.work_wake.notify_waiters();
         }
+    }
+    if tool == "landing_record" && result.is_ok() {
+        state.work_wake.notify_waiters();
     }
     hboard_core::failpoint!("http_after_commit");
     finish_call(&engine, &tool, started, result)
@@ -1262,7 +1280,21 @@ fn dispatch(
         .unwrap_or("");
     // B8: every call authenticates the role token, so a revoked or
     // rotated-out token is refused on its next call with bad_token.
-    engine.authenticate_call(token, sid)?;
+    let agent = engine.authenticate_call(token, sid)?;
+    if matches!(tool, "landing_acquire" | "landing_record")
+        && (!hboard_mcp::tools::experimental_enabled()
+            || !engine
+                .config
+                .role_tools
+                .get(&agent.role)
+                .is_some_and(|tools| tools.iter().any(|granted| granted == tool)))
+    {
+        return Err(EngineError::Tool(hboard_core::engine::machine::ToolError {
+            code: "landing_not_granted".into(),
+            rule: "Landing requires an experimental tool grant.".into(),
+            next: "Enable experimental tools and use a role with the land capability.".into(),
+        }));
+    }
     match tool {
         "join" => engine.join(
             token,
@@ -1352,7 +1384,9 @@ fn dispatch(
         "landing_acquire" => engine.landing_acquire(
             sid,
             body.get("record_id").and_then(|v| v.as_str()).unwrap_or(""),
-            body.get("trunk").and_then(|v| v.as_str()).unwrap_or("main"),
+            body.get("trunk")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| engine.landing_trunk()),
             key,
         ),
         "peek_work" => {
@@ -1363,7 +1397,6 @@ fn dispatch(
             let check = body.get("check");
             let proof = hboard_core::engine::machine::LandingProof {
                 step_id: body.get("step_id").and_then(Value::as_str).unwrap_or(""),
-                trunk: body.get("trunk").and_then(Value::as_str).unwrap_or("main"),
                 trunk_sha: body.get("trunk_sha").and_then(Value::as_str).unwrap_or(""),
                 tree_sha: body.get("tree_sha").and_then(Value::as_str).unwrap_or(""),
                 check_command: check

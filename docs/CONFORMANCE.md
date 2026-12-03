@@ -206,3 +206,9 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | release-prepare guard unchanged | done | No change to release-prepare.yaml or its requires. |
 | no migration | done | The existing content_proposals table is used. Migration 13 stays free. |
 | hboard init writes release-initial | done | `init_writes_release_initial_workflow` compares the written bytes with the example. |
+
+## Landing proof (WO-30b)
+
+| Step | Status | Evidence |
+|---|---|---|
+| N5 (WO-30b) | done | Experimental landing tools compare the exact tree of a reachable trunk commit, release the lease atomically and reopen conflicts. See `docs/LANDING_TOOLS.md` and `tests/wo30_landing.rs`. |

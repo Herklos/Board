@@ -811,10 +811,51 @@ struct Ctx {
     sqlite: Arc<SqliteStore>,
     failing: Arc<FailingStore>,
     clock: Arc<FakeClock>,
+    landing_repo: Option<LandingFixture>,
     last_approval: std::cell::RefCell<Option<String>>,
 }
 
-fn ctx() -> Ctx {
+struct LandingFixture(std::path::PathBuf);
+
+impl LandingFixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "hboard-atomic-landing-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for LandingFixture {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(repo: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn ctx(case: &str) -> Ctx {
     let sqlite = Arc::new(SqliteStore::in_memory().unwrap());
     let failing = Arc::new(FailingStore {
         inner: std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&sqlite),
@@ -842,6 +883,29 @@ fn ctx() -> Ctx {
             "pass_up".into(),
         ],
     );
+    let landing_repo = (case == "landing_record").then(|| {
+        let repo = LandingFixture::new();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        git(
+            repo.path(),
+            &[
+                "-c",
+                "user.name=HBoard test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "landing",
+            ],
+        );
+        cfg.landing_repo = Some(hboard_core::engine::landing::LandingRepo {
+            path: repo.path().to_owned(),
+            trunk: "main".into(),
+        });
+        repo
+    });
     let engine = Engine::new(
         std::sync::Arc::<FailingStore>::clone(&failing),
         std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
@@ -875,6 +939,7 @@ fn ctx() -> Ctx {
         sqlite,
         failing,
         clock,
+        landing_repo,
         last_approval: std::cell::RefCell::new(None),
     }
 }
@@ -1095,9 +1160,9 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
     add(
         "landing_record",
         std::rc::Rc::new(|c: &Ctx| {
-            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
+            let reviewer = join(&c.engine, "reviewer-token", "gpt-5", "reviewer");
             c.engine
-                .landing_acquire(&b, "default#1", "main", "pre-acq")
+                .landing_acquire(&reviewer, "default#1", "main", "pre-acq")
                 .unwrap();
             // The step is accepted and its run waits to land at the land entry.
             c.sqlite
@@ -1120,19 +1185,20 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
             c.sqlite.update_step(&step).unwrap();
         }),
         Box::new(|c| {
-            let b = join(&c.engine, "builder-token", "claude-sonnet", "builder");
-            let zeros = "0".repeat(40);
+            let reviewer = join(&c.engine, "reviewer-token", "gpt-5", "reviewer");
+            let repo = c.landing_repo.as_ref().unwrap().path();
+            let trunk_sha = git(repo, &["rev-parse", "HEAD"]);
+            let tree_sha = git(repo, &["rev-parse", "HEAD^{tree}"]);
             let proof = hboard_core::engine::machine::LandingProof {
                 step_id: "step-build",
-                trunk: "main",
-                trunk_sha: &zeros,
-                tree_sha: &zeros,
-                check_command: "",
+                trunk_sha: &trunk_sha,
+                tree_sha: &tree_sha,
+                check_command: "cargo test",
                 check_exit_code: 0,
-                result: "conflict",
-                detail: Some("merge conflict"),
+                result: "landed",
+                detail: None,
             };
-            c.engine.landing_record(&b, &proof, "k")
+            c.engine.landing_record(&reviewer, &proof, "k")
         }),
     );
     add(
@@ -1363,6 +1429,7 @@ fn method_table_covers_engine_public_api() {
         "list_items",
         "new",
         "family_for",
+        "landing_trunk",
     ];
     let table_names: Vec<&str> = table().iter().map(|(n, _, _)| *n).collect();
     for f in &pub_fns {
@@ -1380,7 +1447,7 @@ fn method_table_covers_engine_public_api() {
 fn failed_call_leaves_store_unchanged_and_retry_succeeds_once() {
     for (name, prep, call) in table() {
         for n in 1..=8usize {
-            let c = ctx();
+            let c = ctx(name);
             c.failing.disarm();
             prep(&c);
             let before = snapshot(&*c.sqlite);
@@ -1399,7 +1466,7 @@ fn failed_call_leaves_store_unchanged_and_retry_succeeds_once() {
             }
             // Retry with the same key on a healthy store: succeeds once,
             // replay returns the stored result, exactly one event with "k".
-            let c2 = ctx();
+            let c2 = ctx(name);
             prep(&c2);
             let r1 = call(&c2);
             assert!(r1.is_ok(), "method {} retry failed: {:?}", name, r1.err());

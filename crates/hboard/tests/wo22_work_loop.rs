@@ -330,6 +330,10 @@ fn shipped_roles_keep_loop_defaults_and_skills_share_one_text() {
     assert_eq!(builder.effective_loop().max_tasks_per_session, 20);
     assert_eq!(reviewer.effective_loop().wait_seconds, 120);
     let root = repo_root();
+    assert_eq!(
+        std::fs::read(root.join("examples/hboard/skills/verify/SKILL.md")).unwrap(),
+        std::fs::read(root.join(".hboard/skills/verify/SKILL.md")).unwrap(),
+    );
     for path in [
         "examples/hboard/skills/build/SKILL.md",
         "examples/hboard/skills/plan/SKILL.md",

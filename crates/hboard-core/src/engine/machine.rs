@@ -345,8 +345,6 @@ pub struct Engine {
 pub struct LandingProof<'a> {
     /// The accepted step whose output is landed (the step before the land entry).
     pub step_id: &'a str,
-    /// Trunk branch the lease is taken on.
-    pub trunk: &'a str,
     /// Commit the landing reports as landed on the trunk.
     pub trunk_sha: &'a str,
     /// Tree of `trunk_sha`, as the landing role read it.
@@ -4205,73 +4203,18 @@ impl Engine {
         Ok(result)
     }
 
-    /// `landing_record`: record the landing proof for one accepted step (N5).
-    ///
-    /// `landed` is proved against git before anything is written: the daemon
-    /// checks that `trunk_sha` is reachable from the trunk and that its tree is
-    /// `tree_sha`. `conflict` sends the producing step back to `queued` with the
-    /// failure text in its payload.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EngineError::Tool`] when the call is refused and
-    /// [`EngineError::Store`] when the store read or write fails.
-    pub fn landing_record(
-        &self,
-        session_id: &str,
-        proof: &LandingProof<'_>,
-        key: &str,
-    ) -> Result<CallResult, EngineError> {
-        if !matches!(proof.result, "landed" | "conflict") {
-            return Err(err(
-                "bad_result",
-                "Result must be landed or conflict.",
-                "Use one of those two.",
-            ));
-        }
-        if !super::landing::is_full_sha(proof.trunk_sha)
-            || !super::landing::is_full_sha(proof.tree_sha)
-        {
-            return Err(err(
-                "bad_sha",
-                "trunk_sha and tree_sha must be 40 to 64 lowercase hex digits.",
-                "Pass the full commit and tree ids.",
-            ));
-        }
-        if proof.result == "landed" {
-            let repo = self.config.landing_repo.as_ref().ok_or_else(|| {
-                err(
-                    "no_landing_repo",
-                    "This project has no repository configured for landing proofs.",
-                    "Set repo_path and trunk for the project.",
-                )
-            })?;
-            if repo.trunk != proof.trunk {
-                return Err(err(
-                    "bad_trunk",
-                    "The trunk does not match the project's trunk branch.",
-                    "Use the project's trunk.",
-                ));
-            }
-            super::landing::verify_landed_tree(repo, proof.trunk_sha, proof.tree_sha)
-                .map_err(EngineError::Tool)?;
-        }
-        self.run_tx(|store| self.landing_record_inner(store, session_id, proof, key))
+    /// The project trunk used for landing records and implicit lease acquisition.
+    #[must_use]
+    pub fn landing_trunk(&self) -> &str {
+        self.config
+            .landing_repo
+            .as_ref()
+            .map_or("main", |repo| repo.trunk.as_str())
     }
 
-    fn landing_record_inner(
-        &self,
-        store: &dyn Store,
-        session_id: &str,
-        proof: &LandingProof<'_>,
-        key: &str,
-    ) -> Result<CallResult, EngineError> {
-        if let Some(r) = Self::check_idem(store, key)? {
-            return Ok(r);
-        }
-        let _sess = self.session(store, session_id)?;
+    fn check_landing_lease(&self, store: &dyn Store, session_id: &str) -> Result<(), EngineError> {
         let now_ep = self.clock.now_epoch();
-        match store.get_landing_lease(&self.config.project, proof.trunk)? {
+        match store.get_landing_lease(&self.config.project, self.landing_trunk())? {
             Some(l) if l.holder_session.as_deref() == Some(session_id) => {
                 let live = l
                     .lease_expires_at
@@ -4293,6 +4236,72 @@ impl Engine {
                 ))
             }
         }
+        Ok(())
+    }
+
+    /// `landing_record`: record the landing proof for one accepted step (N5).
+    ///
+    /// `landed` is proved against git before anything is written: the daemon
+    /// checks that `trunk_sha` is reachable from the trunk and that its tree is
+    /// `tree_sha`. `conflict` sends the producing step back to `queued` with the
+    /// failure text in its payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Tool`] when the call is refused and
+    /// [`EngineError::Store`] when the store read or write fails.
+    pub fn landing_record(
+        &self,
+        session_id: &str,
+        proof: &LandingProof<'_>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(result) = Self::check_idem(self.store.as_ref(), key)? {
+            return Ok(result);
+        }
+        if !matches!(proof.result, "landed" | "conflict") {
+            return Err(err(
+                "bad_result",
+                "Result must be landed or conflict.",
+                "Use one of those two.",
+            ));
+        }
+        if proof.result == "landed" {
+            if !super::landing::is_full_sha(proof.trunk_sha)
+                || !super::landing::is_full_sha(proof.tree_sha)
+            {
+                return Err(err(
+                    "bad_sha",
+                    "trunk_sha and tree_sha must be 40 to 64 lowercase hex digits.",
+                    "Pass the full commit and tree ids.",
+                ));
+            }
+            self.check_landing_lease(self.store.as_ref(), session_id)?;
+            let repo = self.config.landing_repo.as_ref().ok_or_else(|| {
+                err(
+                    "no_landing_repo",
+                    "This project has no repository configured for landing proofs.",
+                    "Set repo_path and trunk for the project.",
+                )
+            })?;
+            super::landing::verify_landed_tree(repo, proof.trunk_sha, proof.tree_sha)
+                .map_err(EngineError::Tool)?;
+        }
+        self.run_tx(|store| self.landing_record_inner(store, session_id, proof, key))
+    }
+
+    fn landing_record_inner(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        proof: &LandingProof<'_>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        if let Some(r) = Self::check_idem(store, key)? {
+            return Ok(r);
+        }
+        self.check_landing_lease(store, session_id)?;
+        let session = self.session(store, session_id)?;
         let step = store
             .get_step(proof.step_id)
             .map_err(|_err| err("no_step", "No such step.", "Check the step id."))?;
@@ -4337,6 +4346,13 @@ impl Engine {
                 "Check the workflow.",
             ));
         };
+        if session.role != land_by {
+            return Err(err(
+                "wrong_landing_role",
+                "The session does not have the pinned workflow's landing role.",
+                "Use the role named by the land entry.",
+            ));
+        }
         let later = store
             .list_steps_for_record(&step.record_id)?
             .iter()
@@ -4352,7 +4368,7 @@ impl Engine {
             self.check_landing_check(&land_by, proof)?;
             self.land_step(store, session_id, step, land_index, proof, key)
         } else {
-            self.reopen_step_on_conflict(store, session_id, step, &run.id, proof, key)
+            self.reopen_step_on_conflict(store, session_id, step, &run.id, proof.detail, key)
         }
     }
 
@@ -4420,7 +4436,7 @@ impl Engine {
         rec.version += 1;
         rec.updated_at = now;
         store.update_record(&rec)?;
-        self.release_landing_lease(store, proof.trunk)?;
+        self.release_landing_lease(store, self.landing_trunk())?;
         store.update_run_state(&step.run_id, "running")?;
         let result = serde_json::json!({
             "record_id": step.record_id, "step_id": step.id,
@@ -4452,12 +4468,11 @@ impl Engine {
         session_id: &str,
         step: Step,
         run_id: &str,
-        proof: &LandingProof<'_>,
+        detail: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
         let now = self.now();
-        let text: String = proof
-            .detail
+        let text: String = detail
             .unwrap_or("landing conflict")
             .chars()
             .take(LANDING_DETAIL_MAX)
@@ -4485,7 +4500,7 @@ impl Engine {
         st.lease_expires_at = None;
         st.payload_json = Some(payload.to_string());
         store.update_step(&st)?;
-        self.release_landing_lease(store, proof.trunk)?;
+        self.release_landing_lease(store, self.landing_trunk())?;
         store.update_run_state(run_id, "running")?;
         if conflicts >= 3 {
             store.set_hold(&crate::store::Hold {

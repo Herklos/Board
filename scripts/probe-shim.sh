@@ -57,7 +57,9 @@ if [ "$names" -eq 18 ] \
   && grep -q '"name":"peek_work"' "$out" \
   && grep -q '"name":"wait_for_work"' "$out" \
   && grep -q '"name":"landing_acquire"' "$out" \
-  && grep -q '"name":"landing_record"' "$out"
+  && grep -q '"name":"landing_record"' "$out" \
+  && grep -q '"trunk_sha"' "$out" \
+  && grep -q '"tree_sha"' "$out"
 then
   echo "PASS experimental tools/list has 18 names including question tools"
 else

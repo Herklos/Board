@@ -84,6 +84,8 @@ if test "$names" -eq 18
     and grep -q '"name":"wait_for_work"' $out
     and grep -q '"name":"landing_acquire"' $out
     and grep -q '"name":"landing_record"' $out
+    and grep -q '"trunk_sha"' $out
+    and grep -q '"tree_sha"' $out
     echo "PASS experimental tools/list has 18 names including question tools"
 else
     echo "FAIL experimental tools/list has 18 names including question tools (got $names)"
