@@ -1,11 +1,12 @@
 # UI-17 · Merge loop state with organization inheritance, restore the approval fingerprint
 
-Branch `ui/merge-loop-org`. It starts from `origin/ui/loop-state` (`73a49c7`, UI-12) and merges `origin/ui/org-inheritance` (`7df1b3c`, UI-13) into it. Merging `origin/main` afterwards was a no-op: `main` is still `a7f8a3d`, which UI-13 already contains. Neither branch's history was rewritten. Nothing under `crates/` changed, and the daemon used for every real check was built from this tree, whose `crates/` and `examples/` match `origin/main` exactly.
+Branch `ui/merge-loop-org`. It starts from `origin/ui/loop-state` (`73a49c7`, UI-12) and merges `origin/ui/org-inheritance` (`7df1b3c`, UI-13) into it. `origin/main` was `a7f8a3d` at the start, which UI-13 already contains. During the work `main` moved to `2ed1ec4` (WO-31), and that was merged too, without conflicts. Neither branch's history was rewritten. This branch edits nothing under `crates/`. Every real check ran against a daemon built from this tree, so its `crates/` and `examples/` matched `origin/main` at the time of the run.
 
-Two commits:
+Commits:
 
 - `Merge organization inheritance into loop-state UI`: conflict resolution only.
 - `UI-17: restore the approval fingerprint and name credential patterns`: the fingerprint, the credential scan and its tests.
+- `UI-17: report`, then `Merge origin/main (2ed1ec4, WO-31)`, then this report's final update.
 
 ## Conflicts
 
@@ -64,6 +65,19 @@ That is 56 of 59 runs in the first pass. The three that did not pass:
 
 So 57 of 59 runs passed, counting the `live` rerun.
 
+### Final pass, daemon at `2ed1ec4` (WO-31)
+
+After merging `2ed1ec4`, I rebuilt the daemon and reran everything:
+
+- `ui-verify.sh`: `UI VERIFY OK 77 tests`, including `Approval fingerprint passed; planted DOM agent token rejected.`
+- The same 58 scenario runs as above, without `live`: 57 passed. `forms` passed this time, which is consistent with the flake. `agents` printed `Real approval fingerprint <12 hex> passed; planted role token rejected.` in all four worlds.
+- `seed-demo.sh --check-direct` failed again at **Withdraw item** (known, UI-18), after the same phases passed.
+- `live` alone: exit 0, 240 ticks over 1204 s, median delay 1805 ms, none over 5 s, `caughtUp: true`, no cursor gaps, no errors.
+
+## Follow-up for a new UI order
+
+WO-31 (DN-104, `docs/LOOP_UI_CONTRACT.md`) makes `stuck_sessions` JSON `null` when the daemon cannot read stuck sessions. The contract asks the UI to say that stuck sessions could not be loaded and not to treat `null` as `[]`. The app's inbox reader (`presentStuckSessions` in `app/ui/inbox.ts`) predates that rule and still treats any non-list as no stuck sessions. That is a new UI requirement, outside UI-17's scope, so this branch does not change it.
+
 ## Not done
 
-The Withdraw item timeout and the `forms` flake are out of scope. No check, timeout or fixture value was weakened.
+The Withdraw item timeout, the `forms` flake and the WO-31 `null` display are out of scope. No check, timeout or fixture value was weakened.
