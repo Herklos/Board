@@ -614,6 +614,104 @@ enum Listener {
     Ready { pid: u32 },
 }
 
+struct Supervisor {
+    program: &'static str,
+    target: String,
+}
+
+impl Supervisor {
+    fn detect(pid: u32) -> Option<Self> {
+        let uid = hboard::first_run::current_uid()?;
+        let target = format!("gui/{uid}/dev.hboard.daemon");
+        let output = std::process::Command::new("launchctl")
+            .args(["print", &target])
+            .output();
+        if Self::reports_pid(output, "pid = ", pid) {
+            return Some(Self {
+                program: "launchctl",
+                target,
+            });
+        }
+        let target = "hboard.service";
+        let output = std::process::Command::new("systemctl")
+            .args(["--user", "show", "--property=MainPID", target])
+            .output();
+        Self::reports_pid(output, "MainPID=", pid).then(|| Self {
+            program: "systemctl",
+            target: target.to_owned(),
+        })
+    }
+
+    fn reports_pid(output: std::io::Result<std::process::Output>, prefix: &str, pid: u32) -> bool {
+        output.is_ok_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .find_map(|line| line.trim().strip_prefix(prefix))
+                    .and_then(|value| value.parse::<u32>().ok())
+                    == Some(pid)
+        })
+    }
+
+    fn run(&self, args: &[&str]) -> std::io::Result<bool> {
+        std::process::Command::new(self.program)
+            .args(args)
+            .arg(&self.target)
+            .status()
+            .map(|status| status.success())
+    }
+
+    async fn restart(&self, old_pid: u32) -> Result<i32, Box<dyn std::error::Error>> {
+        let args: &[&str] = if self.program == "launchctl" {
+            &["kickstart", "-k"]
+        } else {
+            &["--user", "restart"]
+        };
+        if !self.run(args)? {
+            return Ok(1);
+        }
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_secs(hboard::first_run::stop_wait_secs(grace_secs()));
+        loop {
+            if let Listener::Ready { pid } = classify_listener().await? {
+                if pid != old_pid {
+                    let shown = shown_url(&hboard::up::resolve_url(None));
+                    super::stdout_println(format_args!(
+                        "hboard: restarted the daemon at {shown} (pid {pid})"
+                    ));
+                    return Ok(0);
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                eprintln!(
+                    "hboard: no replacement daemon answered after restarting {}",
+                    self.target
+                );
+                return Ok(1);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    fn stop(&self) -> Result<i32, std::io::Error> {
+        if self.program == "launchctl" {
+            eprintln!(
+                "hboard: launchd KeepAlive would undo stop; use launchctl bootout {}, then bootstrap the daemon's plist to start it again",
+                self.target
+            );
+            return Ok(1);
+        }
+        if !self.run(&["--user", "stop"])? {
+            return Ok(1);
+        }
+        super::stdout_println(format_args!(
+            "hboard: stopped {}; start again with systemctl --user start {}",
+            self.target, self.target
+        ));
+        Ok(0)
+    }
+}
+
 /// Stop the running daemon after proving it is this user's hboard.
 /// Nothing listening is exit 0.
 ///
@@ -633,6 +731,9 @@ pub(crate) async fn cmd_stop() -> Result<i32, Box<dyn std::error::Error>> {
             Ok(code)
         }
         Listener::Ready { pid } => {
+            if let Some(supervisor) = Supervisor::detect(pid) {
+                return Ok(supervisor.stop()?);
+            }
             let code = signal_and_wait(pid).await?;
             if code != 0 {
                 return Ok(code);
@@ -657,6 +758,9 @@ pub(crate) async fn cmd_restart() -> Result<i32, Box<dyn std::error::Error>> {
             Ok(code)
         }
         Listener::Ready { pid } => {
+            if let Some(supervisor) = Supervisor::detect(pid) {
+                return supervisor.restart(pid).await;
+            }
             let code = signal_and_wait(pid).await?;
             if code != 0 {
                 return Ok(code);
