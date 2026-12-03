@@ -12,6 +12,17 @@ use crate::sql_err;
 /// # Errors
 /// Returns an error if SQLite cannot open, upgrade or read the database.
 pub fn read_overrides(path: &Path) -> Result<BTreeMap<String, i64>, StoreError> {
+    let conn = open(path)?;
+    let mut statement = conn
+        .prepare("SELECT key, value FROM timing_overrides")
+        .map_err(sql_err)?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(sql_err)?;
+    rows.collect::<Result<_, _>>().map_err(sql_err)
+}
+
+fn open(path: &Path) -> Result<Connection, StoreError> {
     let conn = Connection::open(path).map_err(sql_err)?;
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -50,13 +61,73 @@ pub fn read_overrides(path: &Path) -> Result<BTreeMap<String, i64>, StoreError> 
             )))
         }
     }
-    let mut statement = conn
-        .prepare("SELECT key, value FROM timing_overrides")
+    Ok(conn)
+}
+
+/// One validated override and its effective fallback value.
+pub type TimingChange<'a> = (&'a str, Option<i64>, i64);
+
+/// Record all override changes and their audit events in one transaction.
+///
+/// # Errors
+/// Returns a store error on any failed operation; no partial change is committed.
+pub fn apply_changes(
+    path: &Path,
+    actor: &str,
+    when: i64,
+    changes: &[TimingChange<'_>],
+) -> Result<(), StoreError> {
+    use rusqlite::{params, OptionalExtension, TransactionBehavior};
+
+    let mut conn = open(path)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sql_err)?;
-    let rows = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS timing_events (
+            id INTEGER PRIMARY KEY,
+            actor TEXT NOT NULL, changed_at INTEGER NOT NULL, key TEXT NOT NULL,
+            old_value INTEGER NOT NULL, new_value INTEGER NOT NULL
+        );",
+    )
+    .map_err(sql_err)?;
+    for &(key, new, fallback) in changes {
+        let old: Option<i64> = tx
+            .query_row(
+                "SELECT value FROM timing_overrides WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        if old == new {
+            continue;
+        }
+        if let Some(value) = new {
+            tx.execute(
+                "INSERT INTO timing_overrides VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(sql_err)?;
+        } else {
+            tx.execute("DELETE FROM timing_overrides WHERE key = ?1", [key])
+                .map_err(sql_err)?;
+        }
+        tx.execute(
+            "INSERT INTO timing_events (actor, changed_at, key, old_value, new_value)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                actor,
+                when,
+                key,
+                old.unwrap_or(fallback),
+                new.unwrap_or(fallback)
+            ],
+        )
         .map_err(sql_err)?;
-    rows.collect::<Result<_, _>>().map_err(sql_err)
+    }
+    tx.commit().map_err(sql_err)
 }
 
 #[cfg(test)]
@@ -77,15 +148,37 @@ mod tests {
         let dir = test_dir();
         let path = dir.join("settings.db");
         assert!(read_overrides(&path).unwrap().is_empty());
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute(
-                "INSERT INTO timing_overrides VALUES ('lease_build_minutes', 60)",
+        apply_changes(
+            &path,
+            "owner",
+            123,
+            &[("lease_build_minutes", Some(60), 120)],
+        )
+        .unwrap();
+        assert_eq!(read_overrides(&path).unwrap()["lease_build_minutes"], 60);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn store_records_changes_and_resets() {
+        let dir = test_dir();
+        let path = dir.join("settings.db");
+        apply_changes(&path, "owner", 123, &[("device_idle_days", Some(30), 90)]).unwrap();
+        apply_changes(&path, "owner", 456, &[("device_idle_days", None, 90)]).unwrap();
+        assert!(read_overrides(&path).unwrap().is_empty());
+        let conn = Connection::open(path).unwrap();
+        let event: (String, i64, String, i64, i64) = conn
+            .query_row(
+                "SELECT actor, changed_at, key, old_value, new_value FROM timing_events ORDER BY id DESC LIMIT 1",
                 [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .unwrap();
-        }
-        assert_eq!(read_overrides(&path).unwrap()["lease_build_minutes"], 60);
+        assert_eq!(
+            event,
+            ("owner".into(), 456, "device_idle_days".into(), 30, 90)
+        );
+        drop(conn);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
