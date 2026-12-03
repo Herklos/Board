@@ -215,6 +215,53 @@ fn timing_settings(
         .collect())
 }
 
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+    use hboard_core::config::daemon::DaemonConfig;
+
+    fn test_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hboard-{label}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn get_settings_shows_source_for_each_key() {
+        let dir = test_dir("timing-sources");
+        let path = dir.join("daemon.yaml");
+        std::fs::write(&path, "lease_build_minutes: 120\n").unwrap();
+        let config = DaemonConfig::load(&path).unwrap();
+        let paths = SettingsPaths::new(&dir, &[]);
+        let view = timing_settings(&paths, &config).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(view.len(), TIMING_KEYS.len());
+        for key in TIMING_KEYS {
+            assert_eq!(view[key.name]["value"], (key.read)(&config));
+            let source = if key.name == "lease_build_minutes" {
+                "file"
+            } else {
+                "default"
+            };
+            assert_eq!(view[key.name]["source"], source);
+        }
+    }
+
+    #[test]
+    fn timing_settings_do_not_expose_secrets_or_paths() {
+        let dir = test_dir("timing-redaction");
+        let path = dir.join("daemon.yaml");
+        std::fs::write(&path, "token_store: /outside/secret-sentinel\n").unwrap();
+        let config = DaemonConfig::load(&path).unwrap();
+        let view = timing_settings(&SettingsPaths::new(&dir, &[]), &config).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let body = serde_json::to_string(&view).unwrap();
+        for forbidden in ["token_store", "/outside", "secret-sentinel", "daemon.yaml"] {
+            assert!(!body.contains(forbidden));
+        }
+    }
+}
+
 fn roles_library(state: &ApiState) -> Value {
     let Some(directory) = &state.daemon_config.roles_library else {
         return Value::Null;
