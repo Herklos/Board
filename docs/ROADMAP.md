@@ -1,6 +1,6 @@
 # Roadmap
 
-Status as of 2026-12-03 (`origin/main` at `5db8f1a`, schema version 12). The specifications are in the [plans](plans/README.md) folder; the task list with ids and acceptance is [plans/06-tasks.md](plans/06-tasks.md). Locked items (N6, N9, N13) stay in [BACKLOG.md](BACKLOG.md). This file is rewritten whenever a wave lands.
+Status as of 2026-12-03 (`origin/main` at `961dd0a`, schema version 13). The specifications are in the [plans](plans/README.md) folder; the task list with ids and acceptance is [plans/06-tasks.md](plans/06-tasks.md). Locked items (N6, N9, N13) stay in [BACKLOG.md](BACKLOG.md). This file is rewritten whenever a wave lands.
 
 ## Done and on main
 
@@ -16,19 +16,17 @@ Status as of 2026-12-03 (`origin/main` at `5db8f1a`, schema version 12). The spe
 - Wave H, the rest of it: `hboard enroll` writes the hook configuration for Claude Code and Codex (WO-25, PL-72); loop state and stuck sessions in Agents and Needs you (UI-12, PL-76). A failed stuck-session read is `null`, not `[]` (WO-31, DN-104). Doctor checks that the hook finds the running `hboard` on the PATH (WO-31) and no longer warns on enrolled harness files (WO-32, DN-105).
 - WO-27: `pm_diff` on planning approvals, `proposed` on `GET /v1/documents/{id}`, the initial-release workflow `release-initial`; the proposal is captured when the gate opens, no migration (DN-106). Open: the `drifted` branch of `proposed` has no test.
 - WO-29: recipes for unattended roles in the six skills (DN-107) and `scripts/field-loop.sh` and `scripts/field-loop.fish`; the questions U1 to U5 in `docs/FIELD_TEST.md` are still unanswered until the owner runs them.
+- Landing and questions: the landing proof on the exact tree (WO-30b, `docs/LANDING_TOOLS.md`, K8-land closed); the questions screen in Needs you (UI-14, merged, with its verification on the owner's machine); owner record detail with all four question states, cleaned pass-up notes and the asker role, migration 13 (WO-33, DN-109); the owner-only aggregate `GET /v1/needs-you/all` (WO-26, DN-110); the session adapter named `attach` in `GET /v1/agents` (PL-81, DN-111). A second answer to an answered question still returns 200 with the stored answer, because the app uses that to reload.
 - UI follow-ups: the approval fingerprint is back and the credential scan names its patterns (UI-17); the real-daemon check follows W10-1, where reopen closes the hold (UI-18). `ui/merge-loop-org` and `ui/withdraw-timeout` were merged into `main` on 2026-12-03.
 
 ## In progress
 
-- UI-14 (questions in Needs you): branch `ui/questions` has passed the Exact build and browser gate on the owner’s machine. It awaits owner merge.
-- WO-30 (landing proof, N5): WO-30b completes the original WIP. See `docs/LANDING_TOOLS.md`.
+- Nothing is running that I know of. The next orders are listed below.
 
 ## Next (prompts written, in order of value)
 
-1. Needs you across projects (PL-56): WO-26 (daemon, can start now that WO-27 is on `main`), then UI-15 (app).
-2. Editable timing settings with an allow-list (PL-06): WO-28, once the owner confirms the six keys (open question 1). Then UI-16, which also uses WO-27.
-3. The name `attach` for the session adapter (PL-81): small, can start now.
-4. A Rust order for the gaps UI-14 found in the questions API: no `questions` on the owner record view (N3-1), the `pass_up` note is checked then discarded (N3-2), no asker role (N3-3), a second answer returns 200 with the first one (N3-4). Not written yet.
+1. Needs you across projects, app side (UI-15): the route `GET /v1/needs-you/all` and `docs/NEEDS_YOU_ALL_UI_CONTRACT.md` are on `main` (WO-26).
+2. Editable timing settings with an allow-list (PL-06): WO-28, once the owner confirms the six keys (open question 1). A project migration, if it needs one, is 14. Then UI-16, which also uses WO-27.
 
 ## Known gaps, no order yet
 
@@ -38,7 +36,7 @@ Status as of 2026-12-03 (`origin/main` at `5db8f1a`, schema version 12). The spe
 
 - The two-machine field test and its notes (they unlock N13), the real-phone check, the check of the work loop on a real harness (`docs/FIELD_TEST.md` item 12).
 - Open questions in [plans/07-open-questions.md](plans/07-open-questions.md): 1 and 4 to 8, 11 to 35, and 36 to 43 for plan 11.
-- Merging the next `ui/*` branches (UI-19 and later), and cleaning the remote branches (`ui/Z`, `ui/loop-state`, `ui/org-inheritance`, the old `ui/U*` and `ui/V*`, and `wip/*`, after checking what they hold).
+- Merging the next `ui/*` branches (UI-15 and later), and cleaning the remote branches (`ui/Z`, `ui/loop-state`, `ui/org-inheritance`, `ui/merge-loop-org`, `ui/withdraw-timeout`, `ui/stuck-unknown`, `ui/questions`, the old `ui/U*` and `ui/V*`, and `wip/wo-30-landing-proof`, whose work is on `main`).
 - A written go for anything that adds a dependency or changes a locked item.
 
 ## Also planned, on hold
