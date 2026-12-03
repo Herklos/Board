@@ -144,7 +144,7 @@ impl Engine {
     pub fn get_document(&self, id: &str) -> Result<CallResult, EngineError> {
         let rec = self.product_record(id)?;
         let view = self.document_view(&rec)?;
-        Ok(serde_json::json!({
+        let mut out = serde_json::json!({
             "id": rec.id,
             "kind": rec.kind,
             "status": view.status,
@@ -152,7 +152,36 @@ impl Engine {
             "fields": view.fields,
             "revision_id": view.revision_id,
             "digest": view.digest,
-        }))
+        });
+        if matches!(view.status, "pending" | "drifted") {
+            if let Some(proposed) = self.open_proposal(&rec)? {
+                out["proposed"] = proposed;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The unapproved edit a pending gate is asking the owner to approve, as
+    /// the revision captured when that gate opened. `None` when no gate for
+    /// this document is open, or the open gate has no captured revision.
+    fn open_proposal(&self, rec: &Record) -> Result<Option<Value>, EngineError> {
+        let pending = self.store.list_pending_approvals(&self.config.project)?;
+        for approval in pending {
+            let Ok(step) = self.store.get_step(&approval.step_id) else {
+                continue;
+            };
+            if step.record_id != rec.id {
+                continue;
+            }
+            if let Some(revision) = self.store.staged_proposal(&approval.id)? {
+                return Ok(Some(serde_json::json!({
+                    "body": revision.body,
+                    "fields": revision.fields,
+                    "revision_id": revision.revision_id,
+                })));
+            }
+        }
+        Ok(None)
     }
 
     /// Approved revisions, oldest first, with a line diff against the previous one.

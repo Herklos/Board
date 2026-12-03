@@ -1718,3 +1718,121 @@ fn approved_override_is_local_to_its_consuming_project() {
         .iter()
         .any(|entry| entry.json_field("doc_id") == &source.record_id));
 }
+
+/// WO-27: the critic accepts a draft, which opens the owner gate, but nobody
+/// decides it yet.
+fn accept_only(f: &F, drafted: &Drafted, key: &str) {
+    f.engine
+        .claim_next(
+            &f.critic_gpt,
+            Some(&drafted.record_id),
+            &format!("{key}-cc"),
+        )
+        .unwrap();
+    f.engine
+        .verify(
+            &f.critic_gpt,
+            &drafted.step_id,
+            "accept",
+            Some("ok"),
+            None,
+            None,
+            &format!("{key}-v"),
+        )
+        .unwrap();
+}
+
+#[test]
+fn proposed_present_only_when_pending_or_drifted() {
+    let f = fixture();
+    let first = f
+        .engine
+        .propose_document(
+            None,
+            "design",
+            "First body.",
+            &design_fields(),
+            None,
+            true,
+            "wo27-1",
+        )
+        .unwrap();
+    let record_id = first.json_field("record_id").as_str().unwrap().to_string();
+    let step_id = first.json_field("step_id").as_str().unwrap().to_string();
+    let drafted = Drafted {
+        record_id: record_id.clone(),
+        step_id,
+    };
+    accept_and_approve(&f, &drafted, "wo27-1-done");
+    let current = f.engine.get_document(&record_id).unwrap();
+    assert_eq!(current.json_field("status"), "current");
+    assert!(
+        current.get("proposed").is_none(),
+        "no proposed field when current"
+    );
+
+    let again = f
+        .engine
+        .propose_document(
+            None,
+            "design",
+            "Second body.",
+            &design_fields(),
+            Some(&record_id),
+            true,
+            "wo27-2",
+        )
+        .unwrap();
+    let draft_step = f
+        .store
+        .get_step(again.json_field("step_id").as_str().unwrap())
+        .unwrap();
+    let during_draft = f.engine.get_document(&record_id).unwrap();
+    assert_eq!(during_draft.json_field("status"), "pending");
+    assert!(
+        during_draft.get("proposed").is_none(),
+        "no gate is open yet, so there is no captured edit"
+    );
+
+    accept_only(
+        &f,
+        &Drafted {
+            record_id: record_id.clone(),
+            step_id: draft_step.id,
+        },
+        "wo27-2",
+    );
+    let gated = f.engine.get_document(&record_id).unwrap();
+    assert_eq!(gated.json_field("status"), "pending", "gate open");
+    let proposed = gated
+        .get("proposed")
+        .expect("proposed while the gate is open");
+    assert_eq!(proposed["body"], "Second body.");
+    assert_eq!(proposed["fields"], design_fields());
+    assert!(proposed["revision_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
+    assert_eq!(
+        gated.json_field("body"),
+        "First body.",
+        "the approved body stays until the owner decides"
+    );
+
+    let approval = f
+        .store
+        .list_pending_approvals("default")
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    f.engine
+        .decide_approval(&approval.id, "approve", None, "wo27-2-a")
+        .unwrap();
+    let decided = f.engine.get_document(&record_id).unwrap();
+    assert_eq!(decided.json_field("status"), "current");
+    assert!(
+        decided.get("proposed").is_none(),
+        "no proposed field once the edit is approved"
+    );
+    assert_eq!(decided.json_field("body"), "Second body.");
+}
