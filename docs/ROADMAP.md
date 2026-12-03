@@ -15,13 +15,13 @@ Status as of 2026-12-03 (`origin/main` at `5db8f1a`, schema version 12). The spe
 - Wave F, second half: organization-level documents that projects inherit, with doctor checks and a read API (WO-24, PL-53 and PL-54); Project-aware Settings and Agents (UI-13, PL-55).
 - Wave H, the rest of it: `hboard enroll` writes the hook configuration for Claude Code and Codex (WO-25, PL-72); loop state and stuck sessions in Agents and Needs you (UI-12, PL-76). A failed stuck-session read is `null`, not `[]` (WO-31, DN-104). Doctor checks that the hook finds the running `hboard` on the PATH (WO-31) and no longer warns on enrolled harness files (WO-32, DN-105).
 - WO-27: `pm_diff` on planning approvals, `proposed` on `GET /v1/documents/{id}`, the initial-release workflow `release-initial`; the proposal is captured when the gate opens, no migration (DN-106). Open: the `drifted` branch of `proposed` has no test.
-- WO-29: recipes for unattended roles in the six skills (DN-107) and `scripts/field-loop.sh`/`.fish`; the questions U1 to U5 in `docs/FIELD_TEST.md` are still unanswered until the owner runs them.
+- WO-29: recipes for unattended roles in the six skills (DN-107) and `scripts/field-loop.sh` and `scripts/field-loop.fish`; the questions U1 to U5 in `docs/FIELD_TEST.md` are still unanswered until the owner runs them.
 - UI follow-ups: the approval fingerprint is back and the credential scan names its patterns (UI-17); the real-daemon check follows W10-1, where reopen closes the hold (UI-18). `ui/merge-loop-org` and `ui/withdraw-timeout` were merged into `main` on 2026-12-03.
 
 ## In progress
 
-- UI-14 (questions in Needs you): branch `ui/questions` is pushed. It has not been compiled with Exact nor run in a browser; the owner runs `launch/UI-14-verify.md` on his machine, then merges.
-- WO-30 (landing proof, N5): unverified work is on `wip/wo-30-landing-proof`; `launch/WO-30-finish.md` finishes it.
+- UI-14 (questions in Needs you): branch `ui/questions` has passed the Exact build and browser gate on the owner’s machine. It awaits owner merge.
+- WO-30 (landing proof, N5): WO-30b completes the original WIP. See `docs/LANDING_TOOLS.md`.
 
 ## Next (prompts written, in order of value)
 

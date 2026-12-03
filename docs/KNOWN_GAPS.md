@@ -19,7 +19,7 @@
 
 | # | Finding | Status | Closed by |
 |---|---|---|---|
-| K8-land | A land entry only sets the run to awaiting_landing and writes landing_requested; proof on the exact tree and conflict reopening are N5, not built | open (deferred to N5) | 2f617ec (partial, C7) |
+| K8-land | Landing proof on the exact trunk tree and conflict reopening | closed (N5) | c02b3fc |
 
 | KC0 | verify wrote before validating; claim offered blocked steps (B1/B2) | closed | c3d4272 |
 | KC1 | no schema migrations | closed | 002e2b4 |
