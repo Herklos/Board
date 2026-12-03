@@ -825,7 +825,7 @@ const LCS_CELL_LIMIT: usize = 250_000;
 /// owner to read and is never executed.
 #[must_use]
 pub fn pm_diff(before: Option<&Revision>, after: &Revision) -> String {
-    let old = before.map(revision_lines).unwrap_or_default();
+    let old = before.map_or_else(Vec::new, revision_lines);
     let new = revision_lines(after);
     let text = line_diff(&old, &new).join("\n");
     bound_diff(&text)
@@ -848,6 +848,12 @@ fn revision_lines(rev: &Revision) -> Vec<String> {
     out
 }
 
+/// LCS length of `old[i..]` and `new[j..]`, read from the flat table. Any
+/// cell outside the table reads as zero, which only happens past the ends.
+fn lcs_at(table: &[usize], width: usize, i: usize, j: usize) -> usize {
+    table.get(i * width + j).copied().unwrap_or(0)
+}
+
 fn line_diff(old: &[String], new: &[String]) -> Vec<String> {
     let (n, m) = (old.len(), new.len());
     if n.saturating_mul(m) > LCS_CELL_LIMIT {
@@ -857,33 +863,37 @@ fn line_diff(old: &[String], new: &[String]) -> Vec<String> {
             .chain(new.iter().map(|line| format!("+ {line}")))
             .collect();
     }
-    // table[i][j] = LCS length of old[i..] and new[j..].
-    let mut table = vec![vec![0usize; m + 1]; n + 1];
+    let width = m + 1;
+    let mut table = vec![0usize; (n + 1) * width];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            table[i][j] = if old[i] == new[j] {
-                table[i + 1][j + 1] + 1
+            let same = old.get(i).is_some() && old.get(i) == new.get(j);
+            let value = if same {
+                lcs_at(&table, width, i + 1, j + 1) + 1
             } else {
-                table[i + 1][j].max(table[i][j + 1])
+                lcs_at(&table, width, i + 1, j).max(lcs_at(&table, width, i, j + 1))
             };
+            if let Some(slot) = table.get_mut(i * width + j) {
+                *slot = value;
+            }
         }
     }
     let (mut i, mut j) = (0, 0);
     let mut out = Vec::new();
-    while i < n && j < m {
-        if old[i] == new[j] {
+    while let (Some(a), Some(b)) = (old.get(i), new.get(j)) {
+        if a == b {
             i += 1;
             j += 1;
-        } else if table[i + 1][j] >= table[i][j + 1] {
-            out.push(format!("- {}", old[i]));
+        } else if lcs_at(&table, width, i + 1, j) >= lcs_at(&table, width, i, j + 1) {
+            out.push(format!("- {a}"));
             i += 1;
         } else {
-            out.push(format!("+ {}", new[j]));
+            out.push(format!("+ {b}"));
             j += 1;
         }
     }
-    out.extend(old[i..].iter().map(|line| format!("- {line}")));
-    out.extend(new[j..].iter().map(|line| format!("+ {line}")));
+    out.extend(old.iter().skip(i).map(|line| format!("- {line}")));
+    out.extend(new.iter().skip(j).map(|line| format!("+ {line}")));
     out
 }
 
@@ -895,7 +905,8 @@ fn bound_diff(text: &str) -> String {
     while !text.is_char_boundary(cut) {
         cut -= 1;
     }
-    let kept = text[..cut].rfind('\n').map_or("", |at| &text[..at]);
+    let head = text.get(..cut).unwrap_or("");
+    let kept = head.rfind('\n').and_then(|at| head.get(..at)).unwrap_or("");
     format!(
         "{kept}\n[truncated: diff is {} bytes, limit {PM_DIFF_LIMIT}]",
         text.len()

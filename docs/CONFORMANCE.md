@@ -190,3 +190,18 @@ Status: done / partial / missing. A feature with no test is partial at best.
 |---|---|---|
 | Doctor accepts the hooks enroll writes | done | The expected settings body is built with the same hook merge enroll runs, only when the file holds the enrolled hooks. Enrolled Claude Code and Codex give no harness warning. DN-105. |
 | Doctor still warns on a changed harness file | done | Changed grant, project binding, hook command, duplicated hook, hook on another event, and a wrong Codex `hooks.json` command each warn. DN-105. |
+
+## Planning proposals and proposed documents (WO-27)
+
+| Step | Status | Evidence |
+|---|---|---|
+| pm_diff binds to the proposal captured when the gate opened | done | Unit: a later record edit does not change the diff. Real daemon: an edit proposal on the pending record was refused (`proposal_pending`) and the first lines of the diff were unchanged. DN-106. |
+| pm_diff for a new item is against empty content | done | Every line of the diff is an addition. Real daemon: the epic and the release diffs are all `+` lines. DN-106. |
+| pm_diff for a change to an approved item | done | Real daemon: a proposed edit to an approved epic shows `-` and `+` lines against the approved revision. |
+| pm_diff absent for other approvals | done | Product kinds get no field. A release-run gate is a planning gate, so it does get `pm_diff`. DN-106. |
+| pm_diff is bounded | done | Limit 4096 bytes, explicit `[truncated: ...]` marker. DN-106. |
+| proposed only while pending or drifted | done for pending; drifted not tested | Real daemon: `proposed` present while the gate is open, absent when current. The drifted branch has no test. DN-106. |
+| initial release workflow reaches the final gate from an owner draft | done | Real daemon: release-initial approved (planned to approved), then release-run from an owner draft reached released. |
+| release-prepare guard unchanged | done | No change to release-prepare.yaml or its requires. |
+| no migration | done | The existing content_proposals table is used. Migration 13 stays free. |
+| hboard init writes release-initial | done | `init_writes_release_initial_workflow` compares the written bytes with the example. |

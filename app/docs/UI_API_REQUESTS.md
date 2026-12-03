@@ -308,6 +308,8 @@ After:
 
 ## UI-11 · Pending design tokens
 
+Answered by WO-27: `GET /v1/documents/{id}` carries `proposed` while the document is pending or drifted and a gate for it is open (DN-106).
+
 `GET /v1/documents/{id}` returns the approved body and fields while a later edit is pending. `GET /v1/documents/{id}/revisions` returns approved revisions only. `hboard tokens export` reads the approved mirror only. None of those responses carries the proposed token object.
 
 Before: a pending design document has `status` `pending` and `fields.tokens` from the approved revision. The theme page can preview that approved set. It cannot show the proposed set beside it.
@@ -324,6 +326,8 @@ After, when `status` is `pending` or `drifted`, add the unapproved token object:
 - The theme page shows the approved preview only until this field exists.
 
 ## UI-11 · Planning proposal diffs in Needs you
+
+Answered by WO-27: planning approvals in `GET /v1/needs-you` carry `pm_diff`, bounded to 4096 bytes with an explicit marker (DN-106).
 
 `GET /v1/needs-you?project=default` returns the pending gate, record, summary and
 summary hash. The gate summary carries reviewer evidence. It does not carry the
@@ -346,6 +350,8 @@ an excerpt of a pending approval:
   Preserve the summary, the existing owner credential and project checks.
 
 ## UI-11 · Initial release proposal workflow
+
+Answered by WO-27: `examples/hboard/workflows/release-initial.yaml` is written by `hboard init` and enters review in `planned` state (DN-106).
 
 `POST /v1/records` accepts a release proposal with an explicit project workflow.
 The example project's `release-prepare` requires inbound links from finished

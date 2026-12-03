@@ -155,7 +155,9 @@ impl Engine {
         });
         if matches!(view.status, "pending" | "drifted") {
             if let Some(proposed) = self.open_proposal(&rec)? {
-                out["proposed"] = proposed;
+                if let Some(map) = out.as_object_mut() {
+                    map.insert("proposed".to_string(), proposed);
+                }
             }
         }
         Ok(out)
@@ -267,7 +269,7 @@ impl Engine {
             doc_id: record.id.clone(),
             revision_id: self.uid("rev"),
             digest,
-            kind: record.kind.clone(),
+            kind: record.kind,
             body,
             fields,
             links,
