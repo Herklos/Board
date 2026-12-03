@@ -8,6 +8,8 @@ const root = resolve(app, '..');
 export const worlds = {
   'org-sharing': [0, 0, 0], empty: [0, 0, 0], 'solo-day': [20, 6, 2], overnight: [60, 25, 3], crowded: [500, 200, 50],
   hostile: [16, 8, 2], multilingual: [16, 8, 2], 'many-projects': [8, 2, 1], degraded: [3, 1, 0],
+  // No approvals or holds, so a null stuck list is the only thing that keeps the empty-inbox text away.
+  unreadable: [3, 0, 0],
 } as const;
 export type WorldName = keyof typeof worlds;
 
@@ -44,7 +46,9 @@ export function loopWorld(name: WorldName) {
     reason: 'no_progress', continues: 3, stopped_at: 1780000000, last_call_at: 1780000000,
     evidence: stress ? '<script>canary evidence</script>' : 'Three rounds without progress on step s0.',
   }] : [];
-  return { sessions, role, inbox: name === 'solo-day' ? {} : { stuck_sessions: name === 'degraded' ? [] : items } };
+  // unreadable: the daemon could not read stuck sessions (DN-104), sent as JSON null.
+  const stuckSessions = name === 'unreadable' ? null : name === 'degraded' ? [] : items;
+  return { sessions, role, inbox: name === 'solo-day' ? {} : { stuck_sessions: stuckSessions } };
 }
 
 function clip(value: string) {

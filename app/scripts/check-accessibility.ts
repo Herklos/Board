@@ -148,6 +148,7 @@ export async function checkLoopAccessibility(browser: Browser, origin: string | 
       await record.focus();
       assert(await record.evaluate(node => node === document.activeElement));
       assert.equal(await section.getByRole('button').count(), 0);
+      assert.equal(await page.getByTestId('stuck-sessions-unknown').count(), 0, 'A readable stuck list showed the unknown notice');
       if (hostile) {
         await section.getByText('<script>canary evidence</script>', { exact: true }).waitFor();
         assert.equal(await section.locator('script,img[onerror]').count(), 0);
@@ -155,6 +156,51 @@ export async function checkLoopAccessibility(browser: Browser, origin: string | 
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
       assert(!(await page.content()).includes('fake-ui-secret'));
       console.log(JSON.stringify({ width, hostile, loopStates: 4, stuckSections: 1 }));
+      await page.close();
+    }
+  } finally {
+    await context.close();
+  }
+}
+
+// The mock's unreadable world sends `stuck_sessions: null` (DN-104) beside its approvals and hold.
+export async function checkStuckUnknownAccessibility(browser: Browser, origin: string | URL) {
+  const context = await browser.newContext({ reducedMotion: 'reduce' });
+  try {
+    await context.request.post(new URL('/login', origin).href, { data: { secret: 'fake-ui-secret' } });
+    for (const width of [160, 320, 768, 1280]) {
+      const page = await context.newPage();
+      let reads = 0;
+      page.on('request', request => {
+        if (new URL(request.url()).pathname === '/v1/needs-you') reads++;
+      });
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(new URL('/app/', origin).href);
+      const notice = page.getByRole('status').filter({ hasText: 'Could not load stuck sessions.' });
+      await notice.waitFor();
+      assert.equal(await notice.getAttribute('data-testid'), 'stuck-sessions-unknown');
+      assert.equal((await notice.innerText()).trim(), 'Could not load stuck sessions.');
+      assert(await notice.isVisible(), 'The unknown notice must be visible without hover');
+      assert.equal(await page.getByText('Nothing needs you right now.', { exact: true }).count(), 0);
+      assert.equal(await page.getByTestId('stuck-sessions').count(), 0);
+      await page.getByTestId('inbox-approval:a0').waitFor();
+      await page.getByTestId('inbox-hold:default#r1').waitFor();
+      const retry = page.getByTestId('stuck-sessions-retry');
+      assert.equal((await retry.innerText()).trim(), 'Retry');
+      let tabs = 0;
+      while (!(await retry.evaluate(node => node === document.activeElement)) && tabs++ < 40) await page.keyboard.press('Tab');
+      assert(await retry.evaluate(node => node === document.activeElement), 'Retry is not reachable by keyboard');
+      assert(await retry.evaluate(node => node.matches(':focus-visible')), 'Retry has no visible focus');
+      const box = await retry.boundingBox();
+      assert(box && box.width >= 44 && box.height >= 44, 'Retry target is smaller than 44px');
+      const before = reads;
+      const reread = page.waitForResponse(response => new URL(response.url()).pathname === '/v1/needs-you');
+      await page.keyboard.press('Enter');
+      await reread;
+      assert(reads > before, 'Retry did not read Needs you again');
+      await notice.waitFor();
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      console.log(JSON.stringify({ width, stuckUnknown: true, retryReads: reads - before }));
       await page.close();
     }
   } finally {

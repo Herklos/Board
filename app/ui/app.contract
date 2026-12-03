@@ -111,6 +111,7 @@ shape Labels
   loadingInbox: string
   slowInbox: string
   emptyInbox: string
+  stuckUnknown: string
   inboxFailed: string
   selectItem: string
   itemGone: string
@@ -269,6 +270,7 @@ shape Inbox
   items: InboxItem[]
   waiting: Waiting[]
   stuckSessions: StuckSession[]
+  stuckUnknown: bool
   allCount: number
   approvalCount: number
   holdCount: number
@@ -884,7 +886,7 @@ component Ui
                   button class=Primary press=retryInbox align-self="start"
                     text labels.retry
               else
-                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision)
+                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision, retryInbox=retryInbox)
             else if current.name == "record"
               text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
               RecordView(data=recordData, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
@@ -990,6 +992,7 @@ component InboxView
     busy: bool
     decide: action
     retryDecision: action
+    retryInbox: action
   state filter = "all"
   derive shown = data.items.filter(item => filter == "all" or item.kind == filter)
   derive selection = first(data.items.filter(item => item.key == selected))
@@ -1007,7 +1010,7 @@ component InboxView
               text `${labels.approvals} ${data.approvalCount}`
             button class=Filter aria-pressed=(filter == "hold") press=choose("hold") testId="filter-holds"
               text `${labels.holds} ${data.holdCount}`
-          if shown.length == 0 and data.stuckSessions.length == 0
+          if shown.length == 0 and data.stuckSessions.length == 0 and not data.stuckUnknown
             text labels.emptyInbox color="muted" padding=12 role="status"
           for item in shown key=item.key
             link class=InboxCard href=(path("needsItem", item.key) + projectQuery) aria-current=(item.key == selected ? "page" : "false") testId=`inbox-${item.key}`
@@ -1023,6 +1026,11 @@ component InboxView
               text labels.waiting role="heading" aria-level=2 font-weight=600
               for item in data.waiting key=item.id
                 text item.title color="ink-3" overflow-wrap="anywhere"
+          if data.stuckUnknown
+            column class=Card gap=8 padding=12 min-width=0 background-color="amber-wash"
+              text labels.stuckUnknown role="status" color="amber-ink" overflow-wrap="anywhere" testId="stuck-sessions-unknown"
+              button class=Secondary press=retryInbox align-self="start" testId="stuck-sessions-retry"
+                text labels.retry
           if data.stuckSessions.length > 0
             column gap=8 min-width=0 testId="stuck-sessions"
               text "Stuck sessions" role="heading" aria-level=2 font-weight=600 overflow-wrap="anywhere"

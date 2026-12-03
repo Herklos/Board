@@ -69,7 +69,7 @@ bundle.
 
 ## Real-daemon stress checks
 
-Build the app and daemon with the pinned setup, then run the checks below from the repository root. They use the installed Chrome, a fresh loopback daemon and a temporary fixture directory for each world. The layout check writes images under `app/.work/z2/` and prints one JSON record per screen and viewport. World names are `empty`, `solo-day`, `overnight`, `crowded`, `hostile`, `multilingual`, `many-projects` and `degraded`.
+Build the app and daemon with the pinned setup, then run the checks below from the repository root. They use the installed Chrome, a fresh loopback daemon and a temporary fixture directory for each world. The layout check writes images under `app/.work/z2/` and prints one JSON record per screen and viewport. World names are `empty`, `solo-day`, `overnight`, `crowded`, `hostile`, `multilingual`, `many-projects`, `degraded` and `unreadable`. `unreadable` has no approvals or holds; with `--mock-loop` (layout) and in `agents` its inbox carries `stuck_sessions: null`, the DN-104 "could not read" state.
 
 ```bash
 bash app/scripts/e2e-ui.sh world crowded

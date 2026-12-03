@@ -103,7 +103,7 @@ test('loop projection names all known stops and preserves a future reason as tex
 });
 
 test('loop worlds preserve the old inbox shape and exercise all states in busy worlds', async () => {
-  for (const world of ['solo-day', 'overnight', 'crowded', 'empty', 'degraded', 'hostile', 'multilingual', 'many-projects'] as const) {
+  for (const world of ['solo-day', 'overnight', 'crowded', 'empty', 'degraded', 'hostile', 'multilingual', 'many-projects', 'unreadable'] as const) {
     const read = async (path: string) => (await mockDaemon(new Request('http://fixture' + path, {
       headers: { Cookie: 'hboard_ui=fake-session' },
     }), world)).json();
@@ -113,6 +113,13 @@ test('loop worlds preserve the old inbox shape and exercise all states in busy w
     expect(sessions.every((session: { loop?: unknown }) => session.loop)).toBe(true);
     if (world === 'solo-day') expect(inbox).not.toHaveProperty('stuck_sessions');
     if (world === 'empty' || world === 'degraded') expect(inbox.stuck_sessions).toEqual([]);
+    if (world === 'unreadable') {
+      expect(inbox).toHaveProperty('stuck_sessions', null);
+      expect(Object.keys(inbox).at(-1)).toBe('stuck_sessions');
+      expect(inbox.approvals.length + inbox.holds.length).toBeGreaterThan(0);
+    } else {
+      expect(inbox.stuck_sessions).not.toBeNull();
+    }
     if (world === 'overnight' || world === 'crowded') {
       expect(sessions.map((session: { loop: unknown }) => presentLoop(session.loop).loopState)).toEqual(
         expect.arrayContaining(['Working', 'Waiting for work (1 min 35 sec so far)', 'Stopped: queue empty', 'Stopped: no progress']),

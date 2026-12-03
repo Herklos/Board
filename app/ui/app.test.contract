@@ -31,10 +31,18 @@ test "a signed-out devices link comes back to Settings Devices"
 
 test "Needs you shows a stuck session"
   answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
-  answer source inbox with {"ok":true,"unauthorized":false,"rule":"","next":"","items":[],"waiting":[],"allCount":0,"approvalCount":0,"holdCount":0,"stuckSessions":[{"key":"stuck:0","who":"builder · codex · laptop","step":"s1","record":"r1","recordId":"r1","projectQuery":"?project=default","age":"2 min ago","evidence":"Three rounds without progress"}]}
+  answer source inbox with {"ok":true,"unauthorized":false,"rule":"","next":"","items":[],"waiting":[],"allCount":0,"approvalCount":0,"holdCount":0,"stuckSessions":[{"key":"stuck:0","who":"builder · codex · laptop","step":"s1","record":"r1","recordId":"r1","projectQuery":"?project=default","age":"2 min ago","evidence":"Three rounds without progress"}],"stuckUnknown":false}
   at "/?project=default"
   clock settle
   expect tree has "stuck-sessions"
+
+test "Needs you says stuck sessions could not load"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source inbox with {"ok":true,"unauthorized":false,"rule":"","next":"","items":[],"waiting":[],"allCount":0,"approvalCount":0,"holdCount":0,"stuckSessions":[],"stuckUnknown":true}
+  at "/?project=default"
+  clock settle
+  expect text "stuck-sessions-unknown" == "Could not load stuck sessions."
+  expect tree has "stuck-sessions-retry"
 
 test "Projects shows the shared roles library"
   answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"org","projects":["org","web"],"devices":true,"agents":true}

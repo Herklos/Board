@@ -348,12 +348,16 @@ try {
     assert.equal(await criterion.inputValue(), 'Publish an approved draft');
     await create.click();
     await page.getByRole('heading', { name: 'Board', exact: true }).waitFor();
-    await page.getByText('Item created.').waitFor();
+    // A page-wide text match can also hit a highlighted Board row (UI-18), so read the status element.
+    const createdStatus = page.getByTestId('created-status');
+    await createdStatus.waitFor();
+    assert.equal(await createdStatus.innerText(), 'Item created.');
     await page.getByRole('link', { name: 'New item' }).click();
     await title.fill('Second item');
     await criterion.fill('A new criterion');
     await create.click();
-    await page.getByText('Item created.').waitFor();
+    await createdStatus.waitFor();
+    assert.equal(await createdStatus.innerText(), 'Item created.');
     assert(keys[0] && keys[0] === keys[1] && keys[1] !== keys[2]);
     await signedIn.close();
     console.log('New item validation, conflict, duplicate submit and form key checks passed.');

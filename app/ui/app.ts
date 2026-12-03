@@ -25,7 +25,7 @@ const errorMessage = (error: ApiError) => {
 };
 const polls = new Map<string, PollState>();
 const emptyInbox = {
-  ok: true, unauthorized: false, rule: '', next: '', items: [], waiting: [], stuckSessions: [],
+  ok: true, unauthorized: false, rule: '', next: '', items: [], waiting: [], stuckSessions: [], stuckUnknown: false,
   allCount: 0, approvalCount: 0, holdCount: 0,
 };
 

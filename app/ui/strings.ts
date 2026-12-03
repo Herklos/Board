@@ -130,6 +130,7 @@ export const strings = {
   loadingInbox: 'Loading Needs you…',
   slowInbox: 'This is taking longer than usual.',
   emptyInbox: 'Nothing needs you right now.',
+  stuckUnknown: 'Could not load stuck sessions.',
   inboxFailed: 'Could not load Needs you.',
   selectItem: 'Select an item to see its details.',
   itemGone: 'This item is no longer waiting.',

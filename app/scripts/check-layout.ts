@@ -145,6 +145,18 @@ await withWorld(name, async world => {
           if (screen.name === 'inbox' && mockLoop && loopWorld(name).inbox.stuck_sessions?.length) {
             await page.getByTestId('stuck-sessions').waitFor({ timeout: 5000 });
           }
+          if (screen.name === 'inbox') {
+            const unknown = mockLoop && loopWorld(name).inbox.stuck_sessions === null;
+            const notice = page.getByTestId('stuck-sessions-unknown');
+            if (unknown) {
+              await notice.waitFor({ timeout: 5000 });
+              assert.equal(await notice.getAttribute('role'), 'status');
+              assert.equal(await page.getByText('Nothing needs you right now.', { exact: true }).count(), 0,
+                'The empty-inbox text showed for an unknown stuck list');
+            } else {
+              assert.equal(await notice.count(), 0, 'A readable stuck list showed the unknown notice');
+            }
+          }
           if (screen.name === 'agents') await page.getByRole('heading', { name: 'Roles', exact: true }).waitFor();
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
           const screenshot = join(dir, `${screen.name}-${width}x${height}.png`);
