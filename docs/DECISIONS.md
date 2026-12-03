@@ -752,3 +752,13 @@ lengths. A missing engine or failed inbox read yields an error slot.
 The stuck-session unknown marker keeps its existing meaning. Decisions
 use the owning project's existing endpoint. No migration or cache is
 needed for this route.
+
+## DN-111: Name the current session adapter attach
+
+An owner-started harness connects through the MCP shim using `attach`.
+“Session adapter” names how the session connects. “Harness” continues to name
+the agent program in `Session.harness` and `max_leased_per_harness`. The
+`GET /v1/agents` key is `session_adapter`, since `adapter` in
+`GET /v1/settings` names the storage adapter. Every session derives its
+adapter as `attach`. A trait, a migration and a configuration key are deferred
+until a second adapter exists. See [PL-81](plans/11-session-adapters.md).

@@ -27,7 +27,9 @@
   forwards each tool call to `POST /v1/call/<tool>` with the role token. Holds
   no state.
 - **Session**: whatever the person opened. Declares harness, model, family,
-  team and role at `join`.
+  team and role at `join`. An owner-started harness connects through the MCP
+  shim using `attach`, the only built-in session adapter. The
+  [session adapters plan](plans/11-session-adapters.md) describes possible future adapters.
 
 ## Step lifecycle
 

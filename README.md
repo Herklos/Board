@@ -338,6 +338,10 @@ backup (`hboard backup --project default --out before-upgrade.db`).
 A one-shot demo that does steps 1 to 3 in a throwaway directory: `bash scripts/demo.sh`
 (or `fish scripts/demo.fish`). Check the shim before attaching a harness: `bash scripts/probe-shim.sh`.
 
+When you start an agent and it connects through the MCP shim, it uses `attach`,
+the only built-in session adapter. The [session adapters plan](docs/plans/11-session-adapters.md)
+describes possible future adapters.
+
 ### The app bundle under /app/
 
 The daemon serves the Exact web app at `/app/`. The bundle is public so the app

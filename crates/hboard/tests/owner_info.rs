@@ -41,13 +41,13 @@ fn engine(project: &str, clock: SharedClock, store: Arc<SqliteStore>) -> Arc<Eng
     ))
 }
 
-fn seed_agent(store: &SqliteStore, id: &str, revoked_at: Option<String>) {
+fn enroll_agent(store: &SqliteStore, id: &str, revoked: bool) {
     store
         .create_agent(&Agent {
             id: id.into(),
             role: "builder".into(),
             machine: id.into(),
-            token_hash: hash_token(if revoked_at.is_some() { id } else { ROLE_TOKEN }),
+            token_hash: hash_token(if revoked { id } else { ROLE_TOKEN }),
             last_seen_at: Some(format_epoch(NOW)),
             project: "other".into(),
             created_at: Some(NOW.to_string()),
@@ -55,6 +55,10 @@ fn seed_agent(store: &SqliteStore, id: &str, revoked_at: Option<String>) {
             memberships: None,
         })
         .unwrap();
+}
+
+fn seed_agent(store: &SqliteStore, id: &str, revoked_at: Option<String>) {
+    enroll_agent(store, id, revoked_at.is_some());
     store
         .create_session(&Session {
             id: format!("{id}-session"),
@@ -225,6 +229,100 @@ async fn owner_views_project_health_and_redact_credentials() {
         .unwrap()
         .iter()
         .any(|machine| machine.json_field("revoked_at").is_string()));
+}
+
+#[tokio::test]
+async fn joined_sessions_expose_attach_in_wire_order() {
+    let clock: SharedClock = Arc::new(FakeClock::new(NOW));
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    enroll_agent(&store, "adapter-machine", false);
+    let engine = engine("other", SharedClock::clone(&clock), store);
+    for (harness, model) in [("codex", "gpt-5"), ("claude-code", "claude-sonnet-4")] {
+        engine
+            .join(
+                ROLE_TOKEN,
+                harness,
+                model,
+                None,
+                "implementation",
+                "builder",
+                harness,
+            )
+            .unwrap();
+    }
+
+    let base = serve(ApiState::single(engine, clock, UI_SECRET.into())).await;
+    let client = reqwest::Client::new();
+    let cookie = format!("hboard_ui={UI_SECRET}");
+    let body = client
+        .get(format!("{base}/v1/agents?project=other"))
+        .header("Cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let agents: Value = serde_json::from_str(&body).unwrap();
+    let identities = agents.json_field("identities").as_array().unwrap();
+    let projects = identities
+        .first()
+        .unwrap()
+        .json_field("projects")
+        .as_array()
+        .unwrap();
+    let sessions = projects
+        .first()
+        .unwrap()
+        .json_field("sessions")
+        .as_array()
+        .unwrap();
+    let [first, second] = sessions.as_slice() else {
+        panic!("expected two joined sessions");
+    };
+    let keys = [
+        "harness",
+        "health",
+        "id",
+        "last_seen_at",
+        "loop",
+        "session_adapter",
+        "machine",
+        "model",
+        "model_family",
+        "started_at",
+    ];
+    for session in sessions {
+        assert_eq!(session.json_field("session_adapter"), "attach");
+        assert_eq!(session.as_object().unwrap().len(), keys.len());
+        let fields = keys.map(|key| {
+            format!(
+                r#""{key}":{}"#,
+                session.as_object().unwrap().get(key).unwrap()
+            )
+        });
+        assert!(
+            body.contains(&format!("{{{}}}", fields.join(","))),
+            "{session}"
+        );
+    }
+    assert_ne!(first.json_field("harness"), second.json_field("harness"));
+
+    let settings = client
+        .get(format!("{base}/v1/settings"))
+        .header("Cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(settings.contains(r#""adapter":"sqlite""#), "{settings}");
+    assert!(!settings.contains("session_adapter"), "{settings}");
 }
 
 #[test]

@@ -495,3 +495,4 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | Aggregate union, failure and single project | all_equals_union_of_per_project, one_failing_project_does_not_fail_the_rest, single_project_daemon_returns_one_slot | Exact project projections plus routing keys, corrupt source and configured order |
 | Aggregate authorization and routing | role_bearer_gets_403, aggregate_does_not_expose_credentials, acting_uses_the_items_own_project | Owner guard, canary scan, wrong-project refusal and fresh removal after approval |
 | Aggregate cost and full daemon probe | five_project_inbox_cost_is_bounded, real_daemon_three_projects_every_kind | 1,500 items under three seconds and a real three-project union |
+| PL-81 session adapter parsing, wire order and storage naming | `session_adapter_round_trips`, `joined_sessions_expose_attach_in_wire_order` | Typed rejection, string serde, two joined harnesses and settings collision guard |

@@ -220,3 +220,9 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | WO-33 N3-1 to N3-3 | done | Owner record shows all question states, owner inbox carries cleaned notes and asker roles, and migration 13 preserves legacy rows with a backup. |
 | WO-33 N3-4 | compatible behavior retained | The merged UI handles different-text replay from the existing HTTP 200 success body and reloads. Same-text replay and withdrawn refusal are covered. |
 | PL-56 (WO-26) | done | The owner aggregate reuses the project projection, preserves project and item order, and reports unavailable projects. Actions still go through their project's existing routes. |
+
+## Session adapters (WO-I1)
+
+| Step | Status | Evidence |
+|---|---|---|
+| PL-81 attach session adapter | done | `SessionAdapter` names the current connection mode. `GET /v1/agents` emits `session_adapter: "attach"` immediately after `loop`. DN-111. |

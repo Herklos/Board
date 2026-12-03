@@ -20,6 +20,7 @@ use hboard_core::{
     store::content::{capability_names, sqlite_content_capabilities},
     store::{Session, StoreError},
 };
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::JsonField;
@@ -226,7 +227,7 @@ pub(super) async fn agents(
         return response;
     }
     let engine = state.resolve_query(query.get("project").map(String::as_str));
-    match agent_directory(&engine, state.clock.now_epoch()) {
+    match agent_directory(&engine, state.clock.now_epoch(), true) {
         Ok(directory) => Json(directory).into_response(),
         Err(_) => page_store_error(),
     }
@@ -242,17 +243,15 @@ pub(super) async fn agents_all(
     }
     let mut identities = BTreeMap::<String, AllIdentity>::new();
     for engine in &state.engines {
-        let Ok(directory) = agent_directory(engine, state.clock.now_epoch()) else {
+        let Ok(directory) = agent_directory(engine, state.clock.now_epoch(), false) else {
             return page_store_error();
         };
-        let Some(rows) = directory.json_field("identities").as_array() else {
-            return page_store_error();
-        };
-        for row in rows {
-            let Some(id) = row.json_field("id").as_str() else {
-                return page_store_error();
-            };
-            identities.entry(id.to_owned()).or_default().add(row);
+        for row in directory.identities {
+            identities.entry(row.id).or_default().add(
+                row.live_session_count,
+                row.projects,
+                row.machines,
+            );
         }
     }
     let rows: Vec<_> = identities
@@ -272,26 +271,14 @@ pub(super) async fn agents_all(
 #[derive(Default)]
 struct AllIdentity {
     machines: BTreeMap<String, Value>,
-    projects: Vec<Value>,
-    total_live_sessions: u64,
+    projects: Vec<AgentProject>,
+    total_live_sessions: usize,
 }
 
 impl AllIdentity {
-    fn add(&mut self, row: &Value) {
-        self.total_live_sessions += row
-            .json_field("live_session_count")
-            .as_u64()
-            .unwrap_or_default();
-        if let Some(projects) = row.json_field("projects").as_array() {
-            self.projects.extend(projects.iter().cloned());
-        }
-        let Some(machine) = row
-            .json_field("machines")
-            .as_array()
-            .and_then(|machines| machines.first())
-        else {
-            return;
-        };
+    fn add(&mut self, count: usize, projects: [AgentProject; 1], [machine]: [Value; 1]) {
+        self.total_live_sessions += count;
+        self.projects.extend(projects);
         let name = machine.json_field("name").as_str().unwrap_or_default();
         let existing = self
             .machines
@@ -337,7 +324,52 @@ fn session_loop(engine: &Engine, session_id: &str) -> Value {
     })
 }
 
-fn agent_directory(engine: &Engine, now: i64) -> Result<Value, StoreError> {
+// These fields follow the original JSON map order on the wire.
+#[derive(Serialize)]
+struct AgentDirectory<'a> {
+    identities: Vec<AgentIdentity>,
+    project: &'a str,
+    quiet_after_secs: i64,
+    roles: Vec<Value>,
+}
+
+#[derive(Serialize)]
+struct AgentIdentity {
+    id: String,
+    live_session_count: usize,
+    machines: [Value; 1],
+    projects: [AgentProject; 1],
+}
+
+#[derive(Serialize)]
+struct AgentProject {
+    project: String,
+    role: String,
+    sessions: Vec<AgentSession>,
+    unknown_role: bool,
+}
+
+#[derive(Serialize)]
+struct AgentSession {
+    harness: String,
+    health: &'static str,
+    id: String,
+    last_seen_at: String,
+    #[serde(rename = "loop")]
+    work_loop: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_adapter: Option<hboard_core::engine::session_adapter::SessionAdapter>,
+    machine: String,
+    model: String,
+    model_family: String,
+    started_at: String,
+}
+
+fn agent_directory(
+    engine: &Engine,
+    now: i64,
+    include_adapter: bool,
+) -> Result<AgentDirectory<'_>, StoreError> {
     let board = &engine.config.board;
     let project = &engine.config.project;
     let inactivity_secs = engine.config.lease.inactivity_secs.max(1);
@@ -357,38 +389,37 @@ fn agent_directory(engine: &Engine, now: i64) -> Result<Value, StoreError> {
             .unwrap_or_default()
             .into_iter()
             .filter(|session| agent.revoked_at.is_none() && session.role == agent.role)
-            .map(|session| {
-                json!({
-                    "id": session.id,
-                    "harness": session.harness,
-                    "model": session.model,
-                    "model_family": session.model_family,
-                    "machine": session.machine,
-                    "started_at": session.joined_at,
-                    "last_seen_at": session.last_call_at,
-                    "health": session_status(&session, now, inactivity_secs),
-                    "loop": session_loop(engine, &session.id),
-                })
+            .map(|session| AgentSession {
+                health: session_status(&session, now, inactivity_secs),
+                work_loop: session_loop(engine, &session.id),
+                session_adapter: include_adapter.then(|| session.adapter()),
+                harness: session.harness,
+                id: session.id,
+                last_seen_at: session.last_call_at,
+                machine: session.machine,
+                model: session.model,
+                model_family: session.model_family,
+                started_at: session.joined_at,
             })
             .collect();
         let count = sessions.len();
         *session_counts.entry(agent.role.clone()).or_insert(0) += count;
-        identities.push(json!({
-            "id": agent.id,
-            "live_session_count": count,
-            "machines": [{
+        identities.push(AgentIdentity {
+            id: agent.id,
+            live_session_count: count,
+            machines: [json!({
                 "name": agent.machine,
                 "created_at": agent.created_at,
                 "last_seen_at": agent.last_seen_at,
                 "revoked_at": agent.revoked_at,
+            })],
+            projects: [AgentProject {
+                project: project.clone(),
+                unknown_role: !board.roles.roles.contains_key(&agent.role),
+                role: agent.role,
+                sessions,
             }],
-            "projects": [{
-                "project": project,
-                "role": agent.role,
-                "unknown_role": !board.roles.roles.contains_key(&agent.role),
-                "sessions": sessions,
-            }],
-        }));
+        });
     }
 
     let mut role_names: Vec<_> = board.roles.roles.iter().collect();
@@ -416,10 +447,10 @@ fn agent_directory(engine: &Engine, now: i64) -> Result<Value, StoreError> {
             },
         })
     }).collect();
-    Ok(json!({
-        "project": project,
-        "quiet_after_secs": inactivity_secs / 2,
-        "roles": roles,
-        "identities": identities,
-    }))
+    Ok(AgentDirectory {
+        project,
+        quiet_after_secs: inactivity_secs / 2,
+        roles,
+        identities,
+    })
 }

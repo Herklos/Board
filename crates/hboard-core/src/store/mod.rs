@@ -258,6 +258,15 @@ pub struct Session {
     pub last_call_at: String,
 }
 
+impl Session {
+    /// Constant until a second adapter records its own value. There is deliberately
+    /// no stored column for the adapter today.
+    #[must_use]
+    pub const fn adapter(&self) -> crate::engine::session_adapter::SessionAdapter {
+        crate::engine::session_adapter::SessionAdapter::Attach
+    }
+}
+
 /// A scheduled workflow.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Schedule {
