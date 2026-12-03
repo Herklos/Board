@@ -202,12 +202,101 @@ pub(crate) fn claude_project_files(
     )
 }
 
+const LOOP_HOOKS: [(&str, &str, Option<&str>); 2] = [
+    ("Stop", "hboard hook stop", None),
+    (
+        "SessionStart",
+        "hboard hook session-start",
+        Some("startup|resume|compact"),
+    ),
+];
+
+fn with_loop_hooks(
+    mut settings: serde_json::Value,
+    user_scope: bool,
+) -> Result<serde_json::Value, String> {
+    let root = settings
+        .as_object_mut()
+        .ok_or("expected a settings object")?;
+    let hooks = root
+        .entry("hooks")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or("expected a hooks object")?;
+    for (event, command, matcher) in LOOP_HOOKS {
+        let direct = format!("exec {command}");
+        // Codex can launch commands through the user's shell, including fish.
+        // Keep the environment test in POSIX sh and preserve the parent pid.
+        let guarded = format!(r#"exec sh -c 'test -z "$HBOARD_TOKEN" || {direct}'"#);
+        let groups = hooks
+            .entry(event)
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .ok_or("expected hook matcher groups")?;
+        groups.retain_mut(|group| {
+            let Some(handlers) = group
+                .get_mut("hooks")
+                .and_then(serde_json::Value::as_array_mut)
+            else {
+                return true;
+            };
+            let before = handlers.len();
+            handlers.retain(|handler| {
+                handler
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none_or(|value| value != command && value != direct && value != guarded)
+            });
+            handlers.len() == before || !handlers.is_empty()
+        });
+        let handler = serde_json::json!({
+            "type": "command", "command": if user_scope { guarded } else { direct }, "timeout": 10
+        });
+        let group = match matcher {
+            Some(matcher) => serde_json::json!({"matcher": matcher, "hooks": [handler]}),
+            None => serde_json::json!({"hooks": [handler]}),
+        };
+        groups.push(group);
+    }
+    Ok(settings)
+}
+
+fn read_existing(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(body) => Ok(Some(body)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn update_hooks(
+    path: &Path,
+    fallback: &str,
+    out: &mut PlacedFiles,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let existing = read_existing(path)?;
+    let before: serde_json::Value = serde_json::from_str(existing.as_deref().unwrap_or(fallback))?;
+    let after = with_loop_hooks(before.clone(), path.ends_with("hooks.json"))?;
+    if existing.is_some() && before == after {
+        out.kept.push(display_path(path));
+        return Ok(());
+    }
+    let body = format!("{}\n", serde_json::to_string_pretty(&after)?);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, body)?;
+    out.written.push(display_path(path));
+    Ok(())
+}
+
 /// Planned harness files for one role. Multi-project configs must agree with
 /// existing files before enrollment mints a credential.
 #[derive(Debug)]
 pub struct HarnessFiles {
     files: Vec<(PathBuf, String)>,
     multi: bool,
+    hook_file: Option<(PathBuf, String)>,
 }
 
 impl HarnessFiles {
@@ -225,19 +314,18 @@ impl HarnessFiles {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut projects = projects.to_vec();
         projects.sort();
+        let mut hook_file = None;
         let files = match harness {
             "claude-code" => {
                 let (mcp, settings) = claude_project_files(role, &projects);
-                vec![
-                    (
-                        dir.join(".mcp.json"),
-                        format!("{}\n", serde_json::to_string_pretty(&mcp)?),
-                    ),
-                    (
-                        dir.join(format!("{role_name}.settings.json")),
-                        format!("{}\n", serde_json::to_string_pretty(&settings)?),
-                    ),
-                ]
+                hook_file = Some((
+                    dir.join(format!("{role_name}.settings.json")),
+                    settings.to_string(),
+                ));
+                vec![(
+                    dir.join(".mcp.json"),
+                    format!("{}\n", serde_json::to_string_pretty(&mcp)?),
+                )]
             }
             "codex" => vec![(
                 dir.join(format!("{role_name}.toml")),
@@ -249,6 +337,7 @@ impl HarnessFiles {
         let mut plan = Self {
             files,
             multi: projects.len() > 1,
+            hook_file,
         };
         if harness == "codex" {
             if let Some((path, generated)) = plan.files.first() {
@@ -258,6 +347,7 @@ impl HarnessFiles {
                 } else {
                     generated.clone()
                 };
+                plan.hook_file = Some((profile.with_file_name("hooks.json"), "{}".into()));
                 plan.files.push((profile, body));
             }
         }
@@ -266,6 +356,12 @@ impl HarnessFiles {
     }
 
     fn check(&self) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some((path, _)) = &self.hook_file {
+            if let Some(existing) = read_existing(path)? {
+                let value: serde_json::Value = serde_json::from_str(&existing)?;
+                with_loop_hooks(value, path.ends_with("hooks.json"))?;
+            }
+        }
         if self.multi {
             for (path, body) in &self.files {
                 match std::fs::read_to_string(path) {
@@ -295,6 +391,9 @@ impl HarnessFiles {
         let mut out = PlacedFiles::default();
         for (path, body) in &self.files {
             place(path, body, &mut out)?;
+        }
+        if let Some((path, fallback)) = &self.hook_file {
+            update_hooks(path, fallback, &mut out)?;
         }
         Ok(out)
     }

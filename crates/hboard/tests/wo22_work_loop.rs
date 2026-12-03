@@ -1078,6 +1078,19 @@ async fn hook_decision_table_against_a_real_daemon() {
     )
     .await;
     let stuck_step = claimed.json_field("step_id").as_str().unwrap().to_string();
+    {
+        let side = SqliteStore::open(db.to_str().unwrap()).unwrap();
+        let step = side.get_step(&stuck_step).unwrap();
+        let mut record = side.get_record(&step.record_id).unwrap();
+        let mut fields: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&record.fields_json).unwrap();
+        fields.insert(
+            "title".into(),
+            serde_json::json!(format!("{UNTRUSTED_TITLE} {}", "hostile ".repeat(512))),
+        );
+        record.fields_json = serde_json::to_string(&fields).unwrap();
+        side.update_record(&record).unwrap();
+    }
     let mut blocked = 0;
     let mut allowed = false;
     for _ in 0..6 {
@@ -1213,6 +1226,17 @@ async fn hook_decision_table_against_a_real_daemon() {
         "agents shows the loop reason: {agents}"
     );
 
+    assert_stuck_inbox(
+        &daemon,
+        &base,
+        &client,
+        cookie,
+        &builder,
+        &stuck,
+        &stuck_step,
+    )
+    .await;
+
     let home = daemon.home.clone();
     daemon.restart();
     let again_base = format!("http://{}", daemon.addr);
@@ -1245,6 +1269,86 @@ async fn hook_decision_table_against_a_real_daemon() {
     );
     let log = std::fs::read_to_string(home.join("daemon.log")).unwrap_or_default();
     assert_no_canary("daemon log", &log);
+}
+
+async fn assert_stuck_inbox(
+    daemon: &Daemon,
+    base: &str,
+    client: &reqwest::Client,
+    cookie: &str,
+    builder: &str,
+    session: &str,
+    step_id: &str,
+) {
+    let url = format!("{base}/v1/needs-you");
+    let inbox = || async {
+        client
+            .get(&url)
+            .header("Cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    };
+    let denied = client.get(&url).bearer_auth(builder).send().await.unwrap();
+    assert_eq!(denied.status(), 403, "role bearer must be denied");
+    assert_eq!(
+        denied
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+            .pointer("/error/code")
+            .unwrap(),
+        "wrong_credential",
+        "the denial must identify the bearer credential"
+    );
+    let body = inbox().await;
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let items = value.json_field("stuck_sessions").as_array().unwrap();
+    assert_eq!(items.len(), 1, "only the no-progress stop is in the inbox");
+    let item = items.first().unwrap();
+    assert_eq!(
+        item.json_field("session_id"),
+        session,
+        "the session that stopped"
+    );
+    assert_eq!(
+        item.json_field("step_id"),
+        step_id,
+        "the lease at the time of the stop"
+    );
+    assert_eq!(item.json_field("reason"), "no_progress", "inbox reason");
+    assert!(item.to_string().len() < 1024, "inbox item must be bounded");
+    assert!(
+        !item.to_string().contains(UNTRUSTED_TITLE),
+        "the record title must stay out of stop evidence"
+    );
+    let side = SqliteStore::open(daemon.proj.join("board.db").to_str().unwrap()).unwrap();
+    let active_at = side.get_session(session).unwrap().last_call_at;
+    side.update_session_activity(session, "2000-01-01T00:00:00Z")
+        .unwrap();
+    assert!(
+        inbox().await.ends_with(r#","stuck_sessions":[]}"#),
+        "an inactive session must leave the inbox"
+    );
+    side.update_session_activity(session, &active_at).unwrap();
+    assert!(
+        !inbox().await.ends_with(r#","stuck_sessions":[]}"#),
+        "the active session still holds the stopped lease"
+    );
+
+    let mut step = side.get_step(step_id).unwrap();
+    step.lease_owner = None;
+    step.state = "needs_check".into();
+    side.update_step(&step).unwrap();
+    assert!(
+        inbox().await.ends_with(r#","stuck_sessions":[]}"#),
+        "a released step must clear the stuck item"
+    );
 }
 
 #[test]

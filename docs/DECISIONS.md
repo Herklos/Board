@@ -660,3 +660,15 @@ The first task claim stores the full selection in its existing freeze event in t
 - Choice: `dist-release/hboard-<version>-<os>-<arch>.tar.gz` plus `dist-release/SHA256SUMS` of that archive. The version is the hboard package version (`0.1.0`). The archive also contains an inner SHA256SUMS of its files. `bash scripts/install.sh` checks the outer sum when the archive is given, then the inner sum, and only then copies the binary or writes a unit. The scripts do not use the network and do not pipe a download to a shell. They do not tag, push, or publish. Publishing remains an owner action.
 - Rejected: a network install and publishing from the script.
 - Limits: the outer sum is required for a tarball. An unpacked directory is checked with its inner sum only.
+
+## DN-98: Enroll writes the work-loop hooks
+
+- Claude Code reads the Stop and SessionStart handlers from the enrolled role's settings. Codex discovers one user-scope `hooks.json` in `CODEX_HOME` and asks the person to review it with `/hooks`. The Codex commands check for the inherited HBoard environment before running.
+- The commands find `hboard` on PATH, like the MCP shim. On Unix `exec` gives the hook the harness's parent-pid mapping. The launch line sources the existing private role environment, then supplies a positional `go`. The Claude Code line names the generated MCP JSON explicitly because the default enroll directory is below the project root.
+- Enrollment merges its own handlers by command and keeps other handlers. One multi-project enrollment writes one hook configuration. The authenticated loop routes can resolve a joined session on a different hosted project from the inherited shell default. The hook still allows the harness to stop when the parent-pid file is ambiguous or missing.
+
+## DN-99: The stuck-session inbox follows recorded no-progress stops
+
+- The item requires a live session with a recorded `stopped/no_progress` decision. The stop event captures the step and record IDs when the session holds a lease. An inbox read checks the recorded lease owner, identity revocation, session inactivity, and progress after the stop's progress sequence.
+- Stop event identity includes the progress sequence so a new episode after progress can carry its own time and lease. Earlier events can still supply an item with null step and record IDs.
+- The inbox uses one SQLite projection and emits bounded evidence from identifiers, counters, and timestamps. The wire shape and lifecycle are in `docs/LOOP_UI_CONTRACT.md`.

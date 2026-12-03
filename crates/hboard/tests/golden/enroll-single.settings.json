@@ -1,0 +1,46 @@
+{
+  "_comment": "Checked 2026-12-02 at code.claude.com/docs/en/permissions: deny is evaluated before allow, so a broad deny Edit would cancel Edit(glob). Edit(glob) only pre-approves that path; other edits still prompt. This file is not an OS sandbox.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "exec hboard hook session-start",
+            "timeout": 10,
+            "type": "command"
+          }
+        ],
+        "matcher": "startup|resume|compact"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "exec hboard hook stop",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "Read",
+      "Edit(.hboard/worktrees/builder/**)",
+      "Bash(cargo test --workspace)",
+      "mcp__hboard__join",
+      "mcp__hboard__claim_next",
+      "mcp__hboard__heartbeat",
+      "mcp__hboard__request_approval",
+      "mcp__hboard__record_learning",
+      "mcp__hboard__read_item",
+      "mcp__hboard__list_items",
+      "mcp__hboard__add_fact",
+      "mcp__hboard__ask",
+      "mcp__hboard__submit"
+    ],
+    "deny": []
+  }
+}

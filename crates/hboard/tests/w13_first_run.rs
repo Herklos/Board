@@ -552,7 +552,9 @@ fn enroll_prints_bash_and_fish_and_launch_hides_the_token() {
     let bash_out = text(&bash.stdout);
     shell_ok("bash", &bash_out);
     assert!(
-        bash_out.contains("claude --settings ./.hboard/harness/builder.settings.json"),
+        bash_out.lines().any(|line| line
+            .contains("claude --settings ./.hboard/harness/builder.settings.json")
+            && line.ends_with(" -- go")),
         "{bash_out}"
     );
     assert!(
@@ -594,7 +596,9 @@ fn enroll_prints_bash_and_fish_and_launch_hides_the_token() {
     shell_ok("fish", &fish_out);
     assert!(fish_out.contains("set -gx HBOARD_TOKEN '"), "{fish_out}");
     assert!(
-        fish_out.contains("codex --profile hboard-builder"),
+        fish_out
+            .lines()
+            .any(|line| line.ends_with("codex --profile hboard-builder go")),
         "{fish_out}"
     );
     assert!(

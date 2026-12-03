@@ -154,8 +154,8 @@ hboard mcp-config --harness codex            # TOML [mcp_servers.hboard] block
 ```
 
 After `hboard up`, one `enroll` per role writes the token, the harness MCP
-wiring, and the same grants file `hboard grants` prints. The default directory
-is `./.hboard/harness/`. Existing files are kept and reported as `kept`.
+wiring, role grants, and Stop and SessionStart hooks for the selected harness.
+The default directory is `./.hboard/harness/`. Existing custom hooks are kept.
 `--all` enrolls every role in the project's roles file, one token each.
 
 ```sh
@@ -172,7 +172,7 @@ export HBOARD_TOKEN='hb-builder-…'
 export HBOARD_URL='http://127.0.0.1:7878'
 export HBOARD_PROJECT='default'
 export HBOARD_HARNESS='claude-code'
-claude --settings ./.hboard/harness/builder.settings.json
+source "$HOME/.hboard/env/builder.env" && claude --settings ./.hboard/harness/builder.settings.json --mcp-config ./.hboard/harness/.mcp.json -- go
 ```
 
 Fish looks like this:
@@ -182,12 +182,14 @@ set -gx HBOARD_TOKEN 'hb-builder-…'
 set -gx HBOARD_URL 'http://127.0.0.1:7878'
 set -gx HBOARD_PROJECT 'default'
 set -gx HBOARD_HARNESS 'claude-code'
-claude --settings ./.hboard/harness/builder.settings.json
+source "$HOME/.hboard/env/builder.env" && claude --settings ./.hboard/harness/builder.settings.json --mcp-config ./.hboard/harness/.mcp.json -- go
 ```
 
-Codex prints `codex --profile hboard-builder` (and the same for the other
-roles). It does not print `codex --config`. The profile file is
-`$CODEX_HOME/hboard-<role>.config.toml`, or `~/.codex` when `CODEX_HOME` is unset.
+The Codex launch line sources the same environment file and ends in
+`codex --profile hboard-builder go` for the builder. The profile
+file is `$CODEX_HOME/hboard-<role>.config.toml`. Enroll merges the hooks into
+`$CODEX_HOME/hooks.json`. Both files use `~/.codex` when `CODEX_HOME` is unset.
+Review the new or changed commands with `/hooks` in Codex before the loop runs.
 
 The token is shown once on that enroll. It is not written into the harness
 files, argv, logs, or the process argument list. Enroll also writes

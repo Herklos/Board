@@ -161,3 +161,10 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | Step | Status | Evidence |
 |---|---|---|
 | User-level install and host archive | partial | `bash scripts/release.sh` and `fish scripts/release.fish` build a host archive under dist-release after the UI build. `bash scripts/install.sh` and `fish scripts/install.fish` check SHA256SUMS before copying the binary or writing a unit. Uninstall is `bash scripts/uninstall.sh` and `fish scripts/uninstall.fish`. Shared helpers are `scripts/packaging-common.sh`. Units are packaging/hboard.service and packaging/dev.hboard.daemon.plist. DN-87, DN-88, DN-89, DN-90. No new migration. On this Mac, tests/n7_packaging.rs loads the user agent, `hboard doctor` exits 0, and launchd starts a new pid after the first one stops. The Linux systemd runtime was not started. systemd-analyze is absent, so that lint returns early. scripts/verify.sh on this tree: workspace 519 passed, VERIFY OK 970 (default 519 + failpoint 451). |
+
+## Work-loop enrollment and inbox (WO-25)
+
+| Step | Status | Evidence |
+|---|---|---|
+| PL-72 enroll writes hook configuration | done | Claude Code settings and Codex hooks goldens, one-word launch lines, user-reviewed Codex trust. DN-98. |
+| No-progress session in Needs you | done | Live daemon inbox and byte-writer tests. DN-99 and `docs/LOOP_UI_CONTRACT.md`. |

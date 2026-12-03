@@ -929,6 +929,19 @@ pub trait Store: Send + Sync {
         Ok(0)
     }
 
+    /// Read the live no-progress stops for one project's inbox.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the projection cannot be read.
+    fn list_stuck_sessions(
+        &self,
+        _project: &str,
+        _active_after: &str,
+    ) -> Result<Vec<StuckSession>, StoreError> {
+        Ok(Vec::new())
+    }
+
     /// Work-loop counters for one session. None when the session has not been hooked.
     ///
     /// # Errors
@@ -1162,6 +1175,31 @@ pub struct ContentDrift {
     pub external_digest: String,
     /// When the mismatch was stored, as decimal Unix seconds.
     pub detected_at: String,
+}
+
+/// Slim projection of a live no-progress stop.
+#[derive(Debug)]
+pub struct StuckSession {
+    /// Session id.
+    pub id: String,
+    /// Enrolled identity.
+    pub identity: String,
+    /// Session role.
+    pub role: String,
+    /// Harness name.
+    pub harness: String,
+    /// Machine name.
+    pub machine: String,
+    /// Step held when the hook stopped, when known.
+    pub step_id: Option<String>,
+    /// Record owning that step.
+    pub record_id: Option<String>,
+    /// Number of continues without progress.
+    pub continues: i64,
+    /// Time of the stop event.
+    pub stopped_at: String,
+    /// Most recent session activity.
+    pub last_call_at: String,
 }
 
 /// Work-loop counters stored with a session. A harness restart does not clear them.
