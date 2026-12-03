@@ -205,15 +205,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             questions::cmd_questions(action, url.as_deref()).await?;
         }
         Commands::Devices { action, url } => cmd_devices(action, url.as_deref()).await?,
-        Commands::Backup { project, out } => {
+        Commands::Backup {
+            project,
+            all: _,
+            out,
+        } => {
             let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
                 .map_err(|e| format!("daemon.yaml: {e}"))?;
+            let Some(project) = project else {
+                return backup_all(&cfg, std::path::Path::new(&out));
+            };
             let p = daemon_projects(&cfg)
                 .into_iter()
                 .find(|p| p.name == project)
                 .ok_or_else(|| format!("no project '{project}' in daemon.yaml"))?;
-            let store = hboard_sqlite::SqliteStore::open(&p.db_path)?;
-            let (sha, schema) = store.backup(std::path::Path::new(&out))?;
+            let (sha, schema) = hboard_sqlite::snapshot(
+                std::path::Path::new(&p.db_path),
+                std::path::Path::new(&out),
+            )?;
             stdout_println(format_args!("backup: {out}"));
             stdout_println(format_args!("sha256: {sha}"));
             stdout_println(format_args!("schema_version: {schema}"));
@@ -227,6 +236,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Mirror { action } => cmd_mirror(&action)?,
     }
     Ok(())
+}
+
+fn backup_all(
+    cfg: &config::DaemonConfig,
+    out: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(out)?;
+    let result = (|| {
+        let mut entries = Vec::new();
+        for project in daemon_projects(cfg) {
+            if project.name.contains(['/', '\\']) || project.name == "devices" {
+                return Err(format!("invalid project name for backup: {}", project.name).into());
+            }
+            let file = format!("{}.db", project.name);
+            let (sha, schema) =
+                hboard_sqlite::snapshot(std::path::Path::new(&project.db_path), &out.join(&file))?;
+            entries.push(serde_json::json!({
+                "project": project.name, "file": file, "sha256": sha, "schema_version": schema
+            }));
+        }
+        let devices = home_dir().join(".hboard/devices.db");
+        if devices.try_exists()? {
+            let (sha, schema) = hboard_sqlite::snapshot(&devices, &out.join("devices.db"))?;
+            entries.push(serde_json::json!({
+                "file": "devices.db", "sha256": sha, "schema_version": schema
+            }));
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(out.join("manifest.json"))?;
+        serde_json::to_writer_pretty(
+            &file,
+            &serde_json::json!({
+                "commit": hboard::first_run::our_commit(), "stores": entries
+            }),
+        )?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(out);
+    } else {
+        stdout_println(format_args!("backup: {}", out.display()));
+    }
+    result
 }
 
 /// H10: export one project's board as NDJSON. Works offline (opens the

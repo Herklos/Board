@@ -196,9 +196,12 @@ pub enum Commands {
     /// H6: consistent backup of a project database (VACUUM INTO).
     Backup {
         /// Project whose database is backed up.
+        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        project: Option<String>,
+        /// Back up every configured project and the device store.
         #[arg(long)]
-        project: String,
-        /// Path of the backup file to write.
+        all: bool,
+        /// Backup file for one project, or a new directory for --all.
         #[arg(long)]
         out: String,
     },

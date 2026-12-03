@@ -238,7 +238,7 @@ fn restore_refuses_running_daemon_and_newer_schema() {
 }
 
 #[test]
-fn backup_restore_cli_real_binary() {
+fn backup_single_project_unchanged() {
     let dir = temp_dir("cli");
     let (store, _e, _c) = scenario_store(&dir);
     let home = temp_dir("home");
@@ -296,4 +296,80 @@ fn backup_restore_cli_real_binary() {
     let _ = store;
     let check = SqliteStore::open(dir.join("board.db").to_str().unwrap()).unwrap();
     assert_eq!(check.integrity_check().unwrap(), "ok");
+}
+
+fn backup_set(tag: &str) -> (PathBuf, PathBuf, Vec<u8>) {
+    let home = temp_dir(tag);
+    let data = home.join(".hboard");
+    std::fs::create_dir(&data).unwrap();
+    let mut yaml = String::from("projects:\n");
+    for name in ["alpha", "beta"] {
+        let db = home.join(format!("{name}.db"));
+        // A pre-migration SQLite image: no schema_migrations table yet.
+        std::fs::File::create(&db).unwrap();
+        yaml.push_str(&format!(
+            "  - name: {name}\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            home.display(), db.display()
+        ));
+    }
+    let devices = data.join("devices.db");
+    hboard_sqlite::devices::DevicesDb::open(devices.to_str().unwrap()).unwrap();
+    std::fs::write(data.join("daemon.yaml"), yaml).unwrap();
+    std::fs::write(data.join("ui-secret"), "not backed up").unwrap();
+    let before = std::fs::read(home.join("alpha.db")).unwrap();
+    let out = home.join("set");
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["backup", "--all", "--out", out.to_str().unwrap()])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    (home, out, before)
+}
+
+#[test]
+fn backup_all_writes_every_project_and_a_manifest() {
+    let (home, out, _) = backup_set("all");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest.json_field("commit"),
+        hboard::first_run::our_commit()
+    );
+    let stores = manifest.json_field("stores").as_array().unwrap();
+    assert_eq!(stores.len(), 3);
+    for (entry, name) in stores.iter().zip(["alpha.db", "beta.db", "devices.db"]) {
+        assert_eq!(entry.json_field("file"), name);
+        let digest = Sha256::digest(std::fs::read(out.join(name)).unwrap());
+        assert_eq!(entry.json_field("sha256"), format!("{digest:x}").as_str());
+    }
+    assert!(!out.join("ui-secret").exists());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_all_modes_are_700_and_600() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (home, out, _) = backup_set("modes");
+    assert_eq!(out.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    for entry in out.read_dir().unwrap() {
+        let mode = entry.unwrap().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn backup_never_migrates() {
+    let (home, out, before) = backup_set("old-schema");
+    assert_eq!(std::fs::read(home.join("alpha.db")).unwrap(), before);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["stores"][0]["schema_version"], 0);
+    std::fs::remove_dir_all(home).unwrap();
 }

@@ -622,6 +622,48 @@ impl SqliteStore {
     }
 }
 
+/// Snapshot an existing SQLite store without opening it through migrations.
+///
+/// # Errors
+/// Returns an error if the source cannot be read or the snapshot cannot be published.
+pub fn snapshot(
+    source: &std::path::Path,
+    out: &std::path::Path,
+) -> Result<(String, i64), StoreError> {
+    use sha2::Digest as _;
+    let conn = Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(sql_err)?;
+    let (staging, file) = create_backup_staging_file(out).map_err(sql_err)?;
+    let result = (|| {
+        let name = staging
+            .to_str()
+            .ok_or_else(|| sql_err("non-UTF-8 backup path"))?;
+        conn.execute("VACUUM INTO ?1", [name]).map_err(sql_err)?;
+        file.sync_all().map_err(sql_err)?;
+        let copy =
+            Connection::open_with_flags(&staging, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(sql_err)?;
+        let schema = if table_exists(&copy, "schema_migrations")? {
+            copy.query_row(
+                "SELECT COALESCE(MAX(version),0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sql_err)?
+        } else {
+            0
+        };
+        let sha = hex::encode(sha2::Sha256::digest(
+            std::fs::read(&staging).map_err(sql_err)?,
+        ));
+        std::fs::hard_link(&staging, out).map_err(sql_err)?;
+        Ok((sha, schema))
+    })();
+    drop(file);
+    let cleanup = std::fs::remove_file(staging).map_err(sql_err);
+    result.and_then(|snapshot| cleanup.map(|()| snapshot))
+}
+
 /// H6: restore `backup` over `db_path`. Refuses when the daemon holds the
 /// `<db>.lock` file (unless `force`), refuses a backup whose schema is newer
 /// than this binary, runs PRAGMA `integrity_check` on the backup first, moves
