@@ -782,6 +782,14 @@ impl Store for SqliteStore {
         content::stage(&conn, approval_id, adapter, revision)
     }
 
+    fn staged_proposal(
+        &self,
+        approval_id: &str,
+    ) -> Result<Option<hboard_core::store::content::Revision>, StoreError> {
+        let conn = self.lock()?;
+        content::read_staged(&conn, approval_id)
+    }
+
     fn read_approved_revision(
         &self,
         doc_id: &str,
@@ -2440,6 +2448,13 @@ impl Store for TxView<'_> {
         revision: &hboard_core::store::content::Revision,
     ) -> Result<(), StoreError> {
         content::stage(self.0, approval_id, adapter, revision)
+    }
+
+    fn staged_proposal(
+        &self,
+        approval_id: &str,
+    ) -> Result<Option<hboard_core::store::content::Revision>, StoreError> {
+        content::read_staged(self.0, approval_id)
     }
 
     fn read_approved_revision(

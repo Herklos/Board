@@ -195,22 +195,23 @@ impl Engine {
     ///
     /// Returns [`EngineError::Tool`] when the separate draft has no proposal
     /// evidence and [`EngineError::Store`] when staging fails.
-    pub(super) fn stage_product_revision(
+    /// Build the product revision a gate proposes, without writing anything.
+    /// `Ok(None)` when the record is not a product kind or no draft exists.
+    pub(super) fn product_gate_revision(
         &self,
         store: &dyn Store,
-        approval_id: &str,
         step: &Step,
-    ) -> Result<(), EngineError> {
-        let mut record = store.get_record(&step.record_id)?;
+    ) -> Result<Option<Revision>, EngineError> {
+        let record = store.get_record(&step.record_id)?;
         if !is_product_kind(&record.kind) {
-            return Ok(());
+            return Ok(None);
         }
         let steps = store.list_steps_for_record(&record.id)?;
         let draft = steps.iter().find(|candidate| {
             candidate.id != step.id && candidate.run_id == step.run_id && candidate.flow_index == 0
         });
         let Some(draft) = draft else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(evidence) = evidence_text(draft) else {
             return Err(err(
@@ -226,34 +227,75 @@ impl Engine {
             }
         }
         let digest = content_digest(&body, &fields);
-        let links = proposed_links(&evidence)?;
-        if let Some(links) = &links {
-            record.links_json = links.to_string();
-        }
-        let links = links.unwrap_or_else(|| {
+        let links = proposed_links(&evidence)?.unwrap_or_else(|| {
             serde_json::from_str(&record.links_json).unwrap_or_else(|_| Value::Array(Vec::new()))
         });
         self.validate_overrides(
             &record.kind,
             &crate::engine::pm::parse_links(&links.to_string()),
         )?;
-        let revision = Revision {
+        Ok(Some(Revision {
             doc_id: record.id.clone(),
             revision_id: self.uid("rev"),
             digest,
             kind: record.kind.clone(),
             body,
-            fields: fields.clone(),
+            fields,
             links,
             author: Self::submitter_of(draft).unwrap_or_else(|| "owner".to_string()),
             created_at: self.now(),
+        }))
+    }
+
+    /// Approve time. A revision captured when the gate opened is the one that
+    /// gets approved: it is reused, not rebuilt. Without a capture (the build
+    /// at open was refused), the revision is built and bound now, as before.
+    pub(super) fn stage_product_revision(
+        &self,
+        store: &dyn Store,
+        approval_id: &str,
+        step: &Step,
+    ) -> Result<(), EngineError> {
+        let mut record = store.get_record(&step.record_id)?;
+        if !is_product_kind(&record.kind) {
+            return Ok(());
+        }
+        let revision = if let Some(captured) = store.staged_proposal(approval_id)? {
+            captured
+        } else {
+            let Some(built) = self.product_gate_revision(store, step)? else {
+                return Ok(());
+            };
+            store.stage_content_proposal(approval_id, ADAPTER, &built)?;
+            built
         };
-        record.fields_json = fields.to_string();
+        let stored_links: Value = serde_json::from_str(&record.links_json).unwrap_or(Value::Null);
+        if stored_links != revision.links {
+            record.links_json = revision.links.to_string();
+        }
+        record.fields_json = revision.fields.to_string();
         record.version += 1;
         record.updated_at = self.now();
         store.update_record(&record)?;
-        store.stage_content_proposal(approval_id, ADAPTER, &revision)?;
         Ok(())
+    }
+
+    /// Open time. Capture the proposal the owner will be shown, bound to the
+    /// gate. A build refused here is not an error now: the approve path
+    /// reports it as it always did.
+    pub(super) fn capture_product_gate(
+        &self,
+        store: &dyn Store,
+        approval_id: &str,
+        step: &Step,
+    ) -> Result<(), EngineError> {
+        match self.product_gate_revision(store, step) {
+            Ok(Some(revision)) => {
+                store.stage_content_proposal(approval_id, ADAPTER, &revision)?;
+                Ok(())
+            }
+            Ok(None) | Err(_) => Ok(()),
+        }
     }
 
     /// Mark the decision named by `supersedes` as superseded.

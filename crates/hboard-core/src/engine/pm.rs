@@ -6,6 +6,7 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::store::content::Revision;
 use crate::store::{Record, RecordFilter, Store, StoreError};
 
 /// Kinds introduced for project management. `roadmap_phase` stays as it is.
@@ -807,6 +808,98 @@ pub fn proposal_ids(body: &str, fields: &Value) -> (String, String) {
     let digest = crate::store::content::content_digest(body, fields);
     let revision_id = format!("rev-{}", digest.get(..16).unwrap_or(digest.as_str()));
     (revision_id, digest)
+}
+
+/// Largest `pm_diff` returned, in bytes. Above it the text is cut at a line
+/// boundary and ends with an explicit marker. Nothing is dropped silently.
+pub const PM_DIFF_LIMIT: usize = 4096;
+
+/// Above this many line pairs the diff is shown as all-removed then
+/// all-added, which is coarser but keeps the work bounded.
+const LCS_CELL_LIMIT: usize = 250_000;
+
+/// Unified-style diff of a planning proposal against the approved revision.
+///
+/// `before` is `None` for a new item, which diffs against empty content. Only
+/// changed lines appear, each prefixed `- ` or `+ `. The text is data for the
+/// owner to read and is never executed.
+#[must_use]
+pub fn pm_diff(before: Option<&Revision>, after: &Revision) -> String {
+    let old = before.map(revision_lines).unwrap_or_default();
+    let new = revision_lines(after);
+    let text = line_diff(&old, &new).join("\n");
+    bound_diff(&text)
+}
+
+/// One line per body line, field, and the links, in a fixed order.
+fn revision_lines(rev: &Revision) -> Vec<String> {
+    let mut out: Vec<String> = rev
+        .body
+        .lines()
+        .map(|line| format!("body: {line}"))
+        .collect();
+    if let Some(map) = rev.fields.as_object() {
+        let sorted: std::collections::BTreeMap<&String, &Value> = map.iter().collect();
+        for (key, value) in sorted {
+            out.push(format!("{key}: {value}"));
+        }
+    }
+    out.push(format!("links: {}", rev.links));
+    out
+}
+
+fn line_diff(old: &[String], new: &[String]) -> Vec<String> {
+    let (n, m) = (old.len(), new.len());
+    if n.saturating_mul(m) > LCS_CELL_LIMIT {
+        return old
+            .iter()
+            .map(|line| format!("- {line}"))
+            .chain(new.iter().map(|line| format!("+ {line}")))
+            .collect();
+    }
+    // table[i][j] = LCS length of old[i..] and new[j..].
+    let mut table = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i][j] = if old[i] == new[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < n && j < m {
+        if old[i] == new[j] {
+            i += 1;
+            j += 1;
+        } else if table[i + 1][j] >= table[i][j + 1] {
+            out.push(format!("- {}", old[i]));
+            i += 1;
+        } else {
+            out.push(format!("+ {}", new[j]));
+            j += 1;
+        }
+    }
+    out.extend(old[i..].iter().map(|line| format!("- {line}")));
+    out.extend(new[j..].iter().map(|line| format!("+ {line}")));
+    out
+}
+
+fn bound_diff(text: &str) -> String {
+    if text.len() <= PM_DIFF_LIMIT {
+        return text.to_string();
+    }
+    let mut cut = PM_DIFF_LIMIT;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let kept = text[..cut].rfind('\n').map_or("", |at| &text[..at]);
+    format!(
+        "{kept}\n[truncated: diff is {} bytes, limit {PM_DIFF_LIMIT}]",
+        text.len()
+    )
 }
 
 #[cfg(test)]

@@ -1432,6 +1432,10 @@ struct NeedsYouApproval<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     inherited_by: Vec<Value>,
     note: Option<&'a str>,
+    /// Planning gates only: the diff of the captured proposal against the
+    /// approved revision (see `hboard_core::engine::pm::pm_diff`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pm_diff: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     record: Option<NeedsYouRecord<'a>>,
     state: &'a str,
@@ -1528,7 +1532,7 @@ async fn needs_you(
         .approval_reminder_hours
         .saturating_mul(3600);
     order_pending_approvals(&mut approvals, state.clock.now_epoch(), reminder_secs);
-    let approval_rows: Vec<NeedsYouApproval<'_>> = approvals
+    let mut approval_rows: Vec<NeedsYouApproval<'_>> = approvals
         .iter()
         .map(|approval| {
             let mut view =
@@ -1541,6 +1545,12 @@ async fn needs_you(
             view
         })
         .collect();
+    for row in &mut approval_rows {
+        let Some((doc_id, kind)) = row.record.as_ref().map(|rec| (rec.id, rec.kind)) else {
+            continue;
+        };
+        row.pm_diff = planning_pm_diff(engine.store.as_ref(), row.id, doc_id, kind);
+    }
     let drift = drift_items(engine.store.as_ref());
     let questions = passed_question_items(&engine).unwrap_or_default();
     let stuck_sessions = stuck_session_items(&engine).ok();
@@ -1764,6 +1774,30 @@ fn record_title(rec: &Record) -> Option<String> {
         })
 }
 
+/// The `pm_diff` of a planning gate: the proposal captured when the gate
+/// opened, against the approved revision. A new item diffs against empty
+/// content. `None` for every other kind, and when no proposal is bound.
+pub fn planning_pm_diff(
+    store: &dyn hboard_core::store::Store,
+    approval_id: &str,
+    doc_id: &str,
+    kind: &str,
+) -> Option<String> {
+    if !hboard_core::engine::pm::is_pm_content_kind(kind) {
+        return None;
+    }
+    let proposed = store.staged_proposal(approval_id).ok()??;
+    let before = match store.document_pointer(doc_id).ok()? {
+        Some(pointer) => Some(
+            store
+                .read_approved_revision(doc_id, &pointer.revision_id)
+                .ok()?,
+        ),
+        None => None,
+    };
+    Some(hboard_core::engine::pm::pm_diff(before.as_ref(), &proposed))
+}
+
 /// Project one approval the way `/v1/needs-you` has always written it.
 fn project_approval<'a>(
     approval: &'a Approval,
@@ -1786,6 +1820,7 @@ fn project_approval<'a>(
         id: approval.id.as_str(),
         inherited_by: Vec::new(),
         note: approval.note.as_deref(),
+        pm_diff: None,
         record: record.map(|rec| NeedsYouRecord {
             id: rec.id.as_str(),
             kind: rec.kind.as_str(),
@@ -1908,6 +1943,10 @@ fn write_approval(out: &mut Vec<u8>, row: &NeedsYouApproval<'_>) -> Result<(), s
     }
     push_key(out, &mut first, br#""note":"#);
     write_opt_str(out, row.note);
+    if let Some(diff) = &row.pm_diff {
+        push_key(out, &mut first, br#""pm_diff":"#);
+        push_json_str(out, diff);
+    }
     if let Some(record) = &row.record {
         push_key(out, &mut first, br#""record":"#);
         write_record(out, record);
