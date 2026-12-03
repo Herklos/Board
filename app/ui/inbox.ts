@@ -24,6 +24,8 @@ function evidenceFrom(summary: string): string {
     : /^test evidence:\s*(.+)$/im.exec(summary)?.[1]?.trim() ?? '';
 }
 
+// `null` (DN-104) and malformed values both give no rows here. presentInbox
+// reads `null` separately as "unknown"; a malformed value stays an empty list.
 export function presentStuckSessions(value: unknown, project: string, now: number) {
   if (!Array.isArray(value)) return [];
   const text = (input: unknown) => typeof input === 'string' ? sanitizeText(input) : '';
@@ -74,6 +76,7 @@ export function presentInbox(
   return {
     items: [...approvals, ...holds],
     stuckSessions: presentStuckSessions(inbox.stuck_sessions, project, now()),
+    stuckUnknown: inbox.stuck_sessions === null,
     waiting: [
       ...(inbox.needs_check ?? []).map(step => ({ id: 'step:' + step.id, title: sanitizeText(step.name || step.id) })),
       ...(inbox.waiting_spec_rows ?? []).map(record => ({ id: 'record:' + record.id, title: recordTitle(record) })),

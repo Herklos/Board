@@ -70,6 +70,24 @@ test('decision conflicts, sign-out and retry are explicit and make one request',
 });
 
 
+test('stuck sessions tell an absent key, an empty list and null apart', () => {
+  const base = { approvals: [], holds: [], needs_check: [], waiting_spec_rows: [] };
+  const view = (extra: object) => presentInbox({ ...base, ...extra }, 'default', new Map());
+  expect(view({})).toMatchObject({ stuckSessions: [], stuckUnknown: false });
+  expect(view({ stuck_sessions: [] })).toMatchObject({ stuckSessions: [], stuckUnknown: false });
+  expect(view({ stuck_sessions: null })).toMatchObject({ stuckSessions: [], stuckUnknown: true });
+  // A malformed value is not read as null: it stays an empty list, as before DN-104.
+  for (const malformed of ['bad', {}, 3, [null]]) {
+    expect(view({ stuck_sessions: malformed })).toMatchObject({ stuckSessions: [], stuckUnknown: false });
+  }
+  const loaded = presentInbox({
+    ...base, stuck_sessions: null,
+    holds: [{ target: 'default#r2', reason: 'Reason', since: '2026-12-01T08:18:00Z', who: 'owner' }],
+  }, 'default', new Map());
+  expect(loaded.items.map(item => item.key)).toEqual(['hold:default#r2']);
+  expect(loaded.stuckUnknown).toBe(true);
+});
+
 test('stuck items handle a missing key, malformed rows, and hostile text', () => {
   const now = 1780000120000;
   for (const input of [undefined, {}, 'bad', [null, {}, { kind: 'stuck_session', id: 3 }]]) {

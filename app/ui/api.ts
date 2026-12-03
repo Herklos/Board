@@ -97,7 +97,9 @@ export interface BoardEvent {
   result_json: string;
 }
 export interface Inbox {
-  stuck_sessions?: unknown;
+  // Absent on older daemons, [] when nothing is stuck, null when the daemon
+  // could not read them (DN-104). Rows are validated in presentStuckSessions.
+  stuck_sessions?: unknown[] | null;
   approvals: Approval[];
   holds: Hold[];
   needs_check: Step[];

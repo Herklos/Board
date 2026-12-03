@@ -87,7 +87,10 @@ await withWorld('solo-day', async world => {
     const created = await success;
     assert.equal(created.status(), 200);
     const { result } = await created.json();
-    await page.getByText('Item created.', { exact: true }).waitFor();
+    // The highlighted Board row can repeat this text, so read the status element itself.
+    const createdStatus = page.getByTestId('created-status');
+    await createdStatus.waitFor();
+    assert.equal(await createdStatus.innerText(), 'Item created.');
     assert.equal(await count(), before + 1);
     const currentRecord = (await world.owner('/v1/records/' + encodeURIComponent(result.record_id))).record;
     const cited = JSON.parse(currentRecord.fields_json ?? '{}').cited ?? [];

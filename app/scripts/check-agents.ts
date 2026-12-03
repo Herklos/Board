@@ -106,6 +106,50 @@ await withWorld(name, async world => {
     await page.goto(world.url + '/app/');
     await page.getByTestId('inbox-list').waitFor();
     assert.equal(await page.getByTestId('stuck-sessions').count(), inbox.stuck_sessions?.length ? 1 : 0);
+    const notice = page.getByTestId('stuck-sessions-unknown');
+    const emptyText = page.getByText('Nothing needs you right now.', { exact: true });
+    // The real daemon sends null only under the stuck_sessions_read failpoint, which this build lacks.
+    assert(Array.isArray(inbox.stuck_sessions), 'The real daemon did not send a stuck list');
+    assert.equal(await notice.count(), 0, 'A readable stuck list showed the unknown notice');
+    if (name === 'unreadable') {
+      // No approvals or holds: [] shows the empty text, null must not.
+      assert.equal(inbox.approvals.length + inbox.holds.length, 0);
+      assert.deepEqual(inbox.stuck_sessions, []);
+      await emptyText.waitFor();
+      let served: unknown[] | null | undefined = null;
+      let reads = 0;
+      // The rest of the body is the real daemon's answer read above.
+      await page.route(/\/v1\/needs-you(\?|$)/, route => {
+        reads++;
+        const { stuck_sessions: _, ...rest } = inbox;
+        return route.fulfill({ json: served === undefined ? rest : { ...rest, stuck_sessions: served } });
+      });
+      await page.reload();
+      await notice.waitFor();
+      assert.equal(await notice.getAttribute('role'), 'status');
+      assert.equal((await notice.innerText()).trim(), 'Could not load stuck sessions.');
+      assert.equal(await emptyText.count(), 0, 'The empty-inbox text showed for an unknown stuck list');
+      assert.equal(await page.getByTestId('stuck-sessions').count(), 0);
+      for (const width of [160, 320, 768, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        assert(await notice.isVisible(), 'The unknown notice is hidden at ' + width + 'px');
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'Notice scrolled at ' + width);
+      }
+      // Retry reuses the inbox refresh. The daemon's next answer is [], so the notice goes and the empty text returns.
+      served = [];
+      const before = reads;
+      await page.getByTestId('stuck-sessions-retry').click();
+      await emptyText.waitFor();
+      assert.equal(await notice.count(), 0);
+      assert(reads > before, 'Retry did not read Needs you again');
+      // An absent key keeps the old behaviour: no notice, empty text shown.
+      served = undefined;
+      await page.reload();
+      await emptyText.waitFor();
+      assert.equal(await notice.count(), 0);
+      await page.unroute(/\/v1\/needs-you(\?|$)/);
+      console.log(JSON.stringify({ world: name, stuckUnknown: 'null shown, [] and absent hidden', retryReads: reads - before }));
+    }
     const probe = world.command(['token', 'create', '--role', 'builder', '--machine', 'agents-probe', '--project', 'default']);
     const token = probe.split('\n').find(line => line.startsWith('token: '))?.slice('token: '.length).trim() ?? '';
     assert(token.startsWith('hb-'), 'The probe did not return a role token');
