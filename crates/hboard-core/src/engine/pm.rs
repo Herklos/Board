@@ -6,6 +6,7 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::store::content::Revision;
 use crate::store::{Record, RecordFilter, Store, StoreError};
 
 /// Kinds introduced for project management. `roadmap_phase` stays as it is.
@@ -807,6 +808,109 @@ pub fn proposal_ids(body: &str, fields: &Value) -> (String, String) {
     let digest = crate::store::content::content_digest(body, fields);
     let revision_id = format!("rev-{}", digest.get(..16).unwrap_or(digest.as_str()));
     (revision_id, digest)
+}
+
+/// Largest `pm_diff` returned, in bytes. Above it the text is cut at a line
+/// boundary and ends with an explicit marker. Nothing is dropped silently.
+pub const PM_DIFF_LIMIT: usize = 4096;
+
+/// Above this many line pairs the diff is shown as all-removed then
+/// all-added, which is coarser but keeps the work bounded.
+const LCS_CELL_LIMIT: usize = 250_000;
+
+/// Unified-style diff of a planning proposal against the approved revision.
+///
+/// `before` is `None` for a new item, which diffs against empty content. Only
+/// changed lines appear, each prefixed `- ` or `+ `. The text is data for the
+/// owner to read and is never executed.
+#[must_use]
+pub fn pm_diff(before: Option<&Revision>, after: &Revision) -> String {
+    let old = before.map_or_else(Vec::new, revision_lines);
+    let new = revision_lines(after);
+    let text = line_diff(&old, &new).join("\n");
+    bound_diff(&text)
+}
+
+/// One line per body line, field, and the links, in a fixed order.
+fn revision_lines(rev: &Revision) -> Vec<String> {
+    let mut out: Vec<String> = rev
+        .body
+        .lines()
+        .map(|line| format!("body: {line}"))
+        .collect();
+    if let Some(map) = rev.fields.as_object() {
+        let sorted: std::collections::BTreeMap<&String, &Value> = map.iter().collect();
+        for (key, value) in sorted {
+            out.push(format!("{key}: {value}"));
+        }
+    }
+    out.push(format!("links: {}", rev.links));
+    out
+}
+
+/// LCS length of `old[i..]` and `new[j..]`, read from the flat table. Any
+/// cell outside the table reads as zero, which only happens past the ends.
+fn lcs_at(table: &[usize], width: usize, i: usize, j: usize) -> usize {
+    table.get(i * width + j).copied().unwrap_or(0)
+}
+
+fn line_diff(old: &[String], new: &[String]) -> Vec<String> {
+    let (n, m) = (old.len(), new.len());
+    if n.saturating_mul(m) > LCS_CELL_LIMIT {
+        return old
+            .iter()
+            .map(|line| format!("- {line}"))
+            .chain(new.iter().map(|line| format!("+ {line}")))
+            .collect();
+    }
+    let width = m + 1;
+    let mut table = vec![0usize; (n + 1) * width];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let same = old.get(i).is_some() && old.get(i) == new.get(j);
+            let value = if same {
+                lcs_at(&table, width, i + 1, j + 1) + 1
+            } else {
+                lcs_at(&table, width, i + 1, j).max(lcs_at(&table, width, i, j + 1))
+            };
+            if let Some(slot) = table.get_mut(i * width + j) {
+                *slot = value;
+            }
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while let (Some(a), Some(b)) = (old.get(i), new.get(j)) {
+        if a == b {
+            i += 1;
+            j += 1;
+        } else if lcs_at(&table, width, i + 1, j) >= lcs_at(&table, width, i, j + 1) {
+            out.push(format!("- {a}"));
+            i += 1;
+        } else {
+            out.push(format!("+ {b}"));
+            j += 1;
+        }
+    }
+    out.extend(old.iter().skip(i).map(|line| format!("- {line}")));
+    out.extend(new.iter().skip(j).map(|line| format!("+ {line}")));
+    out
+}
+
+fn bound_diff(text: &str) -> String {
+    if text.len() <= PM_DIFF_LIMIT {
+        return text.to_string();
+    }
+    let mut cut = PM_DIFF_LIMIT;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let head = text.get(..cut).unwrap_or("");
+    let kept = head.rfind('\n').and_then(|at| head.get(..at)).unwrap_or("");
+    format!(
+        "{kept}\n[truncated: diff is {} bytes, limit {PM_DIFF_LIMIT}]",
+        text.len()
+    )
 }
 
 #[cfg(test)]

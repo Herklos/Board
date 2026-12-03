@@ -397,6 +397,16 @@ pub trait Store: Send + Sync {
         Ok(())
     }
 
+    /// Read the revision bound to a gate by `stage_content_proposal`, if any.
+    /// The default reports none. SQLite reads `content_proposals`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the proposal row cannot be read or decoded.
+    fn staged_proposal(&self, _approval_id: &str) -> Result<Option<content::Revision>, StoreError> {
+        Ok(None)
+    }
+
     /// Read one approved revision. The default reports it missing.
     ///
     /// # Errors

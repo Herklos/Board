@@ -1,6 +1,6 @@
 # Roadmap
 
-Status as of 2026-12-03 (`origin/main` at `279f440`, schema version 12). The specifications are in the [plans](plans/README.md) folder; the task list with ids and acceptance is [plans/06-tasks.md](plans/06-tasks.md). Locked items (N6, N9, N13) stay in [BACKLOG.md](BACKLOG.md). This file is rewritten whenever a wave lands.
+Status as of 2026-12-03 (`origin/main` at `5db8f1a`, schema version 12). The specifications are in the [plans](plans/README.md) folder; the task list with ids and acceptance is [plans/06-tasks.md](plans/06-tasks.md). Locked items (N6, N9, N13) stay in [BACKLOG.md](BACKLOG.md). This file is rewritten whenever a wave lands.
 
 ## Done and on main
 
@@ -14,21 +14,21 @@ Status as of 2026-12-03 (`origin/main` at `279f440`, schema version 12). The spe
 - Backlog items N3 (questions, daemon side), N4 (oldest waiter first), N7 (user-level packaging; macOS runtime tested, Linux systemd runtime not started; the Linux build is fixed in `d601ce9`).
 - Wave F, second half: organization-level documents that projects inherit, with doctor checks and a read API (WO-24, PL-53 and PL-54); Project-aware Settings and Agents (UI-13, PL-55).
 - Wave H, the rest of it: `hboard enroll` writes the hook configuration for Claude Code and Codex (WO-25, PL-72); loop state and stuck sessions in Agents and Needs you (UI-12, PL-76). A failed stuck-session read is `null`, not `[]` (WO-31, DN-104). Doctor checks that the hook finds the running `hboard` on the PATH (WO-31) and no longer warns on enrolled harness files (WO-32, DN-105).
+- WO-27: `pm_diff` on planning approvals, `proposed` on `GET /v1/documents/{id}`, the initial-release workflow `release-initial`; the proposal is captured when the gate opens, no migration (DN-106). Open: the `drifted` branch of `proposed` has no test.
+- WO-29: recipes for unattended roles in the six skills (DN-107) and `scripts/field-loop.sh`/`.fish`; the questions U1 to U5 in `docs/FIELD_TEST.md` are still unanswered until the owner runs them.
 - UI follow-ups: the approval fingerprint is back and the credential scan names its patterns (UI-17); the real-daemon check follows W10-1, where reopen closes the hold (UI-18). `ui/merge-loop-org` and `ui/withdraw-timeout` were merged into `main` on 2026-12-03.
 
 ## In progress
 
-- UI-19: the app shows "Could not load stuck sessions." when the daemon sends `stuck_sessions: null`, and the forms and web checks stop matching "Item created." twice. Branch pushed by the UI agent; the owner merges it.
+- UI-14 (questions in Needs you): branch `ui/questions` is pushed. It has not been compiled with Exact nor run in a browser; the owner runs `launch/UI-14-verify.md` on his machine, then merges.
+- WO-30 (landing proof, N5): unverified work is on `wip/wo-30-landing-proof`; `launch/WO-30-finish.md` finishes it.
 
 ## Next (prompts written, in order of value)
 
-Nothing below is on `main` yet. Prompts are in the outbox, one file per agent.
-
-1. Needs you across projects (PL-56): WO-26 (daemon), then UI-15 (app).
-2. Questions up a chain in the app (N3 UI): UI-14. The daemon side is done, nobody can answer from the interface.
-3. The three UI-11 daemon gaps (PM diff on approvals, proposed design tokens, an initial-release workflow): WO-27. Editable timing settings with an allow-list (PL-06): WO-28, once the owner confirms the six keys (open question 1). UI-16 uses both.
-4. Recipes for keeping roles alive without a person (PL-77): WO-29, then PL-81 (the name `attach`). Both need `docs/plans/11-session-adapters.md` on `main`.
-5. Landing proof on the exact tree (N5, K8-land): WO-30, low priority.
+1. Needs you across projects (PL-56): WO-26 (daemon, can start now that WO-27 is on `main`), then UI-15 (app).
+2. Editable timing settings with an allow-list (PL-06): WO-28, once the owner confirms the six keys (open question 1). Then UI-16, which also uses WO-27.
+3. The name `attach` for the session adapter (PL-81): small, can start now.
+4. A Rust order for the gaps UI-14 found in the questions API: no `questions` on the owner record view (N3-1), the `pass_up` note is checked then discarded (N3-2), no asker role (N3-3), a second answer returns 200 with the first one (N3-4). Not written yet.
 
 ## Known gaps, no order yet
 

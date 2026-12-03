@@ -1402,6 +1402,11 @@ impl Engine {
                     .to_string();
                     let approval = self.pending_approval(&gate_step.id, &summary);
                     store.create_approval(&approval)?;
+                    // The owner is shown this proposal, so capture it now.
+                    if gate_step.name.starts_with("gate:") {
+                        self.capture_product_gate(store, &approval.id, &gate_step)?;
+                        self.capture_pm_gate(store, &gate_step, &approval.id)?;
+                    }
                     self.log_event(
                     store,
                     &self.config.project,
@@ -3233,6 +3238,68 @@ impl Engine {
         Ok((fields.to_string(), links_json))
     }
 
+    /// The state a release gate sets when it is approved, if any. Pure.
+    fn pm_gate_next_state(store: &dyn Store, step: &Step, kind: &str) -> Option<&'static str> {
+        if kind != "release" {
+            return None;
+        }
+        let run = store.get_run(&step.run_id).ok();
+        let workflow = run.as_ref().map_or("", |row| row.workflow.as_str());
+        let flow = Self::flow_of_run(store, &step.run_id);
+        let last_gate = flow.as_ref().is_some_and(|flow| {
+            !flow
+                .flow
+                .iter()
+                .skip(usize::try_from(step.flow_index).unwrap_or(0) + 1)
+                .any(|entry| matches!(entry, crate::config::workflows::FlowEntry::Gate(_)))
+        });
+        if workflow == "release-prepare" {
+            Some("frozen")
+        } else if workflow == "release-run" && last_gate {
+            Some("released")
+        } else {
+            None
+        }
+    }
+
+    /// The planning revision a gate proposes, built from the record as it is
+    /// now, without writing anything. `Ok(None)` for a non-planning kind.
+    fn pm_gate_revision(
+        &self,
+        store: &dyn Store,
+        step: &Step,
+    ) -> Result<Option<crate::store::content::Revision>, EngineError> {
+        let rec = store.get_record(&step.record_id)?;
+        if !super::pm::is_pm_content_kind(&rec.kind) {
+            return Ok(None);
+        }
+        let mut fields: serde_json::Value =
+            serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::Value::Null);
+        if let Some(state) = Self::pm_gate_next_state(store, step, &rec.kind) {
+            if let Some(obj) = fields.as_object_mut() {
+                obj.insert("state".into(), serde_json::json!(state));
+            }
+        }
+        let links: serde_json::Value =
+            serde_json::from_str(&rec.links_json).unwrap_or_else(|_| serde_json::json!([]));
+        let body = super::pm::body_of(&fields, &rec.kind);
+        let (revision_id, digest) = super::pm::proposal_ids(&body, &fields);
+        Ok(Some(crate::store::content::Revision {
+            doc_id: rec.id.clone(),
+            revision_id,
+            digest,
+            kind: rec.kind,
+            body,
+            fields,
+            links,
+            author: "owner".into(),
+            created_at: self.now(),
+        }))
+    }
+
+    /// Approve time. The revision captured at gate open is approved as it
+    /// was shown. Only the record's state moves now, as before. Without a
+    /// capture, the revision is built and bound here.
     fn stage_pm_gate(
         &self,
         store: &dyn Store,
@@ -3243,54 +3310,38 @@ impl Engine {
         if !super::pm::is_pm_content_kind(&rec.kind) {
             return Ok(());
         }
-        let run = store.get_run(&step.run_id).ok();
-        let workflow = run.as_ref().map_or("", |row| row.workflow.as_str());
-        if rec.kind == "release" {
-            let flow = Self::flow_of_run(store, &step.run_id);
-            let last_gate = flow.as_ref().is_some_and(|flow| {
-                !flow
-                    .flow
-                    .iter()
-                    .skip(usize::try_from(step.flow_index).unwrap_or(0) + 1)
-                    .any(|entry| matches!(entry, crate::config::workflows::FlowEntry::Gate(_)))
-            });
-            let next_state = if workflow == "release-prepare" {
-                Some("frozen")
-            } else if workflow == "release-run" && last_gate {
-                Some("released")
-            } else {
-                None
+        let revision = if let Some(captured) = store.staged_proposal(approval_id)? {
+            captured
+        } else {
+            let Some(built) = self.pm_gate_revision(store, step)? else {
+                return Ok(());
             };
-            if let Some(state) = next_state {
-                let mut fields: serde_json::Value = serde_json::from_str(&rec.fields_json)
-                    .unwrap_or_else(|_| serde_json::json!({}));
-                if let Some(obj) = fields.as_object_mut() {
-                    obj.insert("state".into(), serde_json::json!(state));
-                }
-                rec.fields_json = fields.to_string();
-                rec.updated_at = self.now();
-                store.update_record(&rec)?;
-            }
-        }
-        let fields: serde_json::Value =
-            serde_json::from_str(&rec.fields_json).unwrap_or(serde_json::Value::Null);
-        let links: serde_json::Value =
-            serde_json::from_str(&rec.links_json).unwrap_or_else(|_| serde_json::json!([]));
-        let body = super::pm::body_of(&fields, &rec.kind);
-        let (revision_id, digest) = super::pm::proposal_ids(&body, &fields);
-        let revision = crate::store::content::Revision {
-            doc_id: rec.id.clone(),
-            revision_id,
-            digest,
-            kind: rec.kind,
-            body,
-            fields,
-            links,
-            author: "owner".into(),
-            created_at: self.now(),
+            store.stage_content_proposal(approval_id, "sqlite", &built)?;
+            built
         };
-        store.stage_content_proposal(approval_id, "sqlite", &revision)?;
+        if Self::pm_gate_next_state(store, step, &rec.kind).is_some() {
+            rec.fields_json = revision.fields.to_string();
+            rec.updated_at = self.now();
+            store.update_record(&rec)?;
+        }
         Ok(())
+    }
+
+    /// Open time. Capture the planning revision the owner will be shown.
+    /// A build error here is ignored; the approve path reports it.
+    fn capture_pm_gate(
+        &self,
+        store: &dyn Store,
+        step: &Step,
+        approval_id: &str,
+    ) -> Result<(), EngineError> {
+        match self.pm_gate_revision(store, step) {
+            Ok(Some(revision)) => {
+                store.stage_content_proposal(approval_id, "sqlite", &revision)?;
+                Ok(())
+            }
+            Ok(None) | Err(_) => Ok(()),
+        }
     }
 
     fn file_epic_tasks(&self, store: &dyn Store, step: &Step) -> Result<(), EngineError> {

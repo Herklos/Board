@@ -1316,6 +1316,7 @@ fn doctor_warns_when_pm_kinds_have_no_drafter() {
         "roadmap-change.yaml",
         "release-prepare.yaml",
         "release-run.yaml",
+        "release-initial.yaml",
     ] {
         std::fs::remove_file(bare.join(".hboard/workflows").join(name)).unwrap();
     }

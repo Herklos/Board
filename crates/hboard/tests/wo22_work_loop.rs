@@ -13,7 +13,7 @@ use hboard_core::engine::clock::{Clock, FakeClock};
 use hboard_core::engine::eligibility;
 use hboard_core::engine::lease::LeaseConfig;
 use hboard_core::engine::machine::{Engine, EngineConfig};
-use hboard_core::engine::work_loop::STANDING_TEXT;
+use hboard_core::engine::work_loop::{ROLE_RECIPES_TEXT, STANDING_TEXT};
 use hboard_core::store::{Agent, Event, Hold, Record, RecordFilter, Step, Store};
 use hboard_sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
@@ -344,10 +344,35 @@ fn shipped_roles_keep_loop_defaults_and_skills_share_one_text() {
             "{path} diverges from STANDING_TEXT"
         );
         assert!(
+            text.contains(ROLE_RECIPES_TEXT),
+            "{path} diverges from ROLE_RECIPES_TEXT"
+        );
+        assert!(
             text.contains("\n## Untrusted text\n"),
             "{path} dropped the untrusted-text section"
         );
     }
+}
+
+#[test]
+fn every_recipe_names_its_source_and_read_date() {
+    let recipes: Vec<&str> = ROLE_RECIPES_TEXT
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .collect();
+    assert_eq!(recipes.len(), 4, "background, desktop, loop, goal");
+    for line in &recipes {
+        assert!(
+            line.contains("Source: https://code.claude.com/docs/en/")
+                && line.contains("(read 2026-12-03)"),
+            "recipe lacks a source URL or read date: {line}"
+        );
+        assert!(line.contains("Needs:") && line.contains("Does not:"));
+    }
+    assert!(!ROLE_RECIPES_TEXT.contains('\u{2014}'), "no em dash");
+    assert!(!ROLE_RECIPES_TEXT.contains('"'), "no double quotes");
+    assert!(ROLE_RECIPES_TEXT.contains("Unverified:"));
+    assert!(!STANDING_TEXT.contains("Keeping a role"));
 }
 
 fn board_with_wait(seconds: u32) -> BoardConfig {

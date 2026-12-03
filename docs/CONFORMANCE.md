@@ -128,6 +128,7 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | PL-73 wait_for_work | done | Experimental, daemon accepts it for every role, grants omit it. Wakes on new work, caps at 300 seconds, renews the session, returns on shutdown. DN-84. |
 | PL-74 queue on submit and verify | done | `submit` and `verify` results gain `queue.claimable`, and `next` when that count is above zero. Existing fields stay. Covered by the decision-table test. |
 | PL-75 one standing text | done | `STANDING_TEXT` is the skill paragraph in the six SKILL.md copies. `shipped_roles_keep_loop_defaults_and_skills_share_one_text` fails if they diverge. |
+| PL-77 recipes and field-test script | partial | `ROLE_RECIPES_TEXT` is in the six SKILL.md copies, each recipe with its official URL and read date (2026-12-03). `scripts/field-loop.sh` and its fish twin write only the file the owner names. The five unverified questions are not answered, so the observed cells in `docs/FIELD_TEST.md` are empty. DN-107. |
 
 ## Project management (work order 20)
 
@@ -190,3 +191,18 @@ Status: done / partial / missing. A feature with no test is partial at best.
 |---|---|---|
 | Doctor accepts the hooks enroll writes | done | The expected settings body is built with the same hook merge enroll runs, only when the file holds the enrolled hooks. Enrolled Claude Code and Codex give no harness warning. DN-105. |
 | Doctor still warns on a changed harness file | done | Changed grant, project binding, hook command, duplicated hook, hook on another event, and a wrong Codex `hooks.json` command each warn. DN-105. |
+
+## Planning proposals and proposed documents (WO-27)
+
+| Step | Status | Evidence |
+|---|---|---|
+| pm_diff binds to the proposal captured when the gate opened | done | Unit: a later record edit does not change the diff. Real daemon: an edit proposal on the pending record was refused (`proposal_pending`) and the first lines of the diff were unchanged. DN-106. |
+| pm_diff for a new item is against empty content | done | Every line of the diff is an addition. Real daemon: the epic and the release diffs are all `+` lines. DN-106. |
+| pm_diff for a change to an approved item | done | Real daemon: a proposed edit to an approved epic shows `-` and `+` lines against the approved revision. |
+| pm_diff absent for other approvals | done | Product kinds get no field. A release-run gate is a planning gate, so it does get `pm_diff`. DN-106. |
+| pm_diff is bounded | done | Limit 4096 bytes, explicit `[truncated: ...]` marker. DN-106. |
+| proposed only while pending or drifted | done for pending; drifted not tested | Real daemon: `proposed` present while the gate is open, absent when current. The drifted branch has no test. DN-106. |
+| initial release workflow reaches the final gate from an owner draft | done | Real daemon: release-initial approved (planned to approved), then release-run from an owner draft reached released. |
+| release-prepare guard unchanged | done | No change to release-prepare.yaml or its requires. |
+| no migration | done | The existing content_proposals table is used. Migration 13 stays free. |
+| hboard init writes release-initial | done | `init_writes_release_initial_workflow` compares the written bytes with the example. |

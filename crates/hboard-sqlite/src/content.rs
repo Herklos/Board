@@ -719,6 +719,23 @@ pub(super) fn published_digest(
     .map_err(sql_err)
 }
 
+/// The revision bound to a gate, read back from `content_proposals`.
+pub(super) fn read_staged(
+    conn: &Connection,
+    approval_id: &str,
+) -> Result<Option<Revision>, StoreError> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT revision_json FROM content_proposals WHERE approval_id=?1",
+            [approval_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    json.map(|text| serde_json::from_str(&text).map_err(StoreError::from))
+        .transpose()
+}
+
 pub(super) fn promote(conn: &Connection, approval_id: &str, now: i64) -> Result<bool, StoreError> {
     let proposal: Option<(String, String)> = conn
         .query_row(

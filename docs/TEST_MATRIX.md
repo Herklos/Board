@@ -462,3 +462,19 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | wrong_codex_hook_command_still_warns | crates/hboard/tests/wo32_harness_hooks.rs | pass |
 | user_codex_hook_added_after_enroll_is_not_a_warning | crates/hboard/tests/wo32_harness_hooks.rs | pass |
 | doctor_hook_path_resolves_to_the_running_binary (no longer tolerates the settings warning) | crates/hboard/tests/h7_doctor.rs | pass |
+
+## Planning proposals and proposed documents (WO-27)
+
+| Test | File | Result |
+|---|---|---|
+| pm_diff_binds_to_the_proposed_revision | crates/hboard/tests/wo27_proposals.rs | pass |
+| pm_diff_for_new_item_is_against_empty | crates/hboard/tests/wo27_proposals.rs | pass |
+| pm_diff_absent_for_other_approvals | crates/hboard/tests/wo27_proposals.rs | pass |
+| pm_diff_is_bounded | crates/hboard/tests/wo27_proposals.rs | pass |
+| initial_release_workflow_reaches_final_gate_from_owner_draft | crates/hboard/tests/wo27_proposals.rs | pass |
+| init_writes_release_initial_workflow | crates/hboard/tests/wo27_proposals.rs | pass |
+| proposed_present_only_when_pending_or_drifted | crates/hboard/tests/d1_product.rs | pass (pending and current only) |
+| every_recipe_names_its_source_and_read_date | crates/hboard/tests/wo22_work_loop.rs | pass |
+| field_loop_scripts_parse | crates/hboard/tests/wo29_field_loop.rs | pass |
+| dry_run_prints_the_checklist_and_writes_nothing | crates/hboard/tests/wo29_field_loop.rs | pass |
+| recorded_run_writes_only_the_chosen_file_and_never_overwrites | crates/hboard/tests/wo29_field_loop.rs | pass |
