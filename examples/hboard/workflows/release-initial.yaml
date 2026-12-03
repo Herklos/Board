@@ -1,0 +1,11 @@
+name: release-initial
+applies_to: release
+flow:
+  - step: releaser.draft
+  - step: releaser.check
+  - step: challenger.review
+    on_reject: releaser.check
+    max_loops: 3
+    on_exhausted: human
+  - gate: human.approve
+    then: { status: approved }

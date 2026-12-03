@@ -113,6 +113,25 @@ fn owner_file(f: &F, kind: &str, workflow: &str, title: &str) -> String {
         .to_string()
 }
 
+/// A release proposal. The criterion carries the target date, as in pl20.
+fn owner_release(f: &F, workflow: &str, title: &str) -> String {
+    f.engine
+        .file_owner_proposal(&OwnerFile {
+            kind: "release".into(),
+            workflow: workflow.into(),
+            title: title.into(),
+            criterion: "2026-12-20".into(),
+            fields: None,
+            links: None,
+            key: key("file"),
+        })
+        .unwrap()
+        .json_field("record_id")
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
 fn accept_challenger(f: &F, record: &str) {
     let session = join(f, "c-tok", "gpt-5", "challenger", "planning");
     let steps = f.store.list_steps_for_record(record).unwrap();
@@ -232,4 +251,54 @@ fn pm_diff_is_bounded() {
         diff.contains("[truncated: diff is "),
         "an over-limit diff says so explicitly"
     );
+}
+
+#[test]
+fn initial_release_workflow_reaches_final_gate_from_owner_draft() {
+    let f = fixture();
+    // An owner-drafted initial release. No inbound links from finished work
+    // are needed, unlike release-prepare.
+    let first = owner_release(&f, "release-initial", "1.0.0");
+    let stored = f.store.get_record(&first).unwrap();
+    assert_eq!(stored.kind, "release");
+    assert!(
+        stored.fields_json.contains("planned"),
+        "the release enters review in planned state"
+    );
+    accept_challenger(&f, &first);
+    let approval = pending_gate(&f);
+    f.engine
+        .decide_approval(&approval, "approve", None, &key("decide"))
+        .unwrap();
+    let approved = f.store.get_record(&first).unwrap();
+    assert_eq!(
+        approved.status, "approved",
+        "the initial release is approved"
+    );
+
+    // The checklist workflow's final gate is reached from an owner draft too.
+    let run = owner_release(&f, "release-run", "1.1.0");
+    let run_approval = pending_gate(&f);
+    f.engine
+        .decide_approval(&run_approval, "approve", None, &key("decide"))
+        .unwrap();
+    let released = f.store.get_record(&run).unwrap();
+    assert_eq!(released.status, "approved");
+    assert!(
+        released.fields_json.contains("released"),
+        "the final gate of release-run marks the release released"
+    );
+}
+
+#[test]
+fn init_writes_release_initial_workflow() {
+    // `hboard init` writes the embedded example tree with write_examples. The
+    // new workflow must be in it, byte for byte.
+    let dir = std::env::temp_dir().join(format!("wo27-init-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    hboard::up::write_examples(&dir).unwrap();
+    let written = std::fs::read(dir.join("workflows/release-initial.yaml")).unwrap();
+    let source = std::fs::read(examples().join("workflows/release-initial.yaml")).unwrap();
+    assert_eq!(written, source, "init writes the workflow unchanged");
+    let _ = std::fs::remove_dir_all(&dir);
 }
