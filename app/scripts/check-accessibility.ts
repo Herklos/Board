@@ -1,3 +1,4 @@
+import { checkCredentials } from './credential-scan';
 import assert from 'node:assert/strict';
 import type { Browser, Page } from '../.exact/node_modules/playwright-core';
 
@@ -94,6 +95,24 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
         assert.equal(await page.locator('img[onerror]').count(), 0);
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
           path + ' overflows at ' + width);
+        if (ready === 'inheritance-impact' && path.includes('/needs/')) {
+          await page.getByText('Summary fingerprint fixture-hash', { exact: true }).waitFor();
+          const secrets = ['fake-ui-secret', 'fake-session'];
+          checkCredentials(await page.content(), secrets);
+          if (width === 160) {
+            await page.evaluate(() => {
+              const canary = document.createElement('span');
+              canary.id = 'credential-canary';
+              canary.textContent = 'hb-builder-0123456789abcdef0123456789abcdef';
+              document.body.append(canary);
+            });
+            const planted = await page.content();
+            assert.throws(() => checkCredentials(planted, secrets), /DOM contains an agent token/);
+            await page.locator('#credential-canary').evaluate(element => element.remove());
+            checkCredentials(await page.content(), secrets);
+            console.log('Approval fingerprint passed; planted DOM agent token rejected.');
+          }
+        }
         if (path.endsWith('/projects')) {
           const link = page.getByRole('link', { name: /onerror="canary"/ }).locator('visible=true');
           await link.focus();

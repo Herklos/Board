@@ -1,3 +1,4 @@
+import { checkCredentials } from './credential-scan';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { chromium } from '../.exact/node_modules/playwright-core/index.mjs';
@@ -37,6 +38,8 @@ await withWorld(name, async world => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
     await pairForTest(page, world.pairLink('Agents fixture'));
+    const cookies = await context.cookies(world.url);
+    const sessionSecrets = cookies.filter(cookie => cookie.name === 'hboard_ui').map(cookie => cookie.value);
     const secret = (await Bun.file(join(world.folder, 'home/.hboard/ui-secret')).text()).trim();
     // The bearer probe enrolls an identity. Read the page first so an empty world stays empty.
 
@@ -79,7 +82,7 @@ await withWorld(name, async world => {
       }));
       assert(measured.scroll <= 161, name + ' agents scrolled to ' + measured.scroll);
       assert.equal(measured.buttons.length, 0, 'Agents exposed a button: ' + measured.buttons.join(', '));
-      assert(!measured.html.includes(secret), 'The UI secret was rendered');
+      checkCredentials(measured.html, [secret, ...sessionSecrets]);
       if (name === 'hostile') {
         assert((await page.getByText('canary text', { exact: false }).count()) > 0, 'Hostile text was not rendered');
         assert.equal(await page.locator('img[onerror]').count(), 0, 'Hostile markup became an element');
@@ -98,6 +101,7 @@ await withWorld(name, async world => {
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
       }
     }
+    const agentsHtml = await page.content();
     const inbox = await world.owner('/v1/needs-you');
     await page.goto(world.url + '/app/');
     await page.getByTestId('inbox-list').waitFor();
@@ -110,9 +114,27 @@ await withWorld(name, async world => {
       assert.equal(response.status(), 403, path);
       const body = await response.text();
       assert(body.includes('wrong_credential'), path);
-      assert(!body.includes(token), path);
+      checkCredentials(body, [token, secret, ...sessionSecrets]);
     }
-    assert(!(await page.content()).includes(token), 'The role token was rendered');
+    checkCredentials(agentsHtml, [token, secret, ...sessionSecrets]);
+    checkCredentials(await page.content(), [token, secret, ...sessionSecrets]);
+    const approval = inbox.approvals?.[0];
+    if (approval) {
+      await page.goto(world.url + '/app/needs/' + encodeURIComponent('approval:' + approval.id));
+      await page.getByText('Summary fingerprint ' + approval.summary_hash.slice(0, 12), { exact: true }).waitFor();
+      checkCredentials(await page.content(), [token, secret, ...sessionSecrets]);
+      await page.evaluate(planted => {
+        const canary = document.createElement('span');
+        canary.id = 'credential-canary';
+        canary.textContent = planted;
+        document.body.append(canary);
+      }, token);
+      const planted = await page.content();
+      assert.throws(() => checkCredentials(planted, []), /DOM contains an agent token/);
+      await page.locator('#credential-canary').evaluate(element => element.remove());
+      checkCredentials(await page.content(), [token, secret, ...sessionSecrets]);
+      console.log('Real approval fingerprint ' + approval.summary_hash.slice(0, 12) + ' passed; planted role token rejected.');
+    }
     console.log(JSON.stringify({
       world: name, roles: directory.roles.length, identities: directory.identities.length,
       quiet: directory.quiet_after_secs,

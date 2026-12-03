@@ -1082,6 +1082,8 @@ component InboxView
                 if item.kind == "approval"
                   text labels.untrusted color="muted" font-size=13
                 text item.summary white-space="pre-wrap" overflow-wrap="anywhere"
+                if item.hash != ""
+                  text `${labels.fingerprint} ${item.hash.slice(0, 12)}` color="muted" font-family="ui-monospace" font-size=12
                 InheritanceImpact(impact=item.impact, pending=true)
                 DecisionControls(item=item, labels=labels, busy=busy, decide=decide)
               case none
