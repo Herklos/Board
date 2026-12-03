@@ -37,3 +37,23 @@ The same daemon's `GET /v1/needs-you` returned approvals, needs_check, holds, wa
 | 320 px | Loop and health remain separate, and the record link is focusable. Inbox scroll width was 320 px. |
 | 768 px | Session counters and the stuck card fit the tablet viewport. Inbox scroll width was 768 px. |
 | 1280 px | Stuck sessions stays in the inbox list beside the detail area. Inbox scroll width was 1280 px. |
+
+## WO-25 follow-up against the real daemon
+
+Merged the tested WO-25 base (`origin/main` at `c93b705`) into the published UI history. The UI projections matched `docs/LOOP_UI_CONTRACT.md`, including the project-qualified record ID, so this follow-up adds a repeatable check and evidence.
+
+`bash app/scripts/e2e-ui.sh loop-real` launches a loopback daemon with an isolated home, project and SQLite database. It files a task, claims a lease, then runs the actual Claude Code stop hook until it allows the session to stop. The inbox starts with `stuck_sessions: []` and ends with one real item. The session, step and record IDs agree with the join and claim, and the Agents endpoint returns `{"state":"stopped","reason":"no_progress","tasks":0,"continues":3,"idle_used_secs":0}` for the same fixture. Both unauthenticated routes return HTTP 401 `no_ui_cookie`.
+
+The populated inbox returned this fixture item on December 3, 2026.
+
+```json
+{"id":"sess-e1836f44bfc19146","kind":"stuck_session","project":"default","session_id":"sess-e1836f44bfc19146","identity":"builder-loop-check","role":"builder","harness":"claude-code","machine":"loop-check","step_id":"step-fcb07a86c8922a6b","record_id":"default#rec-82e0df6624d0362d","reason":"no_progress","continues":3,"stopped_at":"2026-12-03T10:25:21Z","last_call_at":"2026-12-03T10:25:21Z","evidence":"3 continues without progress; step step-fcb07a86c8922a6b; last call at 2026-12-03T10:25:21Z."}
+```
+
+At 160, 320, 768 and 1280 px, a paired browser displayed the stopped state and counter in Agents and the step and evidence in Needs you. Both screens fit the viewport. The inbox section had zero buttons, and pressing Enter on its focused record link opened the filed task. The inbox response and rendered inbox omitted both fixture credentials.
+
+- `world`, `agents` and `layout <world> 0 agents --assert-width` passed against the real daemon for solo-day, hostile and degraded. The Agents checks covered working sessions, the empty stuck list, hostile text as literal content and HTTP 403 `wrong_credential` for role bearers. Degraded returned real HTTP 200 before the injected 404 exercised the unavailable view.
+- `loop` passed the overnight and hostile mock checks at all four widths. The mock supplies the full state matrix and hostile evidence. WO-25 generates the real evidence from the counter, step ID and timestamp.
+- `ui-verify.sh` reported `UI VERIFY OK 70 tests`, including the source-storage and keyboard checks.
+
+The original report's demo withdrawal timeout remains open and was outside this follow-up.
