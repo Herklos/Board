@@ -113,6 +113,9 @@ shape Labels
   emptyInbox: string
   stuckUnknown: string
   inboxFailed: string
+  thisProject: string
+  allProjects: string
+  inboxAllUnavailable: string
   selectItem: string
   itemGone: string
   backToInbox: string
@@ -301,7 +304,29 @@ shape StuckSession
   age: string
   evidence: string
 
+shape AggregateRow
+  key: string
+  label: string
+  title: string
+  detail: string
+  route: string
+  target: string
+
+shape InboxGroup
+  key: string
+  name: string
+  projectQuery: string
+  error: string
+  counts: string
+  rows: AggregateRow[]
+
 shape Inbox
+  aggregate: bool
+  fallback: bool
+  groups: InboxGroup[]
+  totalsText: string
+  totalCount: number
+  loadedAt: number
   ok: bool
   unauthorized: bool
   rule: string
@@ -687,7 +712,8 @@ component Ui
   derive wide = viewport.width >= 1024
   derive inboxRoute = current.name == "home" or current.name == "needsItem"
   derive planningPoll = current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "product" or current.name == "productPage"
-  derive watchEvents = inboxRoute or planningPoll
+  derive allProjects = current.name == "home" and session.projects.length > 1 and searchParam(current, "inbox") == "all"
+  derive watchEvents = (inboxRoute and not allProjects) or planningPoll
   derive pmForm = current.name == "pmNew" or current.name == "pmEdit"
   derive productForm = current.name == "productNew" or current.name == "productEdit"
   derive proposalKind = searchParam(current, "kind")
@@ -711,7 +737,7 @@ component Ui
   resource agentsData = agentsView((session.signedIn and current.name == "agents" ? session.project : "")) as shape AgentsView
   resource recordData = record((session.signedIn and current.name == "record" ? session.project : ""), current.params.id) as shape RecordDetails
   derive selected = (current.name == "needsItem" ? current.params.id : "")
-  resource inbox = inbox((session.signedIn and inboxRoute ? session.project : "")) as shape Inbox
+  resource inbox = inbox((session.signedIn and inboxRoute ? session.project : ""), allProjects) as shape Inbox
   derive selectedRow = first(inbox.items.filter(item => item.key == selected))
   derive recordId = match selectedRow { case some(item) => item.recordId, case none => "" }
   mutation decision as shape Decision then afterDecision
@@ -724,12 +750,17 @@ component Ui
   state enteredAt = 0
   state lastSuccess = -1
   state slow = false
-  derive showLive = lastSuccess >= 0 and clock - lastSuccess < 15000 and inbox.ok
+  derive showLive = inbox.ok and (allProjects ? inbox.loadedAt > 0 and clock - inbox.loadedAt < 15000 : lastSuccess >= 0 and clock - lastSuccess < 15000)
   derive showStale = (lastSuccess >= 0 ? clock - lastSuccess : clock - enteredAt) >= 30000
   task pollWhenVisible when session.signedIn and watchEvents and page.visibilityState == "visible" key=(session.project + current.name)
     after(1, resumePolling)
   task pollTick when session.signedIn and watchEvents and page.visibilityState == "visible" key=session.project
     every(200, tickPoll)
+  task aggregatePoll when allProjects and session.signedIn and page.visibilityState == "visible"
+    every(3000, refreshAggregate)
+  action refreshAggregate
+    if not pending(inbox)
+      refresh inbox
   task slowRead when pending(inbox)
     after(3000, flagSlow)
   task lostSession when inbox.unauthorized or boardData.unauthorized or recordData.unauthorized or settingsData.unauthorized or agentsData.unauthorized or roadmapData.unauthorized or releasesData.unauthorized or releaseData.unauthorized or documentsData.unauthorized or documentData.unauthorized or themeData.unauthorized or planningDraft.unauthorized
@@ -911,9 +942,15 @@ component Ui
               row align-items="center" justify-content="space-between" gap=12
                 text labels.needsYou class=PageTitle role="heading" aria-level=1 testId="page-title"
                 text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") background-color=(showLive ? "accent-wash" : "amber-wash") padding=8 border-radius=14 font-size=13 role="status" testId="live-status"
-              if showStale
+              if session.projects.length > 1 and current.name == "home"
+                row gap=8 flex-wrap="wrap"
+                  link class=NavLink href=(path("home") + projectQuery) aria-current=(allProjects ? "false" : "page")
+                    text labels.thisProject
+                  link class=NavLink href=(path("home") + projectQuery + "&inbox=all") aria-current=(allProjects ? "page" : "false") testId="inbox-all-link"
+                    text (allProjects and inbox.aggregate ? `${labels.allProjects} ${inbox.totalCount}` : labels.allProjects)
+              if showStale and not allProjects
                 text labels.stale background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 role="status"
-              if pending(inbox) and inbox.items.length == 0
+              if pending(inbox) and inbox.items.length == 0 and not inbox.aggregate
                 column class=Card padding=16 gap=12
                   box height=12 width="75%" background-color="border" border-radius=10
                   box height=12 width="55%" background-color="border" border-radius=10
@@ -925,7 +962,11 @@ component Ui
                     text inbox.next
                   button class=Primary press=retryInbox align-self="start"
                     text labels.retry
+              else if inbox.aggregate
+                AggregateInbox(data=inbox)
               else
+                if inbox.fallback
+                  text labels.inboxAllUnavailable role="status" overflow-wrap="anywhere" testId="inbox-all-fallback"
                 InboxView(data=inbox, labels=labels, selected=selected, wide=wide, project=session.project, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision, retryInbox=retryInbox, lostSession=retry)
             else if current.name == "record"
               text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
@@ -1019,6 +1060,26 @@ style InboxCard
   color="ink" background-color="surface" border-color="border" border-width=1 border-style="solid" border-radius=12 display="flex" flex-direction="column" min-height=68 padding=14 gap=6
 style Filter
   min-height=44 border-radius=10 padding-left=10 padding-right=10 font-size=14
+
+component AggregateInbox
+  props
+    data: Inbox
+  view
+    column gap=16 min-width=0 testId="inbox-all"
+      text data.totalsText color="muted" overflow-wrap="anywhere" testId="inbox-all-totals"
+      for group in data.groups key=group.key
+        column gap=8 min-width=0 testId="inbox-project"
+          text group.name role="heading" aria-level=2 font-weight=600 overflow-wrap="anywhere"
+          if group.error != ""
+            text (group.name + ": " + group.error) role="status" color="amber-ink" overflow-wrap="anywhere" testId="inbox-project-error"
+          else
+            text group.counts color="muted" overflow-wrap="anywhere"
+            for item in group.rows key=item.key
+              link class=InboxCard href=((item.route == "needsItem" ? path("needsItem", item.target) : item.route == "productPage" ? path("productPage", item.target) : item.route == "record" ? path("record", item.target) : path("home")) + group.projectQuery) testId="inbox-all-item"
+                text (group.name + " · " + item.label) color="muted" font-size=13 overflow-wrap="anywhere"
+                text item.title font-weight=600 overflow-wrap="anywhere"
+                if item.detail != ""
+                  text item.detail color="ink-3" overflow-wrap="anywhere"
 
 component InboxView
   props

@@ -68,7 +68,7 @@ export async function mockDaemon(request: Request, world: WorldName = 'solo-day'
     error: { code, rule: 'The fixture rejected the request.', next: 'Check the fixture inputs.' },
   }, { status: errorStatus[code], headers: code === 'rate_limited' ? { 'Retry-After': '12' } : undefined });
   const fixtureWorld = request.headers.get('X-HBoard-Fixture-World');
-  const shared = fixtureWorld === 'many-projects' || fixtureWorld === 'hostile';
+  const shared = world === 'many-projects' || fixtureWorld === 'many-projects' || fixtureWorld === 'hostile';
   const consumer = fixtureWorld === 'hostile' ? '<img onerror="canary">' + 'A'.repeat(250) : 'web';
   const kinds = fixtureWorld === 'hostile' ? ['<script>canary kind</script>' + 'B'.repeat(250)] : ['persona'];
   const inheritedBy = [{ project: consumer, kinds }];
@@ -103,7 +103,7 @@ export async function mockDaemon(request: Request, world: WorldName = 'solo-day'
     } });
   }
   const bearer = request.headers.get('Authorization')?.startsWith('Bearer ') === true;
-  const ownerInfo = pathname === '/v1/settings' || pathname === '/v1/about' || pathname === '/v1/agents' || pathname === '/v1/agents/all' || pathname === '/v1/needs-you';
+  const ownerInfo = pathname === '/v1/settings' || pathname === '/v1/about' || pathname === '/v1/agents' || pathname === '/v1/agents/all' || pathname === '/v1/needs-you' || pathname === '/v1/needs-you/all';
   if (ownerInfo && bearer && !fakeSession) {
     return Response.json({
       ok: false,
@@ -112,6 +112,15 @@ export async function mockDaemon(request: Request, world: WorldName = 'solo-day'
   }
   if (pathname.startsWith('/v1/') && !fakeSession) return error('no_ui_cookie');
   const loop = loopWorld(world);
+  if (method === 'GET' && pathname === '/v1/needs-you/all') {
+    if (world !== 'many-projects' && fixtureWorld !== 'many-projects') return error('not_found');
+    const slots = ['default', 'secondary', 'org'].map((project, index) => ({
+      project, approvals: [{ ...approvals[index], project }], holds: [], needs_check: [],
+      waiting_spec_rows: [], drift: [], questions: [], stuck_sessions: [],
+    }));
+    return Response.json({ projects: [...slots, { project: 'scratch', error: 'store_error' }],
+      totals: { approvals: 3, holds: 0, needs_check: 0, waiting_spec_rows: 0, drift: 0, questions: 0, stuck_sessions: 0 } });
+  }
   if (method === 'GET' && pathname === '/v1/needs-you') {
     return Response.json({
       approvals: approvals.map((item, index) => shared && index === 0 ? { ...item, inherited_by: inheritedBy } : item), needs_check: [], waiting_spec_rows: [],

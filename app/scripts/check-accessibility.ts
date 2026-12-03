@@ -49,7 +49,7 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
     '/app/needs/approval%3Aa3', '/app/needs/hold%3Adefault%23r1',
   ];
   const screens = [
-    ['/app/', inboxControls, 'All 5'],
+    ['/app/', ['/app/', '/app/', ...inboxControls], 'All 5'],
     ['/app/needs/approval%3Aa0', [...inboxControls, 'Reject', 'Approve'], 'Approve'],
     ['/app/board', ['/app/new', '/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'Open 1'],
     ['/app/board/r1', ['/app/board'], 'Back to Board'],

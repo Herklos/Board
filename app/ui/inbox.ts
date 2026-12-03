@@ -88,3 +88,71 @@ export function presentInbox(
     allCount: approvals.length + holds.length,
   };
 }
+
+const sections = [
+  ['approvals', 'Approvals'], ['holds', 'Holds'], ['needs_check', 'Needs check'],
+  ['waiting_spec_rows', 'Waiting spec rows'], ['drift', 'Drift'],
+  ['questions', 'Questions'], ['stuck_sessions', 'Stuck sessions'],
+] as const;
+
+export function presentInboxAll(value: unknown, now = Date.now) {
+  const aggregate = asObject(value);
+  const totals = asObject(aggregate.totals);
+  const count = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : 0;
+  const totalCount = sections.reduce((total, [key]) => total + count(totals[key]), 0);
+  const totalsText = sections.map(([key, label]) => label + ' ' + count(totals[key])).join(' · ');
+  const groups = (Array.isArray(aggregate.projects) ? aggregate.projects : []).flatMap((raw, index) => {
+    const slot = asObject(raw);
+    if (typeof slot.project !== 'string' || !slot.project) return [];
+    const project = slot.project;
+    const projectQuery = '?project=' + encodeURIComponent(project.toWellFormed());
+    const name = sanitizeText(project);
+    const error = typeof slot.error === 'string' ? sanitizeText(slot.error) : '';
+    const counts = sections.map(([key, label]) => label + ' ' +
+      (slot[key] === null ? 'unavailable' : Array.isArray(slot[key]) ? slot[key].length : 0)).join(' · ');
+    const rows = sections.flatMap(([section, label]) => {
+      const values = slot[section];
+      if (!Array.isArray(values)) return [];
+      return values.flatMap((rawItem, itemIndex) => {
+        const item = asObject(rawItem);
+        // The slot owns the action route. Ignore rows that claim another project.
+        if (typeof item.project === 'string' && item.project !== project) return [];
+        const string = (field: unknown) => typeof field === 'string' ? field : '';
+        const record = asObject(item.record);
+        const id = string(item.id || item.target || item.doc_id);
+        let route = 'record';
+        let target = string(record.id || item.record_id);
+        let title = string(record.title || item.title || first(string(item.summary)) || item.name || id);
+        let detail = '';
+        if (section === 'approvals' || section === 'holds') {
+          if (!id) return [];
+          route = 'needsItem';
+          target = (section === 'approvals' ? 'approval:' : 'hold:') + id;
+          detail = section === 'holds' ? holdExplanation(string(item.reason)) : '';
+        } else if (section === 'questions') {
+          route = 'home';
+          target = '';
+          title = string(item.question);
+          detail = string(item.pass_up_note);
+        } else if (section === 'drift') {
+          route = 'productPage';
+          target = id;
+          title = id;
+        } else if (section === 'stuck_sessions') {
+          title = [item.role, item.harness, item.machine].map(string).filter(Boolean).join(' · ');
+          detail = string(item.evidence);
+        } else if (section === 'waiting_spec_rows') {
+          target = id;
+          title = string(parseObject(string(item.fields_json)).title) || title;
+        }
+        if (!target) route = 'home';
+        return [{
+          key: section + ':' + itemIndex, label, title: sanitizeText(title || label),
+          detail: sanitizeText(detail), route, target: target.toWellFormed(),
+        }];
+      });
+    });
+    return [{ key: 'project-' + index, name, projectQuery, error, counts, rows: error ? [] : rows }];
+  });
+  return { groups, totalsText, totalCount, loadedAt: now() };
+}

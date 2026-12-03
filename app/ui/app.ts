@@ -8,7 +8,7 @@ import { documentTemplates, presentDocument, presentDocuments, presentTheme } fr
 import { presentPmDraft, presentReleasePage, presentReleases, presentRoadmap } from './roadmap';
 import { presentSettings } from './settings';
 import { asObject, sanitizeText, type JsonObject } from './text';
-import { presentInbox, recordTitle } from './inbox';
+import { presentInboxAll, presentInbox, recordTitle } from './inbox';
 import { runAnswer } from './questions';
 import { finishPoll, startPolling, type PollState } from './polling';
 import { relativeAge } from './time';
@@ -25,7 +25,9 @@ const errorMessage = (error: ApiError) => {
   return [rule, next].filter(Boolean).join(' ');
 };
 const polls = new Map<string, PollState>();
+let aggregateUnavailable = false;
 const emptyInbox = {
+  aggregate: false, fallback: false, groups: [], totalsText: '', totalCount: 0, loadedAt: 0,
   ok: true, unauthorized: false, rule: '', next: '', items: [], waiting: [], stuckSessions: [], stuckUnknown: false,
   questions: [], allCount: 0, approvalCount: 0, holdCount: 0,
 };
@@ -198,8 +200,16 @@ const sources: Sources = {
     const latest = (reply.data.verdicts ?? []).slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
     return latest ? { decision: sanitizeText(latest.decision), note: sanitizeText(latest.note ?? '') } : empty;
   },
-  inbox: async ([project]) => {
+  inbox: async ([project, allProjects]) => {
     if (!project) return emptyInbox;
+    if (allProjects && !aggregateUnavailable) {
+      const all = await api.needsYouAll();
+      if (all.ok) return { ...emptyInbox, aggregate: true, ...presentInboxAll(all.data) };
+      if (all.error.status !== 404) return {
+        ...emptyInbox, ok: false, unauthorized: requiresSignIn(all.error), ...errorCopy(all.error),
+      };
+      aggregateUnavailable = true;
+    }
     const reply = await api.needsYou(project);
     if (!reply.ok) return {
       ...emptyInbox, ok: false, unauthorized: requiresSignIn(reply.error), ...errorCopy(reply.error),
@@ -209,7 +219,7 @@ const sources: Sources = {
       const board = await api.board(project);
       if (board.ok) for (const row of board.data.records ?? []) titles.set(row.id, recordTitle(row));
     }
-    return { ...emptyInbox, ...presentInbox(reply.data, project, titles) };
+    return { ...emptyInbox, fallback: allProjects && aggregateUnavailable, ...presentInbox(reply.data, project, titles), loadedAt: Date.now() };
   },
   poll: async ([project, now, force]) => {
     const current = polls.get(project) ?? startPolling(now);

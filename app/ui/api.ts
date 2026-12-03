@@ -227,6 +227,7 @@ export function createApi(transport: Transport) {
     login: (secret: string) => post<{ ok: boolean }>('/login', { secret }),
     logout: () => post<{ ok: boolean }>('/logout'),
     needsYou: (project: string) => send<Inbox>(scoped('/v1/needs-you', project)),
+    needsYouAll: () => send<{ projects?: unknown; totals?: unknown }>('/v1/needs-you/all'),
     board: (project: string, page?: Pagination) =>
       send<{ records: BoardRecord[]; next_after?: string | null }>(scoped('/v1/board', project, pageQuery(page))),
     record: (project: string, id: string) =>
