@@ -27,6 +27,8 @@ export async function checkPairing(browser: Browser, origin: string, daemon: str
     await pairForTest(page, pair.href, origin);
     await page.getByRole('link', { name: 'Board', exact: true }).click();
     await page.getByTestId('board-groups').getByText('Approve the demo item', { exact: true }).waitFor();
+    // UI-10 moved Devices under Settings.
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.getByRole('link', { name: 'Devices', exact: true }).click();
     await page.getByText(label, { exact: true }).waitFor();
     const response = await context.request.get(new URL('/v1/owner/devices', origin).href);
