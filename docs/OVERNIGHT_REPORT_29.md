@@ -39,12 +39,12 @@ Not in the run: the `drifted` status. No drift was produced, so the `proposed` d
 
 - `pm_diff` is computed when the needs-you list is read. It is not stored.
 - The diff is a line diff of body lines, sorted fields, and links. Unchanged lines are omitted. Above 250,000 line pairs the diff shows all removed lines and then all added lines.
-- `doctor_warns_when_pm_kinds_have_no_drafter` (pl20_pm) builds a project with the releaser role removed. I added `release-initial.yaml` to its list of release workflows to delete, next to `release-prepare.yaml` and `release-run.yaml`. Without it the bare project fails config validation.
+- `doctor_warns_when_pm_kinds_have_no_drafter` (pl20_pm) builds a project with the releaser role removed. I added `examples/hboard/workflows/release-initial.yaml` to its list of release workflows to delete, next to `examples/hboard/workflows/release-prepare.yaml` and `examples/hboard/workflows/release-run.yaml`. Without it the bare project fails config validation.
 
 ## Not verified
 
 - The `drifted` branch of `proposed`.
-- `verify.sh` steps after the first: failpoint tests, dependency rules, `daemon --check`, and the shim probe.
+- `scripts/verify.sh` steps after the first: failpoint tests, dependency rules, `daemon --check`, and the shim probe.
 - `n7_packaging` as a non-root user, and `w13_first_run` with `fish` installed.
 - Disk: free space on `/` was 3883M after the test runs, below the runbook's 4000M floor. The second workspace test run rebuilt only the changed `pl20_pm` test binary and ran tests; no full build was started.
 - The UI (`app/`) was not built or touched.
