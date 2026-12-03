@@ -549,6 +549,10 @@ fn second_insert_failure_soft_revokes_the_first() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one enrollment sequence checks both harnesses and project counts"
+)]
 async fn enroll_writes_golden_project_configs_and_one_credential_per_harness() {
     let daemon = start_projects(true).await;
     let home = std::env::temp_dir().join(format!("hboard-pl51-{}", rand::random::<u64>()));
@@ -643,5 +647,44 @@ async fn enroll_writes_golden_project_configs_and_one_credential_per_harness() {
         std::fs::read_to_string(home.join("legacy-codex/builder.toml")).unwrap(),
         format!("{}\n", include_str!("golden/builder.toml").trim_end()),
     );
+    for (path, golden) in [
+        (
+            home.join("legacy/builder.settings.json"),
+            include_str!("golden/enroll-single.settings.json"),
+        ),
+        (
+            home.join("claude-code/builder.settings.json"),
+            include_str!("golden/enroll-multi.settings.json"),
+        ),
+        (
+            codex_home.join("hooks.json"),
+            include_str!("golden/enroll-codex.hooks.json"),
+        ),
+    ] {
+        let contents = std::fs::read_to_string(path).unwrap();
+        assert_eq!(contents, golden);
+        assert!(!contents.contains("hb-builder-"));
+    }
+    let codex_hooks = codex_home.join("hooks.json");
+    let mut edited: serde_json::Value =
+        serde_json::from_str(include_str!("golden/enroll-codex.hooks.json")).unwrap();
+    let manual = serde_json::json!({"hooks":[{"type":"command","command":"echo hand-written"}]});
+    edited
+        .pointer_mut("/hooks/Stop")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .insert(0, manual);
+    let edited = serde_json::to_string_pretty(&edited).unwrap();
+    std::fs::write(&codex_hooks, &edited).unwrap();
+    let output = enroll("codex", "third-codex", &["alpha", "beta"])
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(codex_hooks).unwrap(), edited);
     std::fs::remove_dir_all(home).unwrap();
 }

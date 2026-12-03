@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use hboard_core::store::{
     Agent, Approval, ContentDrift, DocumentPointer, Event, Fact, Hold, LandingLease, Question,
     Record, RecordFilter, ResourceLease, Run, Schedule, Session, SessionLoop, Step, Store,
-    StoreError, Verdict,
+    StoreError, StuckSession, Verdict,
 };
 
 /// Convert any backend error into a `StoreError`.
@@ -1177,6 +1177,15 @@ impl Store for SqliteStore {
         set_landing_lease(&c, l)
     }
 
+    fn list_stuck_sessions(
+        &self,
+        project: &str,
+        active_after: &str,
+    ) -> Result<Vec<StuckSession>, StoreError> {
+        let c = self.lock()?;
+        list_stuck_sessions(&c, project, active_after)
+    }
+
     fn get_session_loop(&self, session_id: &str) -> Result<Option<SessionLoop>, StoreError> {
         let c = self.lock()?;
         get_session_loop(&c, session_id)
@@ -2225,6 +2234,69 @@ pub(crate) fn get_landing_lease(
             .optional().map_err(sql_err)
 }
 
+fn list_stuck_sessions(
+    c: &Connection,
+    project: &str,
+    active_after: &str,
+) -> Result<Vec<StuckSession>, StoreError> {
+    // Keep an ordinary inbox poll off the event log entirely.
+    let may_have_stops: bool = c
+        .query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM session_loops l
+                JOIN sessions s ON s.id=l.session_id
+                JOIN agents a ON a.id=s.agent_id AND a.revoked_at IS NULL
+                WHERE l.state='stopped' AND l.reason='no_progress' AND s.last_call_at>?1
+            )",
+            params![active_after],
+            |row| row.get(0),
+        )
+        .map_err(sql_err)?;
+    if !may_have_stops {
+        return Ok(Vec::new());
+    }
+    let mut statement = c.prepare(
+        "SELECT s.id, s.agent_id, s.role, s.harness, s.machine,
+                e.step_id, e.record_id, l.continues_without_progress, e.at, s.last_call_at
+         FROM session_loops l
+         JOIN sessions s ON s.id=l.session_id
+         JOIN agents a ON a.id=s.agent_id AND a.revoked_at IS NULL
+         JOIN events e ON e.idempotency_key = COALESCE(
+            (SELECT idempotency_key FROM events WHERE idempotency_key =
+                'loop-stop:' || s.id || ':no_progress:' || l.continues_without_progress || ':' || l.progress_seq),
+            'loop-stop:' || s.id || ':no_progress:' || l.continues_without_progress
+         )
+         LEFT JOIN steps st ON st.id=e.step_id
+         WHERE l.state='stopped' AND l.reason='no_progress' AND e.project=?1
+           AND s.last_call_at>?2
+           AND (e.step_id IS NULL OR st.lease_owner=s.id)
+           AND NOT EXISTS (
+               SELECT 1 FROM events progress
+               WHERE progress.project=e.project AND progress.session_id=s.id
+                 AND progress.seq>l.progress_seq
+                 AND progress.kind IN ('claim', 'submit', 'verify', 'heartbeat')
+           )
+         ORDER BY e.at, s.id"
+    ).map_err(sql_err)?;
+    let rows = statement
+        .query_map(params![project, active_after], |row| {
+            Ok(StuckSession {
+                id: row.get(0)?,
+                identity: row.get(1)?,
+                role: row.get(2)?,
+                harness: row.get(3)?,
+                machine: row.get(4)?,
+                step_id: row.get(5)?,
+                record_id: row.get(6)?,
+                continues: row.get(7)?,
+                stopped_at: row.get(8)?,
+                last_call_at: row.get(9)?,
+            })
+        })
+        .map_err(sql_err)?;
+    rows.collect::<Result<_, _>>().map_err(sql_err)
+}
+
 pub(crate) fn get_session_loop(
     c: &Connection,
     session_id: &str,
@@ -2661,6 +2733,14 @@ impl Store for TxView<'_> {
 
     fn set_landing_lease(&self, l: &LandingLease) -> Result<(), StoreError> {
         set_landing_lease(self.0, l)
+    }
+
+    fn list_stuck_sessions(
+        &self,
+        project: &str,
+        active_after: &str,
+    ) -> Result<Vec<StuckSession>, StoreError> {
+        list_stuck_sessions(self.0, project, active_after)
     }
 
     fn get_session_loop(&self, session_id: &str) -> Result<Option<SessionLoop>, StoreError> {

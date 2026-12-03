@@ -140,6 +140,9 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
     if a.json {
         print_enroll_json(&a, &url, &done);
     }
+    if a.harness == "codex" {
+        eprintln!("Review and trust the HBoard hooks in Codex with /hooks.");
+    }
     Ok(0)
 }
 
@@ -317,8 +320,10 @@ fn emit_human(
         super::stdout_println(format_args!("kept {path}"));
     }
     super::stdout_print(format_args!("{block}"));
-    if let Some(line) = launch_line(ctx.harness, &one.role, ctx.dir, multi)? {
-        super::stdout_println(format_args!("{line}"));
+    if let Some(line) = launch_line(ctx.harness, &one.role, ctx.dir)? {
+        let path = hboard::first_run::launch_env_path(&one.role);
+        let path = path.to_string_lossy().replace('\'', "'\\''");
+        super::stdout_println(format_args!("source '{path}' && {line}"));
     }
     Ok(())
 }
@@ -342,7 +347,6 @@ fn launch_line(
     harness: &str,
     role: &str,
     dir: &str,
-    multi: bool,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     match harness {
         "none" => Ok(None),
@@ -351,8 +355,8 @@ fn launch_line(
             if !settings.exists() {
                 return Err(format!("hboard: {} was not written", settings.display()).into());
             }
-            let argv = claude_launch_argv(role, &settings, multi)?;
-            Ok(Some(hboard::grants::shell_join(&argv)))
+            let argv = claude_launch_argv(role, &settings, true)?;
+            Ok(Some(format!("{} -- go", hboard::grants::shell_join(&argv))))
         }
         "codex" => {
             let profile = hboard::grants::codex_profile_path(role);
@@ -361,7 +365,7 @@ fn launch_line(
             }
             let argv = hboard::grants::launch_argv(harness, role, "")
                 .map_err(|err| -> Box<dyn std::error::Error> { err.into() })?;
-            Ok(Some(hboard::grants::shell_join(&argv)))
+            Ok(Some(format!("{} go", hboard::grants::shell_join(&argv))))
         }
         other => Err(format!("unsupported harness '{other}'").into()),
     }

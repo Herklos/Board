@@ -222,7 +222,7 @@ pub fn commit(engine: &Engine, token: &str, body: &Value) -> Result<Value, Engin
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if record_event && matches!(reason, "no_progress" | "task_limit") {
-        write_stop_event(engine, session_id, reason, continues)?;
+        write_stop_event(engine, session_id, reason, continues, progress_seq)?;
     }
     Ok(json!({ "ok": true }))
 }
@@ -232,8 +232,13 @@ fn write_stop_event(
     session_id: &str,
     reason: &str,
     continues: i64,
+    progress_seq: i64,
 ) -> Result<(), EngineError> {
-    let key = format!("loop-stop:{session_id}:{reason}:{continues}");
+    let mut key = format!("loop-stop:{session_id}:{reason}:{continues}");
+    if reason == "no_progress" {
+        use std::fmt::Write as _;
+        let _ = write!(key, ":{progress_seq}");
+    }
     if engine
         .store
         .get_event_by_key(&key)
@@ -242,6 +247,21 @@ fn write_stop_event(
     {
         return Ok(());
     }
+    let mut lease = None;
+    if reason == "no_progress" {
+        for state in ["leased", "verifying"] {
+            let steps = engine
+                .store
+                .list_steps_by_state(&engine.config.project, state)
+                .map_err(EngineError::Store)?;
+            lease = steps
+                .into_iter()
+                .find(|step| step.lease_owner.as_deref() == Some(session_id));
+            if lease.is_some() {
+                break;
+            }
+        }
+    }
     let result = json!({ "reason": reason, "continues": continues }).to_string();
     engine
         .store
@@ -249,8 +269,8 @@ fn write_stop_event(
             seq: 0,
             at: engine.clock.now_string(),
             project: engine.config.project.clone(),
-            record_id: None,
-            step_id: None,
+            record_id: lease.as_ref().map(|step| step.record_id.clone()),
+            step_id: lease.map(|step| step.id),
             session_id: Some(session_id.to_string()),
             kind: "loop_stop".into(),
             idempotency_key: Some(key),

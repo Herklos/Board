@@ -23,6 +23,7 @@ const STUB_UP: &str =
 
 struct Layout {
     root: PathBuf,
+    #[cfg(target_os = "macos")]
     token: String,
 }
 
@@ -32,7 +33,11 @@ impl Layout {
         let token = format!("hboard-n7-{label}-{n}-{}", std::process::id());
         let root = std::env::temp_dir().join(&token);
         fs::create_dir_all(&root).unwrap();
-        Self { root, token }
+        Self {
+            root,
+            #[cfg(target_os = "macos")]
+            token,
+        }
     }
 
     fn home(&self) -> PathBuf {
@@ -82,6 +87,7 @@ impl Drop for ChildGuard {
     }
 }
 
+#[cfg(target_os = "macos")]
 struct LaunchdGuard {
     label: String,
     marker: String,
@@ -90,6 +96,7 @@ struct LaunchdGuard {
     pids: Vec<u32>,
 }
 
+#[cfg(target_os = "macos")]
 impl LaunchdGuard {
     fn arm(marker: &str) -> Self {
         let uid = uid();
@@ -148,6 +155,7 @@ impl LaunchdGuard {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for LaunchdGuard {
     fn drop(&mut self) {
         self.finish();
@@ -169,6 +177,7 @@ fn blob(output: &Output) -> String {
     )
 }
 
+#[cfg(target_os = "macos")]
 fn uid() -> String {
     let output = Command::new("id").arg("-u").output().unwrap();
     assert!(output.status.success(), "id -u failed");
@@ -325,6 +334,7 @@ fn alive(pid: u32) -> bool {
         .success()
 }
 
+#[cfg(target_os = "macos")]
 fn init_git_repo(project: &Path) {
     let init = Command::new("git")
         .args(["init", "-b", "main"])
@@ -380,6 +390,7 @@ fn wait_addr(home: &Path, pid: Option<u32>) -> String {
     panic!("daemon.addr was not written\n{out}{err}");
 }
 
+#[cfg(target_os = "macos")]
 fn status_value(bin: &Path, home: &Path, url: &str) -> serde_json::Value {
     let output = Command::new(bin)
         .args(["status", "--json", "--url", url])
@@ -1036,6 +1047,7 @@ fn a_running_daemon_is_left_running() {
     assert_real_home_unchanged(&before);
 }
 
+#[cfg(target_os = "macos")]
 fn wait_new_pid(home: &Path, installed: &Path, old_pid: u64) -> u64 {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(35) {

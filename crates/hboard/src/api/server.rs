@@ -1199,6 +1199,26 @@ fn loop_route(
         Ok(engine) => engine,
         Err((status, body)) => return (status, body).into_response(),
     };
+    // A multi-project enroll has one inherited shell environment. Its joined
+    // session may belong to a different shim than the shell's default project.
+    let engine = body
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|session_id| !session_id.is_empty() && state.engines.len() > 1)
+        .and_then(|session_id| {
+            if engine.authenticate_call(token, session_id).is_ok() {
+                return None;
+            }
+            state
+                .engines
+                .iter()
+                .find(|candidate| {
+                    candidate.config.project != engine.config.project
+                        && candidate.authenticate_call(token, session_id).is_ok()
+                })
+                .cloned()
+        })
+        .unwrap_or(engine);
     let result = run(&engine, token, &body);
     let ok = result.is_ok();
     crate::hlog!(
@@ -1396,6 +1416,7 @@ struct NeedsYouResponse<'a> {
     waiting_spec_rows: Vec<Record>,
     drift: Vec<Value>,
     questions: Vec<Value>,
+    stuck_sessions: Vec<Value>,
 }
 
 /// Inbox approval. Field order matches `serde_json::Value` (sorted keys).
@@ -1509,6 +1530,7 @@ async fn needs_you(
         .collect();
     let drift = drift_items(engine.store.as_ref());
     let questions = passed_question_items(&engine).unwrap_or_default();
+    let stuck_sessions = stuck_session_items(&engine).unwrap_or_default();
     match write_needs_you_body(
         &approval_rows,
         &needs_check,
@@ -1516,6 +1538,7 @@ async fn needs_you(
         &waiting_spec,
         &drift,
         &questions,
+        &stuck_sessions,
     ) {
         Ok(bytes) => json_bytes(bytes),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -1587,6 +1610,47 @@ fn json_bytes(bytes: Vec<u8>) -> Response {
         Ok(response) => response,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+fn stuck_session_items(engine: &Engine) -> Result<Vec<Value>, StoreError> {
+    let project = &engine.config.project;
+    let active_after = engine
+        .clock
+        .plus_seconds(-engine.config.lease.inactivity_secs.max(1));
+    let rows = engine.store.list_stuck_sessions(project, &active_after)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let step = row.step_id.as_deref().map_or_else(
+                || "no leased step".into(),
+                |id| {
+                    let bounded: String = id.chars().take(64).collect();
+                    format!("step {bounded}")
+                },
+            );
+            let evidence = format!(
+                "{} continues without progress; {step}; last call at {}.",
+                row.continues, row.last_call_at
+            );
+            json!({
+                "id": row.id,
+                "kind": "stuck_session",
+                "project": project,
+                "session_id": row.id,
+                "identity": row.identity,
+                "role": row.role,
+                "harness": row.harness,
+                "machine": row.machine,
+                "step_id": row.step_id,
+                "record_id": row.record_id,
+                "reason": "no_progress",
+                "continues": row.continues,
+                "stopped_at": row.stopped_at,
+                "last_call_at": row.last_call_at,
+                "evidence": evidence,
+            })
+        })
+        .collect())
 }
 
 /// Passed questions for the inbox, oldest `created_at` then id.
@@ -1841,7 +1905,7 @@ fn write_approval(out: &mut Vec<u8>, row: &NeedsYouApproval<'_>) {
 
 /// Inbox JSON. Approval rows are written directly. The other sections use
 /// serde so their field order stays the struct order. The keys are
-/// `approvals`, `needs_check`, `holds`, `waiting_spec_rows`, `drift`, then `questions`.
+/// `approvals`, `needs_check`, `holds`, `waiting_spec_rows`, `drift`, `questions`, then `stuck_sessions`.
 fn write_needs_you_body(
     approvals: &[NeedsYouApproval<'_>],
     needs_check: &[Step],
@@ -1849,6 +1913,7 @@ fn write_needs_you_body(
     waiting_spec_rows: &[Record],
     drift: &[Value],
     questions: &[Value],
+    stuck_sessions: &[Value],
 ) -> Result<Vec<u8>, serde_json::Error> {
     let mut out = Vec::with_capacity(approvals.len().saturating_mul(384).saturating_add(256));
     out.extend_from_slice(br#"{"approvals":["#);
@@ -1868,6 +1933,8 @@ fn write_needs_you_body(
     serde_json::to_writer(&mut out, drift)?;
     out.extend_from_slice(br#","questions":"#);
     serde_json::to_writer(&mut out, questions)?;
+    out.extend_from_slice(br#","stuck_sessions":"#);
+    serde_json::to_writer(&mut out, stuck_sessions)?;
     out.push(b'}');
     Ok(out)
 }
@@ -4253,6 +4320,7 @@ mod needs_you_order {
             &waiting,
             &drift,
             &questions,
+            &[],
         )
         .unwrap();
         let expected = serde_json::to_vec(&super::NeedsYouResponse {
@@ -4262,10 +4330,11 @@ mod needs_you_order {
             waiting_spec_rows: waiting,
             drift,
             questions,
+            stuck_sessions: vec![],
         })
         .unwrap();
         assert_eq!(hand, expected, "hand-written inbox diverged from serde");
-        let empty = super::write_needs_you_body(&[], &[], &[], &[], &[], &[]).unwrap();
+        let empty = super::write_needs_you_body(&[], &[], &[], &[], &[], &[], &[]).unwrap();
         let empty_expected = serde_json::to_vec(&super::NeedsYouResponse {
             approvals: vec![],
             needs_check: vec![],
@@ -4273,6 +4342,7 @@ mod needs_you_order {
             waiting_spec_rows: vec![],
             drift: vec![],
             questions: vec![],
+            stuck_sessions: vec![],
         })
         .unwrap();
         assert_eq!(empty, empty_expected, "empty inbox diverged from serde");
