@@ -416,6 +416,8 @@ Wanted: a `questions` array on the same response, one object per question on thi
 - The field is omitted when the record has no questions, or present as `[]`.
 - UI fallback: the record screen reads `questions` when present and shows nothing when absent. It projects `id`, `step_id`, `state`, `question` and `answer` (`app/ui/questions.ts`, `presentRecordQuestions`).
 
+**WO-33 · a62ef87.** Owner record detail now includes all four question states and omits the array when the record has none.
+
 ### N3-2 · Pass-up note
 
 `POST /v1/call/pass_up` takes `note` (at most 2 KiB) and `pass_up_inner` checks its length but does not store it. The needs-you item and `GET /v1/owner/questions` cannot show it.
@@ -428,6 +430,8 @@ Wanted: a `pass_up_note` string on each passed question item in needs-you and th
 
 - UI fallback: no note is shown. The question text is shown alone.
 
+**WO-33 · a62ef87.** Both owner inbox endpoints expose the cleaned `pass_up_note` when it is nonempty.
+
 ### N3-3 · Role of the asker
 
 `asked_by_session` is the session id only. The inbox has no role to show, so the Questions card reads "Asked by sess-1".
@@ -436,6 +440,8 @@ Wanted: `asked_by_role` on each question item in needs-you and the owner list, t
 
 - UI fallback: the session id only.
 
+**WO-33 · a62ef87.** Both owner inbox endpoints expose the role captured at ask time. A legacy question omits the field if its original session was already missing at upgrade.
+
 ### N3-4 · Answer that was answered elsewhere
 
 `POST /v1/owner/questions/answer` on a question that is already `answered` returns HTTP 200 with the first stored answer, and no error. The UI cannot tell from the status code that the person's text was not stored.
@@ -443,6 +449,8 @@ Wanted: `asked_by_role` on each question item in needs-you and the owner list, t
 The UI compares the returned `answer` with the text sent. When they differ it shows "This question was already answered", shows the stored answer, and reloads the list. That comparison uses the UI's cleaning, so a text that differs only in characters the daemon strips can show this message when the person's answer was in fact stored.
 
 Wanted, if the owner wants a refusal instead: HTTP 409 with code `already_answered`, `rule` set to the stored answer, when the sent `answer` differs from the stored one. Same-text replays stay HTTP 200.
+
+**WO-33 · a62ef87.** The HTTP 200 replay stays. The merged UI uses that success body to display the stored answer and reload. Its generic 409 branch would skip both.
 
 ### Not requested
 

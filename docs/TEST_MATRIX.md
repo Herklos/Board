@@ -482,3 +482,16 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | N5 HTTP proof on a configured non-default trunk | landing_proof_round_trip_through_real_daemon | Real daemon process and Git repository |
 | N5 atomic landing rollback and retry | crates/hboard/tests/c2_atomic.rs | Injected store write failures with real Git proof |
 | N5 MCP schema and skill copies | scripts/probe-shim.sh, scripts/probe-shim.fish, shipped_roles_keep_loop_defaults_and_skills_share_one_text | Experimental schema, mirrored instructions |
+
+## WO-33 and WO-26
+
+| Check | Test | Evidence |
+|---|---|---|
+| Owner record states and role visibility | owner_record_shows_questions_in_every_state, open_question_is_not_in_a_role_view | All four states on owner record. Role reads omit open questions and other roles' questions. |
+| Note cleaning, note limit and wire bytes | pass_up_note_is_stored_cleaned_and_shown, pass_up_note_over_two_kib_is_refused, pass_up_reaches_person_inbox | Literal markup survives cleaning, oversized input is refused, and the inbox envelope order is pinned |
+| Replay and withdrawn answers | same_text_replay_is_200, withdrawn_question_still_refuses, person_answer_replay_returns_the_first_answer | Existing HTTP contract retained |
+| Question metadata migration | asked_by_role_survives_the_session | SQLite v12 fixture, backfill, pre-upgrade backup and removed session |
+| Question lifecycle | questions_cli_lists_and_answers | Real daemon ask, pass with note, owner answer, and role and owner readback |
+| Aggregate union, failure and single project | all_equals_union_of_per_project, one_failing_project_does_not_fail_the_rest, single_project_daemon_returns_one_slot | Exact project projections plus routing keys, corrupt source and configured order |
+| Aggregate authorization and routing | role_bearer_gets_403, aggregate_does_not_expose_credentials, acting_uses_the_items_own_project | Owner guard, canary scan, wrong-project refusal and fresh removal after approval |
+| Aggregate cost and full daemon probe | five_project_inbox_cost_is_bounded, real_daemon_three_projects_every_kind | 1,500 items under three seconds and a real three-project union |

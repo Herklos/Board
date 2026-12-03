@@ -731,3 +731,24 @@ A conflict needs the same lease and accepted step. It queues a new
 attempt, retains up to 2,048 characters of failure text and creates a
 hold at three conflicts. Reject counts still come from verdicts. The
 existing lease, step payload and event tables hold all state.
+
+## DN-109: Questions retain owner context in the question row
+
+Migration 13 keeps the coordinator note and captures the asking role at
+ask time. The upgrade backfills roles from surviving sessions. Both
+fields are optional in owner inbox projections. Record detail uses
+the existing question row shape, with all four states. Role reads omit
+open questions and rows from other roles.
+
+The merged UI depends on HTTP 200 for a different-text replay to
+display the first answer and reload. Keep that contract until the app
+can handle an explicit conflict.
+
+## DN-110: The aggregate reuses the per-project inbox projection
+
+The owner-only aggregate runs the same batched projection for each
+configured project, adds routing keys where needed, and sums array
+lengths. A missing engine or failed inbox read yields an error slot.
+The stuck-session unknown marker keeps its existing meaning. Decisions
+use the owning project's existing endpoint. No migration or cache is
+needed for this route.

@@ -212,3 +212,11 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | Step | Status | Evidence |
 |---|---|---|
 | N5 (WO-30b) | done | Experimental landing tools compare the exact tree of a reachable trunk commit, release the lease atomically and reopen conflicts. See `docs/LANDING_TOOLS.md` and `tests/wo30_landing.rs`. |
+
+## Questions API and cross-project inbox
+
+| Step | Status | Evidence |
+|---|---|---|
+| WO-33 N3-1 to N3-3 | done | Owner record shows all question states, owner inbox carries cleaned notes and asker roles, and migration 13 preserves legacy rows with a backup. |
+| WO-33 N3-4 | compatible behavior retained | The merged UI handles different-text replay from the existing HTTP 200 success body and reloads. Same-text replay and withdrawn refusal are covered. |
+| PL-56 (WO-26) | done | The owner aggregate reuses the project projection, preserves project and item order, and reports unavailable projects. Actions still go through their project's existing routes. |
