@@ -242,7 +242,9 @@ pub(crate) fn has_loop_hooks(path: &Path, user_scope: bool) -> bool {
     })
 }
 
-fn with_loop_hooks(
+/// Merge the enrolled loop hooks into `settings`. Enroll writes this and
+/// doctor compares against it, so the two cannot drift (WO-32).
+pub(crate) fn with_loop_hooks(
     mut settings: serde_json::Value,
     user_scope: bool,
 ) -> Result<serde_json::Value, String> {

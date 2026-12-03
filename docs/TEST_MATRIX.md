@@ -447,3 +447,18 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | doctor_hook_path_warns_when_hboard_resolves_elsewhere | crates/hboard/tests/h7_doctor.rs | pass |
 | doctor_hook_path_is_silent_without_enrolled_hooks | crates/hboard/tests/h7_doctor.rs | pass |
 | has_loop_hooks_matches_the_written_scope_only | crates/hboard/src/grants.rs | pass |
+
+## Harness check after enroll (WO-32)
+
+| Test | Location | Result |
+|---|---|---|
+| enrolled_claude_code_and_codex_have_no_harness_warning | crates/hboard/tests/wo32_harness_hooks.rs | pass |
+| settings_without_hooks_compare_without_hooks | crates/hboard/tests/wo32_harness_hooks.rs | pass |
+| changed_permission_grant_still_warns | crates/hboard/tests/wo32_harness_hooks.rs | pass |
+| changed_project_binding_still_warns | crates/hboard/tests/wo32_harness_hooks.rs | pass |
+| wrong_hook_command_still_warns | crates/hboard/tests/wo32_harness_hooks.rs | pass |
+| duplicated_hook_still_warns | crates/hboard/tests/wo32_harness_hooks.rs | pass |
+| hook_on_wrong_event_still_warns | crates/hboard/tests/wo32_harness_hooks.rs | pass |
+| wrong_codex_hook_command_still_warns | crates/hboard/tests/wo32_harness_hooks.rs | pass |
+| user_codex_hook_added_after_enroll_is_not_a_warning | crates/hboard/tests/wo32_harness_hooks.rs | pass |
+| doctor_hook_path_resolves_to_the_running_binary (no longer tolerates the settings warning) | crates/hboard/tests/h7_doctor.rs | pass |

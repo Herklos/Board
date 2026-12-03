@@ -693,31 +693,77 @@ fn harness_file_checks(name: &str, hb: &Path, library: Option<&Path>, out: &mut 
         return;
     };
     let harness_dir = hb.join("harness");
+    let mut codex_hooks_checked = false;
     for (role_name, role) in &board.roles.roles {
         let settings = harness_dir.join(format!("{role_name}.settings.json"));
+        let claude_hooks = crate::grants::has_loop_hooks(&settings, false);
         if settings.is_file() {
             let projects = claude_config_projects(&harness_dir.join(".mcp.json"));
             let (_, expected) = crate::grants::claude_project_files(role, &projects);
-            match serde_json::to_string_pretty(&expected) {
+            // WO-32: enroll merges its hooks into this file. Compare with the
+            // same merge only when the file has them, so a pre-hook enroll
+            // still compares without hooks and any hook change still differs.
+            let expected = if claude_hooks {
+                crate::grants::with_loop_hooks(expected, false)
+            } else {
+                Ok(expected)
+            }
+            .and_then(|value| serde_json::to_string_pretty(&value).map_err(|e| e.to_string()));
+            match expected {
                 Ok(expected) => compare_harness(out, name, &settings, &expected),
                 Err(err) => out.push(Check::fail(
                     format!("project {name}: harness {}", settings.display()),
-                    err.to_string(),
+                    err,
                 )),
             }
         }
         let toml_path = harness_dir.join(format!("{role_name}.toml"));
         let codex_hooks = crate::grants::codex_profile_path(role_name).with_file_name("hooks.json");
-        if crate::grants::has_loop_hooks(&settings, false)
-            || (toml_path.is_file() && crate::grants::has_loop_hooks(&codex_hooks, true))
-        {
+        let codex_has_hooks =
+            toml_path.is_file() && crate::grants::has_loop_hooks(&codex_hooks, true);
+        if claude_hooks || codex_has_hooks {
             out.push(hook_path_check(name, role_name));
+        }
+        if codex_has_hooks && !codex_hooks_checked {
+            codex_hooks_checked = true;
+            out.push(codex_hooks_check(name, &codex_hooks));
         }
         if toml_path.is_file() {
             let projects = codex_config_projects(&toml_path);
             let expected = crate::grants::codex_project_config(role, role_name, &projects);
             compare_harness(out, name, &toml_path, &expected);
         }
+    }
+}
+
+/// WO-32: the Codex `hooks.json` is shared with the user's own hooks, so it is
+/// compared as JSON with the enroll merge applied to itself. The merge drops
+/// every form of the enrolled commands and appends one of each, so a wrong,
+/// duplicated, or misplaced enrolled hook changes the value. Matcher groups
+/// are compared in any order, since the user may add hooks after enroll.
+fn codex_hooks_check(project: &str, path: &Path) -> Check {
+    fn unordered(mut hooks: Value) -> Value {
+        if let Some(events) = hooks.get_mut("hooks").and_then(Value::as_object_mut) {
+            for groups in events.values_mut().filter_map(Value::as_array_mut) {
+                groups.sort_by_cached_key(Value::to_string);
+            }
+        }
+        hooks
+    }
+    let subject = format!("project {project}: harness {}", path.display());
+    let actual = std::fs::read_to_string(path)
+        .map_err(|err| err.to_string())
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|err| err.to_string()));
+    match actual.and_then(|actual| {
+        crate::grants::with_loop_hooks(actual.clone(), true)
+            .map(|merged| unordered(actual) == unordered(merged))
+    }) {
+        Ok(true) => Check::ok(format!("{subject} matches the hooks hboard enroll writes")),
+        Ok(false) => Check::warn(
+            format!("{subject} does not match the hooks hboard enroll writes"),
+            "remove the hboard hook handlers from the file and re-run hboard enroll",
+        ),
+        Err(err) => Check::warn(format!("{subject} unreadable"), err),
     }
 }
 

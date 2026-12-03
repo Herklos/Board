@@ -183,3 +183,10 @@ Status: done / partial / missing. A feature with no test is partial at best.
 |---|---|---|
 | A failed stuck-session read is visible in Needs you | done | `stuck_sessions` is JSON `null`, HTTP 200, other sections unchanged. Successful bytes unchanged. DN-104 and `docs/LOOP_UI_CONTRACT.md`. `GET /v1/needs-you/all` was absent from `origin/main`, so the rule is not applied there yet. |
 | Doctor warns when the enrolled hook cannot find the running `hboard` | done | One check per role with enroll's hook commands. Same binary is ok. Missing or different binary warns with fish and bash PATH lines. No file written, no process started. DN-104. |
+
+## Harness check after enroll (WO-32)
+
+| Step | Status | Evidence |
+|---|---|---|
+| Doctor accepts the hooks enroll writes | done | The expected settings body is built with the same hook merge enroll runs, only when the file holds the enrolled hooks. Enrolled Claude Code and Codex give no harness warning. DN-105. |
+| Doctor still warns on a changed harness file | done | Changed grant, project binding, hook command, duplicated hook, hook on another event, and a wrong Codex `hooks.json` command each warn. DN-105. |

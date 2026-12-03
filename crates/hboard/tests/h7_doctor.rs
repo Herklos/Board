@@ -701,16 +701,18 @@ fn doctor_hook_path_resolves_to_the_running_binary() {
         "{stdout}"
     );
     assert!(!stdout.contains(&format!("warn {HOOK_LINE}")), "{stdout}");
-    // Pre-existing (WO-25): the hooked settings file never equals the
-    // comparison body, so that harness line warns. No other line may warn.
+    // WO-32: the hooked settings file matches its enroll body, so no line warns.
     let others: Vec<&str> = stdout
         .lines()
         .filter(|line| line.starts_with("warn ") || line.starts_with("fail "))
         .filter(|line| !line.starts_with("warn embedded app bundle: placeholder"))
-        .filter(|line| !line.contains("builder.settings.json does not match roles.yaml"))
         .collect();
     assert!(others.is_empty(), "{stdout}");
-    assert_ne!(code, Some(2), "{stdout}");
+    assert_eq!(
+        code,
+        Some(i32::from(env!("HB_APP_SOURCE") == "placeholder")),
+        "{stdout}"
+    );
     std::fs::remove_dir_all(home).unwrap();
 }
 
