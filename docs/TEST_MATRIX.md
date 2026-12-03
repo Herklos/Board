@@ -434,3 +434,16 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | doctor_warns_about_missing_inherited_source | crates/hboard/tests/h7_doctor.rs | pass |
 | doctor_warns_above_canon_snapshot_byte_limit | crates/hboard/tests/h7_doctor.rs | pass |
 | owner_views_project_health_and_redact_credentials | crates/hboard/tests/owner_info.rs | pass |
+
+## Inbox read errors and hook PATH (WO-31)
+
+| Test | Location | Result |
+|---|---|---|
+| stuck_session_read_error_is_null_not_an_empty_list (failpoint `stuck_sessions_read`) | crates/hboard/tests/wo31_store_errors.rs | pass |
+| stuck_session_read_without_failure_keeps_empty_list_bytes | crates/hboard/tests/wo31_store_errors.rs | pass |
+| hand_written_inbox_matches_serde (null case added) | crates/hboard/src/api/server.rs | pass |
+| doctor_hook_path_resolves_to_the_running_binary | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_hook_path_warns_when_hboard_is_not_found | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_hook_path_warns_when_hboard_resolves_elsewhere | crates/hboard/tests/h7_doctor.rs | pass |
+| doctor_hook_path_is_silent_without_enrolled_hooks | crates/hboard/tests/h7_doctor.rs | pass |
+| has_loop_hooks_matches_the_written_scope_only | crates/hboard/src/grants.rs | pass |

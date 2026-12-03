@@ -211,6 +211,37 @@ const LOOP_HOOKS: [(&str, &str, Option<&str>); 2] = [
     ),
 ];
 
+fn loop_hook_command(command: &str, user_scope: bool) -> String {
+    if user_scope {
+        format!(r#"exec sh -c 'test -z "$HBOARD_TOKEN" || exec {command}'"#)
+    } else {
+        format!("exec {command}")
+    }
+}
+
+pub(crate) fn has_loop_hooks(path: &Path, user_scope: bool) -> bool {
+    let Some(settings) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return false;
+    };
+    LOOP_HOOKS.iter().any(|(event, command, _)| {
+        let expected = loop_hook_command(command, user_scope);
+        settings
+            .pointer(&format!("/hooks/{event}"))
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|group| group.get("hooks").and_then(serde_json::Value::as_array))
+            .flatten()
+            .any(|handler| {
+                handler.get("command").and_then(serde_json::Value::as_str)
+                    == Some(expected.as_str())
+            })
+    })
+}
+
 fn with_loop_hooks(
     mut settings: serde_json::Value,
     user_scope: bool,
@@ -224,10 +255,10 @@ fn with_loop_hooks(
         .as_object_mut()
         .ok_or("expected a hooks object")?;
     for (event, command, matcher) in LOOP_HOOKS {
-        let direct = format!("exec {command}");
+        let direct = loop_hook_command(command, false);
         // Codex can launch commands through the user's shell, including fish.
         // Keep the environment test in POSIX sh and preserve the parent pid.
-        let guarded = format!(r#"exec sh -c 'test -z "$HBOARD_TOKEN" || {direct}'"#);
+        let guarded = loop_hook_command(command, true);
         let groups = hooks
             .entry(event)
             .or_insert_with(|| serde_json::json!([]))
@@ -451,4 +482,34 @@ pub fn shell_join(args: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod loop_hook_detection {
+    /// WO-31: doctor recognises the exact commands enroll writes, per scope.
+    #[test]
+    fn has_loop_hooks_matches_the_written_scope_only() {
+        let dir = std::env::temp_dir().join(format!("hboard-wo31-hooks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for user_scope in [false, true] {
+            let path = dir.join(if user_scope {
+                "hooks.json"
+            } else {
+                "builder.settings.json"
+            });
+            let written = super::with_loop_hooks(serde_json::json!({}), user_scope).unwrap();
+            std::fs::write(&path, written.to_string()).unwrap();
+            assert!(super::has_loop_hooks(&path, user_scope));
+            assert!(!super::has_loop_hooks(&path, !user_scope));
+        }
+        let custom = dir.join("custom.json");
+        std::fs::write(
+            &custom,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hboard"}]}]}}"#,
+        )
+        .unwrap();
+        assert!(!super::has_loop_hooks(&custom, false));
+        assert!(!super::has_loop_hooks(&dir.join("missing.json"), false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -1543,7 +1543,7 @@ async fn needs_you(
         .collect();
     let drift = drift_items(engine.store.as_ref());
     let questions = passed_question_items(&engine).unwrap_or_default();
-    let stuck_sessions = stuck_session_items(&engine).unwrap_or_default();
+    let stuck_sessions = stuck_session_items(&engine).ok();
     match write_needs_you_body(
         &approval_rows,
         &needs_check,
@@ -1551,7 +1551,7 @@ async fn needs_you(
         &waiting_spec,
         &drift,
         &questions,
-        &stuck_sessions,
+        stuck_sessions.as_deref(),
     ) {
         Ok(bytes) => json_bytes(bytes),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -1630,6 +1630,12 @@ fn stuck_session_items(engine: &Engine) -> Result<Vec<Value>, StoreError> {
     let active_after = engine
         .clock
         .plus_seconds(-engine.config.lease.inactivity_secs.max(1));
+    #[cfg(feature = "failpoints")]
+    if std::env::var("HBOARD_FAILPOINT").as_deref() == Ok("stuck_sessions_read") {
+        return Err(StoreError::Backend(
+            "injected stuck-session read failure".into(),
+        ));
+    }
     let rows = engine.store.list_stuck_sessions(project, &active_after)?;
     Ok(rows
         .into_iter()
@@ -1925,6 +1931,8 @@ fn write_approval(out: &mut Vec<u8>, row: &NeedsYouApproval<'_>) -> Result<(), s
 /// Inbox JSON. Approval rows are written directly. The other sections use
 /// serde so their field order stays the struct order. The keys are
 /// `approvals`, `needs_check`, `holds`, `waiting_spec_rows`, `drift`, `questions`, then `stuck_sessions`.
+/// WO-31: `stuck_sessions` is JSON null when the stuck-session read failed,
+/// so a store error never looks like an empty list.
 fn write_needs_you_body(
     approvals: &[NeedsYouApproval<'_>],
     needs_check: &[Step],
@@ -1932,7 +1940,7 @@ fn write_needs_you_body(
     waiting_spec_rows: &[Record],
     drift: &[Value],
     questions: &[Value],
-    stuck_sessions: &[Value],
+    stuck_sessions: Option<&[Value]>,
 ) -> Result<Vec<u8>, serde_json::Error> {
     let mut out = Vec::with_capacity(approvals.len().saturating_mul(384).saturating_add(256));
     out.extend_from_slice(br#"{"approvals":["#);
@@ -1953,7 +1961,7 @@ fn write_needs_you_body(
     out.extend_from_slice(br#","questions":"#);
     serde_json::to_writer(&mut out, questions)?;
     out.extend_from_slice(br#","stuck_sessions":"#);
-    serde_json::to_writer(&mut out, stuck_sessions)?;
+    serde_json::to_writer(&mut out, &stuck_sessions)?;
     out.push(b'}');
     Ok(out)
 }
@@ -4346,7 +4354,7 @@ mod needs_you_order {
             &waiting,
             &drift,
             &questions,
-            &[],
+            Some(&[]),
         )
         .unwrap();
         let expected = serde_json::to_vec(&super::NeedsYouResponse {
@@ -4360,7 +4368,7 @@ mod needs_you_order {
         })
         .unwrap();
         assert_eq!(hand, expected, "hand-written inbox diverged from serde");
-        let empty = super::write_needs_you_body(&[], &[], &[], &[], &[], &[], &[]).unwrap();
+        let empty = super::write_needs_you_body(&[], &[], &[], &[], &[], &[], Some(&[])).unwrap();
         let empty_expected = serde_json::to_vec(&super::NeedsYouResponse {
             approvals: vec![],
             needs_check: vec![],
@@ -4372,5 +4380,11 @@ mod needs_you_order {
         })
         .unwrap();
         assert_eq!(empty, empty_expected, "empty inbox diverged from serde");
+        let failed = super::write_needs_you_body(&[], &[], &[], &[], &[], &[], None).unwrap();
+        assert_eq!(
+            failed,
+            br#"{"approvals":[],"needs_check":[],"holds":[],"waiting_spec_rows":[],"drift":[],"questions":[],"stuck_sessions":null}"#,
+            "a failed stuck-session read must be null, not an empty list"
+        );
     }
 }

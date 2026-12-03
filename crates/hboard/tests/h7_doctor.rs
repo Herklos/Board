@@ -650,3 +650,115 @@ fn doctor_warns_above_canon_snapshot_byte_limit() {
     assert!(has(&checks, &Level::Warn, "1 canon snapshots"));
     std::fs::remove_dir_all(home).unwrap();
 }
+
+/// WO-31: write the hook configuration `hboard enroll` writes for builder.
+fn enroll_builder_hooks(project: &Path) {
+    let hb = project.join(".hboard");
+    let board = BoardConfig::load(&hb).unwrap();
+    hboard::grants::write_harness_files(
+        "builder",
+        board.roles.roles.get("builder").expect("builder role"),
+        "claude-code",
+        &hb.join("harness"),
+    )
+    .unwrap();
+}
+
+/// The real binary under a PATH this test controls. Returns exit code and stdout.
+fn doctor_on_path(home: &Path, path: &str) -> (Option<i32>, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .arg("doctor")
+        .env("HOME", home)
+        .env("PATH", path)
+        .env_remove("CODEX_HOME")
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+fn bin_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_hboard"))
+        .canonicalize()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+const HOOK_LINE: &str = "project default: role builder hook PATH";
+
+#[test]
+fn doctor_hook_path_resolves_to_the_running_binary() {
+    let (home, project) = make_home("hook-same", "127.0.0.1:0");
+    enroll_builder_hooks(&project);
+    let path = format!("{}:/usr/bin:/bin", bin_dir().display());
+    let (code, stdout) = doctor_on_path(&home, &path);
+    assert!(
+        stdout.contains(&format!("ok {HOOK_LINE} resolves to the running hboard")),
+        "{stdout}"
+    );
+    assert!(!stdout.contains(&format!("warn {HOOK_LINE}")), "{stdout}");
+    // Pre-existing (WO-25): the hooked settings file never equals the
+    // comparison body, so that harness line warns. No other line may warn.
+    let others: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("warn ") || line.starts_with("fail "))
+        .filter(|line| !line.starts_with("warn embedded app bundle: placeholder"))
+        .filter(|line| !line.contains("builder.settings.json does not match roles.yaml"))
+        .collect();
+    assert!(others.is_empty(), "{stdout}");
+    assert_ne!(code, Some(2), "{stdout}");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn doctor_hook_path_warns_when_hboard_is_not_found() {
+    let (home, project) = make_home("hook-missing", "127.0.0.1:0");
+    enroll_builder_hooks(&project);
+    let (code, stdout) = doctor_on_path(&home, "/usr/bin:/bin");
+    let dir = bin_dir().display().to_string();
+    assert!(
+        stdout.contains(&format!(
+            "warn {HOOK_LINE} does not find hboard -- put the running hboard first on the harness PATH (fish: fish_add_path --move -- '{dir}'; bash: export PATH='{dir}':\"$PATH\")"
+        )),
+        "{stdout}"
+    );
+    assert_eq!(code, Some(1), "a warning, never a failure: {stdout}");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn doctor_hook_path_warns_when_hboard_resolves_elsewhere() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (home, project) = make_home("hook-other", "127.0.0.1:0");
+    enroll_builder_hooks(&project);
+    let other = home.join("other-bin");
+    std::fs::create_dir_all(&other).unwrap();
+    let fake = other.join("hboard");
+    std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}:/usr/bin:/bin", other.display(), bin_dir().display());
+    let (code, stdout) = doctor_on_path(&home, &path);
+    assert!(
+        stdout.contains(&format!(
+            "warn {HOOK_LINE} finds a different hboard at {}",
+            fake.display()
+        )),
+        "{stdout}"
+    );
+    assert!(stdout.contains("fish_add_path --move -- '"), "{stdout}");
+    assert_eq!(code, Some(1), "a warning, never a failure: {stdout}");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn doctor_hook_path_is_silent_without_enrolled_hooks() {
+    let (home, _project) = make_home("hook-none", "127.0.0.1:0");
+    let (_, stdout) = doctor_on_path(&home, "/usr/bin:/bin");
+    assert!(!stdout.contains("hook PATH"), "{stdout}");
+    std::fs::remove_dir_all(home).unwrap();
+}

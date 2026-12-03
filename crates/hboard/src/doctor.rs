@@ -682,14 +682,14 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
                 "git init / clone the project repo, or fix repo_path in daemon.yaml",
             ));
         }
-        harness_file_checks(name, &hb, &mut out);
+        harness_file_checks(name, &hb, cfg.roles_library.as_deref(), &mut out);
     }
     check_identity_memberships(&projects, &mut out);
     out
 }
 
-fn harness_file_checks(name: &str, hb: &Path, out: &mut Vec<Check>) {
-    let Ok(board) = hboard_core::config::workflows::BoardConfig::load(hb) else {
+fn harness_file_checks(name: &str, hb: &Path, library: Option<&Path>, out: &mut Vec<Check>) {
+    let Ok(board) = BoardConfig::load_with_library(hb, library) else {
         return;
     };
     let harness_dir = hb.join("harness");
@@ -707,12 +707,63 @@ fn harness_file_checks(name: &str, hb: &Path, out: &mut Vec<Check>) {
             }
         }
         let toml_path = harness_dir.join(format!("{role_name}.toml"));
+        let codex_hooks = crate::grants::codex_profile_path(role_name).with_file_name("hooks.json");
+        if crate::grants::has_loop_hooks(&settings, false)
+            || (toml_path.is_file() && crate::grants::has_loop_hooks(&codex_hooks, true))
+        {
+            out.push(hook_path_check(name, role_name));
+        }
         if toml_path.is_file() {
             let projects = codex_config_projects(&toml_path);
             let expected = crate::grants::codex_project_config(role, role_name, &projects);
             compare_harness(out, name, &toml_path, &expected);
         }
     }
+}
+
+/// WO-31: the enrolled hooks run `hboard` from the harness PATH (DN-98).
+/// Warn when the PATH the doctor sees has no executable `hboard`, or when
+/// the first one is not the running binary. Reads only; writes nothing.
+fn hook_path_check(project: &str, role: &str) -> Check {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let subject = format!("project {project}: role {role} hook PATH");
+    let running = std::env::current_exe().and_then(std::fs::canonicalize);
+    let found = std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join("hboard"))
+            .find(|candidate| {
+                candidate
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            })
+    });
+    let problem = match (&running, &found) {
+        (Ok(exe), Some(found)) if std::fs::canonicalize(found).is_ok_and(|path| path == *exe) => {
+            return Check::ok(format!("{subject} resolves to the running hboard"));
+        }
+        (_, None) => "does not find hboard".to_string(),
+        (_, Some(found)) => format!("finds a different hboard at {}", found.display()),
+    };
+    // fish and POSIX sh both read a single-quoted string literally, except
+    // that fish also escapes backslash and quote inside it. Without a running
+    // path, fall back to the N7 install directory, left to the shell to expand.
+    let (fish, bash) = if let Some(dir) = running.as_deref().ok().and_then(Path::parent) {
+        let dir = dir.display().to_string();
+        (
+            format!("'{}'", dir.replace('\\', "\\\\").replace('\'', "\\'")),
+            format!("'{}'", dir.replace('\'', "'\\''")),
+        )
+    } else {
+        let home = r#""$HOME/.local/bin""#.to_string();
+        (home.clone(), home)
+    };
+    Check::warn(
+        format!("{subject} {problem}"),
+        format!(
+            "put the running hboard first on the harness PATH (fish: fish_add_path --move -- {fish}; bash: export PATH={bash}:\"$PATH\")"
+        ),
+    )
 }
 
 fn claude_config_projects(path: &Path) -> Vec<String> {
