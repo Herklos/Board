@@ -304,7 +304,7 @@ fn stale_daemon_is_reported_on_up_status_and_doctor() {
 }
 
 #[test]
-fn same_binary_is_not_stale_and_restart_keeps_the_database() {
+fn restart_unsupervised_is_unchanged() {
     let layout = Layout::with_board("restart");
     layout.project_yaml("listen: 127.0.0.1:0\npublic_url: http://100.64.0.1:9\n");
     let copy = layout.root.join("hboard-copy");
@@ -399,6 +399,63 @@ fn same_binary_is_not_stale_and_restart_keeps_the_database() {
         secret.trim(),
     );
     assert!(listed.contains(&record), "{listed}");
+}
+
+fn exercise_supervisor(manager: &str, action: &str) -> (Layout, Output, u32) {
+    let layout = Layout::with_board(manager);
+    layout.project_yaml("listen: 127.0.0.1:0\n");
+    assert_ok(&layout.run(&["up", "--json"]), "up");
+    let pid = layout.lock_pid().unwrap();
+    let dir = layout.root.join("fake-bin");
+    std::fs::create_dir(&dir).unwrap();
+    for (name, probe, field) in [
+        ("launchctl", "print", "pid = "),
+        ("systemctl", "--user show", "MainPID="),
+    ] {
+        let reported = if name == manager { pid } else { 0 };
+        write_exe(
+            &dir.join(name),
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n  '{probe} '*) printf '%s\\n' '{field}{reported}';;\n  *) printf '%s\\n' \"$*\" > \"$HOME/manager-call\"\n     PATH=/usr/bin:/bin \"$TEST_HBOARD\" stop >/dev/null && PATH=/usr/bin:/bin \"$TEST_HBOARD\" up --json >/dev/null;;\nesac\n"
+            ),
+        );
+    }
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    let out = layout.run_env(&[action], &[("PATH", &path), ("TEST_HBOARD", bin())]);
+    (layout, out, pid)
+}
+
+#[test]
+fn restart_uses_launchctl_when_supervised() {
+    let (layout, out, old_pid) = exercise_supervisor("launchctl", "restart");
+    assert_ok(&out, "launchctl restart");
+    let uid = hboard::first_run::current_uid().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(layout.home.join("manager-call")).unwrap(),
+        format!("kickstart -k gui/{uid}/dev.hboard.daemon\n")
+    );
+    assert_ne!(layout.lock_pid().unwrap(), old_pid);
+}
+
+#[test]
+fn restart_uses_systemctl_when_supervised() {
+    let (layout, out, old_pid) = exercise_supervisor("systemctl", "restart");
+    assert_ok(&out, "systemctl restart");
+    assert_eq!(
+        std::fs::read_to_string(layout.home.join("manager-call")).unwrap(),
+        "--user restart hboard.service\n"
+    );
+    assert_ne!(layout.lock_pid().unwrap(), old_pid);
+}
+
+#[test]
+fn stop_under_supervisor_never_lies() {
+    let (layout, out, pid) = exercise_supervisor("launchctl", "stop");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("launchctl bootout"));
+    assert!(out.stdout.is_empty());
+    assert!(!layout.home.join("manager-call").exists());
+    assert!(pid_alive(pid));
 }
 
 #[test]
