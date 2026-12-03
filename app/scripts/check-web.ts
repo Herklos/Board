@@ -119,12 +119,13 @@ try {
       await page.goto(new URL('/app/?project=default', root).href);
       const list = page.getByTestId('inbox-list');
       await list.waitFor();
-      assert.equal(await list.getByRole('link').count(), 5);
+      const cards = list.locator('a[data-testid^="inbox-"]');
+      assert.equal(await cards.count(), 5);
       await page.getByRole('button', { name: 'Holds 1' }).click();
-      assert.equal(await list.getByRole('link').count(), 1);
+      assert.equal(await cards.count(), 1);
       await page.getByRole('button', { name: 'Approvals 4' }).click();
-      assert.equal(await list.getByRole('link').count(), 4);
-      const first = list.getByRole('link').first();
+      assert.equal(await cards.count(), 4);
+      const first = cards.first();
       await first.focus();
       await first.press('Enter');
       await page.getByRole('heading', { name: 'Publish the release notes' }).waitFor();

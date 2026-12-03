@@ -34,12 +34,18 @@ await withWorld(name, async world => {
     assert.equal(await cards.count(), passedCount);
     assert.equal(await list.locator('img').count(), 0, 'Question text must render as text, not markup');
     await list.getByText(questions[0].question.slice(0, 10), { exact: false }).first().waitFor();
+    const filter = page.getByTestId('filter-all');
+    assert.ok(await list.evaluate((section, button) =>
+      Boolean(section.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING),
+      await filter.elementHandle()), 'Questions must precede the filters');
+    assert.equal(await page.getByText('Nothing needs you right now.', { exact: true }).count(), 0);
     console.log(JSON.stringify({ world: name, scenario: 'listed', questions: passedCount }));
 
     const field = list.getByLabel('Answer', { exact: true });
     const send = list.getByRole('button', { name: 'Send answer', exact: true });
     await cards.nth(0).getByRole('button', { name: 'Answer', exact: true }).click();
     await field.waitFor();
+    await list.getByText('Answers can be up to 8 KiB (8192 bytes).', { exact: true }).waitFor();
     await field.press('Escape');
     await field.waitFor({ state: 'detached' });
     assert.equal(sends.length, 0);
@@ -72,19 +78,23 @@ await withWorld(name, async world => {
     console.log(JSON.stringify({ world: name, scenario: 'answer and read_item', status: 200, readBack: true }));
 
     if (passedCount > 1) {
-      // Answered elsewhere while the form is open. Hold the poll so the list does not refresh first.
-      await page.route('**/v1/events**', route => route.abort());
+      // Commit the competing answer after the browser submits but before its request reaches the daemon.
+      // This keeps background refreshes from closing the form before the click.
+      await page.route('**/v1/owner/questions/answer**', async route => {
+        await world.owner(answerPath, { question_id: questions[1].id, answer: 'answered elsewhere' });
+        await route.continue();
+      }, { times: 1 });
       await cards.nth(0).getByRole('button', { name: 'Answer', exact: true }).click();
       await field.fill('typed in the browser');
-      await world.owner(answerPath, { question_id: questions[1].id, answer: 'answered elsewhere' });
       await send.click();
       await page.getByText('This question was already answered. The stored answer is shown below and the list is reloaded.', { exact: true }).waitFor();
       await page.getByText('answered elsewhere', { exact: true }).waitFor();
-      await page.unroute('**/v1/events**');
-      await page.waitForFunction(() => document.querySelectorAll('[data-testid^="question-"]').length === 0, undefined, { timeout: 7500 });
-      console.log(JSON.stringify({ world: name, scenario: 'answered elsewhere', shownStored: true, listedAfter: 0 }));
+      await page.waitForFunction(count => document.querySelectorAll('[data-testid^="question-"]').length === count,
+        passedCount - 2, { timeout: 7500 });
+      console.log(JSON.stringify({ world: name, scenario: 'answered elsewhere', shownStored: true, listedAfter: passedCount - 2 }));
     }
-    assert.equal((await listed()).length, 0, 'Every passed question is answered');
+    assert.deepEqual((await listed()).map(question => question.id), questions.slice(2).map(question => question.id),
+      'Only the answered questions leave the inbox');
   } finally {
     await browser.close();
   }

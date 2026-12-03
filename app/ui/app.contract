@@ -1044,8 +1044,7 @@ component InboxView
     row display="flex" flex-direction=(wide ? "row" : "column") align-items="start" gap=16
       if wide or selected == ""
         column flex=1 min-width=0 width="100%" gap=12 testId="inbox-list"
-          if data.questions.length > 0
-            QuestionsSection(questions=data.questions, labels=labels, project=project, refreshInbox=retryInbox, lostSession=lostSession)
+          QuestionsSection(questions=data.questions, labels=labels, project=project, refreshInbox=retryInbox, lostSession=lostSession)
           row gap=4 flex-wrap="wrap"
             button class=Filter aria-pressed=(filter == "all") press=choose("all") testId="filter-all"
               text `${labels.all} ${data.allCount}`
@@ -1262,51 +1261,52 @@ component QuestionsSection
       case none
         missing = false
   view
-    column gap=10 min-width=0 testId="questions"
-      text labels.questions role="heading" aria-level=2 font-weight=600
-      match answered
-        case some(result)
-          column gap=8 background-color=(result.ok ? "accent-wash" : "amber-wash") padding=12 border-radius=10 min-width=0
-            text result.message id="answer-status" tabindex=-1 role="status" aria-live="polite" color="ink" overflow-wrap="anywhere"
-            if result.next != ""
-              text result.next color="ink-3" overflow-wrap="anywhere"
-            if result.alreadyAnswered and result.stored != ""
-              text labels.storedAnswer font-weight=600
-              text result.stored white-space="pre-wrap" overflow-wrap="anywhere"
-            if result.retry
-              button class=Secondary press=retryAnswer disabled=busy align-self="start"
-                text labels.retry
-        case none
-          box
-      column gap=10 testId="questions-list"
-        for item in questions key=item.key
-          column class=Card gap=8 padding=14 min-width=0 testId=`question-${item.id}`
-            row justify-content="space-between" align-items="center" gap=8 flex-wrap="wrap"
-              text labels.askedBy color="muted" font-size=12 overflow-wrap="anywhere"
-              if item.age != ""
-                text item.age color="muted" font-size=12
-            text item.who color="muted" font-size=12 overflow-wrap="anywhere"
-            if item.recordId != ""
-              link class=NavLink href=(path("record", item.recordId) + item.projectQuery)
-                text item.record overflow-wrap="anywhere"
-            else
-              text item.record font-weight=600 overflow-wrap="anywhere"
-            text item.step font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
-            text item.question white-space="pre-wrap" overflow-wrap="anywhere"
-            if active == item.id
-              text labels.answerText font-weight=600
-              textarea class=Field aria-label=labels.answerText value=draft input=writeDraft key=keydown disabled=busy rows=4
-              text labels.answerLimit color="muted" font-size=13
-              if missing
-                text labels.answerRequired role="status" color="danger"
-              row gap=8 flex-wrap="wrap"
-                button class=Secondary press=cancelAnswer key=keydown disabled=busy
-                  text labels.cancel
-                button class=Primary press=sendAnswer(item.id) key=keydown disabled=busy
-                  text labels.sendAnswer
-            else
-              button class=Secondary press=begin(item.id) disabled=busy align-self="start"
-                text labels.answerButton
+    if questions.length > 0 or match answered { case some(result) => true, case none => false }
+      column gap=10 min-width=0 testId="questions"
+        text labels.questions role="heading" aria-level=2 font-weight=600
+        match answered
+          case some(result)
+            column gap=8 background-color=(result.ok ? "accent-wash" : "amber-wash") padding=12 border-radius=10 min-width=0
+              text result.message id="answer-status" tabindex=-1 role="status" aria-live="polite" color="ink" overflow-wrap="anywhere"
+              if result.next != ""
+                text result.next color="ink-3" overflow-wrap="anywhere"
+              if result.alreadyAnswered and result.stored != ""
+                text labels.storedAnswer font-weight=600
+                text result.stored white-space="pre-wrap" overflow-wrap="anywhere"
+              if result.retry
+                button class=Secondary press=retryAnswer disabled=busy align-self="start"
+                  text labels.retry
+          case none
+            box
+        column gap=10 testId="questions-list"
+          for item in questions key=item.key
+            column class=Card gap=8 padding=14 min-width=0 testId=`question-${item.id}`
+              row justify-content="space-between" align-items="center" gap=8 flex-wrap="wrap"
+                text labels.askedBy color="muted" font-size=12 overflow-wrap="anywhere"
+                if item.age != ""
+                  text item.age color="muted" font-size=12
+              text item.who color="muted" font-size=12 overflow-wrap="anywhere"
+              if item.recordId != ""
+                link class=NavLink href=(path("record", item.recordId) + item.projectQuery)
+                  text item.record overflow-wrap="anywhere"
+              else
+                text item.record font-weight=600 overflow-wrap="anywhere"
+              text item.step font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
+              text item.question white-space="pre-wrap" overflow-wrap="anywhere"
+              if active == item.id
+                text labels.answerText font-weight=600
+                textarea class=Field aria-label=labels.answerText value=draft input=writeDraft key=keydown disabled=busy rows=4
+                text labels.answerLimit color="muted" font-size=13
+                if missing
+                  text labels.answerRequired role="status" color="danger"
+                row gap=8 flex-wrap="wrap"
+                  button class=Secondary press=cancelAnswer key=keydown disabled=busy
+                    text labels.cancel
+                  button class=Primary press=sendAnswer(item.id) key=keydown disabled=busy
+                    text labels.sendAnswer
+              else
+                button class=Secondary press=begin(item.id) disabled=busy align-self="start"
+                  text labels.answerButton
 
 component BoardView
   props
