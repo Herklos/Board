@@ -176,3 +176,10 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | Inherit approved product documents and freeze at claim | done | DN-100 through DN-102. Direct sources, approved overrides, role isolation, drift exclusion and frozen snapshots. Schema version 12. |
 | Diagnose inherited sources and canon snapshot storage | done | DN-103. Doctor warns on unavailable sources and snapshots above 64 MiB per project. |
 | Publish read-only organization fields for PL-55 | daemon done | [Organization UI contract](ORG_UI_CONTRACT.md). Settings, all-project Agents, record detail, approvals and canon preview. |
+
+## Inbox read errors and hook PATH (WO-31)
+
+| Step | Status | Evidence |
+|---|---|---|
+| A failed stuck-session read is visible in Needs you | done | `stuck_sessions` is JSON `null`, HTTP 200, other sections unchanged. Successful bytes unchanged. DN-104 and `docs/LOOP_UI_CONTRACT.md`. `GET /v1/needs-you/all` was absent from `origin/main`, so the rule is not applied there yet. |
+| Doctor warns when the enrolled hook cannot find the running `hboard` | done | One check per role with enroll's hook commands. Same binary is ok. Missing or different binary warns with fish and bash PATH lines. No file written, no process started. DN-104. |

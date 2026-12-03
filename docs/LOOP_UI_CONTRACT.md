@@ -13,6 +13,12 @@ either cookie receives HTTP 401 `no_ui_cookie`. Errors use the usual
 `questions`, and `stuck_sessions`. The last key is always present and its
 empty value is `[]`. Items sort by `stopped_at` ascending, then by session ID.
 
+When the daemon cannot read stuck sessions, `stuck_sessions` is JSON `null`
+(WO-31, DN-104). The response is still HTTP 200, and the other keys keep
+their values and order. `null` means the list is unknown, not empty. Show
+that stuck sessions could not be loaded and keep the rest of the inbox. Do not
+read `null` as `[]`. A successful read keeps the bytes above, `[]` when empty.
+
 An item from `stuck_sessions`:
 
 ```json

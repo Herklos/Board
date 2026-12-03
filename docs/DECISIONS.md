@@ -688,3 +688,9 @@ Each engine receives only the configured direct source stores. The lookup reads 
 ## DN-103 — Doctor warns above 64 MiB of canon snapshots per project
 
 Doctor counts freeze events with a canon object and sums the UTF-8 bytes of those objects. It warns above 64 MiB to flag accumulated history that can increase backup size, even though each claim has a section budget.
+
+## DN-104: A failed stuck-session read is null, and doctor checks the hook PATH
+
+- The other inbox sections degrade on a store error and the request still returns HTTP 200, so `stuck_sessions` degrades too. It becomes JSON `null` instead of `[]`, so a client can tell "could not read" from "nothing stuck". A separate error key was not added, so the seven keys and their order stay the same. A successful read writes the same bytes as before. The `stuck_sessions_read` failpoint, built only with `--features failpoints`, injects the error before the store call.
+- Doctor runs the hook PATH check once per role whose settings or Codex `hooks.json` hold the exact commands enroll writes (DN-98). It takes the first executable `hboard` in the PATH order the doctor sees, the same lookup a shell uses, and compares canonical paths with the running binary. A missing or different binary is a warning, because a different binary can be intended. The remedy names the running binary's directory in a fish `fish_add_path --move` form and a bash `export PATH=` form. Doctor writes nothing and starts nothing for this check.
+- The harness checks now load roles with the configured roles library, like the `.hboard validates` check, so a role defined with `use:` is seen by both the harness comparison and the hook PATH check.
