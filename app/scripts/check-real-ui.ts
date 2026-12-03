@@ -203,18 +203,27 @@ try {
   await page.getByLabel('Reason', { exact: true }).fill('Start a fresh run');
   await reopenButton.click();
   await page.getByText('Item reopened.').waitFor();
-  const recordURL = '/v1/records/' + encodeURIComponent(reopen.record);
-  assert.notEqual((await get(recordURL)).record.run_id, reopenedBefore);
+  const reopened = (await get('/v1/records/' + encodeURIComponent(reopen.record))).record;
+  assert.notEqual(reopened.run_id, reopenedBefore);
+  // W10-1 (DN-38): reopen closes the record's hold, so only the rejected item stays held.
+  assert.equal(reopened.hold_json, null);
+  assert.deepEqual((await get(needsYou)).holds.map(row => row.target), [decline.record]);
 
   phase = 'withdraw';
   await page.reload();
+  await page.getByText('This item is no longer waiting.').waitFor();
   const withdraw = page.getByRole('button', { name: 'Withdraw item', exact: true });
+  assert.equal(await withdraw.count(), 0);
+  await page.getByTestId('inbox-hold:' + decline.record).click();
   await withdraw.click();
   await page.getByLabel('Reason', { exact: true }).fill('The fixture work is no longer needed');
   await withdraw.click();
   await page.getByRole('button', { name: 'Confirm withdrawal' }).click();
   await page.getByText('Item withdrawn.').waitFor();
-  assert.equal((await get(recordURL)).record.status, 'withdrawn');
+  const withdrawn = (await get('/v1/records/' + encodeURIComponent(decline.record))).record;
+  assert.equal(withdrawn.status, 'withdrawn');
+  assert.equal(withdrawn.hold_json, null);
+  assert.equal((await status()).holds.length, 0);
 
   phase = 'file';
   await page.getByRole('link', { name: 'Board', exact: true }).click();
@@ -224,7 +233,10 @@ try {
   await page.getByRole('button', { name: 'More options' }).click();
   await page.getByLabel('Workflow', { exact: true }).fill('coding-task');
   await page.getByRole('button', { name: 'Create item' }).click();
-  await page.getByText('Item created.').waitFor();
+  // UI-10: the new Board row repeats "Item created.", so wait on the status line itself.
+  const createdStatus = page.getByTestId('created-status');
+  await createdStatus.waitFor();
+  assert.equal(await createdStatus.innerText(), 'Item created.');
   const { records } = await get('/v1/board');
   assert(records.some(row => JSON.parse(row.fields_json).title === 'Filed through the UI integration test'));
 
