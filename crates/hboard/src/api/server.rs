@@ -218,6 +218,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/login", &["GET", "POST"]),
     ("/logout", &["POST"]),
     ("/v1/needs-you", &["GET"]),
+    ("/v1/needs-you/all", &["GET"]),
     ("/v1/board", &["GET"]),
     ("/v1/settings", &["GET"]),
     ("/v1/about", &["GET"]),
@@ -259,6 +260,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/login", "POST") => post(login_submit),
         ("/logout", "POST") => post(logout),
         ("/v1/needs-you", "GET") => get(needs_you),
+        ("/v1/needs-you/all", "GET") => get(needs_you_all),
         ("/v1/board", "GET") => get(board),
         ("/v1/settings", "GET") => get(owner_info::settings),
         ("/v1/about", "GET") => get(owner_info::about),
@@ -1526,26 +1528,44 @@ async fn needs_you(
         return r;
     }
     let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
-    let project = engine.config.project.clone();
-    let mut approvals = engine
-        .store
-        .list_pending_approvals(&project)
-        .unwrap_or_default();
-    let needs_check = engine
-        .store
-        .list_steps_by_state(&project, "needs_check")
-        .unwrap_or_default();
-    let holds = hold_items(engine.store.as_ref(), &project);
-    // Spec rows waiting for approval (not yet approved).
-    let waiting_spec = engine
-        .store
-        .list_records(&hboard_core::store::RecordFilter {
-            kind: Some("spec_row".into()),
-            status: None,
-            team: None,
-            limit: None,
+    match project_inbox(&state, &engine) {
+        Ok((bytes, _)) => json_bytes(bytes),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Default)]
+struct InboxRead {
+    failed: bool,
+}
+
+impl InboxRead {
+    fn section<T: Default>(&mut self, result: Result<T, StoreError>) -> T {
+        result.unwrap_or_else(|_| {
+            self.failed = true;
+            T::default()
         })
-        .unwrap_or_default()
+    }
+}
+
+fn project_inbox(state: &ApiState, engine: &Engine) -> serde_json::Result<(Vec<u8>, bool)> {
+    let project = engine.config.project.clone();
+    let mut read = InboxRead::default();
+    let mut approvals = read.section(engine.store.list_pending_approvals(&project));
+    let needs_check = read.section(engine.store.list_steps_by_state(&project, "needs_check"));
+    let holds = hold_items(engine.store.as_ref(), &project, &mut read);
+    // Spec rows waiting for approval (not yet approved).
+    let waiting_spec = read
+        .section(
+            engine
+                .store
+                .list_records(&hboard_core::store::RecordFilter {
+                    kind: Some("spec_row".into()),
+                    status: None,
+                    team: None,
+                    limit: None,
+                }),
+        )
         .into_iter()
         .filter(|r| r.status != "approved")
         .collect::<Vec<_>>();
@@ -1553,16 +1573,10 @@ async fn needs_you(
     // get_step + get_record per pending approval. Missing associations leave
     // the approval and its decision hash intact.
     let step_ids: Vec<String> = approvals.iter().map(|a| a.step_id.clone()).collect();
-    let steps = engine
-        .store
-        .list_steps_by_ids(&step_ids)
-        .unwrap_or_default();
+    let steps = read.section(engine.store.list_steps_by_ids(&step_ids));
     let step_by_id: HashMap<&str, &Step> = steps.iter().map(|s| (s.id.as_str(), s)).collect();
     let record_ids: Vec<String> = steps.iter().map(|s| s.record_id.clone()).collect();
-    let records = engine
-        .store
-        .list_records_by_ids(&record_ids)
-        .unwrap_or_default();
+    let records = read.section(engine.store.list_records_by_ids(&record_ids));
     let record_by_id: HashMap<&str, &Record> = records.iter().map(|r| (r.id.as_str(), r)).collect();
     let titles: HashMap<&str, String> = records
         .iter()
@@ -1595,10 +1609,10 @@ async fn needs_you(
         };
         row.pm_diff = planning_pm_diff(engine.store.as_ref(), row.id, doc_id, kind);
     }
-    let drift = drift_items(engine.store.as_ref());
-    let questions = passed_question_items(&engine).unwrap_or_default();
-    let stuck_sessions = stuck_session_items(&engine).ok();
-    match write_needs_you_body(
+    let drift = read.section(drift_items(engine.store.as_ref()));
+    let questions = read.section(passed_question_items(engine));
+    let stuck_sessions = stuck_session_items(engine).ok();
+    let bytes = write_needs_you_body(
         &approval_rows,
         &needs_check,
         &holds,
@@ -1606,21 +1620,91 @@ async fn needs_you(
         &drift,
         &questions,
         stuck_sessions.as_deref(),
-    ) {
-        Ok(bytes) => json_bytes(bytes),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    )?;
+    Ok((bytes, read.failed))
+}
+
+const INBOX_SECTIONS: [&str; 7] = [
+    "approvals",
+    "needs_check",
+    "holds",
+    "waiting_spec_rows",
+    "drift",
+    "questions",
+    "stuck_sessions",
+];
+
+async fn needs_you_all(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Some(response) = gate(&state, &headers, peer.ip()) {
+        return response;
     }
+    let names = if state.daemon_config.projects.is_empty() {
+        state
+            .engines
+            .iter()
+            .map(|engine| engine.config.project.as_str())
+            .collect::<Vec<_>>()
+    } else {
+        state
+            .daemon_config
+            .projects
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect()
+    };
+    let mut totals: HashMap<&str, usize> = INBOX_SECTIONS.into_iter().map(|key| (key, 0)).collect();
+    let projects: Vec<_> = names
+        .into_iter()
+        .map(|name| {
+            let engine = state
+                .engines
+                .iter()
+                .find(|engine| engine.config.project == name);
+            match engine.and_then(|engine| project_inbox(&state, engine).ok()) {
+                Some((bytes, false)) => {
+                    match serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes) {
+                        Ok(mut inbox) => {
+                            for section in INBOX_SECTIONS {
+                                if let Some(items) =
+                                    inbox.get_mut(section).and_then(Value::as_array_mut)
+                                {
+                                    *totals.entry(section).or_default() += items.len();
+                                    for item in items {
+                                        if let Some(fields) = item.as_object_mut() {
+                                            fields.entry("project").or_insert_with(|| json!(name));
+                                        }
+                                    }
+                                }
+                            }
+                            inbox.insert("project".into(), json!(name));
+                            Value::Object(inbox)
+                        }
+                        Err(_) => json!({"project": name, "error": "store_error"}),
+                    }
+                }
+                _ => json!({"project": name, "error": "store_error"}),
+            }
+        })
+        .collect();
+    Json(json!({"projects": projects, "totals": totals})).into_response()
 }
 
 /// C9: holds of this project (record ids carry the project prefix).
 /// G3: a record hold expands with the record identified by the project and
 /// ID in target; team holds and unresolved targets omit "record" and keep
 /// the original target for hold actions.
-fn hold_items(store: &dyn hboard_core::store::Store, project: &str) -> Vec<Value> {
+fn hold_items(
+    store: &dyn hboard_core::store::Store,
+    project: &str,
+    read: &mut InboxRead,
+) -> Vec<Value> {
     let prefix = format!("{project}#");
-    let holds_all = store
-        .list_holds()
-        .unwrap_or_default()
+    let holds_all = read
+        .section(store.list_holds())
         .into_iter()
         .filter(|hold| hold.target.starts_with(&prefix) || hold.target.starts_with("team:"))
         .collect::<Vec<_>>();
@@ -1631,9 +1715,7 @@ fn hold_items(store: &dyn hboard_core::store::Store, project: &str) -> Vec<Value
         .filter(|hold| hold.target.starts_with(&prefix))
         .map(|hold| hold.target.clone())
         .collect();
-    let hold_records = store
-        .list_records_by_ids(&hold_record_ids)
-        .unwrap_or_default();
+    let hold_records = read.section(store.list_records_by_ids(&hold_record_ids));
     let hold_record_by_id: HashMap<&str, &Record> = hold_records
         .iter()
         .map(|rec| (rec.id.as_str(), rec))
@@ -1652,10 +1734,9 @@ fn hold_items(store: &dyn hboard_core::store::Store, project: &str) -> Vec<Value
         .collect()
 }
 
-fn drift_items(store: &dyn hboard_core::store::Store) -> Vec<Value> {
-    store
-        .list_open_drift()
-        .unwrap_or_default()
+fn drift_items(store: &dyn hboard_core::store::Store) -> Result<Vec<Value>, StoreError> {
+    Ok(store
+        .list_open_drift()?
         .into_iter()
         .map(|item| {
             json!({
@@ -1665,7 +1746,7 @@ fn drift_items(store: &dyn hboard_core::store::Store) -> Vec<Value> {
                 "choices": ["adopt", "overwrite"],
             })
         })
-        .collect()
+        .collect())
 }
 
 /// `application/json` body. Same header `Json` would set.
