@@ -222,6 +222,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/settings", &["GET"]),
     ("/v1/about", &["GET"]),
     ("/v1/agents", &["GET"]),
+    ("/v1/agents/all", &["GET"]),
     ("/v1/records", &["POST"]),
     ("/v1/records/{id}", &["GET"]),
     ("/v1/documents", &["GET", "POST"]),
@@ -262,6 +263,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/settings", "GET") => get(owner_info::settings),
         ("/v1/about", "GET") => get(owner_info::about),
         ("/v1/agents", "GET") => get(owner_info::agents),
+        ("/v1/agents/all", "GET") => get(owner_info::agents_all),
         ("/v1/records", "POST") => post(create_record),
         ("/v1/records/{id}", "GET") => get(record_detail),
         ("/v1/canon/preview", "GET") => get(documents::canon_preview),
@@ -1427,6 +1429,8 @@ struct NeedsYouApproval<'a> {
     decided_at: Option<&'a str>,
     decided_by: Option<&'a str>,
     id: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inherited_by: Vec<Value>,
     note: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     record: Option<NeedsYouRecord<'a>>,
@@ -1526,7 +1530,16 @@ async fn needs_you(
     order_pending_approvals(&mut approvals, state.clock.now_epoch(), reminder_secs);
     let approval_rows: Vec<NeedsYouApproval<'_>> = approvals
         .iter()
-        .map(|approval| project_approval(approval, &project, &step_by_id, &record_by_id, &titles))
+        .map(|approval| {
+            let mut view =
+                project_approval(approval, &project, &step_by_id, &record_by_id, &titles);
+            if let Some(record) = &view.record {
+                view.inherited_by = state
+                    .daemon_config
+                    .inherited_by(&project, Some(record.kind));
+            }
+            view
+        })
         .collect();
     let drift = drift_items(engine.store.as_ref());
     let questions = passed_question_items(&engine).unwrap_or_default();
@@ -1765,6 +1778,7 @@ fn project_approval<'a>(
         decided_at: approval.decided_at.as_deref(),
         decided_by: approval.decided_by.as_deref(),
         id: approval.id.as_str(),
+        inherited_by: Vec::new(),
         note: approval.note.as_deref(),
         record: record.map(|rec| NeedsYouRecord {
             id: rec.id.as_str(),
@@ -1869,7 +1883,7 @@ fn write_opt_str(out: &mut Vec<u8>, value: Option<&str>) {
     }
 }
 
-fn write_approval(out: &mut Vec<u8>, row: &NeedsYouApproval<'_>) {
+fn write_approval(out: &mut Vec<u8>, row: &NeedsYouApproval<'_>) -> Result<(), serde_json::Error> {
     out.push(b'{');
     let mut first = true;
     if let Some(created_at) = row.created_at {
@@ -1882,6 +1896,10 @@ fn write_approval(out: &mut Vec<u8>, row: &NeedsYouApproval<'_>) {
     write_opt_str(out, row.decided_by);
     push_key(out, &mut first, br#""id":"#);
     push_json_str(out, row.id);
+    if !row.inherited_by.is_empty() {
+        push_key(out, &mut first, br#""inherited_by":"#);
+        serde_json::to_writer(&mut *out, &row.inherited_by)?;
+    }
     push_key(out, &mut first, br#""note":"#);
     write_opt_str(out, row.note);
     if let Some(record) = &row.record {
@@ -1901,6 +1919,7 @@ fn write_approval(out: &mut Vec<u8>, row: &NeedsYouApproval<'_>) {
     push_key(out, &mut first, br#""summary_hash":"#);
     push_json_str(out, row.summary_hash);
     out.push(b'}');
+    Ok(())
 }
 
 /// Inbox JSON. Approval rows are written directly. The other sections use
@@ -1921,7 +1940,7 @@ fn write_needs_you_body(
         if index > 0 {
             out.push(b',');
         }
-        write_approval(&mut out, row);
+        write_approval(&mut out, row)?;
     }
     out.extend_from_slice(br#"],"needs_check":"#);
     serde_json::to_writer(&mut out, needs_check)?;
@@ -2471,8 +2490,15 @@ async fn record_detail(
                 .store
                 .reconcile_document(&id, state.clock.now_epoch());
             let drifted = engine.store.document_drifted(&id).unwrap_or(false);
-            Json(json!({ "record": rec, "verdicts": verdicts, "steps": steps, "drifted": drifted }))
-                .into_response()
+            let inherited_by = state
+                .daemon_config
+                .inherited_by(&rec.project, Some(&rec.kind));
+            let mut view =
+                json!({ "record": rec, "verdicts": verdicts, "steps": steps, "drifted": drifted });
+            if let Some(object) = view.as_object_mut().filter(|_| !inherited_by.is_empty()) {
+                object.insert("inherited_by".into(), json!(inherited_by));
+            }
+            Json(view).into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, Json(json!({"error":"not found"}))).into_response(),
     }

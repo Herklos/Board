@@ -1,5 +1,11 @@
 //! Deterministic product context from the approved mirror.
 
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use crate::config::daemon::Inheritance;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -21,6 +27,8 @@ enum Priority {
 #[derive(Serialize)]
 struct Extract {
     doc_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_project: Option<String>,
     kind: String,
     revision_id: String,
     revision_digest: String,
@@ -41,6 +49,8 @@ struct Selection {
     extracts: Vec<Extract>,
     dropped: Vec<Extract>,
     drifted: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<SourceWarning>,
 }
 
 impl Selection {
@@ -51,13 +61,20 @@ impl Selection {
             extracts: Vec::new(),
             dropped: Vec::new(),
             drifted: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
-    fn add_revision(&mut self, priority: Priority, revision: &Revision) {
+    fn add_revision(&mut self, priority: Priority, revision: &Revision, source: Option<&str>) {
         if priority != Priority::AlwaysOn {
             for (index, section) in body_sections(&revision.body).enumerate() {
-                self.add_extract(priority, revision, &format!("body/{}", index + 1), section);
+                self.add_extract(
+                    priority,
+                    revision,
+                    source,
+                    &format!("body/{}", index + 1),
+                    section,
+                );
             }
         }
         if let Some(fields) = revision.fields.as_object() {
@@ -71,7 +88,7 @@ impl Selection {
                     continue;
                 }
                 match value {
-                    Value::String(text) => self.add_extract(priority, revision, key, text),
+                    Value::String(text) => self.add_extract(priority, revision, source, key, text),
                     Value::Null => {}
                     Value::Array(values) if values.is_empty() => {}
                     Value::Object(values) if values.is_empty() => {}
@@ -79,14 +96,21 @@ impl Selection {
                     | Value::Number(_)
                     | Value::Array(_)
                     | Value::Object(_)) => {
-                        self.add_extract(priority, revision, key, &other.to_string());
+                        self.add_extract(priority, revision, source, key, &other.to_string());
                     }
                 }
             }
         }
     }
 
-    fn add_extract(&mut self, priority: Priority, revision: &Revision, section: &str, text: &str) {
+    fn add_extract(
+        &mut self,
+        priority: Priority,
+        revision: &Revision,
+        source: Option<&str>,
+        section: &str,
+        text: &str,
+    ) {
         let text = text.trim();
         if text.is_empty() {
             return;
@@ -95,6 +119,7 @@ impl Selection {
         let fits = tokens <= self.budget_tokens - self.used_tokens;
         let entry = Extract {
             doc_id: revision.doc_id.clone(),
+            source_project: source.map(str::to_owned),
             kind: revision.kind.clone(),
             revision_id: revision.revision_id.clone(),
             revision_digest: revision.digest.clone(),
@@ -114,7 +139,80 @@ impl Selection {
     }
 }
 
+#[derive(Serialize)]
+struct SourceWarning {
+    source_project: String,
+    code: &'static str,
+}
+
+pub(super) struct InheritedSource {
+    rule: Inheritance,
+    store: Option<Arc<dyn Store>>,
+}
+
+impl InheritedSource {
+    fn accepts(&self, doc: &Record) -> bool {
+        doc.project == self.rule.from && self.rule.kinds.contains(&doc.kind)
+    }
+
+    fn read_approved(&self, store: &dyn Store) -> Result<Vec<(Record, Revision)>, StoreError> {
+        let mut revisions = Vec::new();
+        for doc in store.list_records_page(&self.rule.from, None, None)? {
+            if !self.accepts(&doc)
+                || doc.status == "superseded"
+                || store.document_drifted(&doc.id)?
+            {
+                continue;
+            }
+            if let Some(pointer) = store.document_pointer(&doc.id)? {
+                let revision = store.read_approved_revision(&doc.id, &pointer.revision_id)?;
+                if revision.verify_digest(&pointer.digest).is_ok() {
+                    revisions.push((doc, revision));
+                }
+            }
+        }
+        Ok(revisions)
+    }
+}
+
 impl Engine {
+    /// Attach explicit sources using the daemon's hosted store registry.
+    pub fn configure_inheritance(
+        &mut self,
+        rules: &[Inheritance],
+        stores: &BTreeMap<String, Arc<dyn Store>>,
+    ) {
+        self.inherited_sources = rules
+            .iter()
+            .map(|rule| InheritedSource {
+                rule: rule.clone(),
+                store: stores.get(&rule.from).cloned(),
+            })
+            .collect();
+    }
+
+    pub(super) fn inherited_target(&self, id: &str) -> Option<Record> {
+        self.inherited_sources.iter().find_map(|source| {
+            let doc = source.store.as_ref()?.get_record(id).ok()?;
+            source.accepts(&doc).then_some(doc)
+        })
+    }
+
+    pub(super) fn validate_overrides(
+        &self,
+        kind: &str,
+        links: &[LinkItem],
+    ) -> Result<(), EngineError> {
+        for target in targets(links, &["overrides"]) {
+            let valid =
+                crate::product::is_product_kind(kind) && self.inherited_target(target).is_some();
+            if !valid {
+                return Err(err("invalid_override", "An overrides link requires a product document in a configured source and kind.", "Use an inherited document id."));
+            }
+        }
+        Ok(())
+    }
+
     /// Preview live canon for an epic or unclaimed task and frozen canon for a claimed task.
     ///
     /// # Errors
@@ -190,29 +288,91 @@ impl Engine {
         records.sort_by(|a, b| a.id.cmp(&b.id));
         let mut candidates = Vec::new();
         let mut selection = Selection::new(self.config.canon.budget_tokens);
+        let mut overrides = BTreeSet::new();
+        let mut local_overrides = Vec::new();
         for doc in records {
             let Some(pointer) = store.document_pointer(&doc.id)? else {
                 continue;
             };
             let revision = store.read_approved_revision(&doc.id, &pointer.revision_id)?;
             revision.verify_digest(&pointer.digest)?;
-            let Some(priority) =
-                context.priority(&doc, &revision, self.config.canon.vision_always_on)
-            else {
-                continue;
-            };
-            if store.document_drifted(&doc.id)? {
-                selection.drifted.push(doc.id);
+            let priority = context.priority(&doc, &revision, self.config.canon.vision_always_on);
+            let revision_links = parse_links(&revision.links.to_string());
+            let targets: Vec<_> = targets(&revision_links, &["overrides"])
+                .map(str::to_owned)
+                .collect();
+            if priority.is_none() && targets.is_empty() {
                 continue;
             }
-            candidates.push((priority, revision));
+            if store.document_drifted(&doc.id)? {
+                if priority.is_some() {
+                    selection.drifted.push(doc.id);
+                }
+                continue;
+            }
+            overrides.extend(targets.iter().cloned());
+            if let Some(priority) = priority {
+                candidates.push((priority, revision, None));
+            } else if !targets.is_empty() {
+                local_overrides.push((revision, targets));
+            }
         }
-        // Stable sort preserves document id order within each priority.
-        candidates.sort_by_key(|(priority, _)| *priority);
-        for (priority, revision) in candidates {
-            selection.add_revision(priority, &revision);
+        let inherited_priorities =
+            self.inherited_candidates(&context, &mut selection, &overrides, &mut candidates);
+        for (revision, targets) in local_overrides {
+            if let Some(priority) = targets
+                .iter()
+                .filter_map(|target| inherited_priorities.get(target))
+                .min()
+            {
+                candidates.push((*priority, revision, None));
+            }
+        }
+        candidates.sort_by(|a, b| (&a.0, &a.1.doc_id, a.2).cmp(&(&b.0, &b.1.doc_id, b.2)));
+        for (priority, revision, source) in candidates {
+            selection.add_revision(priority, &revision, source);
         }
         Ok(json!(selection))
+    }
+    fn inherited_candidates<'a>(
+        &'a self,
+        context: &Context<'_>,
+        selection: &mut Selection,
+        overrides: &BTreeSet<String>,
+        candidates: &mut Vec<(Priority, Revision, Option<&'a str>)>,
+    ) -> BTreeMap<String, Priority> {
+        let mut overridden = BTreeMap::new();
+        for source in &self.inherited_sources {
+            let project = &source.rule.from;
+            let revisions = match &source.store {
+                Some(store) => source
+                    .read_approved(store.as_ref())
+                    .map_err(|_error| "source_unreadable"),
+                None => Err("source_unavailable"),
+            };
+            let revisions = match revisions {
+                Ok(revisions) => revisions,
+                Err(code) => {
+                    selection.warnings.push(SourceWarning {
+                        source_project: project.clone(),
+                        code,
+                    });
+                    continue;
+                }
+            };
+            for (doc, revision) in revisions {
+                if let Some(priority) =
+                    context.priority(&doc, &revision, self.config.canon.vision_always_on)
+                {
+                    if overrides.contains(&doc.id) {
+                        overridden.insert(doc.id, priority);
+                    } else {
+                        candidates.push((priority, revision, Some(project)));
+                    }
+                }
+            }
+        }
+        overridden
     }
 }
 
@@ -368,71 +528,76 @@ pub(super) fn bar_digest(record: &Record, canon: Option<&Value>) -> String {
     }
 }
 
-pub(super) fn apply_task_context(
-    store: &dyn Store,
-    task: &mut Record,
-    given: Option<&Value>,
-    links: Option<&Value>,
-) -> Result<(), EngineError> {
-    if given.is_some_and(|fields| !fields.is_object()) {
-        return Err(err(
-            "bad_fields",
-            "Task fields must be an object.",
-            "Send the personas and tags in a fields object.",
-        ));
-    }
-    let mut fields: serde_json::Map<String, Value> =
-        serde_json::from_str(&task.fields_json).map_err(StoreError::Json)?;
-    for key in ["personas", "tags"] {
-        if let Some(value) = given.and_then(|fields| fields.get(key)) {
-            if !value
-                .as_array()
-                .is_some_and(|values| values.iter().all(Value::is_string))
-            {
-                return Err(err(
-                    "bad_fields",
-                    &format!("{key} must be an array of strings."),
-                    "Send names or ids for personas and names for tags.",
-                ));
+impl Engine {
+    pub(super) fn apply_task_context(
+        &self,
+        store: &dyn Store,
+        task: &mut Record,
+        given: Option<&Value>,
+        links: Option<&Value>,
+    ) -> Result<(), EngineError> {
+        if given.is_some_and(|fields| !fields.is_object()) {
+            return Err(err(
+                "bad_fields",
+                "Task fields must be an object.",
+                "Send the personas and tags in a fields object.",
+            ));
+        }
+        let mut fields: serde_json::Map<String, Value> =
+            serde_json::from_str(&task.fields_json).map_err(StoreError::Json)?;
+        for key in ["personas", "tags"] {
+            if let Some(value) = given.and_then(|fields| fields.get(key)) {
+                if !value
+                    .as_array()
+                    .is_some_and(|values| values.iter().all(Value::is_string))
+                {
+                    return Err(err(
+                        "bad_fields",
+                        &format!("{key} must be an array of strings."),
+                        "Send names or ids for personas and names for tags.",
+                    ));
+                }
+                fields.insert(key.into(), value.clone());
             }
-            fields.insert(key.into(), value.clone());
         }
-    }
-    task.fields_json = json!(fields).to_string();
-    if let Some(links) = links {
-        let canon_link_error = || {
-            err("bad_links", "Task canon links require a typed informs or part_of target.", "Send an array of typed links to product documents or part_of links to approved epics.")
-        };
-        let values = links.as_array().ok_or_else(canon_link_error)?;
-        let parsed = parse_links(&links.to_string());
-        if parsed.len() != values.len() {
-            return Err(canon_link_error());
-        }
-        let mut current: Vec<Value> =
-            serde_json::from_str(&task.links_json).map_err(StoreError::Json)?;
-        for (link, raw) in parsed.iter().zip(values) {
-            let LinkItem::Typed { link_type, target } = link else {
-                return Err(canon_link_error());
+        task.fields_json = json!(fields).to_string();
+        if let Some(links) = links {
+            let canon_link_error = || {
+                err("bad_links", "Task canon links require a typed informs or part_of target.", "Send an array of typed links to product documents or part_of links to approved epics.")
             };
-            let target = match store.get_record(target) {
-                Ok(target) if target.project == task.project => target,
-                Ok(_) | Err(StoreError::NotFound(_)) => return Err(canon_link_error()),
-                Err(error) => return Err(error.into()),
-            };
-            let product = crate::product::is_product_kind(&target.kind);
-            let accepted = match link_type.as_str() {
-                "informs" => product,
-                "part_of" => product || (target.kind == "epic" && target.status == "approved"),
-                _ => false,
-            };
-            if !accepted {
+            let values = links.as_array().ok_or_else(canon_link_error)?;
+            let parsed = parse_links(&links.to_string());
+            if parsed.len() != values.len() {
                 return Err(canon_link_error());
             }
-            if !current.contains(raw) {
-                current.push(raw.clone());
+            let mut current: Vec<Value> =
+                serde_json::from_str(&task.links_json).map_err(StoreError::Json)?;
+            for (link, raw) in parsed.iter().zip(values) {
+                let LinkItem::Typed { link_type, target } = link else {
+                    return Err(canon_link_error());
+                };
+                let target = match store.get_record(target) {
+                    Ok(target) if target.project == task.project => target,
+                    Ok(_) | Err(StoreError::NotFound(_)) => {
+                        self.inherited_target(target).ok_or_else(canon_link_error)?
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                let product = crate::product::is_product_kind(&target.kind);
+                let accepted = match link_type.as_str() {
+                    "informs" => product,
+                    "part_of" => product || (target.kind == "epic" && target.status == "approved"),
+                    _ => false,
+                };
+                if !accepted {
+                    return Err(canon_link_error());
+                }
+                if !current.contains(raw) {
+                    current.push(raw.clone());
+                }
             }
+            task.links_json = json!(current).to_string();
         }
-        task.links_json = json!(current).to_string();
+        Ok(())
     }
-    Ok(())
 }

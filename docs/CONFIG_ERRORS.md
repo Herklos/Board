@@ -60,3 +60,10 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-058 | `loop.idle_wait_minutes` is missing as an integer, or is outside 0..=10080 | Set an integer from 0 to 10080, or omit it (30 when the role has `independent_of`, otherwise 0) |
 | E-CFG-059 | `loop.wait_seconds` is missing as an integer, or is outside 1..=300 | Set an integer from 1 to 300, or omit it (default 120) |
 | E-CFG-060 | `loop` is not a mapping, or it contains a key other than the four limits | Use a mapping of the four known keys, or omit `loop` |
+| E-CFG-061 | An inheritance source is absent from hosted project configuration | Name a project in `projects` |
+| E-CFG-062 | A project inherits from itself | Name another project |
+| E-CFG-063 | Inheritance rules form a cycle | Remove an edge in the cycle |
+| E-CFG-064 | An inheritance kind is outside the product vocabulary | Use `vision`, `decision`, `persona`, `design`, or `experience` |
+| E-CFG-065 | An inheritance rule has an empty kinds list | List at least one product kind |
+| E-CFG-066 | A project lists a source more than once | Combine the kinds under one source rule |
+| E-CFG-067 | An inheritance rule contains an unknown key | Use the keys `from` and `kinds` |

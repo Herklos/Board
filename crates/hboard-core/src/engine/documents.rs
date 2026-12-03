@@ -73,7 +73,19 @@ impl Engine {
         }
         let body = super::sanitize_text(body);
         Self::limit_bytes(&body, self.config.limits.max_text_bytes, "body")?;
-        let evidence = serde_json::json!({ "body": body, "fields": clean }).to_string();
+        let links = clean.as_object_mut().and_then(|fields| {
+            let links = fields.get("links")?;
+            let parsed = crate::engine::pm::parse_links(&links.to_string());
+            let has_override =
+                parsed.iter().any(is_override) || links.as_array().is_some_and(Vec::is_empty);
+            has_override.then(|| fields.remove("links")).flatten()
+        });
+        let evidence = if let Some(links) = links {
+            serde_json::json!({ "body": body, "fields": clean, "links": links })
+        } else {
+            serde_json::json!({ "body": body, "fields": clean })
+        }
+        .to_string();
         Self::limit_bytes(&evidence, self.config.limits.max_text_bytes, "evidence")?;
         let draft = Draft {
             session_id: session_id.map(str::to_string),
@@ -214,8 +226,17 @@ impl Engine {
             }
         }
         let digest = content_digest(&body, &fields);
-        let links =
-            serde_json::from_str(&record.links_json).unwrap_or_else(|_| Value::Array(Vec::new()));
+        let links = proposed_links(&evidence)?;
+        if let Some(links) = &links {
+            record.links_json = links.to_string();
+        }
+        let links = links.unwrap_or_else(|| {
+            serde_json::from_str(&record.links_json).unwrap_or_else(|_| Value::Array(Vec::new()))
+        });
+        self.validate_overrides(
+            &record.kind,
+            &crate::engine::pm::parse_links(&links.to_string()),
+        )?;
         let revision = Revision {
             doc_id: record.id.clone(),
             revision_id: self.uid("rev"),
@@ -314,8 +335,15 @@ impl Engine {
                 &self.now(),
             )
         });
+        let links = proposed_links(&draft.evidence)?;
+        if let Some(links) = &links {
+            self.validate_overrides(
+                &draft.kind,
+                &crate::engine::pm::parse_links(&links.to_string()),
+            )?;
+        }
         self.run_product_guards(store, &guard_record, &draft.evidence)?;
-        let id = self.write_target(store, draft, existing)?;
+        let id = self.write_target(store, draft, existing, links.as_ref())?;
         let started = self.start_run_inner(store, &id, WORKFLOW, &format!("{}:run", draft.key))?;
         if draft.enter_review {
             self.mark_owner_draft(store, &id, &draft.evidence, &started)?;
@@ -408,21 +436,49 @@ impl Engine {
         store: &dyn Store,
         draft: &Draft,
         existing: Option<Record>,
+        links: Option<&Value>,
     ) -> Result<String, EngineError> {
         let Some(mut rec) = existing else {
             let id = format!("{}#{}", self.config.project, self.uid("rec"));
-            let rec = open_record(
+            let mut rec = open_record(
                 &self.config.project,
                 &id,
                 &draft.kind,
                 &draft.fields,
                 &self.now(),
             );
+            if let Some(links) = links {
+                rec.links_json = links.to_string();
+            }
             store.create_record(&rec)?;
             return Ok(id);
         };
-        if !fields_locked(store, &rec)? {
-            rec.fields_json = draft.fields.to_string();
+        let links = if let Some(links) = links {
+            Some(links.to_string())
+        } else if crate::engine::pm::parse_links(&rec.links_json)
+            .iter()
+            .any(is_override)
+        {
+            // A previously failed proposal may have left unapproved links
+            // on the record. Use only its approved links as the new base.
+            Some(match store.document_pointer(&rec.id)? {
+                Some(pointer) => store
+                    .read_approved_revision(&rec.id, &pointer.revision_id)?
+                    .links
+                    .to_string(),
+                None => "[]".into(),
+            })
+        } else {
+            None
+        };
+        let update_fields = !fields_locked(store, &rec)?;
+        if update_fields || links.is_some() {
+            if update_fields {
+                rec.fields_json = draft.fields.to_string();
+            }
+            if let Some(links) = links {
+                rec.links_json = links;
+            }
             rec.version += 1;
             rec.updated_at = self.now();
             store.update_record(&rec)?;
@@ -599,6 +655,32 @@ fn mirrored_parts(
         .into_iter()
         .find(|rev| rev.revision_id == revision_id)
         .map(|rev| (rev.body, rev.fields)))
+}
+
+fn is_override(link: &crate::engine::pm::LinkItem) -> bool {
+    matches!(link, crate::engine::pm::LinkItem::Typed { link_type, .. } if link_type == "overrides")
+}
+
+fn proposed_links(evidence: &str) -> Result<Option<Value>, EngineError> {
+    let Some(links) = serde_json::from_str::<Value>(evidence)
+        .ok()
+        .and_then(|mut proposal| proposal.as_object_mut()?.remove("links"))
+    else {
+        return Ok(None);
+    };
+    let parsed = crate::engine::pm::parse_links(&links.to_string());
+    if links
+        .as_array()
+        .is_none_or(|values| values.len() != parsed.len())
+        || !parsed.iter().all(is_override)
+    {
+        return Err(err(
+            "invalid_override",
+            "Proposal links must be typed overrides links.",
+            "Send a list of {type, target} links.",
+        ));
+    }
+    Ok(Some(links))
 }
 
 fn document_title(fields: &Value) -> String {

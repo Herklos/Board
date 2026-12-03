@@ -318,6 +318,17 @@ pub fn parse_links(links_json: &str) -> Vec<LinkItem> {
 ///
 /// Returns `unknown_link_type`, `link_target_missing`, or `link_kind_mismatch`.
 pub fn validate_links(store: &dyn Store, kind: &str, links: &[LinkItem]) -> Result<(), PmFailure> {
+    for link in links {
+        if matches!(link, LinkItem::Typed { link_type, .. } if link_type == "overrides")
+            && !crate::product::is_product_kind(kind)
+        {
+            return Err(PmFailure::new(
+                "invalid_override",
+                "Only product documents can override inherited documents.",
+                "Use a product document.",
+            ));
+        }
+    }
     if is_new_pm_kind(kind) {
         for link in links {
             match link {

@@ -226,6 +226,51 @@ fn outside_edit_drifts_and_canon_excludes_it() {
 }
 
 #[test]
+fn inherited_drift_is_excluded_without_observing_the_adapter() {
+    let (store, _) = approved_store();
+    let external = External::new("Outside", true);
+    let mut doc = store.get_record("doc").unwrap();
+    doc.status = "approved".into();
+    store.update_record(&doc).unwrap();
+    let source_store: Arc<dyn Store> = Arc::<SqliteStore>::clone(&store);
+    let consumer = Arc::new(SqliteStore::in_memory().unwrap());
+    let mut task = store.get_record("doc").unwrap();
+    task.id = "task".into();
+    let source = task.project.clone();
+    task.project = "web".into();
+    task.kind = "task".into();
+    task.links_json = json!([{"type":"informs", "target":"doc"}]).to_string();
+    consumer.create_record(&task).unwrap();
+    let mut engine = Engine::new(
+        consumer,
+        Arc::new(FakeClock::new(NOW)),
+        EngineConfig {
+            project: "web".into(),
+            ..EngineConfig::default()
+        },
+    );
+    let sources: std::collections::BTreeMap<String, Arc<dyn Store>> =
+        std::collections::BTreeMap::from([(source.clone(), source_store)]);
+    engine.configure_inheritance(
+        &[hboard_core::config::daemon::Inheritance {
+            from: source,
+            kinds: vec!["decision".into()],
+        }],
+        &sources,
+    );
+    let approved = engine.canon_preview("task").unwrap();
+    assert!(approved.to_string().contains("source_project"));
+    assert_eq!(store.reconcile_with(NOW, route(&external)).unwrap(), 1);
+    let before = external.observes.load(Ordering::SeqCst);
+    let preview = engine.canon_preview("task").unwrap();
+    assert_eq!(
+        preview.get("canon").and_then(|canon| canon.get("extracts")),
+        Some(&json!([]))
+    );
+    assert_eq!(external.observes.load(Ordering::SeqCst), before);
+}
+
+#[test]
 fn adopt_proposes_the_outside_text_and_leaves_approved_content() {
     let (store, approved) = approved_store();
     let external = External::new("Outside\n", true);

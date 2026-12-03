@@ -41,6 +41,7 @@ fn daemon_projects(home: &Path, cfg: &DaemonConfig) -> Vec<config::daemon::Proje
             config_dir: None,
             content: std::collections::BTreeMap::new(),
             canon: hboard_core::config::daemon::CanonConfig::default(),
+            inherits: Vec::new(),
         }]
     } else {
         cfg.projects.clone()

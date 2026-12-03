@@ -168,3 +168,11 @@ Status: done / partial / missing. A feature with no test is partial at best.
 |---|---|---|
 | PL-72 enroll writes hook configuration | done | Claude Code settings and Codex hooks goldens, one-word launch lines, user-reviewed Codex trust. DN-98. |
 | No-progress session in Needs you | done | Live daemon inbox and byte-writer tests. DN-99 and `docs/LOOP_UI_CONTRACT.md`. |
+
+## Organization documents (PL-53 and PL-54)
+
+| Step | Status | Evidence |
+|---|---|---|
+| Inherit approved product documents and freeze at claim | done | DN-100 through DN-102. Direct sources, approved overrides, role isolation, drift exclusion and frozen snapshots. Schema version 12. |
+| Diagnose inherited sources and canon snapshot storage | done | DN-103. Doctor warns on unavailable sources and snapshots above 64 MiB per project. |
+| Publish read-only organization fields for PL-55 | daemon done | [Organization UI contract](ORG_UI_CONTRACT.md). Settings, all-project Agents, record detail, approvals and canon preview. |

@@ -157,6 +157,19 @@ pub struct ProjectConfig {
     /// Selection defaults for this project's product canon.
     #[serde(default)]
     pub canon: CanonConfig,
+    /// Explicit, direct sources of approved product documents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inherits: Vec<Inheritance>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+/// A direct source and its selected product kinds.
+pub struct Inheritance {
+    /// Hosted project name.
+    pub from: String,
+    /// Whole product kinds eligible for inheritance.
+    pub kinds: Vec<String>,
 }
 
 /// Project settings for the block delivered to builders and reviewers.
@@ -286,16 +299,130 @@ impl DaemonConfig {
     /// YAML does not match the type. A missing file is not an error: the
     /// defaults are returned.
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_checked(path, false)
+    }
+
+    /// Load for offline diagnostics, allowing references to absent projects.
+    ///
+    /// # Errors
+    ///
+    /// Returns configuration errors other than absent inheritance sources.
+    pub fn load_for_doctor(path: &Path) -> Result<Self, String> {
+        Self::load_checked(path, true)
+    }
+
+    fn load_checked(path: &Path, allow_missing: bool) -> Result<Self, String> {
         if !path.exists() {
             return Ok(DaemonConfig::default());
         }
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("E-CFG-001: read {}: {}", path.display(), e))?;
-        let mut cfg: Self = serde_yaml::from_str(&text)
-            .map_err(|e| format!("E-CFG-002: parse {}: {}", path.display(), e))?;
+        let mut cfg: Self = serde_yaml::from_str(&text).map_err(|e| {
+            let message = e.to_string();
+            let code = if message.contains(".inherits[") && message.contains("unknown field") {
+                "E-CFG-067"
+            } else {
+                "E-CFG-002"
+            };
+            format!("{code}: parse {}: {message}", path.display())
+        })?;
+        cfg.validate_inheritance(path, &text, allow_missing)?;
         if let (Some(parent), Some(library)) = (path.parent(), &mut cfg.roles_library) {
             *library = parent.join(&*library);
         }
         Ok(cfg)
     }
+
+    /// Projects configured to inherit a source, optionally filtered by kind.
+    #[must_use]
+    pub fn inherited_by(&self, source: &str, kind: Option<&str>) -> Vec<serde_json::Value> {
+        self.projects
+            .iter()
+            .filter_map(|project| {
+                let rule = project.inherits.iter().find(|rule| {
+                    rule.from == source
+                        && kind.is_none_or(|kind| rule.kinds.iter().any(|entry| entry == kind))
+                })?;
+                Some(serde_json::json!({"project": project.name, "kinds": rule.kinds}))
+            })
+            .collect()
+    }
+
+    fn validate_inheritance(
+        &self,
+        path: &Path,
+        text: &str,
+        allow_missing: bool,
+    ) -> Result<(), String> {
+        use std::collections::BTreeSet;
+        let mut projects: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for project in &self.projects {
+            projects
+                .entry(&project.name)
+                .or_default()
+                .extend(project.inherits.iter().map(|rule| rule.from.as_str()));
+        }
+        for project in &self.projects {
+            let mut seen = BTreeSet::new();
+            for rule in &project.inherits {
+                let error = if rule.from == project.name {
+                    Some(("E-CFG-062", "project inherits itself"))
+                } else if !allow_missing && !projects.contains_key(rule.from.as_str()) {
+                    Some(("E-CFG-061", "source project is unknown"))
+                } else if !seen.insert(&rule.from) {
+                    Some(("E-CFG-066", "source project is listed twice"))
+                } else if rule.kinds.is_empty() {
+                    Some(("E-CFG-065", "kinds must be non-empty"))
+                } else if rule
+                    .kinds
+                    .iter()
+                    .any(|kind| !crate::product::is_product_kind(kind))
+                {
+                    Some((
+                        "E-CFG-064",
+                        "kinds must contain only vision, decision, persona, design or experience",
+                    ))
+                } else if reaches(&projects, &rule.from, &project.name) {
+                    Some(("E-CFG-063", "inheritance cycle"))
+                } else {
+                    None
+                };
+                if let Some((code, message)) = error {
+                    let line = text
+                        .lines()
+                        .position(|line| {
+                            line.split_once("from:").is_some_and(|(_, source)| {
+                                source.split('#').next().is_some_and(|source| {
+                                    source.trim().trim_matches(['\'', '"']) == rule.from
+                                })
+                            })
+                        })
+                        .map_or(1, |index| index + 1);
+                    return Err(format!(
+                        "{code}: {}:{line}: project {} inherits {}: {message}",
+                        path.display(),
+                        project.name,
+                        rule.from
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn reaches(projects: &BTreeMap<&str, Vec<&str>>, source: &str, target: &str) -> bool {
+    let mut pending = vec![source];
+    let mut visited = std::collections::BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if name == target {
+            return true;
+        }
+        if visited.insert(name) {
+            if let Some(sources) = projects.get(name) {
+                pending.extend(sources.iter().copied());
+            }
+        }
+    }
+    false
 }

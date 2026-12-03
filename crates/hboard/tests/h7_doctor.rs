@@ -608,3 +608,45 @@ fn doctor_reports_missing_identity_membership_without_credentials() {
     drop((a, b));
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn doctor_warns_about_missing_inherited_source() {
+    let (home, _) = make_home("inherit-missing", "127.0.0.1:0");
+    let path = home.join(".hboard/daemon.yaml");
+    let mut yaml = std::fs::read_to_string(&path).unwrap();
+    yaml.push_str("    inherits:\n      - from: org\n        kinds: [persona]\n");
+    std::fs::write(&path, yaml).unwrap();
+    let checks = run_doctor(&home, None);
+    assert!(has(
+        &checks,
+        &Level::Warn,
+        "inherited source org is unavailable"
+    ));
+    assert!(has(&checks, &Level::Info, "0 canon snapshots (0 bytes)"));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn doctor_warns_above_canon_snapshot_byte_limit() {
+    let (home, project) = make_home("canon-size", "127.0.0.1:0");
+    let store = SqliteStore::open(project.join("board.db").to_str().unwrap()).unwrap();
+    store
+        .append_event(&hboard_core::store::Event {
+            seq: 0,
+            at: format_epoch(1),
+            project: "default".into(),
+            record_id: None,
+            step_id: None,
+            session_id: None,
+            kind: "freeze".into(),
+            idempotency_key: None,
+            result_json: Some(format!(
+                r#"{{"canon":{{"fixture":"{}"}}}}"#,
+                "x".repeat(64 * 1024 * 1024)
+            )),
+        })
+        .unwrap();
+    let checks = run_doctor(&home, None);
+    assert!(has(&checks, &Level::Warn, "1 canon snapshots"));
+    std::fs::remove_dir_all(home).unwrap();
+}

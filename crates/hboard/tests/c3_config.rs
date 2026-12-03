@@ -33,6 +33,7 @@ fn project_for(config_dir: &std::path::Path) -> ProjectConfig {
         config_dir: Some(config_dir.to_string_lossy().to_string()),
         content: std::collections::BTreeMap::new(),
         canon: hboard_core::config::daemon::CanonConfig::default(),
+        inherits: Vec::new(),
     }
 }
 
@@ -306,4 +307,63 @@ fn repo_configs_validate() {
             dir.display()
         );
     }
+}
+
+#[test]
+fn inheritance_configuration_reports_each_invalid_rule() {
+    use hboard_core::config::daemon::DaemonConfig;
+    let path = std::env::temp_dir().join(format!("hboard-wo24-config-{}.yaml", std::process::id()));
+    let project = |name: &str, rules: &str| {
+        format!(
+        "  - name: {name}\n    repo_path: .\n    trunk: main\n    adapter: sqlite\n    db_path: {name}.db\n{rules}"
+    )
+    };
+    let rule = |from: &str, kinds: &str| {
+        format!("    inherits:\n      - from: {from}\n        kinds: {kinds}\n")
+    };
+    for (code, web, org) in [
+        ("061", rule("missing", "[persona]"), String::new()),
+        ("062", rule("web", "[persona]"), String::new()),
+        ("063", rule("org", "[persona]"), rule("web", "[persona]")),
+        ("064", rule("org", "[task]"), String::new()),
+        ("064", rule("org", "[bogus]"), String::new()),
+        ("065", rule("org", "[]"), String::new()),
+        (
+            "066",
+            format!(
+                "{}      - from: org\n        kinds: [vision]\n",
+                rule("org", "[persona]")
+            ),
+            String::new(),
+        ),
+        (
+            "067",
+            format!("{}        extra: false\n", rule("org", "[persona]")),
+            String::new(),
+        ),
+    ] {
+        std::fs::write(
+            &path,
+            format!(
+                "projects:\n{}{}",
+                project("web", &web),
+                project("org", &org)
+            ),
+        )
+        .unwrap();
+        let error = DaemonConfig::load(&path).unwrap_err();
+        assert!(error.starts_with(&format!("E-CFG-{code}:")), "{error}");
+        assert!(error.contains(path.to_str().unwrap()), "{error}");
+    }
+    std::fs::write(
+        &path,
+        format!(
+            "projects:\n{}{}",
+            project("web", &rule("org", "[persona]")),
+            project("org", "")
+        ),
+    )
+    .unwrap();
+    DaemonConfig::load(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
 }

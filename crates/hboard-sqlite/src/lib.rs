@@ -1765,6 +1765,28 @@ pub(crate) fn get_agent_by_token_hash(
     .map_err(sql_err)
 }
 
+/// Count canon snapshots and their JSON bytes without opening a writable database.
+///
+/// # Errors
+///
+/// Returns an error when the database or the event table cannot be read.
+pub fn inspect_canon_snapshots(
+    path: &std::path::Path,
+    project: &str,
+) -> Result<(i64, i64), StoreError> {
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(sql_err)?;
+    c.query_row(
+        "SELECT COUNT(snapshot), COALESCE(SUM(length(CAST(snapshot AS BLOB))), 0)
+         FROM (SELECT CASE WHEN json_valid(result_json)
+                      THEN json_extract(result_json, '$.canon') END AS snapshot
+               FROM events WHERE project = ?1 AND kind = 'freeze')",
+        params![project],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .map_err(sql_err)
+}
+
 /// Read active identities for doctor without migrating the database.
 ///
 /// # Errors
