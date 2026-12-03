@@ -10,6 +10,13 @@ Branch `ui/stuck-unknown`. Work is only under `app/`. `crates/` was not edited.
 `origin/ui/merge-loop-org` and merges `origin/ui/withdraw-timeout` into it
 (merge commit `e82d34c`, no conflicts).
 
+While this order ran, `origin/main` moved to `c29cf99`. It now has both UI
+branches (`fb851ec`, `279f440`), WO-32 (`a9ae501`, doctor only) and docs. Its
+`app/` tree is identical to this branch's base `e82d34c`, and
+`git merge-tree --write-tree` with this branch is clean. Against a daemon
+built from `c29cf99`, `seed-demo.sh --check-direct` and `e2e-ui.sh agents
+unreadable` were run again. Both exited 0.
+
 ## Stuck sessions: three states
 
 `GET /v1/needs-you` sends `stuck_sessions` in three states
