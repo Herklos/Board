@@ -53,6 +53,7 @@ export interface AgentsView {
   rule: string;
   next: string;
   quietLine: string;
+  projectOnly: boolean;
   roles: AgentRole[];
   identities: AgentIdentity[];
 }
@@ -63,7 +64,7 @@ const count = (value: unknown) => typeof value === 'number' && Number.isFinite(v
 
 const empty = (): AgentsView => ({
   ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
-  quietLine: '', roles: [], identities: [],
+  quietLine: '', projectOnly: false, roles: [], identities: [],
 });
 
 export function quietLine(value: unknown): string {
@@ -81,7 +82,9 @@ function health(value: unknown): { health: string; healthKey: string } {
   return { health: shown || 'unknown', healthKey: 'other' };
 }
 
-export function presentAgents(result: ApiResult<unknown>, now = Date.now()): AgentsView {
+export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?: ApiResult<unknown>, selected = ''): AgentsView {
+  const projectOnly = all?.ok === false && all.error.status === 404;
+  if (all?.ok === false && !projectOnly) return presentAgents(all, now);
   if (!result.ok) {
     return {
       ...empty(), ok: false, unavailable: result.error.status === 404,
@@ -109,7 +112,12 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now()): Age
       flags,
     };
   });
-  const identities = (Array.isArray(body.identities) ? body.identities : []).map((item, index) => {
+  const roster = all?.ok ? asObject(all.data).identities : body.identities;
+  const identities = (Array.isArray(roster) ? roster : []).filter(item => {
+    if (!all?.ok || !selected) return true;
+    const memberships = asObject(item).projects;
+    return Array.isArray(memberships) && memberships.some(row => asObject(row).project === selected);
+  }).map((item, index) => {
     const identity = asObject(item);
     const machines = (Array.isArray(identity.machines) ? identity.machines : []).map((row, machineIndex) => {
       const machine = asObject(row);
@@ -146,10 +154,10 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now()): Age
     return {
       key: 'i' + index,
       id: text(identity.id) || 'unknown',
-      liveSessions: count(identity.live_session_count),
+      liveSessions: count(all?.ok ? identity.total_live_sessions : identity.live_session_count),
       machines,
       projects,
     };
   });
-  return { ...empty(), quietLine: quietLine(body.quiet_after_secs), roles, identities };
+  return { ...empty(), projectOnly, quietLine: quietLine(body.quiet_after_secs), roles, identities };
 }

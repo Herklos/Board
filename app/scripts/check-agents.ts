@@ -8,6 +8,28 @@ const name = (process.argv[2] || 'solo-day') as WorldName;
 assert(Object.hasOwn(worlds, name), 'Select a real fixture world');
 
 await withWorld(name, async world => {
+  let sharedId = '';
+  if (name === 'many-projects') {
+    const { token } = JSON.parse(world.command([
+      'enroll', 'builder', '--machine', 'shared-fixture', '--project', 'org', '--project', 'web', '--json',
+    ]));
+    for (const project of ['org', 'web']) {
+      const response = await fetch(world.url + '/v1/call/join', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'X-HBoard-Project': project,
+          'Content-Type': 'application/json', Origin: world.url, 'Idempotency-Key': 'shared-agent-' + project },
+        body: JSON.stringify({ harness: 'ui-org-fixture', model: 'gpt-test', role: 'builder', team: 'implementation' }),
+      });
+      assert.equal(response.status, 200, project + ' join');
+      assert((await response.json()).result?.session_id, project + ' session');
+    }
+    const { identities } = await world.owner('/v1/agents/all');
+    const shared = identities.find(identity => identity.projects.some(row => row.project === 'org') &&
+      identity.projects.some(row => row.project === 'web'));
+    assert(shared, 'Identity did not span projects');
+    assert.equal(shared.total_live_sessions, 2);
+    sharedId = shared.id;
+  }
   const directory = await world.owner('/v1/agents?project=default');
   const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true });
   try {
@@ -20,13 +42,13 @@ await withWorld(name, async world => {
     if (name === 'degraded') {
       assert.equal((await context.request.get(world.url + '/v1/agents?project=default')).status(), 200);
       console.log(JSON.stringify({ world: name, agents: directory.roles.length, unfaulted: 200 }));
-      await page.route(/\/v1\/agents(\?|$)/, route => route.fulfill({
+      await page.route(/\/v1\/agents\/all$/, route => route.fulfill({
         status: 404, contentType: 'application/json',
         body: JSON.stringify({ ok: false, error: { code: 'not_found', rule: '', next: '' } }),
       }));
       await page.setViewportSize({ width: 160, height: 400 });
       await page.goto(world.url + '/app/agents?project=default');
-      await page.getByText('This information is unavailable.', { exact: true }).waitFor({ timeout: 7500 });
+      await page.getByText('This daemon shows agents for the selected project only.', { exact: true }).waitFor({ timeout: 7500 });
       const scroll = await page.evaluate(() => document.documentElement.scrollWidth);
       assert(scroll <= 161, 'degraded agents scrolled');
     } else {
@@ -59,10 +81,21 @@ await withWorld(name, async world => {
         assert.equal(canary, undefined);
       }
     }
+    if (name === 'many-projects') {
+      await page.goto(world.url + '/app/agents?project=org');
+      await page.getByText(sharedId, { exact: true }).first().waitFor();
+      await page.getByText('web builder', { exact: true }).waitFor();
+      const roster = page.getByTestId('agents-body');
+      await roster.getByText('Live sessions 2', { exact: true }).waitFor();
+      for (const width of [160, 320, 768, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+      }
+    }
     const probe = world.command(['token', 'create', '--role', 'builder', '--machine', 'agents-probe', '--project', 'default']);
     const token = probe.split('\n').find(line => line.startsWith('token: '))?.slice('token: '.length).trim() ?? '';
     assert(token.startsWith('hb-'), 'The probe did not return a role token');
-    for (const path of ['/v1/settings', '/v1/about', '/v1/agents?project=default']) {
+    for (const path of ['/v1/settings', '/v1/about', '/v1/agents?project=default', '/v1/agents/all']) {
       const response = await context.request.get(world.url + path, { headers: { Authorization: 'Bearer ' + token } });
       assert.equal(response.status(), 403, path);
       const body = await response.text();

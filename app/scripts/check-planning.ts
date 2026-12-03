@@ -8,7 +8,7 @@ import { pairForTest } from './native-pair';
 import { withWorld } from './world';
 
 async function fits(page: Page) {
-  for (const width of [160, 320, 1280]) {
+  for (const width of [160, 320, 768, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     await page.waitForFunction(wide => {
       const nav = document.querySelector('[role="navigation"]');
@@ -28,6 +28,37 @@ async function submit(page: Page, endpoint: RegExp) {
   assert(reply.ok() && payload.ok, JSON.stringify(payload));
   await page.getByText('Proposal filed for review.', { exact: true }).waitFor();
   return String(payload.result.record_id);
+}
+
+if (process.argv[2] === 'org-sharing') {
+  await withWorld('org-sharing', async world => {
+    const { id, approval } = await world.proposeSharedPersona();
+    const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(7500);
+      await pairForTest(page, world.pairLink('Shared persona fixture'));
+      const impact = page.getByTestId('inheritance-impact');
+      const document = world.url + '/app/product/document/' + encodeURIComponent(id) + '?project=org';
+      await page.goto(world.url + '/app/needs/' + encodeURIComponent('approval:' + approval.id) + '?project=org');
+      await impact.getByText('Inherited by web (persona)', { exact: true }).waitFor();
+      await impact.getByText(/Tasks already claimed keep/).waitFor();
+      await fits(page);
+      await page.goto(document);
+      await impact.getByText(/Approving changes/).waitFor();
+      await fits(page);
+      await world.owner('/v1/approvals/' + encodeURIComponent(approval.id) + '/decide?project=org',
+        { decision: 'approve', summary_hash: approval.summary_hash });
+      await page.goto(document);
+      await impact.getByText('Inherited by web (persona)', { exact: true }).waitFor();
+      assert.equal(await impact.getByText(/Approving changes/).count(), 0);
+      await fits(page);
+      console.log('Shared persona impact verified before and after approval at four widths');
+    } finally {
+      await browser.close();
+    }
+  });
+  process.exit(0);
 }
 
 await withWorld('empty', async world => {

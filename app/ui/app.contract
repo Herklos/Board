@@ -245,6 +245,7 @@ shape InboxItem
   hash: string
   recordId: string
   evidence: string
+  impact: string
 
 shape Waiting
   id: string
@@ -302,12 +303,20 @@ shape SettingsPath
   kind: string
   value: string
 
+shape Inheritance
+  key: string
+  project: string
+  query: string
+  kinds: string
+
 shape SettingsProject
   key: string
   name: string
   engine: string
   content: string
   paths: SettingsPath[]
+  inherits: Inheritance[]
+  inheritedBy: Inheritance[]
 
 shape SettingsView
   ok: bool
@@ -325,6 +334,7 @@ shape SettingsView
   schema: string
   appSource: string
   uptime: string
+  rolesLibrary: string
 
 shape AgentFlag
   text: string
@@ -379,6 +389,7 @@ shape AgentsView
   rule: string
   next: string
   quietLine: string
+  projectOnly: bool
   roles: AgentRole[]
   identities: AgentIdentity[]
 
@@ -509,6 +520,7 @@ shape ProductDocument
   body: string
   fields: string
   historyError: string
+  impact: string
   revisions: Revision[]
 
 shape Swatch
@@ -831,7 +843,7 @@ component Ui
               text labels.signIn
       else if session.signedIn
         row min-height="100dvh" flex-direction=(wide ? "row" : "column")
-          column background-color="surface" min-width=(wide ? 232 : 0) padding=16 gap=16
+          column background-color="surface" width=(wide ? "232px" : "auto") min-width=(wide ? 232 : 0) padding=16 gap=16
             text labels.brand color="accent-ink" font-weight=600
             select class=Field value=session.project change=selectProject aria-label=labels.project testId="project"
               for name in session.projects key=name
@@ -1025,7 +1037,7 @@ component InboxView
                     text item.age color="muted" font-size=12
                 text item.title role="heading" aria-level=2 font-size=26 font-weight=600 overflow-wrap="anywhere"
                 if item.flow != ""
-                  text item.flow font-family="ui-monospace" font-size=12 color="muted"
+                  text item.flow font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
                 if verdict.decision != ""
                   column background-color="ground" padding=12 border-radius=12 gap=6
                     text labels.verifier font-weight=600
@@ -1040,8 +1052,7 @@ component InboxView
                 if item.kind == "approval"
                   text labels.untrusted color="muted" font-size=13
                 text item.summary white-space="pre-wrap" overflow-wrap="anywhere"
-                if item.hash != ""
-                  text `${labels.fingerprint} ${item.hash.slice(0, 12)}` color="muted" font-family="ui-monospace" font-size=12
+                InheritanceImpact(impact=item.impact, pending=true)
                 DecisionControls(item=item, labels=labels, busy=busy, decide=decide)
               case none
                 text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
@@ -1471,11 +1482,17 @@ component SettingsBody
       else if section == "projects"
         if data.projects.length == 0
           text labels.none color="muted" role="status"
+        if data.rolesLibrary != ""
+          text `Roles library · ${data.rolesLibrary}` testId="roles-library" overflow-wrap="anywhere"
         for project in data.projects key=project.key
           column class=Card padding=16 gap=6 width="100%" min-width=0 box-sizing="border-box"
             text project.name font-weight=600 overflow-wrap="anywhere"
             text `${labels.engine} ${project.engine}` overflow-wrap="anywhere"
             text `${labels.content} ${project.content}` overflow-wrap="anywhere"
+            for rule in project.inherits key=rule.key
+              ProjectInheritance(rule=rule, label="Inherits from")
+            for rule in project.inheritedBy key=rule.key
+              ProjectInheritance(rule=rule, label="Inherited by")
             for path in project.paths key=path.key
               text `${path.kind == "config" ? labels.configDir : labels.database} ${path.value}` overflow-wrap="anywhere"
       else if section == "network"
@@ -1512,6 +1529,8 @@ component AgentsScreen
           button class=Secondary press=retry align-self="start"
             text labels.retry
       else
+        if data.projectOnly
+          text "This daemon shows agents for the selected project only." role="status" overflow-wrap="anywhere"
         if data.quietLine != ""
           text data.quietLine color="ink-3" overflow-wrap="anywhere"
         text labels.rolesHeading role="heading" aria-level=2 font-weight=600
@@ -1813,6 +1832,7 @@ component ProductDocumentScreen
             link class=NavLink href=(path("theme", data.id) + projectQuery)
               text "Theme preview"
         column class=Card padding=16 gap=8
+          InheritanceImpact(impact=data.impact, pending=data.status == "pending")
           text (data.approved ? "Approved document" : "Draft document") class=SectionTitle role="heading" aria-level=2
           text (data.body == "" ? "No document text." : data.body) class=ReadingText
           text "Fields" font-weight=600
@@ -2017,3 +2037,25 @@ component ProposalForm
             box
         button class=Primary press=submit align-self="start" disabled=(pending(filed) or token.key == "" or (product and pending(template)))
           text "File proposal"
+
+component ProjectInheritance
+  props
+    rule: Inheritance
+    label: string
+  view
+    row gap=4 flex-wrap="wrap" min-width=0
+      text label overflow-wrap="anywhere"
+      link class=NavLink href=(path("settingsProjects") + rule.query) min-width=0 max-width="100%" box-sizing="border-box"
+        text rule.project overflow-wrap="anywhere"
+      text rule.kinds overflow-wrap="anywhere" min-width=0
+
+component InheritanceImpact
+  props
+    impact: string
+    pending: bool
+  view
+    if impact != ""
+      column gap=4 min-width=0 testId="inheritance-impact"
+        text `Inherited by ${impact}` overflow-wrap="anywhere"
+        if pending
+          text "Approving changes what these projects receive on their next claims. Tasks already claimed keep what they were given." overflow-wrap="anywhere"

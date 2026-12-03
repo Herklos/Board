@@ -90,6 +90,13 @@ await withWorld(name, async world => {
           await page.getByRole('heading', { name: heading, exact: true }).waitFor({ timeout: 7500 });
           await page.getByText(text, { exact: false }).locator('visible=true').first().waitFor();
         }
+        if (name === 'many-projects' && path.endsWith('/projects')) {
+          await page.getByTestId('roles-library').getByText(/builder/).waitFor();
+          await page.getByText('Inherits from', { exact: true }).waitFor();
+          await page.getByText('Inherited by', { exact: true }).waitFor();
+          assert.equal(await page.getByRole('link', { name: 'org', exact: true }).getAttribute('href'),
+            '/app/settings/projects?project=org');
+        }
         await fits(page, width);
       }
       await page.goto(world.url + '/app/board?project=default');

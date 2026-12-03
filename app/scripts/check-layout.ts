@@ -93,6 +93,13 @@ await withWorld(name, async world => {
     { name: 'settings-timing', path: '/app/settings/timing' },
     { name: 'settings-about', path: '/app/settings/about' },
   ];
+  if (name === 'many-projects' && screenFilter.startsWith('shared-')) {
+    const { id, approval } = await world.proposeSharedPersona();
+    screens.push(
+      { name: 'shared-document', path: '/app/product/document/' + encodeURIComponent(id) + '?project=org' },
+      { name: 'shared-approval', path: '/app/needs/' + encodeURIComponent('approval:' + approval.id) + '?project=org' },
+    );
+  }
   try {
     const signedIn = await browser.newContext();
     await pairForTest(await signedIn.newPage(), world.pairLink('Layout test'));
@@ -125,6 +132,10 @@ await withWorld(name, async world => {
           await page.goto(href, { timeout: 5000 });
           if (screen.name === 'pair') await page.getByRole('heading', { name: 'Pair this device' }).waitFor({ timeout: 5000 });
           else await page.getByTestId('page-title').waitFor({ timeout: 5000 });
+          if (screen.name.startsWith('shared-')) await page.getByTestId('inheritance-impact').waitFor({ timeout: 5000 });
+          if (name === 'many-projects' && screen.name === 'settings-projects') {
+            await page.getByTestId('roles-library').waitFor({ timeout: 5000 });
+          }
           if (screen.name === 'inbox') await page.getByTestId('inbox-list').waitFor({ timeout: 5000 });
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
           const screenshot = join(dir, `${screen.name}-${width}x${height}.png`);
