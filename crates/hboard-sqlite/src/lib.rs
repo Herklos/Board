@@ -3084,3 +3084,4 @@ mod migration_tests {
 }
 
 pub mod devices;
+pub mod settings;
