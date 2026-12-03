@@ -4,6 +4,80 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// One timing key that can be overridden by the owner.
+#[derive(Debug)]
+pub struct TimingKey {
+    /// Name in daemon.yaml and the settings API.
+    pub name: &'static str,
+    /// Unit displayed by the settings UI.
+    pub unit: &'static str,
+    /// Inclusive upper bound for app overrides.
+    pub max: i64,
+    /// Read the corresponding baseline configuration value.
+    pub read: fn(&DaemonConfig) -> i64,
+}
+
+/// The complete owner-editable timing allow-list. Every minimum is one.
+pub const TIMING_KEYS: [TimingKey; 6] = [
+    TimingKey {
+        name: "lease_build_minutes",
+        unit: "minutes",
+        max: 10_080,
+        read: |cfg| cfg.lease_build_minutes,
+    },
+    TimingKey {
+        name: "lease_review_minutes",
+        unit: "minutes",
+        max: 10_080,
+        read: |cfg| cfg.lease_review_minutes,
+    },
+    TimingKey {
+        name: "inactivity_minutes",
+        unit: "minutes",
+        max: 10_080,
+        read: |cfg| cfg.inactivity_minutes,
+    },
+    TimingKey {
+        name: "max_leased_per_harness",
+        unit: "leases",
+        max: 100,
+        read: |cfg| cfg.max_leased_per_harness,
+    },
+    TimingKey {
+        name: "approval_reminder_hours",
+        unit: "hours",
+        max: 8_760,
+        read: |cfg| cfg.approval_reminder_hours,
+    },
+    TimingKey {
+        name: "device_idle_days",
+        unit: "days",
+        max: 365,
+        read: |cfg| cfg.device_idle_days,
+    },
+];
+
+#[cfg(test)]
+mod timing_tests {
+    use super::{DaemonConfig, TIMING_KEYS};
+
+    #[test]
+    fn owner_timing_allow_list_matches_daemon_defaults() {
+        let defaults = DaemonConfig::default();
+        assert_eq!(
+            TIMING_KEYS.map(|key| (key.name, (key.read)(&defaults))),
+            [
+                ("lease_build_minutes", 120),
+                ("lease_review_minutes", 30),
+                ("inactivity_minutes", 40),
+                ("max_leased_per_harness", 2),
+                ("approval_reminder_hours", 24),
+                ("device_idle_days", 90),
+            ]
+        );
+    }
+}
+
 /// Daemon configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
