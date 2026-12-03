@@ -18,6 +18,8 @@ test covers totals, malformed cross-project rows and nullable counts.
 `check-inbox-all.ts --real` also loads the aggregate in Chromium against the
 real `many-projects` daemon fixture.
 
-The UI gate reported 92 tests. The real-daemon run used the local PL-81
-source revision; the new aggregate browser check did not run against
-separate hostile or degraded real-daemon fixtures.
+The UI gate reported 92 tests. `check-accessibility.ts` covers the
+aggregate at 160, 320, 768 and 1280 px. `check-layout.ts` includes an
+`inbox-all` screen for the `many-projects` world. `check-inbox-all.ts
+--real` loads the aggregate on `many-projects` and confirms single-project
+`hostile` and `degraded` worlds omit the All projects control.

@@ -128,6 +128,32 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
     await hostile.close();
   }
 
+  const aggregate = await browser.newContext({
+    extraHTTPHeaders: { 'X-HBoard-Fixture-World': 'many-projects' }, reducedMotion: 'reduce',
+  });
+  try {
+    await aggregate.request.post(new URL('/login', origin).href, { data: { secret: 'fake-ui-secret' } });
+    for (const width of [160, 320, 768, 1280]) {
+      const page = await aggregate.newPage();
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(new URL('/app/?project=default&inbox=all', origin).href);
+      await page.getByTestId('inbox-all').waitFor();
+      await page.getByTestId('inbox-all-totals').waitFor();
+      await page.getByTestId('inbox-project-error').getByText('scratch: store_error', { exact: true }).waitFor();
+      const row = page.getByTestId('inbox-all-item').first();
+      await row.focus();
+      assert(await row.evaluate(node => node === document.activeElement), 'Aggregate item is not keyboard-focusable');
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        'Aggregate inbox overflows at ' + width);
+      assert(!(await page.content()).includes('fake-ui-secret'));
+      assert(!(await page.content()).includes('fake-session'));
+      await page.close();
+    }
+    console.log('Aggregate inbox accessibility passed at 160, 320, 768 and 1280px.');
+  } finally {
+    await aggregate.close();
+  }
+
 }
 
 export async function checkLoopAccessibility(browser: Browser, origin: string | URL, hostile: boolean) {

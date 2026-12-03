@@ -47,24 +47,33 @@ try {
   await legacyPage.getByTestId('inbox-all-fallback').waitFor();
   await legacy.close();
   if (process.argv.includes('--real')) {
-    await withWorld('many-projects', async world => {
-      const context = await browser.newContext();
-      try {
-        const secret = (await Bun.file(`${world.folder}/home/.hboard/ui-secret`).text()).trim();
-        const login = await context.request.post(`${world.url}/login`, {
-          headers: { Origin: world.url }, data: { secret },
-        });
-        assert.equal(login.status(), 200);
-        const page = await context.newPage();
-        const aggregate = page.waitForResponse(response => new URL(response.url()).pathname === '/v1/needs-you/all');
-        await page.goto(`${world.url}/app/?project=default&inbox=all`);
-        assert.equal((await aggregate).status(), 200);
-        await page.getByTestId('inbox-all-totals').waitFor();
-        assert(await page.getByTestId('inbox-project').count() >= 3);
-      } finally {
-        await context.close();
-      }
-    });
+    for (const worldName of ['many-projects', 'hostile', 'degraded'] as const) {
+      await withWorld(worldName, async world => {
+        const context = await browser.newContext();
+        try {
+          const secret = (await Bun.file(`${world.folder}/home/.hboard/ui-secret`).text()).trim();
+          const login = await context.request.post(`${world.url}/login`, {
+            headers: { Origin: world.url }, data: { secret },
+          });
+          assert.equal(login.status(), 200);
+          const page = await context.newPage();
+          if (worldName === 'many-projects') {
+            const aggregate = page.waitForResponse(response => new URL(response.url()).pathname === '/v1/needs-you/all');
+            await page.goto(`${world.url}/app/?project=default&inbox=all`);
+            assert.equal((await aggregate).status(), 200);
+            await page.getByTestId('inbox-all-totals').waitFor();
+            assert(await page.getByTestId('inbox-project').count() >= 3);
+          } else {
+            await page.goto(`${world.url}/app/?project=default`);
+            await page.getByTestId('page-title').waitFor();
+            assert.equal(await page.getByTestId('inbox-all-link').count(), 0,
+              worldName + ' is a single-project world and must not offer All projects');
+          }
+        } finally {
+          await context.close();
+        }
+      });
+    }
   }
 } finally {
   await browser.close();

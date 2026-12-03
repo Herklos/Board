@@ -97,6 +97,9 @@ await withWorld(name, async world => {
     { name: 'settings-timing', path: '/app/settings/timing' },
     { name: 'settings-about', path: '/app/settings/about' },
   ];
+  if (name === 'many-projects') {
+    screens.push({ name: 'inbox-all', path: '/app/?project=default&inbox=all' });
+  }
   if (name === 'many-projects' && screenFilter.startsWith('shared-')) {
     const { id, approval } = await world.proposeSharedPersona();
     screens.push(
@@ -144,6 +147,7 @@ await withWorld(name, async world => {
             await page.getByTestId('roles-library').waitFor({ timeout: 5000 });
           }
           if (screen.name === 'inbox') await page.getByTestId('inbox-list').waitFor({ timeout: 5000 });
+          if (screen.name === 'inbox-all') await page.getByTestId('inbox-all').waitFor({ timeout: 5000 });
           if (screen.name === 'questions') await page.getByTestId('questions-list').waitFor({ timeout: 5000 });
           if (screen.name === 'inbox' && mockLoop && loopWorld(name).inbox.stuck_sessions?.length) {
             await page.getByTestId('stuck-sessions').waitFor({ timeout: 5000 });
