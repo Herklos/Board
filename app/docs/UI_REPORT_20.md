@@ -46,3 +46,20 @@ The daemon was built with `CARGO_TARGET_DIR=/home/claude/board/target`. The scra
 - N3-2: pass_up's note is checked for length and then discarded; no `pass_up_note` is sent.
 - N3-3: the asker's role is not sent (only `asked_by_session`).
 - N3-4: an answer to an already-answered question returns 200 with the first answer, not a refusal.
+
+## Verification on the owner's machine
+
+Merged `origin/main` at `21fa82e` into the published branch. Exact at `ee29a95e6`, Bun 1.4.2 and Chrome 158 ran locally.
+
+| Command | Result |
+| --- | --- |
+| `bash app/scripts/ui-verify.sh` | Passed. Exact compiled with zero warnings, 9 contract tests and 61 Bun tests passed, source and bundle checks passed, and the Chrome suite (including check-accessibility.ts) completed. The gate reported 91 checks. |
+| `cargo build -q -p hboard` | Passed and provided the daemon for the browser fixtures. |
+| `source app/scripts/exact-env.sh && "$bun_bin" app/scripts/check-questions.ts solo-day` and the same command with `hostile` | Passed in both real-daemon worlds. Each verified listing, Escape, the visible byte limit, blank and oversize refusal, successful answer with agent read-back, and an answer from another session. |
+| `bash app/scripts/e2e-ui.sh layout hostile WIDTH questions` for 160, 320, 768 and 1280 | Four passes. No horizontal overflow, clipped text, or contrast issues. Tab stops had visible focus. |
+
+The inbox filter test counted question record links alongside approval and hold cards. It now scopes the original counts and keyboard assertion to the cards. The concurrent-answer test had an ordering race and expected zero remaining rows even in worlds with more than two questions. It now answers on the daemon before forwarding the browser's POST, checks the exact remaining count and verifies the IDs still pending. The app used to unmount the entire Questions component after the last row disappeared. The component now keeps the answer status mounted across that refresh so the owner can read the stored answer and reload notice.
+
+The Chrome run verified that Questions precedes the filter row and that the empty text is absent while questions exist. I inspected the 320 px hostile screenshot, where the script and image strings appear literally. The contract defines the question list separately from approval and hold rows and specifies no UI filter count, so the existing separate Questions count stays. The owner record route still has no documented `questions` field. The detail block renders it when provided and the existing N3-1 request remains open.
+
+The verification changes are committed on `ui/questions`; the report follows that commit on the same branch.
