@@ -338,15 +338,23 @@ async fn pass_up_reaches_person_inbox() {
         .unwrap();
     clock.advance(2);
     let third = qid(&engine.ask(&sid, "step-1", "still open?", "a3").unwrap());
-    let inbox = client
+    let bytes = client
         .get(format!("{base}/v1/needs-you"))
         .header("Cookie", format!("hboard_ui={secret}"))
         .send()
         .await
         .unwrap()
-        .json::<serde_json::Value>()
+        .text()
         .await
         .unwrap();
+    let inbox: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+    let expected = format!(
+        r#"{{"approvals":[],"needs_check":[],"holds":[],"waiting_spec_rows":[],"drift":[],"questions":{},"stuck_sessions":[]}}"#,
+        inbox.json_field("questions")
+    );
+    assert_eq!(bytes, expected);
+    assert!(bytes.contains(r#""asked_by_role":"builder""#));
+    assert!(bytes.contains(r#""pass_up_note":"see the person""#));
     let questions = inbox
         .get("questions")
         .and_then(serde_json::Value::as_array)
@@ -407,7 +415,7 @@ async fn pass_up_reaches_person_inbox() {
         .get("questions")
         .and_then(serde_json::Value::as_array)
         .unwrap();
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 2);
     let answered = all
         .iter()
         .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(first.as_str()))
@@ -476,19 +484,10 @@ fn answer_visible_in_read_item() {
         .get("questions")
         .and_then(serde_json::Value::as_array)
         .unwrap();
-    assert_eq!(questions.len(), 2);
-    let open_row = questions
+    assert_eq!(questions.len(), 1);
+    assert!(questions
         .iter()
-        .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(open_id.as_str()))
-        .unwrap();
-    assert_eq!(
-        open_row.get("state").and_then(serde_json::Value::as_str),
-        Some("open")
-    );
-    assert!(open_row
-        .get("answer")
-        .and_then(serde_json::Value::as_str)
-        .is_none());
+        .all(|row| row.json_field("id").as_str() != Some(open_id.as_str())));
     let answered = questions
         .iter()
         .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(answered_id.as_str()))
@@ -541,6 +540,8 @@ async fn person_answer_requires_cookie() {
             record_id: "default#1".into(),
             step_id: "step-1".into(),
             asked_by_session: "sess".into(),
+            asked_by_role: None,
+            pass_up_note: None,
             state: "passed".into(),
             question: "which file?".into(),
             answer: None,
@@ -556,6 +557,8 @@ async fn person_answer_requires_cookie() {
             record_id: "default#1".into(),
             step_id: "step-1".into(),
             asked_by_session: "sess".into(),
+            asked_by_role: None,
+            pass_up_note: None,
             state: "open".into(),
             question: "hidden?".into(),
             answer: None,
@@ -571,6 +574,8 @@ async fn person_answer_requires_cookie() {
             record_id: "default#1".into(),
             step_id: "step-1".into(),
             asked_by_session: "sess".into(),
+            asked_by_role: None,
+            pass_up_note: None,
             state: "passed".into(),
             question: "oversized target".into(),
             answer: None,
@@ -1029,6 +1034,8 @@ fn answered_and_withdrawn_question_invariant() {
             record_id: "default#1".into(),
             step_id: step_id.into(),
             asked_by_session: "sess".into(),
+            asked_by_role: None,
+            pass_up_note: None,
             state: state.into(),
             question: "q".into(),
             answer: answer.map(str::to_string),
@@ -1076,6 +1083,9 @@ async fn questions_cli_lists_and_answers() {
         let home = temp_dir("cli-home");
         let project = temp_dir("cli-proj");
         copy_dir(&repo_root().join(".hboard"), &project.join(".hboard"));
+        let roles = project.join(".hboard/roles.yaml");
+        let text = std::fs::read_to_string(&roles).unwrap();
+        std::fs::write(&roles, text.replace("[read, write, shell]", "[read, write, shell, coordinate]")).unwrap();
         let db_path = project.join("board.db");
         std::fs::create_dir_all(home.join(".hboard")).unwrap();
         std::fs::write(
@@ -1196,6 +1206,19 @@ async fn questions_cli_lists_and_answers() {
             .unwrap();
         assert_eq!(asked.json_field("ok"), true, "{asked}");
         let id = asked.json_field("result").json_field("question_id").as_str().unwrap().to_string();
+        assert_eq!(asked.json_field("result").json_field("state"), "open");
+        let passed = client.post(format!("{base}/v1/call/pass_up"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({"session_id": sid, "question_id": id, "note": "The check needs a path."}))
+            .send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+        assert_eq!(passed.json_field("ok"), true, "{passed}");
+        let inbox = client.get(format!("{base}/v1/needs-you"))
+            .header("Cookie", format!("hboard_ui={secret}"))
+            .send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+        let questions = inbox.json_field("questions").as_array().unwrap();
+        let question = questions.first().unwrap();
+        assert_eq!(question.json_field("asked_by_role"), "builder");
+        assert_eq!(question.json_field("pass_up_note"), "The check needs a path.");
         let listed = run_cli(&home, &project, &["questions", "--url", &base, "list"]);
         assert!(listed.status.success(), "{}", String::from_utf8_lossy(&listed.stderr));
         let list_out = String::from_utf8_lossy(&listed.stdout);
@@ -1226,6 +1249,10 @@ async fn questions_cli_lists_and_answers() {
         let rows = questions.as_array().unwrap();
         let row = rows.iter().find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str())).unwrap();
         assert_eq!(row.get("answer").and_then(serde_json::Value::as_str), Some("CANARY"));
+        let record_view = client.get(format!("{base}/v1/records/{}", record.replace('#', "%23")))
+            .header("Cookie", format!("hboard_ui={secret}"))
+            .send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+        assert_eq!(record_view.json_field("questions"), item.json_field("result").json_field("questions"));
         if let Some(child) = guard.0.as_mut() {
             let _ = child.start_kill();
             let _ = child.wait().await;
@@ -1246,4 +1273,200 @@ fn questions_cli_daemon_down_exits_2() {
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("hboard up"), "{err}");
+}
+
+#[test]
+fn open_question_is_not_in_a_role_view() {
+    let (engine, _, _) = open(true);
+    let asker = hold(&engine);
+    let lead = join_as(&engine, "lead-token", "lead", "lead-visibility");
+    let id = qid(&engine
+        .ask(&asker, "step-1", "private", "ask-visibility")
+        .unwrap());
+    for session in [&asker, &lead] {
+        assert_eq!(
+            engine
+                .read_item(session, "default#1")
+                .unwrap()
+                .json_field("questions"),
+            &serde_json::json!([])
+        );
+    }
+    engine
+        .pass_up(&lead, &id, "owner only", "up-visibility")
+        .unwrap();
+    assert_eq!(
+        engine
+            .read_item(&lead, "default#1")
+            .unwrap()
+            .json_field("questions"),
+        &serde_json::json!([])
+    );
+    let asker_view = engine.read_item(&asker, "default#1").unwrap();
+    assert!(!asker_view.to_string().contains("owner only"));
+}
+
+#[tokio::test]
+async fn owner_record_shows_questions_in_every_state() {
+    let (engine, store, clock) = open(true);
+    for state in ["open", "passed", "answered", "withdrawn"] {
+        store
+            .create_question(&Question {
+                id: state.into(),
+                project: "default".into(),
+                record_id: "default#1".into(),
+                step_id: "step-1".into(),
+                asked_by_session: "session".into(),
+                asked_by_role: Some("builder".into()),
+                pass_up_note: None,
+                state: state.into(),
+                question: format!("{state} question"),
+                answer: (state == "answered").then(|| "the answer".into()),
+                answered_by: (state == "answered").then(|| "person".into()),
+                created_at: clock.now_string(),
+                answered_at: (state == "answered").then(|| clock.now_string()),
+            })
+            .unwrap();
+    }
+    let (base, secret) = serve(engine, clock).await;
+    let result = reqwest::Client::new()
+        .get(format!("{base}/v1/records/default%231"))
+        .header("Cookie", format!("hboard_ui={secret}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    let states = result.json_field("questions").as_array().unwrap();
+    assert_eq!(
+        states
+            .iter()
+            .map(|q| q.json_field("state").as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["answered", "open", "passed", "withdrawn"]
+    );
+    let open = states
+        .iter()
+        .find(|q| q.json_field("state") == "open")
+        .unwrap();
+    assert!(open.json_field("answer").is_null());
+}
+
+#[tokio::test]
+async fn pass_up_note_is_stored_cleaned_and_shown() {
+    let (engine, store, clock) = open(true);
+    let asker = hold(&engine);
+    let lead = join_as(&engine, "lead-token", "lead", "lead-note");
+    let id = qid(&engine
+        .ask(&asker, "step-1", "which path?", "ask-note")
+        .unwrap());
+    engine
+        .pass_up(&lead, &id, "  <img onerror=canary>\0\u{001b}  ", "up-note")
+        .unwrap();
+    assert_eq!(
+        store.get_question(&id).unwrap().pass_up_note.as_deref(),
+        Some("<img onerror=canary>")
+    );
+    let (base, secret) = serve(engine, clock).await;
+    let client = reqwest::Client::new();
+    for path in ["/v1/needs-you", "/v1/owner/questions"] {
+        let response = client
+            .get(format!("{base}{path}"))
+            .header("Cookie", format!("hboard_ui={secret}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        let item = response
+            .json_field("questions")
+            .as_array()
+            .unwrap()
+            .first()
+            .unwrap();
+        assert_eq!(item.json_field("pass_up_note"), "<img onerror=canary>");
+        assert_eq!(item.json_field("asked_by_role"), "builder");
+    }
+}
+
+#[test]
+fn pass_up_note_over_two_kib_is_refused() {
+    let (engine, store, _) = open(true);
+    let asker = hold(&engine);
+    let lead = join_as(&engine, "lead-token", "lead", "lead-large");
+    let id = qid(&engine
+        .ask(&asker, "step-1", "which path?", "ask-large")
+        .unwrap());
+    for size in [2049, 100 * 1024] {
+        let note = format!("<img onerror=canary>\0{}", "x".repeat(size));
+        assert_eq!(
+            refusal(engine.pass_up(&lead, &id, &note, "up-large").unwrap_err()),
+            "too_large"
+        );
+        let row = store.get_question(&id).unwrap();
+        assert_eq!(row.state, "open");
+        assert!(row.pass_up_note.is_none());
+    }
+}
+
+#[tokio::test]
+async fn same_text_replay_is_200() {
+    let (engine, _, clock) = open(false);
+    let asker = hold(&engine);
+    let id = qid(&engine
+        .ask(&asker, "step-1", "which path?", "ask-replay")
+        .unwrap());
+    let (base, secret) = serve(engine, clock).await;
+    let client = reqwest::Client::new();
+    let mut replies = Vec::new();
+    for answer in ["src/lib.rs", "src/lib.rs", "elsewhere"] {
+        let reply = client
+            .post(format!("{base}/v1/owner/questions/answer"))
+            .header("Cookie", format!("hboard_ui={secret}"))
+            .json(&serde_json::json!({"question_id": id, "answer": answer}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 200);
+        replies.push(reply.json::<serde_json::Value>().await.unwrap());
+    }
+    assert!(replies
+        .windows(2)
+        .all(|pair| matches!(pair, [left, right] if left == right)));
+}
+
+#[tokio::test]
+async fn withdrawn_question_still_refuses() {
+    let (engine, store, clock) = open(false);
+    let asker = hold(&engine);
+    let id = qid(&engine
+        .ask(&asker, "step-1", "which path?", "ask-withdrawn")
+        .unwrap());
+    let mut row = store.get_question(&id).unwrap();
+    row.state = "withdrawn".into();
+    store.update_question(&row).unwrap();
+    let (base, secret) = serve(engine, clock).await;
+    let reply = reqwest::Client::new()
+        .post(format!("{base}/v1/owner/questions/answer"))
+        .header("Cookie", format!("hboard_ui={secret}"))
+        .json(&serde_json::json!({"question_id": id, "answer": "too late"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 409);
+    assert_eq!(
+        reply
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+            .json_field("error")
+            .json_field("code"),
+        "wrong_state"
+    );
 }

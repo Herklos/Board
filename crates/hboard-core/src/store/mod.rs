@@ -184,6 +184,12 @@ pub struct Question {
     pub step_id: String,
     /// Session that asked.
     pub asked_by_session: String,
+    /// Role captured at ask time. Absent for legacy questions with no surviving session.
+    #[serde(skip)]
+    pub asked_by_role: Option<String>,
+    /// Cleaned coordinator note, visible only in owner inbox projections.
+    #[serde(skip)]
+    pub pass_up_note: Option<String>,
     /// `open`, `passed`, `answered`, or `withdrawn`.
     pub state: String,
     /// The question text. At most 2 KiB after the caller's limit check.
@@ -1117,6 +1123,22 @@ pub trait Store: Send + Sync {
     fn list_questions(&self, project: &str) -> Result<Vec<Question>, StoreError> {
         let _ = project;
         Ok(vec![])
+    }
+    /// Questions on a record in project order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the adapter's read error.
+    fn list_questions_for_record(
+        &self,
+        project: &str,
+        record_id: &str,
+    ) -> Result<Vec<Question>, StoreError> {
+        Ok(self
+            .list_questions(project)?
+            .into_iter()
+            .filter(|q| q.record_id == record_id)
+            .collect())
     }
     /// Questions on `step_id`, oldest `created_at` then id.
     ///

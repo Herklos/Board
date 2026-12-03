@@ -472,3 +472,49 @@ fn schema_9_database_keeps_its_row_and_writes_pre_v9_backup() {
     drop(store);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn asked_by_role_survives_the_session() {
+    let (path, old) = database_at("question-metadata", 12);
+    old.execute_batch(
+        "INSERT INTO sessions (id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at)
+         VALUES ('s','a','builder','team','test','model','family','machine','t','t');
+         INSERT INTO questions (id, project, record_id, step_id, asked_by_session, state, question, created_at)
+         VALUES ('q','default','default#1','step','s','passed','which file?','t'),
+                ('unknown','default','default#1','step','gone','open','which test?','t');",
+    ).unwrap();
+    drop(old);
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(schema_version(&store), SCHEMA_VERSION);
+    let backup = rusqlite::Connection::open(store.pre_migration_backup().unwrap()).unwrap();
+    assert_eq!(
+        backup
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+        12
+    );
+    assert_eq!(
+        backup
+            .query_row("SELECT count(*) FROM questions", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+
+    let upgraded = rusqlite::Connection::open(&path).unwrap();
+    upgraded
+        .execute("DELETE FROM sessions WHERE id='s'", [])
+        .unwrap();
+    let question = store.get_question("q").unwrap();
+    assert_eq!(question.asked_by_role.as_deref(), Some("builder"));
+    assert_eq!(question.question, "which file?");
+    assert!(question.pass_up_note.is_none());
+    assert!(store
+        .get_question("unknown")
+        .unwrap()
+        .asked_by_role
+        .is_none());
+}

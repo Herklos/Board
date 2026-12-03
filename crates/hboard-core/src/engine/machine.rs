@@ -19,7 +19,7 @@ mod documents;
 const QUESTION_MAX_BYTES: usize = 2 * 1024;
 /// N3: answer text, before sanitizing.
 const ANSWER_MAX_BYTES: usize = 8 * 1024;
-/// N3: `pass_up` note, before sanitizing. The note is not stored.
+/// N3: `pass_up` note, before sanitizing.
 const PASS_NOTE_MAX_BYTES: usize = 2 * 1024;
 /// N5: landing failure text kept on the step, in characters.
 const LANDING_DETAIL_MAX: usize = 2 * 1024;
@@ -2443,17 +2443,21 @@ impl Engine {
     /// [`EngineError::Store`] when the store read or write fails.
     pub fn read_item(&self, session_id: &str, record_id: &str) -> Result<CallResult, EngineError> {
         let store: &dyn Store = &*self.store;
-        let _sess = self.session(store, session_id)?;
+        let session = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         self.run_tx(|store| {
             let rec = store
                 .get_record(record_id)
                 .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
             let verdicts = store.list_verdicts_for_record(record_id)?;
-            let questions = store.list_questions(&self.config.project)?;
+            let questions = store.list_questions_for_record(&self.config.project, record_id)?;
             let questions: Vec<Question> = questions
                 .into_iter()
-                .filter(|q| q.record_id == record_id)
+                .filter(|q| {
+                    q.state != "open"
+                        && (q.asked_by_session == session_id
+                            || q.asked_by_role.as_deref() == Some(session.role.as_str()))
+                })
                 .collect();
             let canon = canon::frozen_canon(store, &rec)?;
             let mut result = serde_json::json!({
@@ -4954,7 +4958,7 @@ impl Engine {
         if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
-        let _sess = self.session(store, session_id)?;
+        let sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let step = store
             .get_step(step_id)
@@ -4994,6 +4998,8 @@ impl Engine {
             record_id: step.record_id.clone(),
             step_id: step.id,
             asked_by_session: session_id.to_string(),
+            asked_by_role: Some(sess.role),
+            pass_up_note: None,
             state: state.to_string(),
             question,
             answer: None,
@@ -5193,6 +5199,8 @@ impl Engine {
             return Err(Self::wrong_state(&q.state));
         }
         Self::limit_bytes(note, PASS_NOTE_MAX_BYTES, "note")?;
+        let note = sanitize_text(note);
+        q.pass_up_note = (!note.trim().is_empty()).then(|| note.trim().to_owned());
         q.state = "passed".into();
         store.update_question(&q)?;
         let result = serde_json::json!({

@@ -140,10 +140,19 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
          CREATE INDEX questions_step_created ON questions(step_id, created_at, id);
          CREATE INDEX questions_record ON questions(record_id);",
     ),
+    (
+        13,
+        "question owner metadata",
+        "ALTER TABLE questions ADD COLUMN asked_by_role TEXT;
+         ALTER TABLE questions ADD COLUMN pass_up_note TEXT;
+         UPDATE questions SET asked_by_role = (
+            SELECT role FROM sessions WHERE sessions.id = questions.asked_by_session
+         );",
+    ),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -1142,6 +1151,15 @@ impl Store for SqliteStore {
         list_questions(&c, project)
     }
 
+    fn list_questions_for_record(
+        &self,
+        project: &str,
+        record_id: &str,
+    ) -> Result<Vec<Question>, StoreError> {
+        let c = self.lock()?;
+        list_questions_for_record(&c, project, record_id)
+    }
+
     fn list_questions_for_step(&self, step_id: &str) -> Result<Vec<Question>, StoreError> {
         let c = self.lock()?;
         list_questions_for_step(&c, step_id)
@@ -2101,10 +2119,12 @@ fn row_to_question(r: &rusqlite::Row<'_>) -> rusqlite::Result<Question> {
         answered_by: r.get(8)?,
         created_at: r.get(9)?,
         answered_at: r.get(10)?,
+        asked_by_role: r.get(11)?,
+        pass_up_note: r.get(12)?,
     })
 }
 
-const QUESTION_COLS: &str = "id, project, record_id, step_id, asked_by_session, state, question, answer, answered_by, created_at, answered_at";
+const QUESTION_COLS: &str = "id, project, record_id, step_id, asked_by_session, state, question, answer, answered_by, created_at, answered_at, asked_by_role, pass_up_note";
 
 pub(crate) fn list_questions(c: &Connection, project: &str) -> Result<Vec<Question>, StoreError> {
     let mut stmt = c
@@ -2120,6 +2140,20 @@ pub(crate) fn list_questions(c: &Connection, project: &str) -> Result<Vec<Questi
         out.push(r.map_err(sql_err)?);
     }
     Ok(out)
+}
+
+fn list_questions_for_record(
+    c: &Connection,
+    project: &str,
+    record_id: &str,
+) -> Result<Vec<Question>, StoreError> {
+    let mut stmt = c.prepare(&format!(
+        "SELECT {QUESTION_COLS} FROM questions WHERE record_id=?1 AND project=?2 ORDER BY created_at ASC, id ASC"
+    )).map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![record_id, project], row_to_question)
+        .map_err(sql_err)?;
+    rows.map(|row| row.map_err(sql_err)).collect()
 }
 
 pub(crate) fn list_questions_for_step(
@@ -2180,7 +2214,7 @@ pub(crate) fn get_question(c: &Connection, id: &str) -> Result<Question, StoreEr
 pub(crate) fn create_question(c: &Connection, q: &Question) -> Result<(), StoreError> {
     c.execute(
         &format!(
-            "INSERT INTO questions ({QUESTION_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+            "INSERT INTO questions ({QUESTION_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)"
         ),
         params![
             q.id,
@@ -2193,7 +2227,9 @@ pub(crate) fn create_question(c: &Connection, q: &Question) -> Result<(), StoreE
             q.answer,
             q.answered_by,
             q.created_at,
-            q.answered_at
+            q.answered_at,
+            q.asked_by_role,
+            q.pass_up_note
         ],
     )
     .map_err(sql_err)?;
@@ -2202,7 +2238,7 @@ pub(crate) fn create_question(c: &Connection, q: &Question) -> Result<(), StoreE
 
 pub(crate) fn update_question(c: &Connection, q: &Question) -> Result<(), StoreError> {
     c.execute(
-        "UPDATE questions SET project=?2, record_id=?3, step_id=?4, asked_by_session=?5, state=?6, question=?7, answer=?8, answered_by=?9, created_at=?10, answered_at=?11 WHERE id=?1",
+        "UPDATE questions SET project=?2, record_id=?3, step_id=?4, asked_by_session=?5, state=?6, question=?7, answer=?8, answered_by=?9, created_at=?10, answered_at=?11, asked_by_role=?12, pass_up_note=?13 WHERE id=?1",
         params![
             q.id,
             q.project,
@@ -2214,7 +2250,9 @@ pub(crate) fn update_question(c: &Connection, q: &Question) -> Result<(), StoreE
             q.answer,
             q.answered_by,
             q.created_at,
-            q.answered_at
+            q.answered_at,
+            q.asked_by_role,
+            q.pass_up_note
         ],
     )
     .map_err(sql_err)?;
@@ -2734,6 +2772,14 @@ impl Store for TxView<'_> {
 
     fn list_questions(&self, project: &str) -> Result<Vec<Question>, StoreError> {
         list_questions(self.0, project)
+    }
+
+    fn list_questions_for_record(
+        &self,
+        project: &str,
+        record_id: &str,
+    ) -> Result<Vec<Question>, StoreError> {
+        list_questions_for_record(self.0, project, record_id)
     }
 
     fn list_questions_for_step(&self, step_id: &str) -> Result<Vec<Question>, StoreError> {

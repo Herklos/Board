@@ -10,7 +10,7 @@ Authentication is the UI secret cookie `hboard_ui` or a paired device cookie. A 
 
 `GET /v1/needs-you` is the inbox object, not wrapped in `ok`. Keys, in order:
 
-`approvals`, `needs_check`, `holds`, `waiting_spec_rows`, `drift`, `questions`.
+`approvals`, `needs_check`, `holds`, `waiting_spec_rows`, `drift`, `questions`, `stuck_sessions`.
 
 `questions` is only questions in state `passed`, oldest `created_at` first, then `id`. That order is independent of the approval order (DN-37). An open question is absent.
 
@@ -26,6 +26,8 @@ Each item:
   "state": "passed",
   "question": "which file?",
   "asked_by_session": "sess-1",
+  "asked_by_role": "builder",
+  "pass_up_note": "The check needs a path.",
   "created_at": "2026-01-01T00:00:00Z",
   "step": { "id": "step-1", "name": "", "role": "builder", "flow_index": 0, "state": "leased" },
   "record": { "id": "default#1", "kind": "task", "status": "open", "title": "Fix the gate" }
@@ -33,6 +35,27 @@ Each item:
 ```
 
 `id` is the question id. It is not a record id. `kind` is the string `question`. There is no `answer` field. `step` is present when the step row exists, with `id`, `name`, `role`, `flow_index`, `state`. `record` is present when the record is in the same project, with `id`, `kind`, `status`, and `workflow` or `title` when those exist. `record.workflow` is omitted when the record has none.
+
+When available, `asked_by_role` is the role recorded at ask time. Upgraded
+databases backfill it from surviving sessions. A legacy question whose
+session has already disappeared omits the field. `pass_up_note` is plain
+text and appears only when a coordinator supplied a nonempty note. The byte
+limit is 2048 before control-character cleaning and trimming.
+
+## Record detail
+
+`GET /v1/records/{id}` adds `questions` when the selected record has
+questions. Rows use the existing `read_item` fields and include `open`,
+`passed`, `answered` and `withdrawn`, ordered by creation time and id.
+
+```json
+{"questions":[{"id":"q-1","project":"default","record_id":"default#1","step_id":"step-1","asked_by_session":"sess-1","state":"open","question":"which file?","answer":null,"answered_by":null,"created_at":"2026-01-01T00:00:00Z","answered_at":null}]}
+```
+
+Role `read_item` omits open questions and questions belonging to other
+roles. A legacy question with no captured role is visible only to its
+original session once it leaves the open state. The inbox metadata is
+excluded from role responses.
 
 ## List
 
@@ -91,8 +114,8 @@ An answer that is only whitespace or control characters is empty after cleaning,
 
 ## What the UI must not assume
 
-- Needs-you and the owner list contain `passed` questions only. An open question stays with the coordinator.
-- Those items have no `answer` field. The answer is on this POST response, and on the asker's later `read_item` under `questions` (every state for that record, including the answer text).
-- A second POST returns the first answer. It does not replace the stored text.
+- Needs-you and the owner list contain `passed` questions only. An open question appears in owner record detail only.
+- Those items have no `answer` field. The answer is on this POST response, and in owner record detail, and on the asker's later `read_item` under `questions`.
+- A second POST returns the first answer. The current app uses that HTTP 200 body to show the stored text and reload the inbox when another session answered first.
 - `id` is the question id. Filing, approving, and holds use `record_id`.
 - Questions sort by `created_at`, then `id`. Approvals keep their own order (DN-37).

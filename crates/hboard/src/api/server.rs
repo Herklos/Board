@@ -1750,6 +1750,12 @@ fn passed_question_items(engine: &Engine) -> Result<Vec<Value>, StoreError> {
             "asked_by_session": q.asked_by_session,
             "created_at": q.created_at,
         });
+        if let Some(role) = q.asked_by_role {
+            insert_field(&mut item, "asked_by_role", json!(role));
+        }
+        if let Some(note) = q.pass_up_note {
+            insert_field(&mut item, "pass_up_note", json!(note));
+        }
         if let Some(step) = step_by_id.get(q.step_id.as_str()) {
             insert_field(&mut item, "step", slim_step(step));
         }
@@ -2588,6 +2594,15 @@ async fn record_detail(
                 json!({ "record": rec, "verdicts": verdicts, "steps": steps, "drifted": drifted });
             if let Some(object) = view.as_object_mut().filter(|_| !inherited_by.is_empty()) {
                 object.insert("inherited_by".into(), json!(inherited_by));
+            }
+            let Ok(questions) = engine
+                .store
+                .list_questions_for_record(&engine.config.project, &id)
+            else {
+                return question_store_error();
+            };
+            if !questions.is_empty() {
+                insert_field(&mut view, "questions", json!(questions));
             }
             Json(view).into_response()
         }
