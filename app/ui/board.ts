@@ -2,6 +2,7 @@ import type { BoardRecord, Step, Verdict } from './api';
 import { recordTitle } from './inbox';
 import { parseObject, sanitizeText } from './text';
 import { statusLabels } from './strings';
+import { presentRecordQuestions } from './questions';
 
 function statusName(status: string) {
   return Object.hasOwn(statusLabels, status) ? statusLabels[status] : sanitizeText(status.replaceAll('_', ' '));
@@ -35,13 +36,15 @@ function entries(value: Record<string, unknown>) {
   }));
 }
 
-export function presentRecord(record: BoardRecord, verdicts: Verdict[], steps: Step[] = []) {
+export function presentRecord(record: BoardRecord, verdicts: Verdict[], steps: Step[] = [], questions: unknown[] = []) {
+  const stepNames = new Map(steps.map(step => [step.id, sanitizeText(step.name || step.id)] as const));
   return {
     id: record.id, title: recordTitle(record), status: statusName(record.status),
     fields: entries(parseObject(record.fields_json)),
     links: entries(parseObject(record.links_json)),
     held: Object.keys(parseObject(record.hold_json)).length > 0,
     steps: steps.map(step => ({ id: step.id, title: sanitizeText(step.name || step.id), state: sanitizeText(step.state) })),
+    questions: presentRecordQuestions(questions, stepNames),
     verdicts: verdicts.slice().sort((a, b) => b.created_at.localeCompare(a.created_at)).map(verdict => ({
       id: verdict.id, title: sanitizeText(verdict.decision), state: sanitizeText(verdict.note ?? ''),
     })),

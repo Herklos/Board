@@ -9,6 +9,7 @@ import { presentPmDraft, presentReleasePage, presentReleases, presentRoadmap } f
 import { presentSettings } from './settings';
 import { asObject, sanitizeText, type JsonObject } from './text';
 import { presentInbox, recordTitle } from './inbox';
+import { runAnswer } from './questions';
 import { finishPoll, startPolling, type PollState } from './polling';
 import { relativeAge } from './time';
 import { ownerErrorCopy, signInMessage, strings } from './strings';
@@ -26,7 +27,7 @@ const errorMessage = (error: ApiError) => {
 const polls = new Map<string, PollState>();
 const emptyInbox = {
   ok: true, unauthorized: false, rule: '', next: '', items: [], waiting: [], stuckSessions: [], stuckUnknown: false,
-  allCount: 0, approvalCount: 0, holdCount: 0,
+  questions: [], allCount: 0, approvalCount: 0, holdCount: 0,
 };
 
 async function readBoard(project: string, limit = Infinity) {
@@ -175,7 +176,7 @@ const sources: Sources = {
     };
   },
   record: async ([project, id]) => {
-    const empty = { id, title: '', status: '', fields: [], links: [], steps: [], verdicts: [], held: false };
+    const empty = { id, title: '', status: '', fields: [], links: [], steps: [], questions: [], verdicts: [], held: false };
     if (!project || !id) return { ok: true, missing: false, unauthorized: false, ...empty };
     const reply = await api.record(project, id);
     if (!reply.ok) return {
@@ -183,9 +184,10 @@ const sources: Sources = {
     };
     return {
       ok: true, missing: false, unauthorized: false,
-      ...presentRecord(reply.data.record, reply.data.verdicts ?? [], reply.data.steps),
+      ...presentRecord(reply.data.record, reply.data.verdicts ?? [], reply.data.steps, reply.data.questions),
     };
   },
+  questionAnswer: ([project, id, answerText]) => runAnswer(api, project, id, answerText),
   decision: ([project, key, id, action, hash, note, nextKey]) =>
     runDecision(api, project, key, id, action, hash, note, nextKey),
   verdict: async ([project, recordId]) => {

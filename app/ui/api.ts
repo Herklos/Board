@@ -104,6 +104,8 @@ export interface Inbox {
   holds: Hold[];
   needs_check: Step[];
   waiting_spec_rows: BoardRecord[];
+  // Passed questions only (N3). Absent on daemons before N3, [] when none.
+  questions?: unknown[] | null;
 }
 export interface RecordInput {
   title: string;
@@ -228,12 +230,14 @@ export function createApi(transport: Transport) {
     board: (project: string, page?: Pagination) =>
       send<{ records: BoardRecord[]; next_after?: string | null }>(scoped('/v1/board', project, pageQuery(page))),
     record: (project: string, id: string) =>
-      send<{ record: BoardRecord; inherited_by?: unknown; verdicts: Verdict[]; steps?: Step[] }>(scoped('/v1/records/' + encodeURIComponent(id), project)),
+      send<{ record: BoardRecord; inherited_by?: unknown; verdicts: Verdict[]; steps?: Step[]; questions?: unknown[] }>(scoped('/v1/records/' + encodeURIComponent(id), project)),
     events: (project: string, since: number, page?: Pagination) =>
       send<{ events: BoardEvent[]; next_after?: string | null }>(scoped('/v1/events', project, { since: String(since), ...pageQuery(page) })),
     decide: (project: string, id: string, decision: 'approve' | 'decline', summaryHash: string, note?: string) =>
       post<JsonObject>(scoped('/v1/approvals/' + encodeURIComponent(id) + '/decide', project),
         { decision, summary_hash: summaryHash, ...(note !== undefined && { note }) }),
+    answerQuestion: (project: string, questionId: string, answer: string) =>
+      post<JsonObject>(scoped('/v1/owner/questions/answer', project), { question_id: questionId, answer }),
     release: (project: string, target: string) => hold(project, target, 'release'),
     reopen: (project: string, target: string, reason: string) => hold(project, target, 'reopen', { reason }),
     withdraw: (project: string, target: string, reason: string) => hold(project, target, 'withdraw', { reason }),

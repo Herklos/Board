@@ -78,10 +78,12 @@ await withWorld(name, async world => {
   await mkdir(dir, { recursive: true });
   const board = await world.owner('/v1/board');
   const inbox = await world.owner('/v1/needs-you');
+  const questions = (await world.owner('/v1/owner/questions')).questions as unknown[];
   const screens = [
     { name: 'sign-in', path: '/app/signin' },
     { name: 'pair', path: '', ready: 'Pair this device' },
     { name: 'inbox', path: '/app/' },
+    { name: 'questions', path: questions.length > 0 ? '/app/' : undefined },
     { name: 'approval', path: inbox.approvals[0] && '/app/needs/' + encodeURIComponent('approval:' + inbox.approvals[0].id) },
     { name: 'hold', path: inbox.holds[0] && '/app/needs/' + encodeURIComponent('hold:' + inbox.holds[0].target) },
     { name: 'board', path: '/app/board' },
@@ -142,6 +144,7 @@ await withWorld(name, async world => {
             await page.getByTestId('roles-library').waitFor({ timeout: 5000 });
           }
           if (screen.name === 'inbox') await page.getByTestId('inbox-list').waitFor({ timeout: 5000 });
+          if (screen.name === 'questions') await page.getByTestId('questions-list').waitFor({ timeout: 5000 });
           if (screen.name === 'inbox' && mockLoop && loopWorld(name).inbox.stuck_sessions?.length) {
             await page.getByTestId('stuck-sessions').waitFor({ timeout: 5000 });
           }

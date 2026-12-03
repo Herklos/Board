@@ -3,6 +3,7 @@ import type { BoardRecord, Inbox, RecordContext } from './api';
 import { asObject, parseObject, sanitizeText } from './text';
 import { holdExplanation } from './strings';
 import { shownTime, relativeAge } from './time';
+import { presentQuestions } from './questions';
 
 export function recordTitle(record: BoardRecord): string {
   const title = parseObject(record.fields_json).title;
@@ -81,6 +82,7 @@ export function presentInbox(
       ...(inbox.needs_check ?? []).map(step => ({ id: 'step:' + step.id, title: sanitizeText(step.name || step.id) })),
       ...(inbox.waiting_spec_rows ?? []).map(record => ({ id: 'record:' + record.id, title: recordTitle(record) })),
     ],
+    questions: presentQuestions(inbox.questions, project, now()),
     approvalCount: approvals.length,
     holdCount: holds.length,
     allCount: approvals.length + holds.length,

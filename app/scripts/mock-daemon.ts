@@ -1,4 +1,4 @@
-import { loopWorld, type WorldName } from './world';
+import { loopWorld, questionPlan, type WorldName } from './world';
 
 const fixtureSecret = 'fake-ui-secret';
 
@@ -7,6 +7,7 @@ const errorStatus: Record<string, number> = {
   pair_required: 403, source_not_allowed: 403, device_expired: 403, foreign_origin: 403,
   bad_limit: 400, bad_cursor: 400, bad_fields: 400, bad_decision: 400, no_approval: 404, not_found: 404,
   summary_changed: 409, already_decided: 409, engine_error: 409,
+  no_question: 404, wrong_state: 409, too_large: 413, bad_answer: 400,
   rate_limited: 429, server_error: 500,
 };
 
@@ -35,6 +36,22 @@ const approvals = titles.map((title, index) => ({
   ...(index !== 3 && { record: recordContext[index], step: stepContext[index] }),
   ...(index !== 3 && { created_at: epoch }),
 }));
+
+const questionText = [
+  'Which file should change?', '<script>canary question</script>', 'Is the Idempotency key reused?',
+  'Should the migration run before the rollout? 日本語の質問', 'javascript:canary',
+];
+const answered = new Map<string, string>();
+export const answerLimitBytes = 8192;
+function passedQuestions(world: WorldName) {
+  const count = questionPlan[world]?.[0] ?? 0;
+  return Array.from({ length: count }, (_, index) => ({
+    id: 'q-' + index, kind: 'question', project: 'default', record_id: recordContext[index % 4].id,
+    step_id: steps[index % 4].id, state: 'passed', question: questionText[index % questionText.length],
+    asked_by_session: 'sess-' + (index % 3), created_at: new Date(Date.parse(epoch) + index * 60_000).toISOString(),
+    step: stepContext[index % 4], record: recordContext[index % 4],
+  })).filter(question => !answered.has(question.id));
+}
 
 const events = [41, 42].map(seq => ({
   seq, at: epoch, project: 'default', record_id: 'r0', step_id: 's0',
@@ -99,9 +116,29 @@ export async function mockDaemon(request: Request, world: WorldName = 'solo-day'
     return Response.json({
       approvals: approvals.map((item, index) => shared && index === 0 ? { ...item, inherited_by: inheritedBy } : item), needs_check: [], waiting_spec_rows: [],
       holds: [{ target: 'default#r1', reason: 'Verifier evidence pending', who: 'owner', since: epoch, record: recordContext[1] }],
-      questions: [], ...loop.inbox,
+      // The fixture 'no-questions' omits the key, as a daemon before N3 does.
+      ...(forced !== 'no-questions' && { questions: passedQuestions(world) }), ...loop.inbox,
     });
   }
+  if (method === 'GET' && pathname === '/v1/owner/questions') {
+    return Response.json({ ok: true, questions: passedQuestions(world) });
+  }
+  if (method === 'POST' && pathname === '/v1/owner/questions/answer') {
+    const body = await request.json().catch(() => null);
+    const id = typeof body?.question_id === 'string' ? body.question_id : '';
+    const known = Array.from({ length: questionPlan[world]?.[0] ?? 0 }, (_, index) => 'q-' + index);
+    if (!known.includes(id)) return error('no_question');
+    // A second answer returns the first stored answer, as the daemon does.
+    if (answered.has(id)) {
+      return Response.json({ ok: true, question_id: id, state: 'answered', answer: answered.get(id), answered_by: 'person' });
+    }
+    const answer = typeof body?.answer === 'string' ? body.answer : '';
+    if (answer.trim() === '') return error('bad_answer');
+    if (new TextEncoder().encode(answer).length > answerLimitBytes) return error('too_large');
+    answered.set(id, answer.replace(/[\u0000-\u001f]/g, '').trim());
+    return Response.json({ ok: true, question_id: id, state: 'answered', answer: answered.get(id), answered_by: 'person' });
+  }
+
   const since = Number(url.searchParams.get('since') ?? 0);
   const limit = url.searchParams.get('limit');
   const after = url.searchParams.get('after');

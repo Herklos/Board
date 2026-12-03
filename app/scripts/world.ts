@@ -12,6 +12,16 @@ export const worlds = {
   unreadable: [3, 0, 0],
 } as const;
 export type WorldName = keyof typeof worlds;
+// [passed, open] questions per world. Passed ones are asked, then passed up to the person.
+// Open ones stay with the coordinator. They sit on records that are not otherwise claimed.
+export const questionPlan: Partial<Record<WorldName, readonly [number, number]>> = {
+  'solo-day': [2, 1], overnight: [3, 1], crowded: [40, 5], hostile: [4, 1], multilingual: [4, 1], degraded: [1, 0],
+};
+// The coordinator role that answers or passes questions (N3). Only question worlds get it.
+const coordinatorRole = {
+  description: 'Passes questions up to the person.', skill: 'plan', tools: ['read', 'coordinate'],
+  reads: ['task'], writes: [], check: 'hboard validate',
+};
 
 const multilingual = [
   'Vérifier l’accessibilité à Montréal', 'مراجعة عنوان المهمة', 'בדיקת שפה וקישורים', '長い日本語のレビューを確認',
@@ -129,9 +139,11 @@ class World {
   async start() {
     this.origin = '';
     await writeFile(join(this.folder, 'daemon-address.log'), '');
+    // Questions use experimental tools (ask, answer_question, pass_up).
+    const experimental = questionPlan[this.name] ? { HBOARD_EXPERIMENTAL: '1' } : {};
     await writeFile(join(this.folder, 'daemon.log'), '');
     this.daemon = Bun.spawn([this.binary, 'daemon'], {
-      cwd: this.project, env: { ...process.env, HOME: this.home, HBOARD_APP_DIR: join(app, 'dist') },
+      cwd: this.project, env: { ...process.env, ...experimental, HOME: this.home, HBOARD_APP_DIR: join(app, 'dist') },
       stdout: Bun.file(join(this.folder, 'daemon-address.log')), stderr: Bun.file(join(this.folder, 'daemon.log')),
     });
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -215,9 +227,9 @@ class World {
     return step_id;
   }
 
-  async joinRole(role: string, team: string, project = 'default') {
+  async joinRole(role: string, team: string, project = 'default', machine = 'world-' + role) {
     const token = this.field(this.command(['token', 'create', '--role', role, '--machine',
-      'world-' + role, '--project', project]), 'token');
+      machine, '--project', project]), 'token');
     const { session_id } = (await this.json('/v1/call/join', {
       harness: 'ui-world-review', model: 'gpt-test', role, team,
     }, token, project)).result;
@@ -244,6 +256,25 @@ class World {
     const approval = approvals.find(item => item.record?.id === id);
     assert(approval, 'Missing owner gate for the shared persona');
     return { id, approval };
+  }
+
+  private async seedQuestions(spare: string[]) {
+    const plan = questionPlan[this.name];
+    if (!plan) return;
+    const [passed, open] = plan;
+    assert(spare.length >= passed + open, 'The fixture has too few unclaimed records for its questions');
+    const corpus = this.name === 'hostile' ? hostile : this.name === 'multilingual' ? multilingual : [];
+    const coordinate = await this.joinRole('coordinator', 'implementation');
+    for (let k = 0; k < passed + open; k++) {
+      // Each question gets its own builder session: one session hits the claim limit (harness_limit).
+      const builder = await this.joinRole('builder', 'implementation', 'default', 'world-question-' + k);
+      const { step_id } = await builder('claim_next', { record_id: spare[k] });
+      assert(typeof step_id === 'string', 'Fixture claim returned no step for a question');
+      const question = corpus.length ? `${k + 1} ${corpus[k % corpus.length]}` : `Question ${k + 1}: which file should change?`;
+      const { question_id } = await builder('ask', { step_id, question });
+      assert(typeof question_id === 'string', 'Fixture ask returned no question id');
+      if (k < passed) await coordinate('pass_up', { question_id, note: 'Passing this to the person.' });
+    }
   }
 
   async seed() {
@@ -279,6 +310,7 @@ class World {
     this.commit = git.stdout.toString().trim();
 
     const review = this.name === 'overnight' ? await this.reviewer() : undefined;
+    const ids: string[] = [];
     const corpus = this.name === 'hostile' ? hostile : this.name === 'multilingual' ? multilingual : [];
     for (let i = 0; i < size; i++) {
       const title = corpus.length ? `${i + 1} ${corpus[i % corpus.length]}` : `World record ${i + 1}`;
@@ -287,6 +319,7 @@ class World {
       const id = i === 0
         ? this.field(this.command(['file', '--title', title, '--criterion', criterion, '--workflow', workflow, '--project', 'default']), 'record')
         : (await this.owner('/v1/records', { title, criterion, workflow })).result.record_id;
+      ids.push(id);
       if (i >= holds + approvals + (this.name === 'overnight' ? 3 : 0)) continue;
       const { step_id } = await this.agent('claim_next', { record_id: id });
       assert(typeof step_id === 'string', 'Fixture claim returned no step');
@@ -314,6 +347,7 @@ class World {
     assert.equal(inbox.approvals.length, approvals);
     assert.equal(inbox.holds.length, holds);
     if (this.name === 'overnight') assert.equal(inbox.needs_check.length, 3);
+    await this.seedQuestions(ids.slice(holds + approvals + (this.name === 'overnight' ? 3 : 0)));
     for (const project of this.projects.filter(name => name !== 'default' && name !== 'Broken')) {
       await this.owner('/v1/records?project=' + encodeURIComponent(project),
         { title: 'Board for ' + project, criterion: 'Select the project', workflow: 'world-review' });
@@ -357,10 +391,11 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
           'name: world-gate\napplies_to: task\nflow:\n  - step: builder.implement\n  - gate: human.approve\n    then: { status: approved }\n');
       }
       const roles = fixtureRoles(name);
-      if (roles && project !== 'Broken') {
+      const coordinator = questionPlan[name] && project === 'default' ? { coordinator: coordinatorRole } : null;
+      if ((roles || coordinator) && project !== 'Broken') {
         const rolesPath = join(path, '.hboard/roles.yaml');
         const example = Bun.YAML.parse(await readFile(rolesPath, 'utf8')) as { roles: Record<string, unknown> };
-        await writeFile(rolesPath, JSON.stringify({ ...example, roles: { ...example.roles, ...roles } }));
+        await writeFile(rolesPath, JSON.stringify({ ...example, roles: { ...example.roles, ...roles, ...coordinator } }));
       }
       configs.push({ name: project, repo_path: path, trunk: 'main', adapter: 'sqlite', db_path: join(path, 'board.db'),
         ...(project === 'web' && { inherits: [{ from: 'org', kinds: ['persona'] }] }) });
