@@ -62,7 +62,7 @@ export function presentRecordQuestions(value: unknown, stepNames: ReadonlyMap<st
 // for a question already answered, so a different stored answer means it was answered elsewhere.
 export async function runAnswer(api: Api, project: string, id: string, answer: string) {
   const base = {
-    id, ok: false, message: '', next: '', retry: false, unauthorized: false, refresh: false,
+    project, id, ok: false, message: '', next: '', retry: false, unauthorized: false, refresh: false,
     stored: '', alreadyAnswered: false,
   };
   if (answer.trim() === '') return { ...base, message: strings.answerRequired };

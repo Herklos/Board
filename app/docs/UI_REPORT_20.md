@@ -63,3 +63,5 @@ The inbox filter test counted question record links alongside approval and hold 
 The Chrome run verified that Questions precedes the filter row and that the empty text is absent while questions exist. I inspected the 320 px hostile screenshot, where the script and image strings appear literally. The contract defines the question list separately from approval and hold rows and specifies no UI filter count, so the existing separate Questions count stays. The owner record route still has no documented `questions` field. The detail block renders it when provided and the existing N3-1 request remains open.
 
 The verification changes are committed on `ui/questions`; the report follows that commit on the same branch.
+
+The follow-up keeps the answer status scoped to the project that submitted it. The keyed component attempt failed the Exact compiler's rule for components that own requests. The final change scopes the result and retry by project without duplicating the request-owning component. The full 91-check gate, the two real-daemon question scenarios and the four hostile layouts passed again.

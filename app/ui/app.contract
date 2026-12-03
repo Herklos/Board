@@ -273,6 +273,7 @@ shape QuestionRow
   question: string
 
 shape QuestionAnswer
+  project: string
   id: string
   ok: bool
   message: string
@@ -1243,39 +1244,41 @@ component QuestionsSection
   action retryAnswer
     match answered
       case some(result)
-        if result.retry and not busy
+        if result.project == project and result.retry and not busy
           send answered = questionAnswer(project, result.id, draft)
       case none
         missing = false
   action onAnswered
     match answered
       case some(result)
-        if result.unauthorized
-          lostSession()
-        else if result.refresh
-          refreshInbox()
-        if result.ok
-          active = ""
-          draft = ""
-          focus("answer-status")
+        if result.project == project
+          if result.unauthorized
+            lostSession()
+          else if result.refresh
+            refreshInbox()
+          if result.ok
+            active = ""
+            draft = ""
+            focus("answer-status")
       case none
         missing = false
   view
-    if questions.length > 0 or match answered { case some(result) => true, case none => false }
+    if questions.length > 0 or match answered { case some(result) => result.project == project, case none => false }
       column gap=10 min-width=0 testId="questions"
         text labels.questions role="heading" aria-level=2 font-weight=600
         match answered
           case some(result)
-            column gap=8 background-color=(result.ok ? "accent-wash" : "amber-wash") padding=12 border-radius=10 min-width=0
-              text result.message id="answer-status" tabindex=-1 role="status" aria-live="polite" color="ink" overflow-wrap="anywhere"
-              if result.next != ""
-                text result.next color="ink-3" overflow-wrap="anywhere"
-              if result.alreadyAnswered and result.stored != ""
-                text labels.storedAnswer font-weight=600
-                text result.stored white-space="pre-wrap" overflow-wrap="anywhere"
-              if result.retry
-                button class=Secondary press=retryAnswer disabled=busy align-self="start"
-                  text labels.retry
+            if result.project == project
+              column gap=8 background-color=(result.ok ? "accent-wash" : "amber-wash") padding=12 border-radius=10 min-width=0
+                text result.message id="answer-status" tabindex=-1 role="status" aria-live="polite" color="ink" overflow-wrap="anywhere"
+                if result.next != ""
+                  text result.next color="ink-3" overflow-wrap="anywhere"
+                if result.alreadyAnswered and result.stored != ""
+                  text labels.storedAnswer font-weight=600
+                  text result.stored white-space="pre-wrap" overflow-wrap="anywhere"
+                if result.retry
+                  button class=Secondary press=retryAnswer disabled=busy align-self="start"
+                    text labels.retry
           case none
             box
         column gap=10 testId="questions-list"
