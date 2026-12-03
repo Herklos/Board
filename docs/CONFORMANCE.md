@@ -128,6 +128,7 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | PL-73 wait_for_work | done | Experimental, daemon accepts it for every role, grants omit it. Wakes on new work, caps at 300 seconds, renews the session, returns on shutdown. DN-84. |
 | PL-74 queue on submit and verify | done | `submit` and `verify` results gain `queue.claimable`, and `next` when that count is above zero. Existing fields stay. Covered by the decision-table test. |
 | PL-75 one standing text | done | `STANDING_TEXT` is the skill paragraph in the six SKILL.md copies. `shipped_roles_keep_loop_defaults_and_skills_share_one_text` fails if they diverge. |
+| PL-77 recipes and field-test script | partial | `ROLE_RECIPES_TEXT` is in the six SKILL.md copies, each recipe with its official URL and read date (2026-12-03). `scripts/field-loop.sh` and its fish twin write only the file the owner names. The five unverified questions are not answered, so the observed cells in `docs/FIELD_TEST.md` are empty. DN-107. |
 
 ## Project management (work order 20)
 
