@@ -1,3 +1,4 @@
+import { inheritanceRows } from './inheritance';
 import type { ApiResult } from './api';
 import { asObject, sanitizeText } from './text';
 import { formatUptime } from './time';
@@ -14,6 +15,8 @@ export interface SettingsProject {
   engine: string;
   content: string;
   paths: SettingsPath[];
+  inherits: ReturnType<typeof inheritanceRows>;
+  inheritedBy: ReturnType<typeof inheritanceRows>;
 }
 
 export interface SettingsView {
@@ -32,12 +35,13 @@ export interface SettingsView {
   schema: string;
   appSource: string;
   uptime: string;
+  rolesLibrary: string;
 }
 
 const empty = (): SettingsView => ({
   ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
   listen: '', publicUrl: '', reachable: false, phoneOrigin: '', projects: [],
-  version: '', commit: '', schema: '', appSource: '', uptime: '',
+  version: '', commit: '', schema: '', appSource: '', uptime: '', rolesLibrary: '',
 });
 
 const text = (value: unknown) => typeof value === 'string' ? sanitizeText(value) : '';
@@ -84,8 +88,13 @@ export function presentSettings(
       engine: text(project.engine_adapter) || 'unknown',
       content: adapters || 'unknown',
       paths,
+      inherits: inheritanceRows(project.inherits, 'from'),
+      inheritedBy: inheritanceRows(project.inherited_by),
     };
   });
+  const library = asObject(body.roles_library);
+  const roles = Array.isArray(library.roles) ? library.roles.map(text).filter(Boolean).join(', ') : '';
+  const rolesLibrary = [text(library.path), roles].filter(Boolean).join(' · ');
   const info = versions(body.versions);
   const aboutBody = about.ok ? asObject(about.data) : {};
   const aboutVersions = versions(aboutBody.versions);
@@ -96,7 +105,7 @@ export function presentSettings(
     ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
     listen, publicUrl, reachable,
     phoneOrigin: publicUrl || listen,
-    projects,
+    projects, rolesLibrary,
     version: info.version === 'unknown' ? aboutVersions.version : info.version,
     commit: info.commit === 'unknown' ? aboutVersions.commit : info.commit,
     schema: info.schema === 'unknown' ? aboutVersions.schema : info.schema,

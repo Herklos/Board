@@ -27,6 +27,8 @@ case "${1:-}" in
     layout) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-layout.ts" "$@" ;;
     settings) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-settings.ts" "$@" ;;
     planning) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-planning.ts" "$@" ;;
+    loop) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-loop.ts" "$@" ;;
+    loop-real) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-loop-real.ts" "$@" ;;
     agents) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-agents.ts" "$@" ;;
-    *) echo 'Usage: e2e-ui.sh {world <name>|layout <name> [width] [screen]|settings [world]|agents [world]|planning|decisions|faults|live [seconds]|sessions|lifecycle [--expiry]|appearance|aged|corpus|forms|speed|retention|hiddentab|arrivals|nodes}' >&2; exit 2 ;;
+    *) echo 'Usage: e2e-ui.sh {world <name>|layout <name> [width] [screen]|settings [world]|agents [world]|loop|loop-real|planning|decisions|faults|live [seconds]|sessions|lifecycle [--expiry]|appearance|aged|corpus|forms|speed|retention|hiddentab|arrivals|nodes}' >&2; exit 2 ;;
 esac

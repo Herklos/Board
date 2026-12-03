@@ -29,7 +29,8 @@ function epochMillis(value: number): number {
 export function shownTime(value: unknown, now: number = Date.now()): string {
   const instant = parseInstant(value);
   if (instant === null) return 'unknown';
-  return relativeAge(new Date(instant).toISOString(), () => now);
+  const date = new Date(instant);
+  return Number.isNaN(date.getTime()) ? 'unknown' : relativeAge(date.toISOString(), () => now);
 }
 
 export function formatUptime(value: unknown, now: number = Date.now()): string {

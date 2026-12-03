@@ -1,3 +1,5 @@
+import { loopWorld, type WorldName } from './world';
+
 const fixtureSecret = 'fake-ui-secret';
 
 const errorStatus: Record<string, number> = {
@@ -39,7 +41,7 @@ const events = [41, 42].map(seq => ({
   session_id: null, kind: 'fixture', idempotency_key: null, result_json: null,
 }));
 
-export async function mockDaemon(request: Request): Promise<Response> {
+export async function mockDaemon(request: Request, world: WorldName = 'solo-day'): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
   const method = request.method;
@@ -48,6 +50,12 @@ export async function mockDaemon(request: Request): Promise<Response> {
     ok: false,
     error: { code, rule: 'The fixture rejected the request.', next: 'Check the fixture inputs.' },
   }, { status: errorStatus[code], headers: code === 'rate_limited' ? { 'Retry-After': '12' } : undefined });
+  const fixtureWorld = request.headers.get('X-HBoard-Fixture-World');
+  const shared = fixtureWorld === 'many-projects' || fixtureWorld === 'hostile';
+  const consumer = fixtureWorld === 'hostile' ? '<img onerror="canary">' + 'A'.repeat(250) : 'web';
+  const kinds = fixtureWorld === 'hostile' ? ['<script>canary kind</script>' + 'B'.repeat(250)] : ['persona'];
+  const inheritedBy = [{ project: consumer, kinds }];
+  const hosted = shared ? ['default', 'secondary', 'org', consumer, 'scratch'] : ['default', 'secondary'];
   const forced = request.headers.get('X-HBoard-Fixture');
   if (forced === 'slow') await Bun.sleep(200);
   if (forced === 'non-json') return new Response('fixture text');
@@ -56,7 +64,7 @@ export async function mockDaemon(request: Request): Promise<Response> {
 
   if (method === 'GET' && pathname === '/v1/status') {
     return fakeSession
-      ? Response.json({ ok: true, projects: [{ name: 'default' }, { name: 'secondary' }] })
+      ? Response.json({ ok: true, projects: hosted.map(name => ({ name })) })
       : error('no_ui_cookie');
   }
   if (method === 'POST' && pathname === '/login') {
@@ -78,7 +86,7 @@ export async function mockDaemon(request: Request): Promise<Response> {
     } });
   }
   const bearer = request.headers.get('Authorization')?.startsWith('Bearer ') === true;
-  const ownerInfo = pathname === '/v1/settings' || pathname === '/v1/about' || pathname === '/v1/agents';
+  const ownerInfo = pathname === '/v1/settings' || pathname === '/v1/about' || pathname === '/v1/agents' || pathname === '/v1/agents/all' || pathname === '/v1/needs-you';
   if (ownerInfo && bearer && !fakeSession) {
     return Response.json({
       ok: false,
@@ -86,10 +94,12 @@ export async function mockDaemon(request: Request): Promise<Response> {
     }, { status: 403 });
   }
   if (pathname.startsWith('/v1/') && !fakeSession) return error('no_ui_cookie');
+  const loop = loopWorld(world);
   if (method === 'GET' && pathname === '/v1/needs-you') {
     return Response.json({
-      approvals, needs_check: [], waiting_spec_rows: [],
+      approvals: approvals.map((item, index) => shared && index === 0 ? { ...item, inherited_by: inheritedBy } : item), needs_check: [], waiting_spec_rows: [],
       holds: [{ target: 'default#r1', reason: 'Verifier evidence pending', who: 'owner', since: epoch, record: recordContext[1] }],
+      questions: [], ...loop.inbox,
     });
   }
   const since = Number(url.searchParams.get('since') ?? 0);
@@ -110,8 +120,15 @@ export async function mockDaemon(request: Request): Promise<Response> {
   if (method === 'GET' && pathname === '/v1/board') {
     return page('records', records, row => 'board-' + project + '-' + row.id);
   }
+  if (method === 'GET' && pathname === '/v1/documents/persona-fixture' && shared) {
+    return Response.json({ id: 'persona-fixture', kind: 'persona', status: 'pending', fields: { name: 'Ada' }, body: 'Release reviewer.' });
+  }
+  if (method === 'GET' && pathname === '/v1/documents/persona-fixture/revisions' && shared) {
+    return Response.json({ revisions: [] });
+  }
   if (method === 'GET' && pathname.startsWith('/v1/records/')) {
     const id = decodeURIComponent(pathname.slice('/v1/records/'.length));
+    if (shared && id === 'persona-fixture') return Response.json({ inherited_by: inheritedBy });
     const record = records.find(row => row.id === id);
     return record ? Response.json({ record, verdicts: [], steps: steps.filter(step => step.record_id === id) }) : error('not_found');
   }
@@ -143,6 +160,14 @@ export async function mockDaemon(request: Request): Promise<Response> {
         { name: 'default', engine_adapter: 'sqlite', content_adapters: ['sqlite'], config_dir: null, db_path: null },
         { name: 'secondary', engine_adapter: 'sqlite', content_adapters: ['sqlite'], config_dir: '/tmp/hboard-fixture/secondary', db_path: '/tmp/hboard-fixture/secondary/board.db' },
       ],
+      ...(shared && {
+        roles_library: { path: null, roles: ['builder', 'reviewer'] },
+        projects: hosted.map(name => ({
+          name, engine_adapter: 'sqlite', content_adapters: ['sqlite'],
+          ...(name === 'org' && { inherited_by: inheritedBy }),
+          ...(name === consumer && { inherits: [{ from: 'org', kinds }] }),
+        })),
+      }),
       versions: { binary_version: '0.1.0', commit: 'fixture', schema_version: 9 },
     });
   }
@@ -152,9 +177,11 @@ export async function mockDaemon(request: Request): Promise<Response> {
       started_at: 1780000000, app_source: 'dist',
     });
   }
-  if (method === 'GET' && pathname === '/v1/agents') {
+  if (method === 'GET' && pathname === '/v1/agents/all' && fixtureWorld === 'degraded') return error('not_found');
+  if (method === 'GET' && (pathname === '/v1/agents' || pathname === '/v1/agents/all')) {
     const hostile = '<script>canary text</script>';
     const long = 'A'.repeat(400);
+    const sessionCount = loop.sessions.length - (world === 'solo-day' ? 1 : 0);
     return Response.json({
       project, quiet_after_secs: 1200,
       roles: [
@@ -163,18 +190,19 @@ export async function mockDaemon(request: Request): Promise<Response> {
       ],
       identities: [
         {
-          id: 'builder-fixture', live_session_count: 2,
+          id: 'builder-fixture', live_session_count: sessionCount - (world === 'empty' ? 0 : 1), total_live_sessions: sessionCount,
           machines: [
             { name: 'fixture', created_at: epoch, last_seen_at: epoch, revoked_at: null },
             { name: 'old-laptop', created_at: '1780000000', last_seen_at: null, revoked_at: epoch },
           ],
           projects: [
-            { project, role: 'builder', unknown_role: false, sessions: [
-              { id: 'session-active', harness: 'ui-fixture', model: 'claude-sonnet', model_family: 'anthropic', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'active' },
-              { id: 'session-quiet', harness: hostile, model: long, model_family: 'fixture', machine: 'fixture', started_at: 'not-a-time', last_seen_at: 1780000000, health: 'quiet' },
+            { project, role: loop.role, unknown_role: false, sessions: world === 'empty' ? [] : [
+              ...(world === 'solo-day' ? [] : [loop.sessions[2]]),
+              { loop: loop.sessions[0]?.loop, id: 'session-active', harness: 'ui-fixture', model: 'claude-sonnet', model_family: 'anthropic', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'active' },
+              { loop: loop.sessions[1]?.loop, id: 'session-quiet', harness: hostile, model: long, model_family: 'fixture', machine: 'fixture', started_at: 'not-a-time', last_seen_at: 1780000000, health: 'quiet' },
             ] },
-            { project: 'secondary', role: 'planner', unknown_role: false, sessions: [
-              { id: 'session-risk', harness: 'ui-fixture', model: 'gpt-test', model_family: 'openai', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'at_risk' },
+            { project: shared ? consumer : 'secondary', role: 'planner', unknown_role: false, sessions: world === 'empty' ? [] : [
+              { loop: loop.sessions[3]?.loop, id: 'loop-3', harness: 'ui-fixture', model: 'gpt-test', model_family: 'openai', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'at_risk' },
             ] },
           ],
         },
@@ -194,6 +222,6 @@ export async function mockDaemon(request: Request): Promise<Response> {
 }
 
 if (import.meta.main) {
-  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: mockDaemon });
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => mockDaemon(request) });
   console.log(server.url.href);
 }

@@ -23,6 +23,7 @@ export interface RecordContext {
 }
 export interface StepContext { id: string; name: string; role: string; flow_index: number; state: string }
 export interface Approval {
+  inherited_by?: unknown;
   id: string;
   step_id: string;
   summary: string;
@@ -96,6 +97,7 @@ export interface BoardEvent {
   result_json: string;
 }
 export interface Inbox {
+  stuck_sessions?: unknown;
   approvals: Approval[];
   holds: Hold[];
   needs_check: Step[];
@@ -224,7 +226,7 @@ export function createApi(transport: Transport) {
     board: (project: string, page?: Pagination) =>
       send<{ records: BoardRecord[]; next_after?: string | null }>(scoped('/v1/board', project, pageQuery(page))),
     record: (project: string, id: string) =>
-      send<{ record: BoardRecord; verdicts: Verdict[]; steps?: Step[] }>(scoped('/v1/records/' + encodeURIComponent(id), project)),
+      send<{ record: BoardRecord; inherited_by?: unknown; verdicts: Verdict[]; steps?: Step[] }>(scoped('/v1/records/' + encodeURIComponent(id), project)),
     events: (project: string, since: number, page?: Pagination) =>
       send<{ events: BoardEvent[]; next_after?: string | null }>(scoped('/v1/events', project, { since: String(since), ...pageQuery(page) })),
     decide: (project: string, id: string, decision: 'approve' | 'decline', summaryHash: string, note?: string) =>
@@ -254,6 +256,7 @@ export function createApi(transport: Transport) {
     pairCode: () => post<PairCode>('/v1/owner/pair-codes'),
     settings: () => send<JsonObject>('/v1/settings'),
     about: () => send<JsonObject>('/v1/about'),
+    allAgents: () => send<JsonObject>('/v1/agents/all'),
     agents: (project: string) => send<JsonObject>(project ? scoped('/v1/agents', project) : '/v1/agents'),
   };
 }

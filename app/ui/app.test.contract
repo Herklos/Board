@@ -28,3 +28,17 @@ test "a signed-out devices link comes back to Settings Devices"
   answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"demo","projects":["demo"],"devices":true,"agents":true}
   clock settle
   expect text "page-title" == "Devices"
+
+test "Needs you shows a stuck session"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source inbox with {"ok":true,"unauthorized":false,"rule":"","next":"","items":[],"waiting":[],"allCount":0,"approvalCount":0,"holdCount":0,"stuckSessions":[{"key":"stuck:0","who":"builder · codex · laptop","step":"s1","record":"r1","recordId":"r1","projectQuery":"?project=default","age":"2 min ago","evidence":"Three rounds without progress"}]}
+  at "/?project=default"
+  clock settle
+  expect tree has "stuck-sessions"
+
+test "Projects shows the shared roles library"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"org","projects":["org","web"],"devices":true,"agents":true}
+  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"builder, critic"}
+  at "/settings/projects?project=org"
+  clock settle
+  expect text "roles-library" == "Roles library · builder, critic"

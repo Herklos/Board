@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
 import { sampleContrast } from './pixel-contrast';
+import { loopWorld } from './world';
 import { pairForTest } from './native-pair';
 import { withWorld, worlds, type WorldName } from './world';
 
@@ -16,6 +17,7 @@ const widthFilter = Number(process.argv[3] || 0);
 const screenFilter = process.argv[4]?.startsWith('--') ? '' : process.argv[4] || '';
 const remainingOnly = process.argv.includes('--remaining');
 const pixels = process.argv.includes('--pixels');
+const mockLoop = process.argv.includes('--mock-loop');
 const assertWidth = process.argv.includes('--assert-width');
 const widthViolations: string[] = [];
 assert(Object.hasOwn(worlds, name), 'Select a real fixture world');
@@ -93,6 +95,13 @@ await withWorld(name, async world => {
     { name: 'settings-timing', path: '/app/settings/timing' },
     { name: 'settings-about', path: '/app/settings/about' },
   ];
+  if (name === 'many-projects' && screenFilter.startsWith('shared-')) {
+    const { id, approval } = await world.proposeSharedPersona();
+    screens.push(
+      { name: 'shared-document', path: '/app/product/document/' + encodeURIComponent(id) + '?project=org' },
+      { name: 'shared-approval', path: '/app/needs/' + encodeURIComponent('approval:' + approval.id) + '?project=org' },
+    );
+  }
   try {
     const signedIn = await browser.newContext();
     await pairForTest(await signedIn.newPage(), world.pairLink('Layout test'));
@@ -113,6 +122,9 @@ await withWorld(name, async world => {
         }
         const unsigned = screen.name === 'pair' || screen.name === 'sign-in';
         const page = await (unsigned ? guest : context).newPage();
+        if (mockLoop && screen.name === 'inbox') {
+          await page.route(/\/v1\/needs-you(\?|$)/, route => route.fulfill({ json: { ...inbox, ...loopWorld(name).inbox } }));
+        }
         const errors: string[] = [];
         const network: string[] = [];
         page.on('pageerror', error => errors.push(error.name));
@@ -125,7 +137,15 @@ await withWorld(name, async world => {
           await page.goto(href, { timeout: 5000 });
           if (screen.name === 'pair') await page.getByRole('heading', { name: 'Pair this device' }).waitFor({ timeout: 5000 });
           else await page.getByTestId('page-title').waitFor({ timeout: 5000 });
+          if (screen.name.startsWith('shared-')) await page.getByTestId('inheritance-impact').waitFor({ timeout: 5000 });
+          if (name === 'many-projects' && screen.name === 'settings-projects') {
+            await page.getByTestId('roles-library').waitFor({ timeout: 5000 });
+          }
           if (screen.name === 'inbox') await page.getByTestId('inbox-list').waitFor({ timeout: 5000 });
+          if (screen.name === 'inbox' && mockLoop && loopWorld(name).inbox.stuck_sessions?.length) {
+            await page.getByTestId('stuck-sessions').waitFor({ timeout: 5000 });
+          }
+          if (screen.name === 'agents') await page.getByRole('heading', { name: 'Roles', exact: true }).waitFor();
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
           const screenshot = join(dir, `${screen.name}-${width}x${height}.png`);
           await page.screenshot({ path: screenshot, timeout: 5000 });
@@ -149,6 +169,7 @@ await withWorld(name, async world => {
             small: touch ? measured.sizes.filter(size => size.width < 44 || size.height < 44) : [],
             tab, errors, network, pixelContrast }));
         } catch (error) {
+          if (assertWidth) widthViolations.push(screen.name + ' failed at ' + width + 'px: ' + String(error));
           console.log(JSON.stringify({ world: name, width, height, screen: screen.name,
             notRun: error instanceof Error ? error.name : 'browser error', errors, network }));
         } finally {

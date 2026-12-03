@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { presentInbox } from '../ui/inbox';
+import { presentInbox, presentStuckSessions } from '../ui/inbox';
 
 test('preserves daemon order and picks G1–G3 fallbacks without manufacturing facts', () => {
   const shape = {
@@ -67,4 +67,24 @@ test('decision conflicts, sign-out and retry are explicit and make one request',
     expect(result).toMatchObject(expected);
     expect(calls).toBe(1);
   }
+});
+
+
+test('stuck items handle a missing key, malformed rows, and hostile text', () => {
+  const now = 1780000120000;
+  for (const input of [undefined, {}, 'bad', [null, {}, { kind: 'stuck_session', id: 3 }]]) {
+    expect(presentStuckSessions(input, 'default', now)).toEqual([]);
+  }
+  const item = {
+    kind: 'stuck_session', id: 's1', project: 'second project', step_id: 'step-1', record_id: 'r0',
+    role: 'builder', harness: 'codex', machine: '<img onerror="canary">',
+    stopped_at: 1780000000, evidence: '<script>canary</script>',
+  };
+  expect(presentStuckSessions([item], 'default', now)[0]).toMatchObject({
+    who: 'builder · codex · <img onerror="canary">', step: 'step-1', recordId: 'r0',
+    projectQuery: '?project=second%20project', age: '2 min ago', evidence: '<script>canary</script>',
+  });
+  expect(presentStuckSessions([{ ...item, stopped_at: 1e30, record_id: null }], 'default', now)[0]).toMatchObject({
+    age: 'unknown', recordId: '',
+  });
 });
