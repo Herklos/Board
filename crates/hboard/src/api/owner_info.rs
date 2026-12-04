@@ -33,12 +33,14 @@ pub struct SettingsPaths {
     running_timing: BTreeMap<&'static str, i64>,
     data_dir: Option<String>,
     daemon_config: Option<String>,
+    config_dirs: HashMap<String, String>,
+    databases: HashMap<String, String>,
 }
 
 impl SettingsPaths {
-    /// Capture canonical daemon-local paths for settings storage and source checks.
+    /// Capture canonical paths confined to the daemon's data directory.
     #[must_use]
-    pub fn new(data_dir: &Path, _projects: &[ProjectConfig]) -> Self {
+    pub fn new(data_dir: &Path, projects: &[ProjectConfig]) -> Self {
         let Ok(root) = data_dir.canonicalize() else {
             return Self::default();
         };
@@ -51,7 +53,21 @@ impl SettingsPaths {
             running_timing: BTreeMap::new(),
             data_dir: Some(root.to_string_lossy().into_owned()),
             daemon_config: within_root(&data_dir.join("daemon.yaml")),
+            config_dirs: projects
+                .iter()
+                .filter_map(|p| Some((p.name.clone(), within_root(&crate::config_dir_of(p))?)))
+                .collect(),
+            databases: projects
+                .iter()
+                .filter_map(|p| Some((p.name.clone(), within_root(Path::new(&p.db_path))?)))
+                .collect(),
         }
+    }
+
+    /// Canonical data directory, when it could be resolved.
+    #[must_use]
+    pub fn data_dir(&self) -> Option<&str> {
+        self.data_dir.as_deref()
     }
 
     /// Capture the effective timing configuration used by the running daemon.
@@ -124,6 +140,8 @@ pub(super) async fn settings(
                 "engine_adapter": engine_adapter,
                 "content_adapters": content_adapters,
                 "content_routing": content_routing,
+                "config_dir": paths.config_dirs.get(name),
+                "db_path": paths.databases.get(name),
             });
             if let Some(project) = state
                 .daemon_config
@@ -160,7 +178,10 @@ pub(super) async fn settings(
     Json(json!({
         "editable": false,
         "listen": state.own_addr,
+        "public_url": state.public_url,
         "listen_all_interfaces": state.listen_all_interfaces,
+        "data_dir": paths.data_dir,
+        "daemon_config": paths.daemon_config,
         "projects": projects,
         "roles_library": roles_library(&state),
         "backup": backup,
@@ -290,6 +311,12 @@ fn roles_library(state: &ApiState) -> Value {
     let Some(directory) = &state.daemon_config.roles_library else {
         return Value::Null;
     };
+    let path = directory.canonicalize().ok().filter(|path| {
+        state
+            .settings_paths
+            .data_dir()
+            .is_some_and(|root| path.starts_with(root))
+    });
     let mut roles = std::fs::read_to_string(directory.join("roles.yaml"))
         .ok()
         .and_then(|text| {
@@ -297,7 +324,7 @@ fn roles_library(state: &ApiState) -> Value {
         })
         .map_or_else(Vec::new, |file| file.roles.into_keys().collect::<Vec<_>>());
     roles.sort_unstable();
-    json!({ "roles": roles })
+    json!({ "path": path, "roles": roles })
 }
 
 fn project_routing(
