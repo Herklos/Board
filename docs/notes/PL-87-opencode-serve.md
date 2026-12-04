@@ -131,3 +131,25 @@ builder pid=16033 port=57646 idle_kib=887712 after_run_kib=1234032
 reviewer pid=16052 port=57675 idle_kib=687440 after_run_kib=942032
 planner pid=16097 port=57699 idle_kib=464432 after_run_kib=924720
 ```
+
+## 6. Route surfaces
+
+**Yes for the calls exercised.** The fixture used classic
+`POST /session`, `GET /session`, `POST /session/{id}/prompt_async`,
+`GET /session/{id}/message` and `GET /event`, plus `GET /mcp` and
+`GET /global/health`. No exercised call required `/api/...`.
+Permission routes and `/api/...` parity remain untested. Use `/event`
+for live notification and reconcile against session state after a
+disconnect. This probe saw the stream end on server death and did not
+establish event replay.
+
+```sh
+python3 scripts/spikes/opencode/probe.py crash --opencode "$OC"
+```
+
+```text
+prompt_async HTTP 204
+event stream after SIGKILL: EOF in 0.018s
+old session listed True
+resumed session idle, message roles ['user', 'assistant', 'user', 'assistant']
+```
