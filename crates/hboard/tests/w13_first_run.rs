@@ -453,7 +453,8 @@ fn stop_under_supervisor_never_lies() {
     let (layout, out, pid) = exercise_supervisor("launchctl", "stop");
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("launchctl bootout"));
-    assert!(out.stdout.is_empty());
+    let empty: [u8; 0] = [];
+    assert_eq!(out.stdout, empty);
     assert!(!layout.home.join("manager-call").exists());
     assert!(pid_alive(pid));
 }

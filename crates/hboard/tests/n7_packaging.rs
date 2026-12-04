@@ -1146,15 +1146,29 @@ fn launchd_restarts_the_daemon_it_started() {
     let new_pid = wait_new_pid(&home, &installed, old_pid);
     guard.pids.push(u32::try_from(new_pid).unwrap());
     assert!(alive(u32::try_from(new_pid).unwrap()), "new pid is dead");
-    let restart = Command::new(&installed)
+    assert_launchd_cli_restart(&home, &project, &installed, new_pid, &mut guard);
+    assert_installed_doctor(&home, &project, &installed);
+    guard.finish();
+    assert_real_home_unchanged(&before);
+}
+
+#[cfg(target_os = "macos")]
+fn assert_launchd_cli_restart(
+    home: &Path,
+    project: &Path,
+    installed: &Path,
+    new_pid: u64,
+    guard: &mut LaunchdGuard,
+) {
+    let restart = Command::new(installed)
         .arg("restart")
-        .current_dir(&project)
-        .env("HOME", &home)
+        .current_dir(project)
+        .env("HOME", home)
         .env_remove("HBOARD_URL")
         .output()
         .unwrap();
     assert!(restart.status.success(), "{}", blob(&restart));
-    let restarted_pid = wait_new_pid(&home, &installed, new_pid);
+    let restarted_pid = wait_new_pid(home, installed, new_pid);
     guard.pids.push(u32::try_from(restarted_pid).unwrap());
     let job = Command::new("launchctl")
         .args(["print", &format!("gui/{}/dev.hboard.daemon", uid())])
@@ -1166,21 +1180,17 @@ fn launchd_restarts_the_daemon_it_started() {
         "{}",
         blob(&job)
     );
-    let doctor = Command::new(&installed)
+}
+
+#[cfg(target_os = "macos")]
+fn assert_installed_doctor(home: &Path, project: &Path, installed: &Path) {
+    let doctor = Command::new(installed)
         .arg("doctor")
-        .current_dir(&project)
-        .env("HOME", &home)
+        .current_dir(project)
+        .env("HOME", home)
         .env_remove("HBOARD_URL")
         .output()
         .unwrap();
-    let _ = fs::write(
-        std::env::temp_dir().join("hboard-n7-doctor.txt"),
-        format!(
-            "exit:{}\n{}",
-            doctor.status.code().unwrap_or(99),
-            blob(&doctor)
-        ),
-    );
     let output = blob(&doctor);
     if std::path::Path::new(&repo().join("app/dist/index.html")).is_file() {
         assert!(doctor.status.success(), "doctor was not clean:\n{output}");
@@ -1198,6 +1208,4 @@ fn launchd_restarts_the_daemon_it_started() {
         );
         assert_eq!(doctor.status.code(), Some(1), "{output}");
     }
-    guard.finish();
-    assert_real_home_unchanged(&before);
 }

@@ -299,6 +299,8 @@ fn backup_single_project_unchanged() {
 }
 
 fn backup_set(tag: &str) -> (PathBuf, PathBuf, Vec<u8>) {
+    use std::fmt::Write as _;
+
     let home = temp_dir(tag);
     let data = home.join(".hboard");
     std::fs::create_dir(&data).unwrap();
@@ -307,10 +309,12 @@ fn backup_set(tag: &str) -> (PathBuf, PathBuf, Vec<u8>) {
         let db = home.join(format!("{name}.db"));
         // A pre-migration SQLite image: no schema_migrations table yet.
         std::fs::File::create(&db).unwrap();
-        yaml.push_str(&format!(
-            "  - name: {name}\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+        writeln!(
+            yaml,
+            "  - name: {name}\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}",
             home.display(), db.display()
-        ));
+        )
+        .unwrap();
     }
     let devices = data.join("devices.db");
     hboard_sqlite::devices::DevicesDb::open(devices.to_str().unwrap()).unwrap();
@@ -370,6 +374,7 @@ fn backup_never_migrates() {
     assert_eq!(std::fs::read(home.join("alpha.db")).unwrap(), before);
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["stores"][0]["schema_version"], 0);
+    let first = manifest.json_field("stores").get(0).unwrap();
+    assert_eq!(first.json_field("schema_version"), 0);
     std::fs::remove_dir_all(home).unwrap();
 }
