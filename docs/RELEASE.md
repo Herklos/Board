@@ -12,6 +12,32 @@ They do not tag, push, or publish. Publishing is an owner action.
 5. `bash scripts/install.sh` or `fish scripts/install.fish` installs from that archive or from an unpacked directory. It checks SHA256SUMS before it copies the binary or writes a unit. It does not use the network. The default prefix is ~/.local. `--prefix` overrides it. `--project-dir` is the service working directory. A second run is safe. `--force` backs up an existing unit and still does not replace the daemon config, the token store, or a database.
 6. The service is user-level. No sudo. macOS: `~/Library/LaunchAgents/dev.hboard.daemon.plist`. Linux: `systemctl --user` and `~/.config/systemd/user/hboard.service`. If a daemon for this home is already running, the installer leaves it running and prints `hboard restart` and `hboard stop`. Uninstall is `bash scripts/uninstall.sh` or `fish scripts/uninstall.fish`. It does not delete the daemon home.
 
+## Rebuild a local install
+
+From the source checkout, run `bash scripts/rebuild.sh --dry-run` to see
+the target and planned actions. Use `--prefix DIR` if the intended install
+is not the default or cannot be inferred. A loaded macOS service must
+point at the selected executable.
+
+Run `bash scripts/rebuild.sh --sandbox` to build the UI and binary and
+start a demo in a temporary home. Press Enter or Ctrl-C to stop it.
+`--keep` retains the rehearsal files.
+
+Run `bash scripts/rebuild.sh` to replace the installed binary. The script
+requires Bun 1.4.2, rebuilds changed UI inputs (`--force-ui` overrides the
+cache), and checks that the binary embeds the real UI. It snapshots an
+existing daemon home with `hboard backup --all`, keeps the five most
+recent backup sets, and retains the old executable as `hboard.prev`.
+It restarts a running daemon through its service manager when supervision
+is detected. Use `--start` to start an inactive daemon after replacement.
+
+If needed, run `bash scripts/rebuild.sh --rollback` with the same prefix.
+Rollback restores the previous executable and attempts a restart; it
+does not restore databases. If an older binary cannot open a newer schema,
+stop the daemon and review the reported backup and restore commands
+before restoring any data. Fish users can use `fish scripts/rebuild.fish`
+with the same options.
+
 ## Checklist (owner)
 
 1. `git pull --ff-only` on main; working tree clean.

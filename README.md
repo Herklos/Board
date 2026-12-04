@@ -318,9 +318,10 @@ hboard doctor           # health checks: config validity, ui-secret and token-st
                         # address and tailnet advice, schema version, generated harness files vs roles.yaml,
                         # and a warning when the binary embeds the placeholder instead of the app;
                         # exit 0 when clean, non-zero with the list of fixes otherwise
-hboard restart          # replace a proved hboard daemon with one started like hboard up
+hboard restart          # restart through the user service manager when supervised, otherwise like hboard up
 hboard stop             # stop a proved hboard daemon; no-op (exit 0) when nothing is listening
 hboard backup  --project default --out backup.db     # consistent copy of the project db (VACUUM INTO)
+hboard backup  --all --out backup-set/              # snapshot all configured stores without migrating
 hboard restore --project default --from backup.db    # refuses to overwrite a db used by a running daemon,
                                                      # a newer schema or a corrupt file
 hboard export  --project default --out export/ --since 1234
@@ -350,6 +351,11 @@ can load before asking for a login. Owner data stays behind authentication.
 ### Build a binary with the UI
 
 From the repository root, build the pinned UI before compiling HBoard.
+
+For an existing local install, start with `bash scripts/rebuild.sh --dry-run`
+or rehearse with `bash scripts/rebuild.sh --sandbox`. See the
+[rebuild runbook](docs/RELEASE.md#rebuild-a-local-install) for replacement
+and rollback.
 
 ```sh
 bash app/scripts/setup.sh
