@@ -227,6 +227,27 @@ fn pm_diff_absent_for_other_approvals() {
 }
 
 #[test]
+fn pm_diff_read_error_today_returns_no_diff() {
+    let f = fixture();
+    let epic = owner_file(&f, "epic", "roadmap-change", "Captured proposal");
+    accept_challenger(&f, &epic);
+    let approval = pending_gate(&f);
+    assert!(planning_pm_diff(f.store.as_ref(), &approval, &epic, "epic").is_some());
+
+    // Fail the next SQLite read by poisoning this fixture's connection lock.
+    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        f.store
+            .transact(&mut |_| panic!("inject connection failure"))
+    }));
+    unwind.unwrap_err();
+    f.store.staged_proposal(&approval).unwrap_err();
+    assert_eq!(
+        planning_pm_diff(f.store.as_ref(), &approval, &epic, "epic"),
+        None
+    );
+}
+
+#[test]
 fn pm_diff_is_bounded() {
     let big_body = "line of text\n".repeat(2_000);
     let fields = json!({ "goal": "Big" });

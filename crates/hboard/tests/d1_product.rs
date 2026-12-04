@@ -1379,6 +1379,10 @@ async fn start_http() -> Http {
             })
             .unwrap();
     }
+    serve_http(engine, clock).await
+}
+
+async fn serve_http(engine: Arc<Engine>, clock: Arc<FakeClock>) -> Http {
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1740,6 +1744,69 @@ fn accept_only(f: &F, drafted: &Drafted, key: &str) {
             &format!("{key}-v"),
         )
         .unwrap();
+}
+
+#[tokio::test]
+async fn proposed_reports_drifted_when_the_base_moved() {
+    let f = fixture();
+    let fields = design_fields();
+    let first = draft(&f, "design", "Approved body.", &fields, "wo35-base");
+    accept_and_approve(&f, &first, "wo35-base");
+    let id = first.record_id;
+    let edit = f
+        .engine
+        .propose_document(
+            None,
+            "design",
+            "Proposed body.",
+            &fields,
+            Some(&id),
+            true,
+            "wo35-edit",
+        )
+        .unwrap();
+    accept_only(
+        &f,
+        &Drafted {
+            record_id: id.clone(),
+            step_id: edit.json_field("step_id").as_str().unwrap().to_string(),
+        },
+        "wo35-edit",
+    );
+    let pending = f.engine.get_document(&id).unwrap();
+    assert_eq!(pending.json_field("status"), "pending");
+    let proposal = pending.get("proposed").unwrap();
+    assert_eq!(proposal["body"], "Proposed body.");
+    assert_eq!(proposal["fields"], fields);
+    assert!(proposal["revision_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
+
+    // Simulate the published copy changing while the approved pointer stays put.
+    let pointer = f.store.document_pointer(&id).unwrap().unwrap();
+    let mut published = f
+        .store
+        .read_approved_revision(&id, &pointer.revision_id)
+        .unwrap();
+    "Changed outside HBoard.".clone_into(&mut published.body);
+    published.digest =
+        hboard_core::store::content::content_digest(&published.body, &published.fields);
+    f.store.put_revision(&published).unwrap();
+
+    let http = serve_http(Arc::new(f.engine), Arc::new(FakeClock::new(NOW))).await;
+    let encoded = id.replace('#', "%23");
+    let got = reqwest::Client::new()
+        .get(format!("{}/v1/documents/{encoded}", http.base))
+        .header("Cookie", format!("hboard_ui={}", http.ui_secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(got.status(), 200);
+    let got: Value = got.json().await.unwrap();
+    assert_eq!(got.json_field("status"), "drifted");
+    assert_eq!(got.json_field("revision_id"), pointer.revision_id.as_str());
+    assert_eq!(got.json_field("body"), "Approved body.");
+    assert_eq!(got.get("proposed"), Some(proposal));
 }
 
 #[test]

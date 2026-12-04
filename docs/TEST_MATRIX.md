@@ -496,3 +496,10 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | Aggregate authorization and routing | role_bearer_gets_403, aggregate_does_not_expose_credentials, acting_uses_the_items_own_project | Owner guard, canary scan, wrong-project refusal and fresh removal after approval |
 | Aggregate cost and full daemon probe | five_project_inbox_cost_is_bounded, real_daemon_three_projects_every_kind | 1,500 items under three seconds and a real three-project union |
 | PL-81 session adapter parsing, wire order and storage naming | `session_adapter_round_trips`, `joined_sessions_expose_attach_in_wire_order` | Typed rejection, string serde, two joined harnesses and settings collision guard |
+
+## WO-35
+
+| Test | File | Evidence |
+|---|---|---|
+| proposed_reports_drifted_when_the_base_moved | crates/hboard/tests/d1_product.rs | HTTP document response preserves the captured proposal when the published digest drifts |
+| pm_diff_read_error_today_returns_no_diff | crates/hboard/tests/wo27_proposals.rs | A healthy read returns a diff; a forced SQLite read error returns `None` |
