@@ -1939,14 +1939,7 @@ async fn run_daemon(
     }
     let file_config = cfg;
     let mut cfg = file_config.clone();
-    let settings_db = daemon_path.with_file_name("settings.db");
-    match settings_db.try_exists().and_then(|exists| {
-        if exists {
-            hboard_sqlite::settings::read_overrides(&settings_db).map_err(std::io::Error::other)
-        } else {
-            Ok(std::collections::BTreeMap::new())
-        }
-    }) {
+    match hboard_sqlite::settings::read_saved_overrides(&home_dir().join(".hboard")) {
         Ok(overrides) => {
             for key in &config::daemon::TIMING_KEYS {
                 if let Some(&value) = overrides.get(key.name) {

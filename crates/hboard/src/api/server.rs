@@ -3790,6 +3790,15 @@ async fn status(
     if let Some(r) = gate(&state, &headers, peer.ip()) {
         return r;
     }
+    let timing_overrides = state.settings_paths.data_dir().map_or_else(
+        || Ok(Vec::new()),
+        |dir| {
+            hboard_sqlite::settings::timing_differences(
+                std::path::Path::new(dir),
+                &state.daemon_config,
+            )
+        },
+    );
     let now = state.clock.now_epoch();
     let last_sweep = state.last_sweep.load(std::sync::atomic::Ordering::SeqCst);
     let projects: Vec<Value> = state
@@ -3878,6 +3887,7 @@ async fn status(
         "uptime_secs": now - state.started_at,
         "last_sweep_at": if last_sweep > 0 { Value::String(format_epoch(last_sweep)) } else { Value::Null },
         "now": format_epoch(now),
+        "timing_overrides": timing_overrides.ok(),
         "projects": projects,
     }))
     .into_response()

@@ -190,16 +190,10 @@ fn timing_settings(
     paths: &SettingsPaths,
     config: &hboard_core::config::daemon::DaemonConfig,
 ) -> Result<BTreeMap<&'static str, Value>, StoreError> {
-    let mut overrides = BTreeMap::new();
-    if let Some(dir) = paths.data_dir() {
-        let db = Path::new(dir).join("settings.db");
-        if db
-            .try_exists()
-            .map_err(|error| StoreError::Backend(error.to_string()))?
-        {
-            overrides = hboard_sqlite::settings::read_overrides(&db)?;
-        }
-    }
+    let overrides = paths.data_dir().map_or_else(
+        || Ok(BTreeMap::new()),
+        |dir| hboard_sqlite::settings::read_saved_overrides(Path::new(dir)),
+    )?;
     Ok(timing_settings_from_overrides(paths, config, &overrides))
 }
 

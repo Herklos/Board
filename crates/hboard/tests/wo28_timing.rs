@@ -603,3 +603,52 @@ async fn device_session_uses_the_overridden_idle_window() {
     assert_error(response, 403, "device_expired").await;
     daemon.child.kill().await.unwrap();
 }
+
+#[tokio::test]
+async fn doctor_reports_an_override_that_differs_from_the_file() {
+    let root = fixture();
+    seed_overrides(
+        &root,
+        &[
+            ("lease_build_minutes", Some(17), 120),
+            ("inactivity_minutes", Some(40), 40),
+        ],
+    );
+    let mut daemon = real_daemon(root).await;
+    let cli = |command: &str| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"));
+        cmd.arg(command)
+            .env("HOME", &daemon.root.0)
+            .current_dir(daemon.root.0.join("project"));
+        cmd
+    };
+    let doctor = cli("doctor").output().unwrap();
+    let stdout = String::from_utf8(doctor.stdout).unwrap();
+    assert_eq!(doctor.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("timing override lease_build_minutes = 17 (file/default 120)"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("timing override inactivity_minutes"),
+        "{stdout}"
+    );
+
+    let status = cli("status")
+        .args(["--json", "--url", &daemon.base])
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(
+        *status.json_field("timing_overrides"),
+        json!([
+            {"key": "lease_build_minutes", "file_value": 120, "value": 17}
+        ])
+    );
+    daemon.child.kill().await.unwrap();
+}

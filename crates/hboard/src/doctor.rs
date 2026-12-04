@@ -298,6 +298,22 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         }
     };
 
+    match hboard_sqlite::settings::timing_differences(&home.join(".hboard"), &cfg) {
+        Ok(differences) => out.extend(differences.into_iter().map(|difference| {
+            Check::warn(
+                format!(
+                    "timing override {} = {} (file/default {})",
+                    difference.key, difference.value, difference.file_value
+                ),
+                "review owner timing settings",
+            )
+        })),
+        Err(_) => out.push(Check::warn(
+            "settings.db could not be read",
+            "check the settings database",
+        )),
+    }
+
     let loopback = cfg.listen.starts_with("localhost:")
         || cfg
             .listen

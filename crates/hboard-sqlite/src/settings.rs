@@ -22,6 +22,53 @@ pub fn read_overrides(path: &Path) -> Result<BTreeMap<String, i64>, StoreError> 
     rows.collect::<Result<_, _>>().map_err(sql_err)
 }
 
+/// Read overrides when the daemon has a settings database.
+///
+/// # Errors
+/// Returns a store error when the path cannot be checked or read.
+pub fn read_saved_overrides(data_dir: &Path) -> Result<BTreeMap<String, i64>, StoreError> {
+    let path = data_dir.join("settings.db");
+    if path.try_exists().map_err(sql_err)? {
+        read_overrides(&path)
+    } else {
+        Ok(BTreeMap::new())
+    }
+}
+
+/// Report a stored value that differs from its file or default baseline.
+#[derive(Debug, serde::Serialize)]
+pub struct TimingDifference {
+    /// Key as it appears in daemon.yaml.
+    pub key: &'static str,
+    /// Baseline value from daemon.yaml or its default.
+    pub file_value: i64,
+    /// Saved app override.
+    pub value: i64,
+}
+
+/// Find the saved timing overrides that differ from the baseline.
+///
+/// # Errors
+/// Returns a store error when the settings database cannot be read.
+pub fn timing_differences(
+    data_dir: &Path,
+    config: &hboard_core::config::daemon::DaemonConfig,
+) -> Result<Vec<TimingDifference>, StoreError> {
+    let saved = read_saved_overrides(data_dir)?;
+    Ok(hboard_core::config::daemon::TIMING_KEYS
+        .iter()
+        .filter_map(|key| {
+            let value = *saved.get(key.name)?;
+            let file_value = (key.read)(config);
+            (value != file_value).then_some(TimingDifference {
+                key: key.name,
+                file_value,
+                value,
+            })
+        })
+        .collect())
+}
+
 fn open(path: &Path) -> Result<Connection, StoreError> {
     let conn = Connection::open(path).map_err(sql_err)?;
     let version: i64 = conn
