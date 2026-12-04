@@ -153,3 +153,19 @@ event stream after SIGKILL: EOF in 0.018s
 old session listed True
 resumed session idle, message roles ['user', 'assistant', 'user', 'assistant']
 ```
+
+## 7. Abort
+
+**Untested: no key.** The time from `POST /session/{id}/abort` to idle
+and the state of the daemon lease after a real provider cancellation
+were untested. The SIGKILL scenario does not establish abort semantics.
+
+```sh
+if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
+  printf '%s\n' 'untested: no key'
+fi
+```
+
+```text
+untested: no key
+```
