@@ -790,3 +790,11 @@ Claims created after restart use the new duration. Existing leases renew
 using their granted duration. The settings view exposes saved and running
 values separately so a reset can also show that a restart is pending.
 See [the settings contract](SETTINGS_UI_CONTRACT.md).
+
+## DN-114 — Preserve owner settings metadata alongside timing
+
+The owner-only settings response includes the configured public URL and
+canonical daemon-local paths used by Settings Network and Settings
+Projects. Project and roles library paths are confined to the daemon
+data directory. The timing entries, audit records and timing database
+exclude filesystem paths, URLs and credentials.

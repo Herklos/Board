@@ -108,3 +108,7 @@ required. Listen addresses, URLs, credentials, paths, adapters and
 unknown keys are refused before writes. An invalid key or value rejects
 the whole request. Timing events carry the actor identifier and numeric
 values. Request identifiers and fingerprints are stored as hashes.
+
+The owner-only settings view includes the configured public URL and
+canonical paths confined to the daemon data directory. The timing entries,
+audit records and timing database exclude credentials, paths and URLs.

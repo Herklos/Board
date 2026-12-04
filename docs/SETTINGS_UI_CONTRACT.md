@@ -39,9 +39,11 @@ of a successful request is accepted without creating another event.
 Every changed override is audited with the actor, time, key, old and new
 values. Validation and persistence apply to the entire request.
 
-The owner settings response includes the listen address and read-only
-project metadata. Filesystem paths and the configured public URL are
-omitted. The timing entries and their audit records carry only timing data. The six rows above are the complete editable surface.
+The owner settings response keeps its earlier read-only fields, including
+the public URL, data directory, daemon config path and confined project
+paths. Only the six timing keys above are editable. Timing entries,
+audit records and the timing database are free of credentials, filesystem
+paths and URLs.
 `hboard status --json` returns `timing_overrides` as a list of saved
 values that differ from their baseline, with `key`, `file_value` and
 `value`. An unreadable database yields null for that list.
