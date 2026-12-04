@@ -931,13 +931,16 @@ component Ui
               text labels.signIn
       else if session.signedIn
         row min-height="100dvh" flex-direction=(wide ? "row" : "column")
-          column background-color="surface" width=(wide ? "232px" : "auto") min-width=(wide ? 232 : 0) padding=16 gap=16 box-sizing="border-box" border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="border"
+          column background-color="surface" width=(wide ? "232px" : "auto") min-width=(wide ? 232 : 0) padding=(wide ? 16 : 6) gap=(wide ? 16 : 6) flex-direction=(wide ? "column" : "row") align-items=(wide ? "stretch" : "center") box-sizing="border-box" border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="border"
             row gap=10 align-items="center"
               row width=28 height=28 border-radius=8 background-color="accent" align-items="start" justify-content="center" padding-top=8 box-sizing="border-box" gap=4 aria-hidden="true"
                 box width=4 height=12 background-color="surface"
                 box width=4 height=7 background-color="surface"
-              text labels.brand color="ink" font-size=20 font-weight=600
-            select class=Field background-color="ground" font-family="ui-monospace" font-size=13 value=session.project change=selectProject aria-label=labels.project testId="project"
+              if wide or viewport.width >= 320
+                text labels.brand color="ink" font-size=(wide ? 20 : 18) font-weight=600
+            if not wide
+              text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") font-size=12 overflow-wrap="anywhere"
+            select class=Field min-width=0 flex=(wide ? "none" : "1") background-color="ground" font-family="ui-monospace" font-size=13 value=session.project change=selectProject aria-label=labels.project testId="project"
               for name in session.projects key=name
                 option name value=name
             if wide
@@ -1040,7 +1043,7 @@ component Ui
               else if current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsAbout"
                 SettingsBody(data=settingsData, labels=labels, loading=pending(settingsData), section=(current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : "about"), retry=retrySettings)
           if not wide
-            Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide, current=navPage, count=0, countKnown=false)
+            Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
       else
         column padding=24 gap=12
           text labels.brand class=PageTitle role="heading" aria-level=1
@@ -1061,15 +1064,40 @@ component Navigation
     count: number
     countKnown: bool
   derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="board", label=labels.board, href=path("board") + projectQuery), NavEntry(id="roadmap", label="Roadmap", href=path("roadmap") + projectQuery), NavEntry(id="releases", label="Releases", href=path("releases") + projectQuery), NavEntry(id="product", label="Product", href=path("product") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
+  derive tabs = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="board", label=labels.board, href=path("board") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="roadmap", label="Roadmap", href=path("roadmap") + projectQuery)].filter(entry => entry.id != "agents" or agents)
+  derive moreCurrent = current == "releases" or current == "product" or current == "settings"
+  state more = false
+  action toggleMore
+    more = not more
   view
-    column role="navigation" background-color="surface" flex-direction=(wide ? "column" : "row") flex-wrap="wrap" gap=4 padding=4 position=(wide ? "static" : "sticky") bottom=0 z-index=1 min-width=0
-      for entry in entries key=entry.id
-        link class=NavLink href=entry.href min-width=0 aria-current=(entry.id == current ? "page" : "false") background-color=(entry.id == current ? "accent-wash" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2") font-weight=(entry.id == current ? 600 : 500) gap=12
-          if wide
+    if wide
+      column role="navigation" background-color="surface" gap=4 min-width=0
+        for entry in entries key=entry.id
+          link class=NavLink href=entry.href min-width=0 aria-current=(entry.id == current ? "page" : "false") background-color=(entry.id == current ? "accent-wash" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2") font-weight=(entry.id == current ? 600 : 500) gap=12
             text (entry.id == "needs" ? "◇" : entry.id == "board" ? "▤" : entry.id == "roadmap" ? "↗" : entry.id == "releases" ? "□" : entry.id == "product" ? "▧" : entry.id == "agents" ? "♙" : "⚙") font-size=20 width=20 aria-hidden="true"
-          text entry.label overflow-wrap="anywhere" flex=1
-          if entry.id == "needs" and countKnown
-            text `${count}` background-color="accent" color="surface" font-family="ui-monospace" font-size=12 border-radius=999 padding-left=8 padding-right=8 testId="needs-count"
+            text entry.label overflow-wrap="anywhere" flex=1
+            if entry.id == "needs" and countKnown
+              text `${count}` background-color="accent" color="surface" font-family="ui-monospace" font-size=12 border-radius=999 padding-left=8 padding-right=8 testId="needs-count"
+    else
+      column role="navigation" background-color="surface" position="sticky" bottom=0 z-index=1 min-width=0 padding-bottom="env(safe-area-inset-bottom)"
+        if more
+          column
+            for entry in entries.filter(entry => entry.id == "releases" or entry.id == "product" or entry.id == "settings") key=entry.id
+              link class=NavLink href=entry.href aria-current=(entry.id == current ? "page" : "false")
+                text entry.label
+        row testId="mobile-tabs" border-top-width=1 border-top-style="solid" border-top-color="border"
+          for entry in tabs key=entry.id
+            link class=MobileTab href=entry.href aria-current=(entry.id == current ? "page" : "false") border-top-color=(entry.id == current ? "accent" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2")
+              text (entry.id == "needs" ? "◇" : entry.id == "board" ? "▤" : entry.id == "agents" ? "♙" : "↗") font-size=24 aria-hidden="true"
+              text entry.label overflow-wrap="anywhere"
+              if entry.id == "needs" and countKnown
+                text `${count}` background-color="accent" color="surface" font-family="ui-monospace" border-radius=999 padding-left=4 padding-right=4 testId="needs-count"
+          button class=MobileTab press=toggleMore aria-expanded=more aria-current=(moreCurrent and not more ? "page" : "false") border-top-color=(moreCurrent ? "accent" : "surface") color=(moreCurrent ? "accent-ink" : "ink-2")
+            text "⋯" font-size=24 aria-hidden="true"
+            text "More"
+
+style MobileTab
+  display="flex" flex-direction="column" align-items="center" justify-content="center" flex=1 min-width=0 min-height=64 font-size=12 font-weight=600 text-align="center" padding=0 border-width=0 border-top-width=3 border-top-style="solid" border-radius=0 background-color="surface"
 
 style InboxCard
   color="ink" background-color="surface" border-color="border" border-width=1 border-style="solid" border-radius=12 display="flex" flex-direction="column" min-height=68 padding=14 gap=6
