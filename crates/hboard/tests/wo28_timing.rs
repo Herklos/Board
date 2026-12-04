@@ -652,3 +652,64 @@ async fn doctor_reports_an_override_that_differs_from_the_file() {
     );
     daemon.child.kill().await.unwrap();
 }
+
+#[tokio::test]
+async fn timing_settings_and_audit_exclude_secrets_paths_and_urls() {
+    let root = fixture();
+    seed_builder(&root);
+    let mut daemon = real_daemon(root).await;
+    let url = "https://private-settings-canary.invalid";
+    let path = "/private/settings-canary";
+    let id = format!("{url}{path}/{}", daemon.secret);
+    daemon
+        .patch(&id, json!({"lease_build_minutes": 17}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let rejected = daemon
+        .patch("rejected", json!({"repo_path": path, "public_url": url}))
+        .send()
+        .await
+        .unwrap();
+    assert_error(rejected, 422, "setting_not_editable").await;
+    let output = std::process::Command::new("sqlite3")
+        .arg(daemon.settings_db())
+        .arg(".dump")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let dump = String::from_utf8(output.stdout).unwrap();
+    let settings = daemon.settings().await.to_string();
+    for canary in [daemon.secret.as_str(), "builder-fixture-token", url, path] {
+        assert!(!settings.contains(canary));
+        assert!(!dump.contains(canary));
+        assert!(!daemon.events().contains(canary));
+    }
+    daemon.child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn corrupt_settings_database_falls_back_to_the_file() {
+    let root = fixture();
+    std::fs::write(
+        root.0.join(".hboard/settings.db"),
+        "unreadable SQLite contents",
+    )
+    .unwrap();
+    let mut daemon = real_daemon(root).await;
+    let settings = daemon.settings().await;
+    assert!(settings
+        .json_field("timing_error")
+        .as_str()
+        .unwrap()
+        .contains("could not be read"));
+    let timing = settings
+        .json_field("timing")
+        .json_field("lease_build_minutes");
+    assert_eq!(timing.json_field("value"), 120);
+    assert_eq!(timing.json_field("running_value"), 120);
+    assert_eq!(timing.json_field("source"), "file");
+    daemon.child.kill().await.unwrap();
+}

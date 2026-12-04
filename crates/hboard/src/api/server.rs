@@ -829,11 +829,13 @@ async fn patch_settings(
         return page_store_error();
     };
     let path = std::path::Path::new(dir).join("settings.db");
+    let request_hash = crate::tokens::hash_token(request_key);
+    let fingerprint = crate::tokens::hash_token(&body.to_string());
     match hboard_sqlite::settings::apply_changes(
         &path,
         &actor,
         state.clock.now_epoch(),
-        (request_key, &body.to_string()),
+        (&request_hash, &fingerprint),
         &changes,
     ) {
         Ok(true) => Json(json!({"ok": true})).into_response(),
