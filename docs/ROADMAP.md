@@ -1,6 +1,6 @@
 # Roadmap
 
-Status as of 2026-12-03 (`origin/main` at `961dd0a`, schema version 13). The specifications are in the [plans](plans/README.md) folder; the task list with ids and acceptance is [plans/06-tasks.md](plans/06-tasks.md). Locked items (N6, N9, N13) stay in [BACKLOG.md](BACKLOG.md). This file is rewritten whenever a wave lands.
+Status as of 2026-12-04 (`origin/main` at `b1769a1`, schema version 13). The specifications are in the [plans](plans/README.md) folder; the task list with ids and acceptance is [plans/06-tasks.md](plans/06-tasks.md). Locked items (N6, N9, N13) stay in [BACKLOG.md](BACKLOG.md). This file is rewritten whenever a wave lands.
 
 ## Done and on main
 
@@ -17,16 +17,18 @@ Status as of 2026-12-03 (`origin/main` at `961dd0a`, schema version 13). The spe
 - WO-27: `pm_diff` on planning approvals, `proposed` on `GET /v1/documents/{id}`, the initial-release workflow `release-initial`; the proposal is captured when the gate opens, no migration (DN-106). Open: the `drifted` branch of `proposed` has no test.
 - WO-29: recipes for unattended roles in the six skills (DN-107) and `scripts/field-loop.sh` and `scripts/field-loop.fish`; the questions U1 to U5 in `docs/FIELD_TEST.md` are still unanswered until the owner runs them.
 - Landing and questions: the landing proof on the exact tree (WO-30b, `docs/LANDING_TOOLS.md`, K8-land closed); the questions screen in Needs you (UI-14, merged, with its verification on the owner's machine); owner record detail with all four question states, cleaned pass-up notes and the asker role, migration 13 (WO-33, DN-109); the owner-only aggregate `GET /v1/needs-you/all` (WO-26, DN-110); the session adapter named `attach` in `GET /v1/agents` (PL-81, DN-111). A second answer to an answered question still returns 200 with the stored answer, because the app uses that to reload.
+- Needs you across projects, app side (UI-15, PL-56): an All projects view with per-project counts, the daemon totals, visible failed slots, and links that open each item in its own project; an older daemon (404) falls back to the selected project. Checked in a browser at 160, 320, 768 and 1280 px, against real many-projects, hostile and degraded daemons. The degraded run used a real `store_error` slot; the `null` stuck-sessions slot was injected in the browser check, not produced by a failpoint daemon.
 - UI follow-ups: the approval fingerprint is back and the credential scan names its patterns (UI-17); the real-daemon check follows W10-1, where reopen closes the hold (UI-18). `ui/merge-loop-org` and `ui/withdraw-timeout` were merged into `main` on 2026-12-03.
 
 ## In progress
 
-- Nothing is running that I know of. The next orders are listed below.
+- WO-28 (editable timing settings, PL-06): on branch `wo-28-timing`, settings store and `timing` in `GET /v1/settings` done, `PATCH` not yet. Not on `main`.
+- WO-34 (`scripts/rebuild.sh` and `.fish`, service-aware `hboard restart` and `stop`, `hboard backup --all`): on branch `wo-34-rebuild`, restart and backup done, the script not yet pushed. Not on `main`.
 
 ## Next (prompts written, in order of value)
 
-1. Needs you across projects, app side (UI-15): the route `GET /v1/needs-you/all` and `docs/NEEDS_YOU_ALL_UI_CONTRACT.md` are on `main` (WO-26).
-2. Editable timing settings with an allow-list (PL-06): WO-28, once the owner confirms the six keys (open question 1). A project migration, if it needs one, is 14. Then UI-16, which also uses WO-27.
+1. UI-16 (timing and approvals in the app), after WO-28 is on `main`; it also uses WO-27. A project migration, if WO-28 needs one, is 14.
+2. WO-28 and WO-34 are running (above); their keys, six timing settings confirmed by the owner on 2026-12-03, are in `WO-28`.
 
 ## Known gaps, no order yet
 
@@ -36,7 +38,7 @@ Status as of 2026-12-03 (`origin/main` at `961dd0a`, schema version 13). The spe
 
 - The two-machine field test and its notes (they unlock N13), the real-phone check, the check of the work loop on a real harness (`docs/FIELD_TEST.md` item 12).
 - Open questions in [plans/07-open-questions.md](plans/07-open-questions.md): 1 and 4 to 8, 11 to 35, and 36 to 43 for plan 11.
-- Merging the next `ui/*` branches (UI-15 and later), and cleaning the remote branches (`ui/Z`, `ui/loop-state`, `ui/org-inheritance`, `ui/merge-loop-org`, `ui/withdraw-timeout`, `ui/stuck-unknown`, `ui/questions`, the old `ui/U*` and `ui/V*`, and `wip/wo-30-landing-proof`, whose work is on `main`).
+- Merging the next `ui/*` branches (UI-16 and later), and cleaning the remote branches (`ui/Z`, `ui/loop-state`, `ui/org-inheritance`, `ui/merge-loop-org`, `ui/withdraw-timeout`, `ui/stuck-unknown`, `ui/questions`, `ui/inbox-all`, the old `ui/U*` and `ui/V*`, and `wip/wo-30-landing-proof`, whose work is on `main`).
 - A written go for anything that adds a dependency or changes a locked item.
 
 ## Also planned, on hold
