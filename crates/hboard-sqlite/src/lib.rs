@@ -153,10 +153,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     ),
     (14, "session presence", telemetry::PRESENCE_MIGRATION),
     (15, "session usage counters", telemetry::USAGE_MIGRATION),
+    (16, "session host details", telemetry::HOST_MIGRATION),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -1194,6 +1195,17 @@ impl Store for SqliteStore {
     ) -> Result<(), StoreError> {
         let c = self.lock()?;
         telemetry::set_session_tokens(&c, session_id, input, output)
+    }
+
+    fn set_session_host(
+        &self,
+        session_id: &str,
+        os: Option<&str>,
+        arch: Option<&str>,
+        harness_version: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        telemetry::set_session_host(&c, session_id, os, arch, harness_version)
     }
 
     fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {
@@ -2868,6 +2880,16 @@ impl Store for TxView<'_> {
         output: Option<i64>,
     ) -> Result<(), StoreError> {
         telemetry::set_session_tokens(self.0, session_id, input, output)
+    }
+
+    fn set_session_host(
+        &self,
+        session_id: &str,
+        os: Option<&str>,
+        arch: Option<&str>,
+        harness_version: Option<&str>,
+    ) -> Result<(), StoreError> {
+        telemetry::set_session_host(self.0, session_id, os, arch, harness_version)
     }
 
     fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {

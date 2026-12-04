@@ -451,6 +451,13 @@ impl AllIdentity {
             .machines
             .entry(name.to_owned())
             .or_insert_with(|| machine.clone());
+        for key in ["os", "arch", "harness_version"] {
+            if existing.get(key).is_none() {
+                if let (Some(value), Some(object)) = (machine.get(key), existing.as_object_mut()) {
+                    object.insert(key.into(), value.clone());
+                }
+            }
+        }
         for key in ["created_at", "last_seen_at", "revoked_at"] {
             let current = existing.json_field(key).as_str();
             let incoming = machine.json_field(key).as_str();
@@ -544,6 +551,12 @@ struct AgentSession {
     calls: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     tokens: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    os: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    harness_version: Option<String>,
 }
 
 fn agent_directory(
@@ -582,9 +595,9 @@ fn agent_directory(
     let mut identities = Vec::new();
     for agent in engine.store.list_agents_with_revoked()? {
         let mut token_totals = TokenTotals::default();
-        let sessions: Vec<_> = sessions_by_identity
-            .remove(&agent.id)
-            .unwrap_or_default()
+        let owned = sessions_by_identity.remove(&agent.id).unwrap_or_default();
+        let host = latest_host(&owned, &telemetry);
+        let sessions: Vec<_> = owned
             .into_iter()
             .filter(|session| agent.revoked_at.is_none() && session.role == agent.role)
             .map(|session| {
@@ -597,6 +610,9 @@ fn agent_directory(
                 AgentSession {
                     calls: reported.calls,
                     tokens: session_tokens.to_json(),
+                    os: reported.os,
+                    arch: reported.arch,
+                    harness_version: reported.harness_version,
                     health: session_status(&session, now, inactivity_secs),
                     work_loop: session_loop(engine, &session.id),
                     session_adapter: include_adapter.then(|| session.adapter()),
@@ -619,6 +635,7 @@ fn agent_directory(
             .filter(|epoch| *epoch > 0);
         let intervals = agent_intervals(&presence, &agent.id, now, revoked);
         let usage_summary = UsageSummary::from_rows(&usage_rows, &agent.id, now);
+        let machine = machine_view(&agent, host);
         identities.push(AgentIdentity {
             uptime: Uptime::from_intervals(&intervals, now).to_json(),
             intervals,
@@ -628,12 +645,7 @@ fn agent_directory(
             token_totals,
             id: agent.id,
             live_session_count: count,
-            machines: [json!({
-                "name": agent.machine,
-                "created_at": agent.created_at,
-                "last_seen_at": agent.last_seen_at,
-                "revoked_at": agent.revoked_at,
-            })],
+            machines: [machine],
             projects: [AgentProject {
                 project: project.clone(),
                 unknown_role: !board.roles.roles.contains_key(&agent.role),
@@ -688,4 +700,46 @@ fn role_views(
             })
         })
         .collect()
+}
+
+type HostFields = [Option<String>; 3];
+
+/// The newest host details any session of the agent reported, field by field.
+/// Sessions arrive oldest first, so a later report wins and a missing one never erases.
+fn latest_host(
+    sessions: &[Session],
+    telemetry: &HashMap<String, hboard_core::store::telemetry::SessionTelemetry>,
+) -> HostFields {
+    let mut host: HostFields = [None, None, None];
+    for row in sessions
+        .iter()
+        .filter_map(|session| telemetry.get(&session.id))
+    {
+        for (slot, value) in host
+            .iter_mut()
+            .zip([&row.os, &row.arch, &row.harness_version])
+        {
+            if value.is_some() {
+                slot.clone_from(value);
+            }
+        }
+    }
+    host
+}
+
+fn machine_view(agent: &hboard_core::store::Agent, host: HostFields) -> Value {
+    let mut machine = json!({
+        "name": agent.machine,
+        "created_at": agent.created_at,
+        "last_seen_at": agent.last_seen_at,
+        "revoked_at": agent.revoked_at,
+    });
+    if let Some(object) = machine.as_object_mut() {
+        for (key, value) in ["os", "arch", "harness_version"].into_iter().zip(host) {
+            if let Some(value) = value {
+                object.insert(key.into(), json!(value));
+            }
+        }
+    }
+    machine
 }

@@ -221,7 +221,9 @@ pub(crate) fn list_usage_hours(
 
 pub(crate) fn list_session_telemetry(c: &Connection) -> Result<Vec<SessionTelemetry>, StoreError> {
     let mut statement = c
-        .prepare("SELECT id, calls, tokens_input, tokens_output FROM sessions")
+        .prepare(
+            "SELECT id, calls, tokens_input, tokens_output, os, arch, harness_version FROM sessions",
+        )
         .map_err(sql_err)?;
     let rows = statement
         .query_map([], |row| {
@@ -230,7 +232,9 @@ pub(crate) fn list_session_telemetry(c: &Connection) -> Result<Vec<SessionTeleme
                 calls: row.get(1)?,
                 tokens_input: row.get(2)?,
                 tokens_output: row.get(3)?,
-                ..SessionTelemetry::default()
+                os: row.get(4)?,
+                arch: row.get(5)?,
+                harness_version: row.get(6)?,
             })
         })
         .map_err(sql_err)?;
@@ -247,6 +251,27 @@ pub(crate) fn set_session_tokens(
         "UPDATE sessions SET tokens_input = COALESCE(?2, tokens_input),
          tokens_output = COALESCE(?3, tokens_output) WHERE id=?1",
         params![session_id, input, output],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+/// Migration 16: host details a harness reports at join. No network addresses.
+pub(crate) const HOST_MIGRATION: &str = "ALTER TABLE sessions ADD COLUMN os TEXT;
+ALTER TABLE sessions ADD COLUMN arch TEXT;
+ALTER TABLE sessions ADD COLUMN harness_version TEXT;";
+
+pub(crate) fn set_session_host(
+    c: &Connection,
+    session_id: &str,
+    os: Option<&str>,
+    arch: Option<&str>,
+    harness_version: Option<&str>,
+) -> Result<(), StoreError> {
+    c.execute(
+        "UPDATE sessions SET os = COALESCE(?2, os), arch = COALESCE(?3, arch),
+         harness_version = COALESCE(?4, harness_version) WHERE id=?1",
+        params![session_id, os, arch, harness_version],
     )
     .map_err(sql_err)?;
     Ok(())

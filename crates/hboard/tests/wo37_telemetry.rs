@@ -397,3 +397,271 @@ fn reported_tokens_replace_earlier_totals_and_absent_sides_stay_absent() {
     assert_eq!(row(&store).tokens_input, Some(250));
     assert_eq!(row(&store).tokens_output, Some(40));
 }
+
+// ---- items 1 to 3 through the HTTP surface ----
+
+use hboard::api::server::{router, ApiState};
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+
+const UI_SECRET: &str = "wo37-ui-secret";
+
+async fn serve(engine: Arc<Engine>, clock: Arc<FakeClock>) -> String {
+    let mut state = ApiState::single(engine, clock, UI_SECRET.into());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    state.own_addr = addr.to_string();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router(Arc::new(state)).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    format!("http://{addr}")
+}
+
+async fn tool(client: &reqwest::Client, base: &str, name: &str, token: &str, body: Value) -> Value {
+    client
+        .post(format!("{base}/v1/call/{name}"))
+        .bearer_auth(token)
+        .header("Idempotency-Key", format!("{name}-{body}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn owner_get(client: &reqwest::Client, base: &str, path: &str) -> Value {
+    client
+        .get(format!("{base}{path}"))
+        .header("Cookie", format!("hboard_ui={UI_SECRET}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn directory_shows_uptime_usage_tokens_and_host_details() {
+    let path = temp_db("http");
+    let clock = Arc::new(FakeClock::new(T0));
+    let store = Arc::new(SqliteStore::open(&path).unwrap());
+    let engine = Arc::new(Engine::new(
+        std::sync::Arc::<SqliteStore>::clone(&store),
+        std::sync::Arc::<FakeClock>::clone(&clock),
+        EngineConfig::default(),
+    ));
+    let laptop = enroll(&store, "laptop");
+    let server = enroll(&store, "server");
+    let base = serve(Arc::clone(&engine), Arc::clone(&clock)).await;
+    let client = reqwest::Client::new();
+
+    let joined = tool(
+        &client,
+        &base,
+        "join",
+        &laptop,
+        json!({
+            "harness": "claude-code", "model": "claude-sonnet-4", "team": "implementation",
+            "role": "builder", "os": "Linux 6.8", "arch": "x86_64",
+            "harness_version": "<b>2.1.0</b>", "tokens_input": 1200, "tokens_output": 300,
+            "prompt": "never stored", "ip": "10.1.2.3"
+        }),
+    )
+    .await;
+    assert_eq!(joined.json_field("ok"), true, "{joined}");
+    let sid = joined
+        .json_field("result")
+        .json_field("session_id")
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let joined_server = tool(
+        &client,
+        &base,
+        "join",
+        &server,
+        json!({"harness": "codex", "model": "gpt-5", "team": "implementation", "role": "builder"}),
+    )
+    .await;
+    assert_eq!(joined_server.json_field("ok"), true, "{joined_server}");
+
+    clock.advance(120);
+    for _ in 0..2 {
+        let listed = tool(
+            &client,
+            &base,
+            "list_items",
+            &laptop,
+            json!({"session_id": sid}),
+        )
+        .await;
+        assert_eq!(listed.json_field("ok"), true, "{listed}");
+    }
+    tool(
+        &client,
+        &base,
+        "heartbeat",
+        &laptop,
+        json!({"session_id": sid, "step_id": "none", "tokens_input": 2000, "os": "ignored"}),
+    )
+    .await;
+    // An unauthenticated call and an unknown tool are not counted.
+    tool(
+        &client,
+        &base,
+        "list_items",
+        "wrong-token",
+        json!({"session_id": sid}),
+    )
+    .await;
+    tool(
+        &client,
+        &base,
+        "bogus_tool",
+        &laptop,
+        json!({"session_id": sid}),
+    )
+    .await;
+
+    clock.advance(60);
+    let text = client
+        .get(format!("{base}/v1/agents"))
+        .header("Cookie", format!("hboard_ui={UI_SECRET}"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!text.contains("never stored"), "{text}");
+    assert!(!text.contains("10.1.2.3"), "{text}");
+    let directory: Value = serde_json::from_str(&text).unwrap();
+    let identities = directory.json_field("identities").as_array().unwrap();
+    assert_eq!(identities.len(), 2);
+    let find = |id: &str| {
+        identities
+            .iter()
+            .find(|identity| identity.json_field("id") == id)
+            .unwrap()
+    };
+    let one = find("builder-laptop");
+
+    // Old keys keep their names and types.
+    for key in ["id", "live_session_count", "machines", "projects"] {
+        assert!(one.get(key).is_some(), "{key}");
+    }
+    assert_eq!(one.json_field("live_session_count"), 1);
+
+    // Presence.
+    let uptime = one.json_field("uptime");
+    assert_eq!(uptime.json_field("current_since"), &json!(format_epoch(T0)));
+    assert_eq!(uptime.json_field("up_secs_24h"), 180);
+    let intervals = uptime.json_field("intervals").as_array().unwrap();
+    assert_eq!(intervals.len(), 1);
+    assert_eq!(intervals.first().unwrap().json_field("to"), &Value::Null);
+
+    // Usage: join + 2 list_items + heartbeat. The unauthenticated and invented calls add nothing.
+    let usage = one.json_field("usage");
+    assert_eq!(usage.json_field("calls_24h"), 4);
+    assert_eq!(usage.json_field("calls_7d"), 4);
+    assert_eq!(usage.json_field("submits_7d"), 0);
+    assert_eq!(usage.json_field("by_tool").json_field("list_items"), 2);
+    assert_eq!(usage.json_field("by_tool").json_field("join"), 1);
+    assert_eq!(usage.json_field("by_tool").get("bogus_tool"), None);
+
+    // Tokens: the latest reported total wins; a heartbeat can raise it.
+    assert_eq!(
+        one.json_field("tokens"),
+        &json!({"input": 2000, "output": 300})
+    );
+
+    // Host details on the session and the machine, sanitized, with the machine name as key.
+    let machine = one
+        .json_field("machines")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    assert_eq!(machine.json_field("name"), "laptop");
+    assert_eq!(machine.json_field("os"), "Linux 6.8");
+    assert_eq!(machine.json_field("arch"), "x86_64");
+    assert_eq!(machine.json_field("harness_version"), "b2.1.0/b");
+    let session = one
+        .json_field("projects")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap()
+        .json_field("sessions")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    assert_eq!(session.json_field("os"), "Linux 6.8");
+    assert_eq!(session.json_field("calls"), 4);
+    assert_eq!(
+        session.json_field("tokens"),
+        &json!({"input": 2000, "output": 300})
+    );
+
+    // The other agent reported nothing: the keys are absent, not zero.
+    let two = find("builder-server");
+    assert_eq!(two.get("tokens"), None);
+    let machine = two
+        .json_field("machines")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    assert_eq!(machine.get("os"), None);
+    let session = two
+        .json_field("projects")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap()
+        .json_field("sessions")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    assert_eq!(session.get("tokens"), None);
+    assert_eq!(session.get("os"), None);
+    assert_eq!(two.json_field("usage").json_field("calls_7d"), 1);
+
+    // The cross-project view carries the same additions.
+    let all = owner_get(&client, &base, "/v1/agents/all").await;
+    let all_one = all
+        .json_field("identities")
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|identity| identity.json_field("id") == "builder-laptop")
+        .unwrap();
+    assert_eq!(all_one.json_field("usage").json_field("calls_7d"), 4);
+    assert_eq!(all_one.json_field("uptime").json_field("up_secs_24h"), 180);
+    assert_eq!(
+        all_one.json_field("tokens"),
+        &json!({"input": 2000, "output": 300})
+    );
+    assert_eq!(
+        all_one
+            .json_field("machines")
+            .as_array()
+            .unwrap()
+            .first()
+            .unwrap()
+            .json_field("os"),
+        "Linux 6.8"
+    );
+}
