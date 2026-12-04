@@ -138,6 +138,8 @@ export async function checkTiming(browser: Browser, origin: string | URL) {
     await build.fill('50');
     await settle();
     await page.getByTestId('timing-recent').getByText('Build lease 45 → 50 minutes', { exact: true }).waitFor();
+    // The recent list is written when the save returns; the field follows once /v1/settings has been read again.
+    await page.waitForFunction(() => (document.querySelector('[data-testid="timing-input-lease_build_minutes"]') as HTMLInputElement | null)?.value === '50');
     assert.equal(await build.inputValue(), '50');
     await build.fill('45');
     await settle();
