@@ -488,3 +488,118 @@ async fn new_lease_uses_the_changed_duration() {
     assert!((before + 120 * 60..=after + 120 * 60).contains(&parse_epoch(&renewed)));
     restarted.child.kill().await.unwrap();
 }
+
+fn seed_overrides(root: &Scratch, changes: &[hboard_sqlite::settings::TimingChange<'_>]) {
+    hboard_sqlite::settings::apply_changes(
+        &root.0.join(".hboard/settings.db"),
+        "local-ui",
+        123,
+        ("seed", "seed"),
+        changes,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sweeper_uses_the_overridden_inactivity_window() {
+    use hboard_core::engine::clock::Clock as _;
+    let root = fixture();
+    let record = seed_builder(&root);
+    let db = root.0.join(".hboard/board.db");
+    let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
+    let mut daemon = real_daemon(root).await;
+    let joined = call(&daemon, "join", json!({
+        "harness": "claude-code", "model": "claude-sonnet-4", "team": "implementation", "role": "builder"
+    })).await;
+    let claim = call(
+        &daemon,
+        "claim_next",
+        json!({
+            "session_id": joined.json_field("session_id"), "record_id": record
+        }),
+    )
+    .await;
+    let mut step = store
+        .get_step(claim.json_field("step_id").as_str().unwrap())
+        .unwrap();
+    daemon.child.kill().await.unwrap();
+    step.last_activity_at = Some(RealClock.plus_seconds(-120));
+    store.update_step(&step).unwrap();
+    seed_overrides(&daemon.root, &[("inactivity_minutes", Some(1), 40)]);
+    let mut daemon = real_daemon(daemon.root).await;
+    assert_eq!(store.get_step(&step.id).unwrap().state, "needs_check");
+    daemon.child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn approval_order_uses_the_overridden_reminder_window() {
+    use hboard_core::engine::clock::Clock as _;
+    use hboard_core::store::Approval;
+    let root = fixture();
+    let record = seed_builder(&root);
+    let db = root.0.join(".hboard/board.db");
+    let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
+    let steps = store.list_steps_for_record(&record).unwrap();
+    let step = steps.first().unwrap();
+    for (id, age) in [("older", 7200), ("newer", 1800)] {
+        store
+            .create_approval(&Approval {
+                id: id.into(),
+                step_id: step.id.clone(),
+                summary: id.into(),
+                summary_hash: id.into(),
+                state: "pending".into(),
+                decided_by: None,
+                decided_at: None,
+                note: None,
+                created_at: Some(RealClock.plus_seconds(-age)),
+            })
+            .unwrap();
+    }
+    seed_overrides(&root, &[("approval_reminder_hours", Some(1), 24)]);
+    let mut daemon = real_daemon(root).await;
+    let reply: Value = reqwest::Client::new()
+        .get(format!("{}/v1/needs-you?project=default", daemon.base))
+        .header("Cookie", format!("hboard_ui={}", daemon.secret))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rows = reply.json_field("approvals").as_array().unwrap();
+    assert_eq!(rows.first().unwrap().json_field("id"), "older");
+    daemon.child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn device_session_uses_the_overridden_idle_window() {
+    use hboard_core::engine::clock::Clock as _;
+    use hboard_core::store::devices::{Device, DeviceStore};
+    let root = fixture();
+    let token = "device-fixture-token";
+    let db = root.0.join(".hboard/devices.db");
+    hboard_sqlite::devices::DevicesDb::open(db.to_str().unwrap())
+        .unwrap()
+        .create_device(&Device {
+            id: "fixture".into(),
+            label: "Fixture".into(),
+            token_hash: hex::encode(Sha256::digest(token)),
+            created_at: RealClock.plus_seconds(-172_800),
+            last_seen: None,
+            revoked_at: None,
+        })
+        .unwrap();
+    seed_overrides(&root, &[("device_idle_days", Some(1), 90)]);
+    let mut daemon = real_daemon(root).await;
+    let response = reqwest::Client::new()
+        .get(format!("{}/v1/settings", daemon.base))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_error(response, 403, "device_expired").await;
+    daemon.child.kill().await.unwrap();
+}
