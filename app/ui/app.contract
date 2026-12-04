@@ -1,4 +1,8 @@
 shape Labels
+  inboxSubtitle: string
+  allInboxSubtitle: string
+  stuck: string
+  noFilterItems: string
   brand: string
   signIn: string
   signOut: string
@@ -950,14 +954,18 @@ component Ui
                 text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") font-size=13
           column flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
             if inboxRoute
-              row align-items="center" justify-content="space-between" gap=12
-                text labels.needsYou class=PageTitle role="heading" aria-level=1 testId="page-title"
-                text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") background-color=(showLive ? "accent-wash" : "amber-wash") padding=8 border-radius=14 font-size=13 role="status" testId="live-status"
+              row align-items="center" justify-content="space-between" gap=12 flex-wrap="wrap"
+                column gap=4 min-width=0
+                  text labels.needsYou class=PageTitle font-size=32 role="heading" aria-level=1 testId="page-title"
+                  text (allProjects ? labels.allInboxSubtitle : labels.inboxSubtitle) color="ink-3" overflow-wrap="anywhere"
+                link class=Primary href=(path("newItem") + projectQuery) display="flex" align-items="center" testId="new-item"
+                  text labels.newItem
+              text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") font-size=13 role="status" testId="live-status"
               if session.projects.length > 1 and current.name == "home"
                 row gap=8 flex-wrap="wrap"
-                  link class=NavLink href=(path("home") + projectQuery) aria-current=(allProjects ? "false" : "page")
+                  link class=NavLink href=(path("home") + projectQuery) aria-current=(allProjects ? "false" : "page") background-color=(allProjects ? "surface" : "ink") color=(allProjects ? "ink" : "surface") font-weight=600
                     text labels.thisProject
-                  link class=NavLink href=(path("home") + projectQuery + "&inbox=all") aria-current=(allProjects ? "page" : "false") testId="inbox-all-link"
+                  link class=NavLink href=(path("home") + projectQuery + "&inbox=all") aria-current=(allProjects ? "page" : "false") background-color=(allProjects ? "ink" : "surface") color=(allProjects ? "surface" : "ink") font-weight=600 testId="inbox-all-link"
                     text (allProjects and inbox.aggregate ? `${labels.allProjects} ${inbox.totalCount}` : labels.allProjects)
               if showStale and not allProjects
                 text labels.stale background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 role="status"
@@ -1102,7 +1110,7 @@ style MobileTab
 style InboxCard
   color="ink" background-color="surface" border-color="border" border-width=1 border-style="solid" border-radius=12 display="flex" flex-direction="column" min-height=68 padding=14 gap=6
 style Filter
-  min-height=44 border-radius=10 padding-left=10 padding-right=10 font-size=14
+  min-height=44 border-radius=999 padding-left=12 padding-right=12 font-size=14 font-weight=600 border-width=1 border-style="solid" border-color="control-edge"
 
 component AggregateInbox
   props
@@ -1112,14 +1120,16 @@ component AggregateInbox
       text data.totalsText color="muted" overflow-wrap="anywhere" testId="inbox-all-totals"
       for group in data.groups key=group.key
         column gap=8 min-width=0 testId="inbox-project"
-          text group.name role="heading" aria-level=2 font-weight=600 overflow-wrap="anywhere"
+          text group.name role="heading" aria-level=2 font-weight=600 font-family="ui-monospace" overflow-wrap="anywhere"
           if group.error != ""
-            text (group.name + ": " + group.error) role="status" color="amber-ink" overflow-wrap="anywhere" testId="inbox-project-error"
+            text (group.name + ": " + group.error) role="status" color="amber-ink" background-color="amber-wash" border-radius=12 padding=12 overflow-wrap="anywhere" testId="inbox-project-error"
           else
             text group.counts color="muted" overflow-wrap="anywhere"
             for item in group.rows key=item.key
               link class=InboxCard href=((item.route == "needsItem" ? path("needsItem", item.target) : item.route == "productPage" ? path("productPage", item.target) : item.route == "record" ? path("record", item.target) : path("home")) + group.projectQuery) testId="inbox-all-item"
-                text (group.name + " · " + item.label) color="muted" font-size=13 overflow-wrap="anywhere"
+                row gap=8 flex-wrap="wrap"
+                  text item.label color="ink-3" font-size=12 font-weight=600 text-transform="uppercase" overflow-wrap="anywhere"
+                  text group.name background-color="ground" color="ink-3" font-family="ui-monospace" font-size=12 border-radius=999 padding-left=8 padding-right=8 overflow-wrap="anywhere"
                 text item.title font-weight=600 overflow-wrap="anywhere"
                 if item.detail != ""
                   text item.detail color="ink-3" overflow-wrap="anywhere"
@@ -1149,18 +1159,21 @@ component InboxView
     row display="flex" flex-direction=(wide ? "row" : "column") align-items="start" gap=16
       if wide or selected == ""
         column flex=1 min-width=0 width="100%" gap=12 testId="inbox-list"
-          QuestionsSection(questions=data.questions, labels=labels, project=project, refreshInbox=retryInbox, lostSession=lostSession)
           row gap=4 flex-wrap="wrap"
-            button class=Filter aria-pressed=(filter == "all") press=choose("all") testId="filter-all"
-              text `${labels.all} ${data.allCount}`
-            button class=Filter aria-pressed=(filter == "approval") press=choose("approval") testId="filter-approvals"
+            button class=Filter aria-pressed=(filter == "all") background-color=(filter == "all" ? "ink" : "surface") color=(filter == "all" ? "surface" : "ink") press=choose("all") testId="filter-all"
+              text `${labels.all} ${data.allCount + data.questions.length + data.stuckSessions.length}`
+            button class=Filter aria-pressed=(filter == "approval") background-color=(filter == "approval" ? "ink" : "surface") color=(filter == "approval" ? "surface" : "ink") press=choose("approval") testId="filter-approvals"
               text `${labels.approvals} ${data.approvalCount}`
-            button class=Filter aria-pressed=(filter == "hold") press=choose("hold") testId="filter-holds"
+            button class=Filter aria-pressed=(filter == "hold") background-color=(filter == "hold" ? "ink" : "surface") color=(filter == "hold" ? "surface" : "ink") press=choose("hold") testId="filter-holds"
               text `${labels.holds} ${data.holdCount}`
+            button class=Filter aria-pressed=(filter == "question") background-color=(filter == "question" ? "ink" : "surface") color=(filter == "question" ? "surface" : "ink") press=choose("question") testId="filter-questions"
+              text `${labels.questions} ${data.questions.length}`
+            button class=Filter aria-pressed=(filter == "stuck") background-color=(filter == "stuck" ? "ink" : "surface") color=(filter == "stuck" ? "surface" : "ink") press=choose("stuck") testId="filter-stuck"
+              text `${labels.stuck} ${data.stuckSessions.length}`
           if shown.length == 0 and data.stuckSessions.length == 0 and not data.stuckUnknown and data.questions.length == 0
             text labels.emptyInbox color="muted" padding=12 role="status"
           for item in shown key=item.key
-            link class=InboxCard href=(path("needsItem", item.key) + projectQuery) aria-current=(item.key == selected ? "page" : "false") testId=`inbox-${item.key}`
+            link class=InboxCard href=(path("needsItem", item.key) + projectQuery) aria-current=(item.key == selected ? "page" : "false") border-width=(item.key == selected ? 2 : 1) border-color=(item.key == selected ? "accent" : "border") background-color=(item.key == selected ? "accent-wash" : "surface") testId=`inbox-${item.key}`
               row justify-content="space-between" align-items="center" gap=8
                 text (item.kind == "approval" ? labels.approval : labels.hold) color=(item.kind == "approval" ? "accent-ink" : "amber-ink") background-color=(item.kind == "approval" ? "accent-wash" : "amber-wash") border-radius=10 padding=4 font-size=12 font-weight=600 text-transform="uppercase"
                 if item.age != ""
@@ -1168,7 +1181,9 @@ component InboxView
               text item.title font-size=16 font-weight=600 overflow-wrap="anywhere"
               if item.why != ""
                 text item.why color="ink-3" font-size=14 overflow-wrap="anywhere"
-          if data.waiting.length > 0
+          if filter == "all" or filter == "question"
+            QuestionsSection(questions=data.questions, labels=labels, project=project, refreshInbox=retryInbox, lostSession=lostSession)
+          if filter == "all" and data.waiting.length > 0
             column gap=8 padding=12
               text labels.waiting role="heading" aria-level=2 font-weight=600
               for item in data.waiting key=item.id
@@ -1178,7 +1193,7 @@ component InboxView
               text labels.stuckUnknown role="status" color="amber-ink" overflow-wrap="anywhere" testId="stuck-sessions-unknown"
               button class=Secondary press=retryInbox align-self="start" testId="stuck-sessions-retry"
                 text labels.retry
-          if data.stuckSessions.length > 0
+          if (filter == "all" or filter == "stuck") and data.stuckSessions.length > 0
             column gap=8 min-width=0 testId="stuck-sessions"
               text "Stuck sessions" role="heading" aria-level=2 font-weight=600 overflow-wrap="anywhere"
               for item in data.stuckSessions key=item.key
@@ -1195,7 +1210,7 @@ component InboxView
                     text item.evidence overflow-wrap="anywhere"
                   text "The session stopped asking for work after rounds without progress. The step stays leased until it lapses." overflow-wrap="anywhere"
       if wide or selected != ""
-        column class=Card flex=1 width="100%" min-width=0 box-sizing="border-box" padding=20 gap=12 testId="inbox-detail"
+        column class=Card flex=1 width="100%" min-width=0 box-sizing="border-box" padding=20 gap=12 background-color=(selected == "" ? "ground" : "surface") border-width=(selected == "" ? 0 : 1) testId="inbox-detail"
           if not wide
             link class=NavLink href=(path("home") + projectQuery)
               text labels.backToInbox
