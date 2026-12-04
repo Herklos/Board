@@ -52,3 +52,19 @@ token matches in OpenCode files/logs: 0
 token in ps command column: False
 token in ps environment view: True
 ```
+
+## 2. Unattended permissions
+
+**Untested: no key.** The fixture exercised the explicit `hboard_*`
+allow rule with a default deny. Denied-call latency and reason, scoped
+edit and bash rules, a pending ask, and rejection via HTTP remain untested.
+
+```sh
+if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
+  printf '%s\n' 'untested: no key'
+fi
+```
+
+```text
+untested: no key
+```
