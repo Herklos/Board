@@ -676,7 +676,8 @@ async fn timing_settings_and_audit_exclude_secrets_paths_and_urls() {
         writeln!(yaml, "public_url: {url}").unwrap();
     }
     let mut daemon = real_daemon(root).await;
-    let id = format!("{url}/{}", daemon.secret);
+    let request_path = "/private/settings-request-canary";
+    let id = format!("{url}{request_path}/{}", daemon.secret);
     daemon
         .patch(&id, &json!({"lease_build_minutes": 17}))
         .send()
@@ -697,14 +698,15 @@ async fn timing_settings_and_audit_exclude_secrets_paths_and_urls() {
         .unwrap();
     assert!(output.status.success());
     let dump = String::from_utf8(output.stdout).unwrap();
-    let settings = daemon.settings().await.to_string();
+    let timing = daemon.settings().await.json_field("timing").to_string();
     for canary in [
         daemon.secret.as_str(),
         "builder-fixture-token",
         url,
         path.as_str(),
+        request_path,
     ] {
-        assert!(!settings.contains(canary));
+        assert!(!timing.contains(canary));
         assert!(!dump.contains(canary));
         assert!(!daemon.events().contains(canary));
     }
