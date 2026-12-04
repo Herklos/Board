@@ -173,7 +173,7 @@ try {
     fail = false;
     await page.getByRole('button', { name: 'Retry' }).click();
     await page.getByText('Nothing needs you right now.', { exact: true }).waitFor();
-    await page.getByTestId('live-status').getByText('Live', { exact: true }).waitFor();
+    await page.getByTestId('live-status').waitFor({ state: 'detached' });
     await signedIn.close();
     console.log('Inbox error, retry, empty and Live checks passed.');
   }
