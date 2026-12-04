@@ -699,6 +699,7 @@ routes nav
     productPage "/product/document/:id"
     productEdit "/product/change/:id"
     theme "/product/theme/:id"
+    growth "/growth"
     agents "/agents"
     settings "/settings"
     settingsAccount "/settings/account"
@@ -894,7 +895,7 @@ component Ui
   action returnToApp
     if session.signedIn and current.name == "signin"
       let moved = (returnPath.startsWith("/devices") ? "/settings/devices" + returnPath.slice(8) : returnPath)
-      let safe = moved == "/" or moved.startsWith("/?") or moved.startsWith("/needs/") or moved.startsWith("/board") or moved.startsWith("/new") or moved.startsWith("/settings") or moved.startsWith("/agents") or moved.startsWith("/roadmap") or moved.startsWith("/releases") or moved.startsWith("/product")
+      let safe = moved == "/" or moved.startsWith("/?") or moved.startsWith("/needs/") or moved.startsWith("/board") or moved.startsWith("/new") or moved.startsWith("/settings") or moved.startsWith("/agents") or moved.startsWith("/roadmap") or moved.startsWith("/releases") or moved.startsWith("/product") or moved.startsWith("/growth")
       nav = replace(nav, (safe ? moved : "/"))
   action toSettingsDevices
     if current.name == "devices"
@@ -963,13 +964,10 @@ component Ui
                 box width=4 height=7 background-color="surface"
               if wide or viewport.width >= 320
                 text labels.brand color="ink" font-size=(wide ? 20 : 18) font-weight=600
-            if not wide
-              text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") font-size=12 overflow-wrap="anywhere" role="status" testId="live-status"
+              box width=8 height=8 border-radius=4 box-sizing="border-box" flex-shrink=0 border-width=2 border-style="solid" border-color=(showLive ? "accent" : "amber-ink") background-color=(showLive ? "accent" : "surface") role="status" aria-label=(showLive ? labels.live : labels.reconnecting) title=(showLive ? labels.live : labels.reconnecting) testId="live-status"
             select class=Field min-width=0 flex=(wide ? "none" : "1") background-color="ground" font-family="ui-monospace" font-size=13 value=session.project change=selectProject aria-label=labels.project testId="project"
               for name in session.projects key=name
                 option name value=name
-            if wide and not showLive
-              text labels.reconnecting color="amber-ink" font-size=13 role="status" testId="live-status" padding-left=8 padding-right=8
             if wide
               Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
           column flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
@@ -1057,6 +1055,9 @@ component Ui
                 ReadMessage(loading=loadingDraft, rule=(missingDraft ? "This item could not be found." : productForm and documentData.ok ? "This document cannot be edited in its current state." : productForm ? documentData.rule : planningDraft.rule), next=(productForm ? documentData.next : planningDraft.next), retry=retryPlanning)
               else
                 ProposalForm(scope=(session.project + current.url), project=session.project, projectQuery=projectQuery, product=productForm, editing=editing, replacement=productForm and documentData.immutable, id=(editing ? current.params.id : ""), initialKind=(productForm ? (editing ? documentData.kind : "vision") : editing ? planningDraft.kind : releaseForm ? "release" : "phase"), initialTitle=planningDraft.title, initialBody=documentData.body, initialFields=(editing ? (productForm ? documentData.fields : planningDraft.fields) : "{}"), initialLinks=planningDraft.links, initialWorkflow=(editing ? planningDraft.workflow : ""), epochAtZero=time.epochAtZero, lostSession=retry)
+            else if current.name == "growth"
+              PlanningHeading(title="Growth", subtitle="Actions and agents that help the project reach more people.", href="", actionLabel="")
+              GrowthScreen(wide=wide, agentsHref=path("agents") + projectQuery)
             else if current.name == "agents"
               PlanningHeading(title=labels.agents, subtitle=labels.agentsSubtitle, href="", actionLabel="")
               AgentsScreen(data=agentsData, labels=labels, loading=pending(agentsData), retry=retryAgents, projectQuery=projectQuery)
@@ -1101,9 +1102,9 @@ component Navigation
     current: string
     count: number
     countKnown: bool
-  derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="project", label="Project", href=path("board") + projectQuery), NavEntry(id="product", label="Product", href=path("product") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
+  derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="project", label="Project", href=path("board") + projectQuery), NavEntry(id="product", label="Product", href=path("product") + projectQuery), NavEntry(id="growth", label="Growth", href=path("growth") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
   derive tabs = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="project", label="Project", href=path("board") + projectQuery), NavEntry(id="product", label="Product", href=path("product") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery)].filter(entry => entry.id != "agents" or agents)
-  derive moreCurrent = current == "settings"
+  derive moreCurrent = current == "settings" or current == "growth"
   state more = false
   action toggleMore
     more = not more
@@ -1112,7 +1113,7 @@ component Navigation
       column role="navigation" background-color="surface" gap=4 min-width=0 flex=1
         for entry in entries.filter(entry => entry.id != "settings") key=entry.id
           link class=NavLink href=entry.href min-width=0 aria-current=(entry.id == current ? "page" : "false") background-color=(entry.id == current ? "accent-wash" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2") font-weight=(entry.id == current ? 600 : 500) gap=12
-            text (entry.id == "needs" ? "◇" : entry.id == "project" ? "▤" : entry.id == "product" ? "▧" : entry.id == "agents" ? "♙" : "⚙") font-size=20 width=20 aria-hidden="true"
+            text (entry.id == "needs" ? "◇" : entry.id == "project" ? "▤" : entry.id == "product" ? "▧" : entry.id == "growth" ? "↗" : entry.id == "agents" ? "♙" : "⚙") font-size=20 width=20 aria-hidden="true"
             text entry.label overflow-wrap="anywhere" flex=1
             if entry.id == "needs" and countKnown
               text `${count}` background-color="accent" color="surface" font-family="ui-monospace" font-size=12 border-radius=999 padding-left=8 padding-right=8 testId="needs-count"
@@ -1124,7 +1125,7 @@ component Navigation
       column role="navigation" background-color="surface" position="sticky" bottom=0 z-index=1 min-width=0 padding-bottom="env(safe-area-inset-bottom)"
         if more
           column
-            for entry in entries.filter(entry => entry.id == "settings") key=entry.id
+            for entry in entries.filter(entry => entry.id == "settings" or entry.id == "growth") key=entry.id
               link class=NavLink href=entry.href aria-current=(entry.id == current ? "page" : "false")
                 text entry.label
         row testId="mobile-tabs" border-top-width=1 border-top-style="solid" border-top-color="border"
@@ -2238,6 +2239,36 @@ component ReleaseScreen
           ReadMessage(loading=false, rule=data.contextError, next="", retry=retry)
         else
           Dependencies(links=data.dependencies, projectQuery=projectQuery)
+
+component GrowthPlaceholder
+  props
+    title: string
+    note: string
+    items: string[]
+  view
+    column class=Card padding=20 gap=0 min-width=0 flex=1
+      text title role="heading" aria-level=2 font-size=16 font-weight=600 padding-bottom=10
+      text note color="ink-3" font-size=14 overflow-wrap="anywhere" padding-bottom=10
+      for item in items key=item
+        row gap=10 align-items="center" padding-top=10 padding-bottom=10 border-top-width=1 border-top-style="dashed" border-top-color="border" min-width=0
+          text "○" color="muted" font-size=14 aria-hidden="true"
+          text item overflow-wrap="anywhere" min-width=0 flex=1
+
+component GrowthScreen
+  props
+    wide: bool
+    agentsHref: string
+  view
+    column gap=16 min-width=0 testId="growth-screen"
+      row gap=12 align-items="center" flex-wrap="wrap" background-color="amber-wash" border-radius=12 padding=12
+        text "Draft" font-size=13 font-weight=600 color="amber-ink" background-color="surface" border-radius=999 padding-left=10 padding-right=10 padding-top=4 padding-bottom=4
+        text "This screen is a sketch. Nothing here is connected yet and no growth work runs." color="amber-ink" font-size=14 overflow-wrap="anywhere" flex=1 min-width=0
+      row flex-direction=(wide ? "row" : "column") gap=16 align-items=(wide ? "stretch" : "stretch") min-width=0
+        GrowthPlaceholder(title="Actions", note="Planned growth work, each one waiting for your approval before it goes out.", items=["Announce a release", "Write a post or an article", "Reach out to a community", "Answer questions in public"])
+        GrowthPlaceholder(title="Agents", note="Agents that carry out those actions within the limits you set.", items=["No growth agent yet"])
+      GrowthPlaceholder(title="Results", note="What each action brought in will show here once actions have run.", items=["No results yet"])
+      link class=NavLink href=agentsHref align-self="start"
+        text "See all agents"
 
 component ProductStatus
   props

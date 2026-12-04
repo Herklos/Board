@@ -167,13 +167,13 @@ try {
     await page.goto(new URL('/app/', root).href);
     await page.getByText('Fixture rule.', { exact: true }).waitFor();
     await page.getByText('Fixture next.', { exact: true }).waitFor();
-    assert.equal(await page.getByTestId('live-status').innerText(), 'Reconnecting',
+    assert.equal(await page.getByTestId('live-status').getAttribute('aria-label'), 'Reconnecting',
       'U-006: the Live indicator must not stay on while the inbox read fails');
     assert.equal(await page.getByText('Live', { exact: true }).count(), 0);
     fail = false;
     await page.getByRole('button', { name: 'Retry' }).click();
     await page.getByText('Nothing needs you right now.', { exact: true }).waitFor();
-    await page.getByTestId('live-status').waitFor({ state: 'detached' });
+    await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
     await signedIn.close();
     console.log('Inbox error, retry, empty and Live checks passed.');
   }
