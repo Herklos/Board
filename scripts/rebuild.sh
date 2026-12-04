@@ -73,7 +73,7 @@ if $dry; then
         rollback) printf 'Would rename %s.prev over %s, restart, and verify\n' "$bin" "$bin" ;;
         *)
             printf '%s\n' 'Would check Exact pin and UI inputs, set up and build UI as needed' \
-                'Would cargo build --release --locked and prove the embedded UI'
+                'Would cargo build --release --locked --offline and prove the embedded UI'
             if [[ "$mode" == sandbox ]]; then
                 echo 'Would start a demo in a temporary HOME on port 0 and clean it up'
             else
@@ -109,7 +109,7 @@ if [[ "$mode" != rollback ]]; then
     else
         echo "UI up to date"
     fi
-    cargo build --release --locked
+    cargo build --release --locked --offline
     prove_embedded "$built"
 fi
 
@@ -209,4 +209,10 @@ if [[ "$mode" == rollback ]] || $running || $start; then
         die 'rebuild: status has no commit'
     fi
 fi
-"$bin" doctor
+if "$bin" doctor; then
+    echo 'Doctor result: passed'
+else
+    code=$?
+    printf 'Doctor result: failed (exit %s)\n' "$code"
+    exit "$code"
+fi
