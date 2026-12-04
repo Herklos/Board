@@ -687,18 +687,25 @@ impl Engine {
         Ok(s)
     }
 
+    fn set_lease_window(&self, step: &mut Step, seconds: i64) {
+        let now = self.clock.now_epoch();
+        step.last_activity_at = Some(super::clock::format_epoch(now));
+        step.lease_expires_at = Some(super::clock::format_epoch(now.saturating_add(seconds)));
+    }
+
     /// Renew the lease of any step leased to this session (any call from the holder renews).
     fn renew_leases(&self, store: &dyn Store, session_id: &str) -> Result<(), EngineError> {
         let leased = store.list_steps_by_state(&self.config.project, "leased")?;
         for mut st in leased {
             if st.lease_owner.as_deref() == Some(session_id) {
-                let secs = if st.role == "builder" {
-                    self.config.lease.lease_build_secs
-                } else {
-                    self.config.lease.lease_review_secs
-                };
-                st.lease_expires_at = Some(self.clock.plus_seconds(secs));
-                st.last_activity_at = Some(self.now());
+                if let Some((expiry, activity)) = st
+                    .lease_expires_at
+                    .as_deref()
+                    .and_then(parse_epoch)
+                    .zip(st.last_activity_at.as_deref().and_then(parse_epoch))
+                {
+                    self.set_lease_window(&mut st, expiry.saturating_sub(activity));
+                }
                 store.update_step(&st)?;
                 // N4: renew the resource leases of this step as well.
                 for name in Self::uses_of_step(store, &st) {
@@ -972,8 +979,7 @@ impl Engine {
             };
             step.state = "leased".into();
             step.lease_owner = Some(session_id.to_string());
-            step.lease_expires_at = Some(self.clock.plus_seconds(lease_secs));
-            step.last_activity_at = Some(self.now());
+            self.set_lease_window(&mut step, lease_secs);
             store.update_step(&step)?;
             crate::failpoint!("claim_next_mid");
             let mut result = serde_json::json!({
@@ -1020,9 +1026,7 @@ impl Engine {
                 continue;
             }
             step.lease_owner = Some(session_id.to_string());
-            step.lease_expires_at =
-                Some(self.clock.plus_seconds(self.config.lease.lease_review_secs));
-            step.last_activity_at = Some(self.now());
+            self.set_lease_window(&mut step, self.config.lease.lease_review_secs);
             store.update_step(&step)?;
             let mut result = serde_json::json!({
                 "step_id": step.id,
@@ -1576,7 +1580,7 @@ impl Engine {
         }
         let _sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
-        let mut step = store
+        let step = store
             .get_step(step_id)
             .map_err(|_err| err("no_step", "No such step.", "Check the step id."))?;
         if step.lease_owner.as_deref() != Some(session_id) {
@@ -1586,14 +1590,6 @@ impl Engine {
                 "Claim the step first.",
             ));
         }
-        let secs = if step.role == "builder" {
-            self.config.lease.lease_build_secs
-        } else {
-            self.config.lease.lease_review_secs
-        };
-        step.lease_expires_at = Some(self.clock.plus_seconds(secs));
-        step.last_activity_at = Some(self.now());
-        store.update_step(&step)?;
         let result = serde_json::json!({ "lease_expires_at": step.lease_expires_at });
         self.log_event(
             store,

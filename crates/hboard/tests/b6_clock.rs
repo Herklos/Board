@@ -120,6 +120,37 @@ fn step(f: &F, step_id: &str) -> hboard_core::store::Step {
     f.store.get_step(step_id).unwrap()
 }
 
+#[test]
+fn existing_lease_keeps_its_duration() {
+    let f = fixture();
+    let (_, step_id, session_id) = file_and_claim(&f);
+    let granted_seconds = f.engine.config.lease.lease_build_secs;
+    let restarted = Engine::new(
+        Arc::<SqliteStore>::clone(&f.store),
+        Arc::<FakeClock>::clone(&f.clock),
+        EngineConfig {
+            board: BoardConfig::load(&repo_root().join("examples/hboard")).unwrap(),
+            project: "default".into(),
+            lease: hboard_core::engine::lease::LeaseConfig {
+                lease_build_secs: 60,
+                ..f.engine.config.lease.clone()
+            },
+            ..EngineConfig::default()
+        },
+    );
+    f.clock.advance(15);
+    restarted.heartbeat(&session_id, &step_id, "hb1").unwrap();
+    f.clock.advance(15);
+    restarted.heartbeat(&session_id, &step_id, "hb2").unwrap();
+    assert_eq!(
+        step(&f, &step_id).lease_expires_at,
+        Some(f.clock.plus_seconds(granted_seconds))
+    );
+    f.clock.advance(60);
+    restarted.tick().unwrap();
+    assert_eq!(step(&f, &step_id).state, "leased");
+}
+
 /// days-from-civil (Hinnant), for building epochs in tests.
 fn epoch_of(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
     let y_adj = if mo <= 2 { y - 1 } else { y };
