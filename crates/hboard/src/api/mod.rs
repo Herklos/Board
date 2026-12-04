@@ -2,6 +2,7 @@
 
 mod http1;
 mod owner_info;
+mod roles;
 pub mod server;
 
 pub use http1::serve;

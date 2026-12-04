@@ -26,6 +26,7 @@ use hboard_core::{
     store::content::{capability_names, sqlite_content_capabilities},
     store::{Session, StoreError},
 };
+use hboard_sqlite::settings::RoleTextOverride;
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -370,7 +371,8 @@ pub(super) async fn agents(
         return response;
     }
     let engine = state.resolve_query(query.get("project").map(String::as_str));
-    match agent_directory(&engine, state.clock.now_epoch(), true) {
+    let overrides = super::roles::role_overrides(&state);
+    match agent_directory(&engine, state.clock.now_epoch(), true, &overrides) {
         Ok(directory) => Json(directory).into_response(),
         Err(_) => page_store_error(),
     }
@@ -385,9 +387,10 @@ pub(super) async fn agents_all(
         return response;
     }
     let now = state.clock.now_epoch();
+    let overrides = super::roles::role_overrides(&state);
     let mut identities = BTreeMap::<String, AllIdentity>::new();
     for engine in &state.engines {
-        let Ok(directory) = agent_directory(engine, now, false) else {
+        let Ok(directory) = agent_directory(engine, now, false, &overrides) else {
             return page_store_error();
         };
         for row in directory.identities {
@@ -559,11 +562,12 @@ struct AgentSession {
     harness_version: Option<String>,
 }
 
-fn agent_directory(
-    engine: &Engine,
+fn agent_directory<'a>(
+    engine: &'a Engine,
     now: i64,
     include_adapter: bool,
-) -> Result<AgentDirectory<'_>, StoreError> {
+    overrides: &BTreeMap<String, RoleTextOverride>,
+) -> Result<AgentDirectory<'a>, StoreError> {
     let board = &engine.config.board;
     let project = &engine.config.project;
     // Advisory: bring presence up to date; a failure leaves the history as stored.
@@ -655,7 +659,7 @@ fn agent_directory(
         });
     }
 
-    let roles = role_views(board, &session_counts);
+    let roles = role_views(board, &session_counts, overrides);
     Ok(AgentDirectory {
         project,
         quiet_after_secs: inactivity_secs / 2,
@@ -664,42 +668,64 @@ fn agent_directory(
     })
 }
 
-/// Role entries of the agent directory, sorted by name.
+/// Role entries of the agent directory, sorted by name, with owner text applied.
 fn role_views(
     board: &hboard_core::config::workflows::BoardConfig,
     session_counts: &HashMap<String, usize>,
+    overrides: &BTreeMap<String, RoleTextOverride>,
 ) -> Vec<Value> {
     let mut role_names: Vec<_> = board.roles.roles.iter().collect();
     role_names.sort_unstable_by_key(|(name, _)| *name);
     role_names
         .into_iter()
         .map(|(name, role)| {
-            let mut teams: Vec<_> = board
-                .teams
-                .teams
-                .iter()
-                .filter(|(_, team)| team.roles.contains(name))
-                .map(|(name, _)| name)
-                .collect();
-            teams.sort_unstable();
             let count = session_counts.get(name).copied().unwrap_or_default();
-            json!({
-                "name": name,
-                "title": role.title.as_ref().unwrap_or(name),
-                "description": role.description,
-                "tools": role.tools,
-                "reads": role.reads,
-                "writes": role.writes,
-                "independent_of": role.independent_of,
-                "teams": teams,
-                "live_session_count": count,
-                "health": {
-                    "missing_description": role.description.as_deref().is_none_or(|text| text.trim().is_empty()),
-                    "no_live_session": count == 0,
-                },
-            })
+            role_view(board, name, role, count, overrides.get(name))
         })
         .collect()
+}
+
+/// One role as the owner sees it. The access boundary comes from the project config;
+/// only `title` and `description` may come from an owner override, and `sources` says which.
+pub(super) fn role_view(
+    board: &hboard_core::config::workflows::BoardConfig,
+    name: &str,
+    role: &hboard_core::config::workflows::Role,
+    live_session_count: usize,
+    text: Option<&RoleTextOverride>,
+) -> Value {
+    let mut teams: Vec<_> = board
+        .teams
+        .teams
+        .iter()
+        .filter(|(_, team)| team.roles.iter().any(|role| role == name))
+        .map(|(name, _)| name)
+        .collect();
+    teams.sort_unstable();
+    let title_override = text.and_then(|text| text.title.as_deref());
+    let description_override = text.and_then(|text| text.description.as_deref());
+    let title = title_override.unwrap_or_else(|| role.title.as_deref().unwrap_or(name));
+    let description = description_override.or(role.description.as_deref());
+    let source = |overridden: bool| if overridden { "override" } else { "config" };
+    json!({
+        "name": name,
+        "title": title,
+        "description": description,
+        "tools": role.tools,
+        "reads": role.reads,
+        "writes": role.writes,
+        "independent_of": role.independent_of,
+        "teams": teams,
+        "live_session_count": live_session_count,
+        "health": {
+            "missing_description": description.is_none_or(|text| text.trim().is_empty()),
+            "no_live_session": live_session_count == 0,
+        },
+        "sources": {
+            "title": source(title_override.is_some()),
+            "description": source(description_override.is_some()),
+        },
+    })
 }
 
 type HostFields = [Option<String>; 3];

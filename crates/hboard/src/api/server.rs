@@ -22,6 +22,7 @@ use hboard_core::store::{Approval, Record, RecordFilter, Step, Store, StoreError
 use crate::hlog;
 
 use super::owner_info;
+use super::roles;
 
 #[path = "documents.rs"]
 mod documents;
@@ -222,6 +223,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/needs-you/all", &["GET"]),
     ("/v1/board", &["GET"]),
     ("/v1/settings", &["GET", "PATCH"]),
+    ("/v1/roles/{name}", &["GET", "PATCH"]),
     ("/v1/about", &["GET"]),
     ("/v1/agents", &["GET"]),
     ("/v1/agents/all", &["GET"]),
@@ -265,6 +267,8 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/board", "GET") => get(board),
         ("/v1/settings", "GET") => get(owner_info::settings),
         ("/v1/settings", "PATCH") => axum::routing::patch(patch_settings),
+        ("/v1/roles/{name}", "GET") => get(roles::get_role),
+        ("/v1/roles/{name}", "PATCH") => axum::routing::patch(roles::patch_role),
         ("/v1/about", "GET") => get(owner_info::about),
         ("/v1/agents", "GET") => get(owner_info::agents),
         ("/v1/agents/all", "GET") => get(owner_info::agents_all),
@@ -483,7 +487,7 @@ fn wildcard_loopback_ok(own_host: &str, own_port: u16, host: &str, port: u16) ->
 /// the `public_url` host, or — on a wildcard listen — from a loopback name on
 /// the same port: an Origin header matching one of them, or, when Origin is
 /// absent, a Host header matching one of them. Host AND port must match.
-fn origin_ok(state: &ApiState, headers: &HeaderMap) -> bool {
+pub(super) fn origin_ok(state: &ApiState, headers: &HeaderMap) -> bool {
     let (own_host, own_port) = host_port_of(&state.own_addr);
     let candidates = |v: &str| {
         let (h, p) = host_port_of(v);
@@ -503,7 +507,7 @@ fn origin_ok(state: &ApiState, headers: &HeaderMap) -> bool {
     }
 }
 
-fn foreign_origin() -> Response {
+pub(super) fn foreign_origin() -> Response {
     (
         StatusCode::FORBIDDEN,
         Json(json!({"ok":false,"error":{"code":"foreign_origin","rule":"POSTs must come from the daemon's own address.","next":"Open the UI at the daemon's address."}})),
@@ -691,7 +695,11 @@ fn device_expired() -> Response {
 /// means a device token here (role tokens are rejected with
 /// `wrong_credential`); without it the UI cookie carries either a device token
 /// or, from loopback only, the file secret.
-fn owner_auth(state: &ApiState, headers: &HeaderMap, peer: IpAddr) -> Result<Owner, Box<Response>> {
+pub(super) fn owner_auth(
+    state: &ApiState,
+    headers: &HeaderMap,
+    peer: IpAddr,
+) -> Result<Owner, Box<Response>> {
     if let Some(a) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -739,7 +747,7 @@ fn no_ui_cookie() -> Response {
         .into_response()
 }
 
-fn source_not_allowed() -> Response {
+pub(super) fn source_not_allowed() -> Response {
     (
         StatusCode::FORBIDDEN,
         Json(json!({ "ok": false, "error": { "code": "source_not_allowed", "rule": "This endpoint answers loopback and tailnet peers only.", "next": "Reach the daemon over the tailnet or from the same machine." } })),

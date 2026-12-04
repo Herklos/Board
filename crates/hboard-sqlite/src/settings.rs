@@ -200,6 +200,187 @@ pub fn apply_changes(
     Ok(true)
 }
 
+/// Owner-edited display text for one role. `None` means the project config value applies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoleTextOverride {
+    /// Replacement display title.
+    pub title: Option<String>,
+    /// Replacement description. May be an empty string.
+    pub description: Option<String>,
+}
+
+/// Read the saved role text overrides, keyed by role name. Absent database or
+/// tables read as no overrides.
+///
+/// # Errors
+/// Returns a store error when the settings database cannot be opened or read.
+pub fn read_role_overrides(
+    data_dir: &Path,
+) -> Result<BTreeMap<String, RoleTextOverride>, StoreError> {
+    let path = data_dir.join("settings.db");
+    if !path.try_exists().map_err(sql_err)? {
+        return Ok(BTreeMap::new());
+    }
+    let conn = open(&path)?;
+    let has_table: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'role_overrides')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_err)?;
+    let mut out: BTreeMap<String, RoleTextOverride> = BTreeMap::new();
+    if !has_table {
+        return Ok(out);
+    }
+    let mut statement = conn
+        .prepare("SELECT role, field, value FROM role_overrides")
+        .map_err(sql_err)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(sql_err)?;
+    for row in rows {
+        let (role, field, value) = row.map_err(sql_err)?;
+        let entry = out.entry(role).or_default();
+        match field.as_str() {
+            "title" => entry.title = Some(value),
+            "description" => entry.description = Some(value),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// One validated role text change: the field and its new value, `None` to remove the override.
+pub type RoleChange<'a> = (&'a str, Option<&'a str>);
+
+/// Record role text changes and their audit events in one transaction. Request keys
+/// share the timing settings table, so a key replayed with another body conflicts.
+///
+/// # Errors
+/// Returns a store error on any failed operation; no partial change is committed.
+pub fn apply_role_changes(
+    path: &Path,
+    actor: &str,
+    when: i64,
+    request: (&str, &str),
+    role: &str,
+    changes: &[RoleChange<'_>],
+) -> Result<bool, StoreError> {
+    use rusqlite::{params, OptionalExtension, TransactionBehavior};
+
+    let mut conn = open(path)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sql_err)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS timing_requests (
+            actor TEXT NOT NULL, request_key TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            PRIMARY KEY (actor, request_key)
+        );
+        CREATE TABLE IF NOT EXISTS role_overrides (
+            role TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL,
+            PRIMARY KEY (role, field)
+        );
+        CREATE TABLE IF NOT EXISTS role_events (
+            id INTEGER PRIMARY KEY,
+            actor TEXT NOT NULL, changed_at INTEGER NOT NULL, role TEXT NOT NULL,
+            field TEXT NOT NULL, old_value TEXT, new_value TEXT
+        );",
+    )
+    .map_err(sql_err)?;
+    let (request_key, fingerprint) = request;
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT fingerprint FROM timing_requests WHERE actor = ?1 AND request_key = ?2",
+            params![actor, request_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    if let Some(previous) = previous {
+        return Ok(previous == fingerprint);
+    }
+    tx.execute(
+        "INSERT INTO timing_requests VALUES (?1, ?2, ?3)",
+        params![actor, request_key, fingerprint],
+    )
+    .map_err(sql_err)?;
+    for &(field, new) in changes {
+        let old: Option<String> = tx
+            .query_row(
+                "SELECT value FROM role_overrides WHERE role = ?1 AND field = ?2",
+                params![role, field],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        if old.as_deref() == new {
+            continue;
+        }
+        if let Some(value) = new {
+            tx.execute(
+                "INSERT INTO role_overrides VALUES (?1, ?2, ?3)
+                 ON CONFLICT(role, field) DO UPDATE SET value = excluded.value",
+                params![role, field, value],
+            )
+            .map_err(sql_err)?;
+        } else {
+            tx.execute(
+                "DELETE FROM role_overrides WHERE role = ?1 AND field = ?2",
+                params![role, field],
+            )
+            .map_err(sql_err)?;
+        }
+        tx.execute(
+            "INSERT INTO role_events (actor, changed_at, role, field, old_value, new_value)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![actor, when, role, field, old, new],
+        )
+        .map_err(sql_err)?;
+    }
+    tx.commit().map_err(sql_err)?;
+    Ok(true)
+}
+
+/// One audited role text change: actor, time, role, field, old value, new value.
+#[doc(hidden)]
+pub type RoleEventRow = (String, i64, String, String, Option<String>, Option<String>);
+
+/// Inspect the role audit rows without migrating the database.
+///
+/// # Errors
+/// Returns a store error when the database cannot be opened or read.
+#[doc(hidden)]
+pub fn read_role_events_for_test(path: &Path) -> Result<Vec<RoleEventRow>, StoreError> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(sql_err)?;
+    let mut statement = conn
+        .prepare(
+            "SELECT actor, changed_at, role, field, old_value, new_value FROM role_events ORDER BY id",
+        )
+        .map_err(sql_err)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })
+        .map_err(sql_err)?;
+    rows.collect::<Result<_, _>>().map_err(sql_err)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +448,66 @@ mod tests {
             ("owner".into(), 456, "device_idle_days".into(), 30, 90)
         );
         drop(conn);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn role_overrides_are_saved_audited_and_idempotent() {
+        let dir = test_dir();
+        let path = dir.join("settings.db");
+        assert!(read_role_overrides(&dir).unwrap().is_empty());
+        assert!(apply_role_changes(
+            &path,
+            "owner",
+            10,
+            ("k1", "f1"),
+            "builder",
+            &[("title", Some("Lead")), ("description", Some("Ships"))],
+        )
+        .unwrap());
+        let saved = read_role_overrides(&dir).unwrap();
+        assert_eq!(
+            saved.get("builder"),
+            Some(&RoleTextOverride {
+                title: Some("Lead".into()),
+                description: Some("Ships".into())
+            })
+        );
+        // Same key and fingerprint: accepted, no new event. Other fingerprint: refused.
+        assert!(apply_role_changes(&path, "owner", 11, ("k1", "f1"), "builder", &[]).unwrap());
+        assert!(!apply_role_changes(&path, "owner", 12, ("k1", "other"), "builder", &[]).unwrap());
+        // A no-op change writes nothing; a removal records old and new.
+        apply_role_changes(
+            &path,
+            "owner",
+            13,
+            ("k2", "f2"),
+            "builder",
+            &[("title", Some("Lead")), ("description", None)],
+        )
+        .unwrap();
+        let events = read_role_events_for_test(&path).unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events.last().unwrap(),
+            &(
+                "owner".to_owned(),
+                13,
+                "builder".to_owned(),
+                "description".to_owned(),
+                Some("Ships".to_owned()),
+                None
+            )
+        );
+        assert_eq!(
+            read_role_overrides(&dir)
+                .unwrap()
+                .get("builder")
+                .and_then(|role| role.description.clone()),
+            None
+        );
+        // The timing store keeps working next to the role tables.
+        assert!(read_overrides(&path).unwrap().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
