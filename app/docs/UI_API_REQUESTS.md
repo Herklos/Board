@@ -465,3 +465,17 @@ and a per-key `restart_required` flag. Save explicitly with
 the file or default baseline. Read settings after saving or resetting.
 The [settings UI contract](../../docs/SETTINGS_UI_CONTRACT.md) lists the
 six editable keys, ranges, and refusal codes.
+
+## UI-16 · What the Timing page still cannot show
+
+Both gaps are answered in the UI without the daemon field. Neither blocks the page.
+
+1. **Recent changes.** The design's Recent changes card lists who changed which key, when, and the old and new
+   values. WO-28 writes that audit row for every changed override but `GET /v1/settings` does not return it.
+   Wanted: a `timing_changes` array on the same response, newest first and bounded, each row with `key`, `old`,
+   `new`, `at` and `actor` (`local-ui` or `device:<id>`), and no credentials, paths or URLs. UI fallback: the card
+   lists only the changes saved from the open page and says the daemon keeps the full audit.
+2. **Refusal text.** `PATCH /v1/settings` refuses with `error.code` and `error.key` and no `rule` or `next`.
+   The app words each code itself (`setting_range`, `setting_type`, `setting_not_editable`,
+   `invalid_settings_object`, `bad_idempotency_key`, `idempotency_conflict`). If the daemon later sends `rule`
+   and `next`, the app shows those for any code it has no wording for.

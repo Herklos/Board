@@ -217,6 +217,34 @@ await withWorld('empty', async world => {
     await fits(page);
     await approve(checkpoint);
 
+    // A release proposal with a changed date: the owner's draft is approved, then a later edit moves the date.
+    const initial = await world.owner('/v1/records?project=default', {
+      kind: 'release', workflow: 'release-initial', title: '1.0.0', criterion: '2026-12-20',
+    });
+    const initialId = String(initial.result.record_id);
+    // A release belongs to the implementation team, unlike roadmap items.
+    const releaseChallenger = await world.joinRole('challenger', 'implementation', 'default', 'world-challenger-release');
+    await review(releaseChallenger, initialId);
+    await approve(initialId);
+    await open('roadmap/change/' + encodeURIComponent(initialId));
+    const releaseFields = page.getByLabel('Fields (JSON)');
+    await releaseFields.waitFor();
+    const releaseBefore = JSON.parse(await releaseFields.inputValue());
+    assert.equal(releaseBefore.target_date, '2026-12-20');
+    await releaseFields.fill(JSON.stringify({ ...releaseBefore, target_date: '2026-12-27' }));
+    assert.equal(await submit(page, /\/proposals$/), initialId);
+    await review(releaseChallenger, initialId);
+    const moved = await approvalFor(initialId);
+    await page.goto(world.url + '/app/needs/' + encodeURIComponent('approval:' + moved.id) + '?project=default');
+    const dateDiff = page.getByTestId('pm-diff');
+    await dateDiff.waitFor();
+    const dateLines = await dateDiff.getByTestId('pm-diff-line').allInnerTexts();
+    assert(dateLines.some(line => line.startsWith('-') && line.includes('2026-12-20')), dateLines.join(' | '));
+    assert(dateLines.some(line => line.startsWith('+') && line.includes('2026-12-27')), dateLines.join(' | '));
+    assert.equal((await dateDiff.getByTestId('pm-diff-summary').innerText()).trim(), '1 line removed, 1 line added.', dateLines.join(' | '));
+    await fits(page);
+    await approve(initialId);
+
     await navLink('Product').click();
     await page.getByRole('link', { name: 'Propose a document' }).click();
     await page.getByLabel('Document type').selectOption('design');
