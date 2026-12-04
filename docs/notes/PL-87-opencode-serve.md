@@ -84,3 +84,27 @@ fi
 ```text
 untested: no key
 ```
+
+## 4. Crash and restart
+
+**Yes.** The probe waited for an in-flight local provider request, sent
+SIGKILL with `os.killpg`, equivalent to `kill -9` on the isolated process
+group, and restarted the same version with the same project and data
+directory. `GET /session` returned the old ID. Posting a new prompt
+against that ID reached idle and left both turns in the message history.
+The original `/event` client got EOF in 18 ms. An OpenCode version upgrade
+and the state of any interrupted HBoard lease were untested in this probe.
+
+```sh
+python3 scripts/spikes/opencode/probe.py crash --opencode "$OC"
+```
+
+```text
+health {'healthy': True, 'version': '1.19.6'}
+prompt_async HTTP 204
+event stream after SIGKILL: EOF in 0.018s
+restarted {'healthy': True, 'version': '1.19.6'}
+old session listed True
+prompt_async HTTP 204
+resumed session idle, message roles ['user', 'assistant', 'user', 'assistant']
+```
