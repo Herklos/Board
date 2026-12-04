@@ -120,6 +120,10 @@ fn seed_builder(root: &Scratch) -> String {
             memberships: None,
         })
         .unwrap();
+    file_task(root, store, "file-fixture")
+}
+
+fn file_task(root: &Scratch, store: Arc<SqliteStore>, key: &str) -> String {
     let engine = Engine::new(
         store,
         Arc::new(RealClock),
@@ -137,7 +141,7 @@ fn seed_builder(root: &Scratch) -> String {
             "[test] timing",
             &[],
             "default#src",
-            "file-fixture",
+            key,
         )
         .unwrap()
         .json_field("record_id")
@@ -150,7 +154,7 @@ async fn call(daemon: &Daemon, tool: &str, body: Value) -> Value {
     let reply: Value = reqwest::Client::new()
         .post(format!("{}/v1/call/{tool}", daemon.base))
         .bearer_auth("builder-fixture-token")
-        .header("Idempotency-Key", format!("timing-{tool}"))
+        .header("Idempotency-Key", format!("timing-{tool}-{body}"))
         .json(&body)
         .send()
         .await
@@ -416,4 +420,71 @@ async fn replay_is_idempotent_and_changed_body_conflicts() {
     assert_error(response, 409, "idempotency_conflict").await;
     assert_eq!(daemon.events(), "local-ui|lease_build_minutes|120|17\n");
     daemon.child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn new_lease_uses_the_changed_duration() {
+    let root = fixture();
+    let first = seed_builder(&root);
+    let db = root.0.join(".hboard/board.db");
+    let store = Arc::new(SqliteStore::open(db.to_str().unwrap()).unwrap());
+    let second = file_task(&root, Arc::clone(&store), "second-fixture");
+    let mut daemon = real_daemon(root).await;
+    let joined = call(&daemon, "join", json!({
+        "harness": "claude-code", "model": "claude-sonnet-4", "team": "implementation", "role": "builder"
+    })).await;
+    let session = joined.json_field("session_id");
+    let first_claim = call(
+        &daemon,
+        "claim_next",
+        json!({"session_id": session, "record_id": first}),
+    )
+    .await;
+    daemon
+        .patch("set", json!({"lease_build_minutes": 17}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    daemon.child.kill().await.unwrap();
+
+    let mut restarted = real_daemon(daemon.root).await;
+    let clock = &RealClock as &dyn hboard_core::engine::clock::Clock;
+    let before = clock.now_epoch();
+    let second_claim = call(
+        &restarted,
+        "claim_next",
+        json!({"session_id": session, "record_id": second}),
+    )
+    .await;
+    let after = clock.now_epoch();
+    let expires =
+        |claim: &Value| parse_epoch(claim.json_field("lease_expires_at").as_str().unwrap());
+    assert!((before + 17 * 60..=after + 17 * 60).contains(&expires(&second_claim)));
+
+    let first_step = first_claim.json_field("step_id").as_str().unwrap();
+    assert_eq!(
+        store
+            .get_step(first_step)
+            .unwrap()
+            .lease_expires_at
+            .as_deref(),
+        first_claim.json_field("lease_expires_at").as_str()
+    );
+    let before = clock.now_epoch();
+    call(
+        &restarted,
+        "heartbeat",
+        json!({"session_id": session, "step_id": first_step}),
+    )
+    .await;
+    let after = clock.now_epoch();
+    let renewed = store
+        .get_step(first_step)
+        .unwrap()
+        .lease_expires_at
+        .unwrap();
+    assert!((before + 120 * 60..=after + 120 * 60).contains(&parse_epoch(&renewed)));
+    restarted.child.kill().await.unwrap();
 }
