@@ -40,16 +40,15 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
     '/app/settings/account', '/app/settings/devices', '/app/settings/projects',
     '/app/settings/network', '/app/settings/timing', '/app/settings/about',
   ];
-  // The mock's solo-day world passes two questions up. They sit above the filters, each with
-  // its record link and an Answer button.
+  // The two passed questions count toward All and follow the decision cards.
   const inboxControls = [
-    '/app/board/r0', 'Answer', '/app/board/r1', 'Answer',
-    'All 5', 'Approvals 4', 'Holds 1',
+    '/app/new', 'All 7', 'Approvals 4', 'Holds 1', 'Questions 2', 'Stuck 0',
     '/app/needs/approval%3Aa0', '/app/needs/approval%3Aa1', '/app/needs/approval%3Aa2',
     '/app/needs/approval%3Aa3', '/app/needs/hold%3Adefault%23r1',
+    '/app/board/r0', 'Answer', '/app/board/r1', 'Answer',
   ];
   const screens = [
-    ['/app/', ['/app/', '/app/', ...inboxControls], 'All 5'],
+    ['/app/', ['/app/new', '/app/', '/app/', ...inboxControls.slice(1)], 'All 7'],
     ['/app/needs/approval%3Aa0', [...inboxControls, 'Reject', 'Approve'], 'Approve'],
     ['/app/board', ['/app/new', '/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'Open 1'],
     ['/app/board/r1', ['/app/board'], 'Back to Board'],
@@ -68,10 +67,7 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
     }
     await expectStops(page, [...nav, ...controls]);
     await page.setViewportSize({ width: 320, height: 900 });
-    await page.waitForFunction(() => {
-      const nav = document.querySelector('[role="navigation"]');
-      return nav && getComputedStyle(nav).flexDirection === 'row';
-    });
+    await page.getByTestId('mobile-tabs').waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= 320), path + ' overflows at 320px');
     await page.close();
   }
