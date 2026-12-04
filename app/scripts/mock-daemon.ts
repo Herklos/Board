@@ -123,7 +123,9 @@ export async function mockDaemon(request: Request, world: WorldName = 'solo-day'
   }
   if (method === 'GET' && pathname === '/v1/needs-you') {
     return Response.json({
-      approvals: approvals.map((item, index) => shared && index === 0 ? { ...item, inherited_by: inheritedBy } : item), needs_check: [], waiting_spec_rows: [],
+      approvals: approvals.map((item, index) => shared && index === 0 ? { ...item, inherited_by: inheritedBy }
+        : world === 'solo-day' ? { ...item, summary: item.summary + '\nTest evidence: fixture verification passed (exit code 0)' } : item),
+      needs_check: [], waiting_spec_rows: [],
       holds: [{ target: 'default#r1', reason: 'Verifier evidence pending', who: 'owner', since: epoch, record: recordContext[1] }],
       // The fixture 'no-questions' omits the key, as a daemon before N3 does.
       ...(forced !== 'no-questions' && { questions: passedQuestions(world) }), ...loop.inbox,
@@ -176,7 +178,14 @@ export async function mockDaemon(request: Request, world: WorldName = 'solo-day'
     const id = decodeURIComponent(pathname.slice('/v1/records/'.length));
     if (shared && id === 'persona-fixture') return Response.json({ inherited_by: inheritedBy });
     const record = records.find(row => row.id === id);
-    return record ? Response.json({ record, verdicts: [], steps: steps.filter(step => step.record_id === id) }) : error('not_found');
+    const approval = approvals.find(row => row.record?.id === id);
+    const verdicts = world === 'solo-day' && approval ? [{
+      id: `verdict-${id}`, step_id: approval.step_id, record_id: id,
+      decision: 'accept', reason_code: '', failing_clause: null,
+      note: 'Checked the fixture submission.', commit_sha: null, digest: null,
+      verifier_session: 'fixture-reviewer', created_at: epoch,
+    }] : [];
+    return record ? Response.json({ record, verdicts, steps: steps.filter(step => step.record_id === id) }) : error('not_found');
   }
   if (method === 'GET' && pathname === '/v1/events') {
     return page('events', events.filter(row => row.seq > since), row => 'events-' + row.seq);
