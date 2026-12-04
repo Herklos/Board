@@ -453,6 +453,11 @@ shape AgentRole
   independentOf: string
   liveSessions: string
   flags: AgentFlag[]
+  toolItems: string[]
+  readItems: string[]
+  writeItems: string[]
+  teams: string
+  summary: string
 
 shape AgentMachine
   key: string
@@ -473,6 +478,8 @@ shape AgentSession
   loopState: string
   loopCounters: string
   stuck: bool
+  uptime: string
+  tasks: string
 
 shape AgentProject
   key: string
@@ -480,6 +487,7 @@ shape AgentProject
   role: string
   unknownRole: bool
   sessions: AgentSession[]
+  roleConfig: AgentRole[]
 
 shape AgentIdentity
   key: string
@@ -487,6 +495,17 @@ shape AgentIdentity
   liveSessions: string
   machines: AgentMachine[]
   projects: AgentProject[]
+  status: string
+  statusKey: string
+  host: string
+  uptime: string
+  lastActive: string
+  tasks: string
+  models: string
+  roleLine: string
+  stuck: bool
+  online: bool
+  initial: string
 
 shape AgentsView
   ok: bool
@@ -498,6 +517,10 @@ shape AgentsView
   projectOnly: bool
   roles: AgentRole[]
   identities: AgentIdentity[]
+  upCount: string
+  sessionCount: string
+  hostCount: string
+  stuckCount: string
 
 shape Epic
   id: string
@@ -701,6 +724,8 @@ routes nav
     theme "/product/theme/:id"
     growth "/growth"
     agents "/agents"
+    agentRole "/agents/role/:name"
+    agentPage "/agents/:id"
     settings "/settings"
     settingsAccount "/settings/account"
     settingsDevices "/settings/devices"
@@ -729,6 +754,7 @@ component Ui
   derive pathOnly = match current.url.split("?").at(0) { case some(value) => value, case none => "/" }
   derive querySuffix = match current.url.split("?").at(1) { case some(value) => "?" + value, case none => "" }
   derive returnPath = searchParam(current, "next")
+  derive agentsRoute = current.name == "agents" or current.name == "agentPage" or current.name == "agentRole"
   derive settingsRoute = current.name == "settings" or current.name == "settingsAccount" or current.name == "settingsDevices" or current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsTiming" or current.name == "settingsAbout"
   derive showCreated = current.name == "board" and searchParam(current, "created") == "1"
   derive highlightId = (current.name == "board" ? searchParam(current, "item") : "")
@@ -737,7 +763,7 @@ component Ui
   resource viewport = exactViewport() as shape Viewport
   derive wide = viewport.width >= 1024
   derive inboxRoute = current.name == "home" or current.name == "needsItem"
-  derive navPage = (inboxRoute ? "needs" : settingsRoute ? "settings" : current.name == "record" or current.name == "newItem" or current.name == "board" or current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "pmNew" or current.name == "pmEdit" ? "project" : current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" ? "product" : current.name)
+  derive navPage = (inboxRoute ? "needs" : settingsRoute ? "settings" : current.name == "record" or current.name == "newItem" or current.name == "board" or current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "pmNew" or current.name == "pmEdit" ? "project" : current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" ? "product" : agentsRoute ? "agents" : current.name)
   derive planningPoll = current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "product" or current.name == "productPage"
   derive allProjects = current.name == "home" and session.projects.length > 1 and searchParam(current, "inbox") == "all"
   derive watchEvents = (inboxRoute and not allProjects) or planningPoll
@@ -761,7 +787,7 @@ component Ui
   state boardLimit = 200
   resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit) as shape Board
   resource settingsData = settingsView((session.signedIn and settingsRoute ? "load" : "")) as shape SettingsView
-  resource agentsData = agentsView((session.signedIn and current.name == "agents" ? session.project : "")) as shape AgentsView
+  resource agentsData = agentsView((session.signedIn and agentsRoute ? session.project : "")) as shape AgentsView
   resource recordData = record((session.signedIn and current.name == "record" ? session.project : ""), current.params.id) as shape RecordDetails
   derive selected = (current.name == "needsItem" ? current.params.id : "")
   resource inbox = inbox((session.signedIn and inboxRoute ? session.project : ""), allProjects) as shape Inbox
@@ -796,7 +822,7 @@ component Ui
     after(1, toSettingsDevices)
   task redirectSettings when current.name == "settings"
     after(1, toSettingsAccount)
-  task refreshAgents when session.signedIn and current.name == "agents" and page.visibilityState == "visible"
+  task refreshAgents when session.signedIn and agentsRoute and page.visibilityState == "visible"
     every(10000, reloadAgents)
   action flagSlow
     if pending(inbox)
@@ -1058,9 +1084,12 @@ component Ui
             else if current.name == "growth"
               PlanningHeading(title="Growth", subtitle="Actions and agents that help the project reach more people.", href="", actionLabel="")
               GrowthScreen(wide=wide, agentsHref=path("agents") + projectQuery)
-            else if current.name == "agents"
-              PlanningHeading(title=labels.agents, subtitle=labels.agentsSubtitle, href="", actionLabel="")
-              AgentsScreen(data=agentsData, labels=labels, loading=pending(agentsData), retry=retryAgents, projectQuery=projectQuery)
+            else if agentsRoute
+              if current.name != "agents"
+                link class=NavLink href=(path("agents") + projectQuery) align-self="start"
+                  text "Back to Agents"
+              PlanningHeading(title=(current.name == "agentPage" ? current.params.id : current.name == "agentRole" ? current.params.name : labels.agents), subtitle=(current.name == "agentPage" ? "Agent" : current.name == "agentRole" ? "Role" : labels.agentsSubtitle), href="", actionLabel="")
+              AgentsScreen(data=agentsData, labels=labels, loading=pending(agentsData), retry=retryAgents, projectQuery=projectQuery, mode=(current.name == "agentPage" ? "agent" : current.name == "agentRole" ? "role" : "list"), target=(current.name == "agentPage" ? current.params.id : current.name == "agentRole" ? current.params.name : ""))
             else if settingsRoute
               text (current.name == "settingsDevices" ? labels.devices : current.name == "settingsProjects" ? labels.projects : current.name == "settingsNetwork" ? labels.network : current.name == "settingsTiming" ? labels.timing : current.name == "settingsAbout" ? labels.about : labels.account) role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
               if current.name == "settingsDevices"
@@ -1948,6 +1977,210 @@ component SettingsBody
           text `${labels.appSource} ${data.appSource}` overflow-wrap="anywhere"
           text `${labels.uptime} ${data.uptime}` overflow-wrap="anywhere"
 
+component AgentStatus
+  props
+    statusKey: string
+    status: string
+  view
+    row gap=6 align-items="center" align-self="start" flex-shrink=0 padding-left=10 padding-right=10 padding-top=4 padding-bottom=4 border-radius=999 background-color=(statusKey == "active" ? "accent-wash" : statusKey == "quiet" ? "amber-wash" : statusKey == "at_risk" ? "red-wash" : "ground")
+      box width=8 height=8 border-radius=4 box-sizing="border-box" flex-shrink=0 background-color=(statusKey == "active" ? "accent" : statusKey == "quiet" ? "amber-ink" : statusKey == "at_risk" ? "danger" : "surface") border-width=2 border-style="solid" border-color=(statusKey == "active" ? "accent" : statusKey == "quiet" ? "amber-ink" : statusKey == "at_risk" ? "danger" : "muted") aria-hidden="true"
+      text status font-size=13 font-weight=600 color=(statusKey == "active" ? "accent-ink" : statusKey == "quiet" ? "amber-ink" : statusKey == "at_risk" ? "red-ink" : "ink-2")
+
+component AgentStat
+  props
+    label: string
+    value: string
+    mono: bool
+  view
+    column gap=2 flex="1 1 96px" min-width=0
+      text label font-size=12 font-weight=600 color="ink-3"
+      text value font-size=14 overflow-wrap="anywhere" font-family=(mono ? "ui-monospace" : "inherit")
+
+component Chips
+  props
+    items: string[]
+    empty: string
+  view
+    row gap=6 flex-wrap="wrap" min-width=0
+      if items.length == 0
+        text empty color="muted" font-size=14
+      for item in items key=item
+        text item font-family="ui-monospace" font-size=13 background-color="ground" border-radius=6 padding-left=8 padding-right=8 padding-top=3 padding-bottom=3 overflow-wrap="anywhere"
+
+component AgentCard
+  props
+    identity: AgentIdentity
+    href: string
+    labels: Labels
+  view
+    column class=Card padding=20 gap=16 flex="1 1 300px" max-width=480 min-width=0 box-sizing="border-box" testId=`agent-card-${identity.key}`
+      row gap=12 align-items="center" min-width=0
+        column width=40 height=40 border-radius=20 background-color="accent-wash" align-items="center" justify-content="center" flex-shrink=0 aria-hidden="true"
+          text identity.initial color="accent-ink" font-weight=600 font-size=16
+        column gap=4 min-width=0 flex=1
+          link href=href color="ink" font-weight=600 font-size=16 overflow-wrap="anywhere"
+            text identity.id
+          AgentStatus(statusKey=identity.statusKey, status=identity.status)
+      row gap=12 flex-wrap="wrap" min-width=0
+        AgentStat(label="Host", value=identity.host, mono=true)
+        AgentStat(label="Uptime", value=(identity.online ? identity.uptime : "Offline"), mono=false)
+        AgentStat(label=labels.lastSeen, value=identity.lastActive, mono=false)
+      row gap=12 flex-wrap="wrap" min-width=0
+        AgentStat(label="Tasks", value=identity.tasks, mono=false)
+        AgentStat(label=labels.model, value=(identity.models == "" ? labels.none : identity.models), mono=false)
+      row gap=6 flex-wrap="wrap" align-items="center" min-width=0
+        for project in identity.projects key=project.key
+          text `${project.project} ${project.role}` font-size=13 font-weight=600 color=(project.unknownRole ? "amber-ink" : "ink-2") background-color=(project.unknownRole ? "amber-wash" : "ground") border-radius=6 padding-left=8 padding-right=8 padding-top=3 padding-bottom=3 overflow-wrap="anywhere"
+        text `${labels.liveSessions} ${identity.liveSessions}` font-size=13 color="ink-3" overflow-wrap="anywhere"
+        if identity.stuck
+          text labels.stuck font-size=13 font-weight=600 color="red-ink" background-color="red-wash" border-radius=6 padding-left=8 padding-right=8 padding-top=3 padding-bottom=3
+
+component RoleCard
+  props
+    role: AgentRole
+    href: string
+    labels: Labels
+  view
+    column class=Card padding=20 gap=10 flex="1 1 300px" max-width=480 min-width=0 box-sizing="border-box"
+      row gap=8 align-items="baseline" flex-wrap="wrap" min-width=0
+        link href=href color="ink" font-weight=600 font-size=16 overflow-wrap="anywhere"
+          text role.title
+        text role.name color="muted" font-family="ui-monospace" font-size=13 overflow-wrap="anywhere"
+      if role.description != ""
+        text role.description color="ink-2" font-size=14 overflow-wrap="anywhere"
+      text role.summary color="ink-3" font-size=13 overflow-wrap="anywhere"
+      row gap=6 flex-wrap="wrap" align-items="center"
+        text `${labels.liveSessions} ${role.liveSessions}` font-size=13 color="ink-2" background-color="ground" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3
+        for flag in role.flags key=flag.text
+          text flag.text font-size=13 color="amber-ink" background-color="amber-wash" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3 overflow-wrap="anywhere"
+
+component RoleConfig
+  props
+    role: AgentRole
+    labels: Labels
+  view
+    column gap=14 min-width=0
+      if role.description != ""
+        text role.description overflow-wrap="anywhere"
+      column gap=6
+        text labels.tools font-size=12 font-weight=600 color="ink-3"
+        Chips(items=role.toolItems, empty=labels.none)
+      column gap=6
+        text labels.reads font-size=12 font-weight=600 color="ink-3"
+        Chips(items=role.readItems, empty=labels.none)
+      column gap=6
+        text labels.writes font-size=12 font-weight=600 color="ink-3"
+        Chips(items=role.writeItems, empty=labels.none)
+      if role.independentOf != ""
+        text `${labels.independentOf} ${role.independentOf}` overflow-wrap="anywhere"
+      if role.teams != ""
+        text `Teams ${role.teams}` overflow-wrap="anywhere" color="ink-2"
+
+component AgentDetail
+  props
+    matches: AgentIdentity[]
+    labels: Labels
+    projectQuery: string
+  view
+    if matches.length == 0
+      column class=Card padding=20 gap=8
+        text "This agent could not be found." role="status" overflow-wrap="anywhere"
+        link class=NavLink href=(path("agents") + projectQuery) align-self="start"
+          text "Back to Agents"
+    for identity in matches key=identity.key
+      column gap=20 min-width=0 testId="agent-detail"
+        column class=Card padding=20 gap=16
+          row gap=12 align-items="center" flex-wrap="wrap"
+            AgentStatus(statusKey=identity.statusKey, status=identity.status)
+            if not identity.online
+              text `Last seen ${identity.lastActive}` color="ink-2" font-size=14 overflow-wrap="anywhere"
+            if identity.stuck
+              text labels.stuck font-size=13 font-weight=600 color="red-ink" background-color="red-wash" border-radius=6 padding-left=8 padding-right=8 padding-top=3 padding-bottom=3
+          row gap=16 flex-wrap="wrap" min-width=0
+            AgentStat(label="Host", value=identity.host, mono=true)
+            AgentStat(label="Uptime", value=(identity.online ? identity.uptime : "Offline"), mono=false)
+            AgentStat(label=labels.lastSeen, value=identity.lastActive, mono=false)
+            AgentStat(label="Tasks", value=identity.tasks, mono=false)
+            AgentStat(label=labels.liveSessions, value=identity.liveSessions, mono=false)
+        text labels.sessions role="heading" aria-level=2 font-size=18 font-weight=600
+        for project in identity.projects key=project.key
+          column gap=10 min-width=0
+            row gap=8 align-items="center" flex-wrap="wrap"
+              text `${project.project} ${project.role}` font-weight=600 overflow-wrap="anywhere"
+              if project.unknownRole
+                text labels.unknownRole color="amber-ink"
+            if project.sessions.length == 0
+              column class=Card padding=16
+                text "No live session. This agent is offline." color="muted" role="status"
+            row gap=16 flex-wrap="wrap" min-width=0
+              for session in project.sessions key=session.key
+                column class=Card padding=20 gap=12 flex="1 1 300px" min-width=0 box-sizing="border-box"
+                  row gap=8 align-items="center" justify-content="space-between" flex-wrap="wrap"
+                    text `${session.harness} · ${session.model}` font-weight=600 overflow-wrap="anywhere" min-width=0
+                    AgentStatus(statusKey=session.healthKey, status=session.health)
+                  row gap=12 flex-wrap="wrap" min-width=0
+                    AgentStat(label="Host", value=session.machine, mono=true)
+                    AgentStat(label="Uptime", value=session.uptime, mono=false)
+                    AgentStat(label="Started", value=session.started, mono=false)
+                    AgentStat(label=labels.lastSeen, value=session.lastSeen, mono=false)
+                    AgentStat(label=labels.modelFamily, value=session.modelFamily, mono=false)
+                  text session.loopState color=(session.stuck ? "red-ink" : "ink") background-color=(session.stuck ? "red-wash" : "ground") border-radius=8 padding=8 overflow-wrap="anywhere" testId="session-loop"
+                  text session.loopCounters color="ink-3" font-size=14 overflow-wrap="anywhere"
+        text "Hosts" role="heading" aria-level=2 font-size=18 font-weight=600
+        row gap=16 flex-wrap="wrap" min-width=0
+          for machine in identity.machines key=machine.key
+            column class=Card padding=20 gap=6 flex="1 1 300px" min-width=0 box-sizing="border-box"
+              text machine.name font-family="ui-monospace" font-weight=600 overflow-wrap="anywhere"
+              text `${labels.lastSeen} ${machine.lastSeen}` color="ink-2" font-size=14 overflow-wrap="anywhere"
+              if machine.revoked
+                text labels.revoked color="red-ink" font-weight=600
+        text "Role settings" role="heading" aria-level=2 font-size=18 font-weight=600
+        for project in identity.projects key=project.key
+          column class=Card padding=20 gap=14 min-width=0
+            row gap=8 align-items="center" justify-content="space-between" flex-wrap="wrap"
+              text `${project.project} ${project.role}` font-weight=600 overflow-wrap="anywhere"
+              for role in project.roleConfig key=role.key
+                link class=NavLink href=(path("agentRole", role.name) + projectQuery)
+                  text "Open role"
+            if project.roleConfig.length == 0
+              text "This role is not configured in the selected project." color="muted" role="status"
+            for role in project.roleConfig key=role.key
+              RoleConfig(role=role, labels=labels)
+        text "Usage and uptime history" role="heading" aria-level=2 font-size=18 font-weight=600
+        column class=Card padding=20 gap=6
+          text `${identity.tasks} tasks submitted by the live sessions.` overflow-wrap="anywhere"
+          text "Usage over time and uptime history are not recorded yet. This page shows the current state only." color="ink-3" font-size=14 overflow-wrap="anywhere"
+        text "Roles are defined in the project configuration, so they are read-only here." color="ink-3" font-size=14 overflow-wrap="anywhere"
+
+component RoleDetail
+  props
+    roles: AgentRole[]
+    agents: AgentIdentity[]
+    labels: Labels
+    projectQuery: string
+  view
+    if roles.length == 0
+      column class=Card padding=20 gap=8
+        text "This role could not be found." role="status" overflow-wrap="anywhere"
+        link class=NavLink href=(path("agents") + projectQuery) align-self="start"
+          text "Back to Agents"
+    for role in roles key=role.key
+      column gap=20 min-width=0 testId="role-detail"
+        column class=Card padding=20 gap=14
+          row gap=8 align-items="center" flex-wrap="wrap"
+            text role.name font-family="ui-monospace" color="muted" overflow-wrap="anywhere"
+            text `${labels.liveSessions} ${role.liveSessions}` font-size=13 color="ink-2" background-color="ground" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3
+            for flag in role.flags key=flag.text
+              text flag.text font-size=13 color="amber-ink" background-color="amber-wash" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3 overflow-wrap="anywhere"
+          RoleConfig(role=role, labels=labels)
+        text "Agents with this role" role="heading" aria-level=2 font-size=18 font-weight=600
+        if agents.length == 0
+          text "No agent holds this role." color="muted" role="status"
+        row gap=16 flex-wrap="wrap" min-width=0
+          for identity in agents key=identity.key
+            AgentCard(identity=identity, href=(path("agentPage", identity.id) + projectQuery), labels=labels)
+        text "Roles are defined in the project configuration, so they are read-only here." color="ink-3" font-size=14 overflow-wrap="anywhere"
+
 component AgentsScreen
   props
     data: AgentsView
@@ -1955,6 +2188,8 @@ component AgentsScreen
     loading: bool
     retry: action
     projectQuery: string
+    mode: string
+    target: string
   view
     column gap=16 min-width=0 width="100%" testId="agents-body"
       if loading and data.roles.length == 0 and data.identities.length == 0
@@ -1972,66 +2207,43 @@ component AgentsScreen
       else
         if data.projectOnly
           text "This daemon shows agents for the selected project only." role="status" overflow-wrap="anywhere"
-        if data.quietLine != ""
-          text data.quietLine color="ink-3" overflow-wrap="anywhere"
-        if data.identities.map(identity => identity.projects.map(project => project.sessions.map(session => session.stuck).includes(true)).includes(true)).includes(true)
-          column class=Card background-color="amber-wash" padding=12 gap=6
-            text labels.stuck role="status" color="amber-ink" font-weight=600
-            link class=NavLink href=(path("home") + projectQuery) align-self="start"
-              text labels.needsYou
-        text labels.rolesHeading role="heading" aria-level=2 font-weight=600
-        if data.roles.length == 0
-          text labels.noRoles color="muted" role="status"
-        for role in data.roles key=role.key
-          column class=Card padding=16 gap=6 width="100%" min-width=0 box-sizing="border-box"
-            text role.title font-weight=600 overflow-wrap="anywhere"
-            text role.name color="muted" font-family="ui-monospace" overflow-wrap="anywhere"
-            if role.description != ""
-              text role.description overflow-wrap="anywhere"
-            text `${labels.tools} ${role.tools == "" ? labels.none : role.tools}` overflow-wrap="anywhere"
-            text `${labels.reads} ${role.reads == "" ? labels.none : role.reads}` overflow-wrap="anywhere"
-            text `${labels.writes} ${role.writes == "" ? labels.none : role.writes}` overflow-wrap="anywhere"
-            if role.independentOf != ""
-              text `${labels.independentOf} ${role.independentOf}` overflow-wrap="anywhere"
-            text `${labels.liveSessions} ${role.liveSessions}` align-self="start" background-color="ground" border-radius=999 padding=6 overflow-wrap="anywhere"
-            for flag in role.flags key=flag.text
-              text flag.text overflow-wrap="anywhere"
-        text labels.identitiesHeading role="heading" aria-level=2 font-weight=600
-        if data.identities.length == 0
-          text labels.noIdentities color="muted" role="status"
-        for identity in data.identities key=identity.key
-          column class=Card padding=16 gap=8 width="100%" min-width=0 box-sizing="border-box"
-            row gap=8 align-items="center" flex-wrap="wrap"
-              text identity.id font-weight=600 overflow-wrap="anywhere"
-              if identity.liveSessions != "0"
-                text labels.attachAdapter font-family="ui-monospace" background-color="ground" border-radius=999 padding=6
-              text `${labels.liveSessions} ${identity.liveSessions}` overflow-wrap="anywhere"
-            text labels.machines font-weight=600
-            for machine in identity.machines key=machine.key
-              text machine.name overflow-wrap="anywhere"
-              text `${labels.lastSeen} ${machine.lastSeen}` color="muted" overflow-wrap="anywhere"
-              if machine.revoked
-                text labels.revoked color="muted"
-            for project in identity.projects key=project.key
-              column gap=4 min-width=0
-                text `${project.project} ${project.role}` font-weight=600 overflow-wrap="anywhere"
-                if project.unknownRole
-                  text labels.unknownRole color="amber-ink"
-                text labels.sessions font-weight=600
-                if project.sessions.length == 0
-                  text labels.none color="muted"
-                for session in project.sessions key=session.key
-                  column gap=2 min-width=0 padding=8 border-radius=10 background-color=(session.healthKey == "active" ? "accent-wash" : session.healthKey == "quiet" ? "amber-wash" : session.healthKey == "at_risk" ? "red-wash" : "ground")
-                    text `${labels.harness} ${session.harness}` overflow-wrap="anywhere"
-                    text `${labels.model} ${session.model}` overflow-wrap="anywhere"
-                    text `${labels.modelFamily} ${session.modelFamily}` overflow-wrap="anywhere"
-                    text `${labels.machines} ${session.machine}` overflow-wrap="anywhere"
-                    text `${labels.createdAt} ${session.started}` overflow-wrap="anywhere"
-                    text `${labels.lastSeen} ${session.lastSeen}` overflow-wrap="anywhere"
-                    text `${labels.health} ${session.health}` align-self="start" border-radius=999 padding=6 background-color="surface" color=(session.healthKey == "active" ? "accent-ink" : session.healthKey == "quiet" ? "amber-ink" : session.healthKey == "at_risk" ? "red-ink" : "ink") overflow-wrap="anywhere"
-                    text session.loopState color=(session.stuck ? "red-ink" : "ink") background-color=(session.stuck ? "red-wash" : "ground") border-radius=4 overflow-wrap="anywhere" testId="session-loop"
-                    text session.loopCounters color="ink-3" overflow-wrap="anywhere"
-            column gap=4 min-width=0 testId=`identity-status-${identity.key}`
+        if mode == "agent"
+          AgentDetail(matches=data.identities.filter(item => item.id == target), labels=labels, projectQuery=projectQuery)
+        else if mode == "role"
+          RoleDetail(roles=data.roles.filter(item => item.name == target), agents=data.identities.filter(item => item.projects.map(project => project.role).includes(target)), labels=labels, projectQuery=projectQuery)
+        else
+          row gap=12 flex-wrap="wrap" min-width=0
+            column class=Card padding=16 gap=2 flex="1 1 120px" min-width=0
+              text data.upCount font-size=24 font-weight=600
+              text "Agents up" color="ink-3" font-size=13
+            column class=Card padding=16 gap=2 flex="1 1 120px" min-width=0
+              text data.sessionCount font-size=24 font-weight=600
+              text labels.sessions color="ink-3" font-size=13
+            column class=Card padding=16 gap=2 flex="1 1 120px" min-width=0
+              text data.hostCount font-size=24 font-weight=600
+              text "Hosts" color="ink-3" font-size=13
+            column class=Card padding=16 gap=2 flex="1 1 120px" min-width=0
+              text data.stuckCount font-size=24 font-weight=600 color=(data.stuckCount == "0" ? "ink" : "red-ink")
+              text "Stuck" color="ink-3" font-size=13
+          if data.quietLine != ""
+            text data.quietLine color="ink-3" overflow-wrap="anywhere"
+          if data.identities.map(identity => identity.stuck).includes(true)
+            column class=Card background-color="red-wash" padding=12 gap=6
+              text labels.stuck role="status" color="red-ink" font-weight=600
+              link class=NavLink href=(path("home") + projectQuery) align-self="start"
+                text labels.needsYou
+          text labels.identitiesHeading role="heading" aria-level=2 font-size=18 font-weight=600
+          if data.identities.length == 0
+            text labels.noIdentities color="muted" role="status"
+          row gap=16 flex-wrap="wrap" min-width=0 testId="agent-grid"
+            for identity in data.identities key=identity.key
+              AgentCard(identity=identity, href=(path("agentPage", identity.id) + projectQuery), labels=labels)
+          text labels.rolesHeading role="heading" aria-level=2 font-size=18 font-weight=600
+          if data.roles.length == 0
+            text labels.noRoles color="muted" role="status"
+          row gap=16 flex-wrap="wrap" min-width=0
+            for role in data.roles key=role.key
+              RoleCard(role=role, href=(path("agentRole", role.name) + projectQuery), labels=labels)
 
 style SectionTitle
   font-size=18 font-weight=600 overflow-wrap="anywhere"

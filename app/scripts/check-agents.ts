@@ -67,17 +67,26 @@ await withWorld(name, async world => {
         await page.getByText(directory.identities[0].id, { exact: false }).first().waitFor();
         const session = directory.identities.flatMap((identity: { projects: { sessions: { health: string; loop: unknown }[] }[] }) =>
           identity.projects.flatMap(project => project.sessions))[0];
+        await page.getByTestId('agent-card-i0').waitFor();
         if (session) {
           assert(session.loop, 'The daemon omitted session loop state');
+          // The list shows one card per agent. Sessions, loop state and counters live on its own page.
+          await page.getByTestId('agent-card-i0').getByRole('link').first().click();
+          await page.getByTestId('agent-detail').waitFor({ timeout: 7500 });
+          assert.match(new URL(page.url()).pathname, /^\/app\/agents\/[^/]+$/);
           await page.getByText(session.health === 'active' ? 'Active' : session.health, { exact: false }).first().waitFor();
           await page.getByTestId('session-loop').filter({ hasText: presentLoop(session.loop).loopState }).first().waitFor();
           await page.getByText(presentLoop(session.loop).loopCounters, { exact: true }).first().waitFor();
+          const scroll = await page.evaluate(() => document.documentElement.scrollWidth);
+          assert(scroll <= 161, 'agent page scrolled to ' + scroll);
+          await page.goto(world.url + '/app/agents?project=default');
+          await page.getByRole('heading', { name: 'Roles', exact: true }).waitFor({ timeout: 7500 });
         }
       }
       await page.getByText(/A session is quiet after/).waitFor();
       const measured = await page.evaluate(() => ({
         scroll: document.documentElement.scrollWidth,
-        buttons: [...document.querySelectorAll('button')].map(button => button.textContent?.trim()).filter(Boolean),
+        buttons: [...document.querySelectorAll('[data-testid="agents-body"] button')].map(button => button.textContent?.trim()).filter(Boolean),
         html: document.body.innerHTML,
       }));
       assert(measured.scroll <= 161, name + ' agents scrolled to ' + measured.scroll);

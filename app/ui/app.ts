@@ -271,7 +271,8 @@ const sources: Sources = {
   } : presentSettings(await api.settings(), await api.about()),
   agentsView: async ([project]) => {
     if (!project) return { ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
-      quietLine: '', projectOnly: false, roles: [], identities: [] };
+      quietLine: '', projectOnly: false, roles: [], identities: [],
+      upCount: '0', sessionCount: '0', hostCount: '0', stuckCount: '0' };
     const [local, all] = await Promise.all([api.agents(project), api.allAgents()]);
     return presentAgents(local, Date.now(), all, project);
   },

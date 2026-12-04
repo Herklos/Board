@@ -86,6 +86,8 @@ await withWorld('solo-day', async world => {
     for (const width of [160, 320, 768, 1280]) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(world.url + '/app/agents');
+      await page.getByTestId('agent-grid').getByText('Stuck', { exact: true }).first().waitFor();
+      await page.goto(world.url + '/app/agents/' + encodeURIComponent(item.identity));
       await page.getByText('Stopped: no progress', { exact: true }).waitFor();
       await page.getByText('0 submitted, ' + item.continues + ' rounds without progress', { exact: true }).waitFor();
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

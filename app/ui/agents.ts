@@ -1,7 +1,7 @@
 import type { ApiResult } from './api';
 import { asObject, sanitizeText } from './text';
 import { loopCopy, loopReasons } from './strings';
-import { shownTime } from './time';
+import { formatUptime, parseInstant, shownTime } from './time';
 
 export interface AgentFlag { text: string }
 export interface AgentRole {
@@ -15,6 +15,11 @@ export interface AgentRole {
   independentOf: string;
   liveSessions: string;
   flags: AgentFlag[];
+  toolItems: string[];
+  readItems: string[];
+  writeItems: string[];
+  teams: string;
+  summary: string;
 }
 export interface AgentMachine {
   key: string;
@@ -35,6 +40,8 @@ export interface AgentSession {
   loopState: string;
   loopCounters: string;
   stuck: boolean;
+  uptime: string;
+  tasks: string;
 }
 export interface AgentProject {
   key: string;
@@ -42,6 +49,7 @@ export interface AgentProject {
   role: string;
   unknownRole: boolean;
   sessions: AgentSession[];
+  roleConfig: AgentRole[];
 }
 export interface AgentIdentity {
   key: string;
@@ -49,6 +57,17 @@ export interface AgentIdentity {
   liveSessions: string;
   machines: AgentMachine[];
   projects: AgentProject[];
+  status: string;
+  statusKey: string;
+  host: string;
+  uptime: string;
+  lastActive: string;
+  tasks: string;
+  models: string;
+  roleLine: string;
+  stuck: boolean;
+  online: boolean;
+  initial: string;
 }
 export interface AgentsView {
   ok: boolean;
@@ -60,6 +79,10 @@ export interface AgentsView {
   projectOnly: boolean;
   roles: AgentRole[];
   identities: AgentIdentity[];
+  upCount: string;
+  sessionCount: string;
+  hostCount: string;
+  stuckCount: string;
 }
 
 const text = (value: unknown) => typeof value === 'string' ? sanitizeText(value) : '';
@@ -69,7 +92,10 @@ const count = (value: unknown) => typeof value === 'number' && Number.isFinite(v
 const empty = (): AgentsView => ({
   ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
   quietLine: '', projectOnly: false, roles: [], identities: [],
+  upCount: '0', sessionCount: '0', hostCount: '0', stuckCount: '0',
 });
+const items = (value: unknown) => Array.isArray(value) ? value.map(text).filter(Boolean) : [];
+const plural = (count: number, word: string) => count + ' ' + word + (count === 1 ? '' : 's');
 
 export function quietLine(value: unknown): string {
   const seconds = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
@@ -101,6 +127,7 @@ export function presentLoop(value: unknown) {
     loopState,
     loopCounters: loopCopy.counters(number(loop.tasks), number(loop.continues)),
     stuck: state === 'stopped' && reason === 'no_progress',
+    tasks: String(number(loop.tasks)),
   };
 }
 
@@ -132,6 +159,12 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
       independentOf: text(role.independent_of),
       liveSessions: count(role.live_session_count),
       flags,
+      toolItems: items(role.tools),
+      readItems: items(role.reads),
+      writeItems: items(role.writes),
+      teams: list(role.teams),
+      summary: [plural(items(role.tools).length, 'tool'), plural(items(role.reads).length, 'read'),
+        plural(items(role.writes).length, 'write')].join(' · '),
     };
   });
   const roster = all?.ok ? asObject(all.data).identities : body.identities;
@@ -161,26 +194,61 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
           modelFamily: text(session.model_family) || 'unknown',
           machine: text(session.machine) || 'unknown',
           started: shownTime(session.started_at, now),
+          uptime: formatUptime(session.started_at, now),
           lastSeen: shownTime(session.last_seen_at, now),
           ...health(session.health),
           ...presentLoop(session.loop),
         };
       });
+      const roleName = text(project.role) || 'unknown';
       return {
         key: 'j' + projectIndex,
         project: text(project.project) || 'unknown',
-        role: text(project.role) || 'unknown',
+        role: roleName,
         unknownRole: project.unknown_role === true,
         sessions,
+        roleConfig: roles.filter(role => role.name === roleName),
       };
     });
+    const sessions = projects.flatMap(project => project.sessions);
+    const rawSessions = (Array.isArray(identity.projects) ? identity.projects : [])
+      .flatMap(row => Array.isArray(asObject(row).sessions) ? asObject(row).sessions as unknown[] : []);
+    const rawMachines = Array.isArray(identity.machines) ? identity.machines : [];
+    const started = rawSessions.map(row => parseInstant(asObject(row).started_at)).filter((value): value is number => value !== null);
+    const seen = [...rawSessions.map(row => asObject(row).last_seen_at), ...rawMachines.map(row => asObject(row).last_seen_at)]
+      .map(parseInstant).filter((value): value is number => value !== null);
+    const worst = ['at_risk', 'quiet', 'active'].find(key => sessions.some(session => session.healthKey === key));
+    const statusKey = sessions.length === 0 ? 'offline' : worst ?? 'other';
+    const status = ({ at_risk: 'At risk', quiet: 'Quiet', active: 'Active', offline: 'Offline', other: 'Unknown' } as Record<string, string>)[statusKey];
+    const liveHosts = [...new Set(sessions.map(session => session.machine))].filter(name => name !== 'unknown');
+    const hostNames = liveHosts.length > 0 ? liveHosts
+      : machines.filter(machine => !machine.revoked).map(machine => machine.name).filter(name => name !== 'unknown');
     return {
       key: 'i' + index,
       id: text(identity.id) || 'unknown',
       liveSessions: count(all?.ok ? identity.total_live_sessions : identity.live_session_count),
       machines,
       projects,
+      status,
+      statusKey,
+      host: hostNames.join(', ') || 'unknown',
+      uptime: started.length === 0 ? '' : formatUptime(new Date(Math.min(...started)).toISOString(), now),
+      lastActive: seen.length === 0 ? 'unknown' : shownTime(Math.max(...seen), now),
+      tasks: String(sessions.reduce((total, session) => total + Number(session.tasks), 0)),
+      models: [...new Set(sessions.map(session => session.model).filter(model => model !== 'unknown'))]
+        .map(model => model.length > 32 ? model.slice(0, 31) + '…' : model).join(', '),
+      roleLine: projects.map(project => project.project + ' ' + project.role).join(', '),
+      stuck: sessions.some(session => session.stuck),
+      online: sessions.length > 0,
+      initial: Array.from(text(identity.id) || '?')[0].toUpperCase(),
     };
   });
-  return { ...empty(), projectOnly, quietLine: quietLine(body.quiet_after_secs), roles, identities };
+  const allSessions = identities.flatMap(identity => identity.projects.flatMap(project => project.sessions));
+  return {
+    ...empty(), projectOnly, quietLine: quietLine(body.quiet_after_secs), roles, identities,
+    upCount: String(identities.filter(identity => identity.online).length),
+    sessionCount: String(allSessions.length),
+    hostCount: String(new Set(allSessions.map(session => session.machine).filter(name => name !== 'unknown')).size),
+    stuckCount: String(allSessions.filter(session => session.stuck).length),
+  };
 }

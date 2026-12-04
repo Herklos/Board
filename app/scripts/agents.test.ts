@@ -93,11 +93,11 @@ test('loop projection names all known stops and preserves a future reason as tex
   }
   expect(presentLoop({ state: 'waiting', idle_used_secs: 95, tasks: 2, continues: 3 })).toEqual({
     loopState: 'Waiting for work (1 min 35 sec so far)',
-    loopCounters: '2 submitted, 3 rounds without progress', stuck: false,
+    loopCounters: '2 submitted, 3 rounds without progress', stuck: false, tasks: '2',
   });
   for (const value of [undefined, [], false, { state: 3, tasks: -1, continues: '3' }]) {
     expect(presentLoop(value)).toEqual({
-      loopState: 'Loop state unavailable', loopCounters: '0 submitted, 0 rounds without progress', stuck: false,
+      loopState: 'Loop state unavailable', loopCounters: '0 submitted, 0 rounds without progress', stuck: false, tasks: '0',
     });
   }
 });
