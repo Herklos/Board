@@ -51,7 +51,7 @@ fn copy_config(source: &Path, target: &Path) {
 
 struct Daemon {
     child: tokio::process::Child,
-    _root: Scratch,
+    root: Scratch,
     base: String,
     secret: String,
 }
@@ -84,7 +84,7 @@ async fn real_daemon(root: Scratch) -> Daemon {
         .to_owned();
     Daemon {
         child,
-        _root: root,
+        root: root,
         base,
         secret,
     }
@@ -235,5 +235,185 @@ async fn get_settings_shows_pending_restart_only_when_value_differs_from_running
         assert_eq!(timing.json_field("running_value"), 120);
         assert_eq!(timing.json_field("restart_required"), pending);
     }
+    daemon.child.kill().await.unwrap();
+}
+
+impl Daemon {
+    fn settings_db(&self) -> PathBuf {
+        self.root.0.join(".hboard/settings.db")
+    }
+
+    fn events(&self) -> String {
+        let output = std::process::Command::new("sqlite3")
+            .arg(self.settings_db())
+            .arg("SELECT actor, key, old_value, new_value FROM timing_events ORDER BY id")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
+async fn assert_error(response: reqwest::Response, status: u16, code: &str) {
+    assert_eq!(response.status(), status);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body.json_field("error").json_field("code"), code);
+}
+
+#[tokio::test]
+async fn patch_changes_a_listed_key_and_records_an_event() {
+    let mut daemon = real_daemon(fixture()).await;
+    let reply = daemon
+        .patch("set", json!({"lease_build_minutes": 17}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    let settings = daemon.settings().await;
+    let timing = settings
+        .json_field("timing")
+        .json_field("lease_build_minutes");
+    assert_eq!(timing.json_field("source"), "app");
+    assert_eq!(timing.json_field("value"), 17);
+    assert_eq!(daemon.events(), "local-ui|lease_build_minutes|120|17\n");
+    daemon.child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn patch_refuses_every_unlisted_key_with_its_code() {
+    let mut daemon = real_daemon(fixture()).await;
+    for key in [
+        "listen",
+        "public_url",
+        "token",
+        "repo_path",
+        "adapter",
+        "nonsense",
+    ] {
+        let response = daemon.patch(key, json!({(key): 12})).send().await.unwrap();
+        assert_error(response, 422, "setting_not_editable").await;
+    }
+    assert!(
+        hboard_sqlite::settings::read_overrides(&daemon.settings_db())
+            .unwrap()
+            .is_empty()
+    );
+    daemon.child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn patch_is_all_or_nothing() {
+    let mut daemon = real_daemon(fixture()).await;
+    let response = daemon
+        .patch(
+            "atomic",
+            json!({"inactivity_minutes": 17, "lease_build_minutes": 0}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_error(response, 422, "setting_range").await;
+    assert!(
+        hboard_sqlite::settings::read_overrides(&daemon.settings_db())
+            .unwrap()
+            .is_empty()
+    );
+    daemon.child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn patch_requires_owner_credential_and_origin() {
+    let mut daemon = real_daemon(fixture()).await;
+    let body = json!({"lease_build_minutes": 17});
+    for (cookie, origin, id, status) in [
+        (None, daemon.base.as_str(), Some("test"), 401),
+        (
+            Some(daemon.secret.as_str()),
+            "https://foreign.invalid",
+            Some("test"),
+            403,
+        ),
+        (
+            Some(daemon.secret.as_str()),
+            daemon.base.as_str(),
+            None,
+            400,
+        ),
+    ] {
+        let mut request = reqwest::Client::new()
+            .patch(format!("{}/v1/settings", daemon.base))
+            .header("Origin", origin)
+            .json(&body);
+        if let Some(cookie) = cookie {
+            request = request.header("Cookie", format!("hboard_ui={cookie}"));
+        }
+        if let Some(id) = id {
+            request = request.header("Idempotency-Key", id);
+        }
+        assert_eq!(request.send().await.unwrap().status(), status);
+    }
+    assert!(
+        hboard_sqlite::settings::read_overrides(&daemon.settings_db())
+            .unwrap()
+            .is_empty()
+    );
+    daemon.child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn reset_restores_the_file_value() {
+    let mut daemon = real_daemon(fixture()).await;
+    for (id, value) in [("set", json!(17)), ("reset", Value::Null)] {
+        daemon
+            .patch(id, json!({"lease_build_minutes": value}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let settings = daemon.settings().await;
+    let timing = settings
+        .json_field("timing")
+        .json_field("lease_build_minutes");
+    assert_eq!(timing.json_field("source"), "file");
+    assert_eq!(timing.json_field("value"), 120);
+    assert!(
+        hboard_sqlite::settings::read_overrides(&daemon.settings_db())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        daemon.events(),
+        "local-ui|lease_build_minutes|120|17\nlocal-ui|lease_build_minutes|17|120\n"
+    );
+    daemon.child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn replay_is_idempotent_and_changed_body_conflicts() {
+    let mut daemon = real_daemon(fixture()).await;
+    for _ in 0..2 {
+        assert_eq!(
+            daemon
+                .patch("replay", json!({"lease_build_minutes": 17}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
+    let response = daemon
+        .patch("replay", json!({"lease_build_minutes": 18}))
+        .send()
+        .await
+        .unwrap();
+    assert_error(response, 409, "idempotency_conflict").await;
+    assert_eq!(daemon.events(), "local-ui|lease_build_minutes|120|17\n");
     daemon.child.kill().await.unwrap();
 }
