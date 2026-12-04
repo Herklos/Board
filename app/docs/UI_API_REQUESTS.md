@@ -456,3 +456,12 @@ Wanted, if the owner wants a refusal instead: HTTP 409 with code `already_answer
 
 - No `Idempotency-Key` is needed. The daemon makes the answer idempotent by question state.
 - No question hash. The contract binds an answer by `question_id` only; the question text does not change after it is passed.
+
+## WO-28 timing settings for UI-16
+
+The daemon returns the saved `value`, its `source`, the `running_value`
+and a per-key `restart_required` flag. Save explicitly with
+`PATCH /v1/settings` and an idempotency key. A null value resets a key to
+the file or default baseline. Read settings after saving or resetting.
+The [settings UI contract](../../docs/SETTINGS_UI_CONTRACT.md) lists the
+six editable keys, ranges, and refusal codes.

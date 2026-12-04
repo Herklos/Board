@@ -226,7 +226,10 @@ mod tests {
             &[("lease_build_minutes", Some(60), 120)],
         )
         .unwrap();
-        assert_eq!(read_overrides(&path).unwrap()["lease_build_minutes"], 60);
+        assert_eq!(
+            read_overrides(&path).unwrap().get("lease_build_minutes"),
+            Some(&60)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -278,7 +281,10 @@ mod tests {
                  INSERT INTO timing_overrides VALUES ('device_idle_days', 30);",
             )
             .unwrap();
-        assert_eq!(read_overrides(&path).unwrap()["device_idle_days"], 30);
+        assert_eq!(
+            read_overrides(&path).unwrap().get("device_idle_days"),
+            Some(&30)
+        );
         let backup = Connection::open(path.with_extension("v0.bak")).unwrap();
         let version: i64 = backup
             .query_row("PRAGMA user_version", [], |row| row.get(0))

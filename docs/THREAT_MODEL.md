@@ -98,3 +98,13 @@ test proves each row.
 - A harness that ignores its permission files (see fact 2).
 - Social engineering of the owner through the needs-you list.
 - Supply-chain attacks on the harnesses themselves.
+
+## Owner timing writes
+
+The only editable keys are `lease_build_minutes`, `lease_review_minutes`,
+`inactivity_minutes`, `max_leased_per_harness`, `approval_reminder_hours`
+and `device_idle_days`. An owner credential and accepted origin are
+required. Listen addresses, URLs, credentials, paths, adapters and
+unknown keys are refused before writes. An invalid key or value rejects
+the whole request. Timing events carry the actor identifier and numeric
+values. Request identifiers and fingerprints are stored as hashes.

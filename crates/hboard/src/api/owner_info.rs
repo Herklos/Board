@@ -33,14 +33,12 @@ pub struct SettingsPaths {
     running_timing: BTreeMap<&'static str, i64>,
     data_dir: Option<String>,
     daemon_config: Option<String>,
-    config_dirs: HashMap<String, String>,
-    databases: HashMap<String, String>,
 }
 
 impl SettingsPaths {
-    /// Capture canonical paths confined to the daemon's data directory.
+    /// Capture canonical daemon-local paths for settings storage and source checks.
     #[must_use]
-    pub fn new(data_dir: &Path, projects: &[ProjectConfig]) -> Self {
+    pub fn new(data_dir: &Path, _projects: &[ProjectConfig]) -> Self {
         let Ok(root) = data_dir.canonicalize() else {
             return Self::default();
         };
@@ -53,14 +51,6 @@ impl SettingsPaths {
             running_timing: BTreeMap::new(),
             data_dir: Some(root.to_string_lossy().into_owned()),
             daemon_config: within_root(&data_dir.join("daemon.yaml")),
-            config_dirs: projects
-                .iter()
-                .filter_map(|p| Some((p.name.clone(), within_root(&crate::config_dir_of(p))?)))
-                .collect(),
-            databases: projects
-                .iter()
-                .filter_map(|p| Some((p.name.clone(), within_root(Path::new(&p.db_path))?)))
-                .collect(),
         }
     }
 
@@ -134,8 +124,6 @@ pub(super) async fn settings(
                 "engine_adapter": engine_adapter,
                 "content_adapters": content_adapters,
                 "content_routing": content_routing,
-                "config_dir": paths.config_dirs.get(name),
-                "db_path": paths.databases.get(name),
             });
             if let Some(project) = state
                 .daemon_config
@@ -172,10 +160,7 @@ pub(super) async fn settings(
     Json(json!({
         "editable": false,
         "listen": state.own_addr,
-        "public_url": state.public_url,
         "listen_all_interfaces": state.listen_all_interfaces,
-        "data_dir": paths.data_dir,
-        "daemon_config": paths.daemon_config,
         "projects": projects,
         "roles_library": roles_library(&state),
         "backup": backup,
@@ -265,13 +250,24 @@ mod timing_tests {
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(view.len(), TIMING_KEYS.len());
         for key in TIMING_KEYS {
-            assert_eq!(view[key.name]["value"], (key.read)(&config));
+            let entry = view.get(key.name);
+            assert_eq!(
+                entry
+                    .and_then(|entry| entry.get("value"))
+                    .and_then(Value::as_i64),
+                Some((key.read)(&config))
+            );
             let source = if key.name == "lease_build_minutes" {
                 "file"
             } else {
                 "default"
             };
-            assert_eq!(view[key.name]["source"], source);
+            assert_eq!(
+                entry
+                    .and_then(|entry| entry.get("source"))
+                    .and_then(Value::as_str),
+                Some(source)
+            );
         }
     }
 
@@ -294,12 +290,6 @@ fn roles_library(state: &ApiState) -> Value {
     let Some(directory) = &state.daemon_config.roles_library else {
         return Value::Null;
     };
-    let path = directory.canonicalize().ok().filter(|path| {
-        state
-            .settings_paths
-            .data_dir()
-            .is_some_and(|root| path.starts_with(root))
-    });
     let mut roles = std::fs::read_to_string(directory.join("roles.yaml"))
         .ok()
         .and_then(|text| {
@@ -307,7 +297,7 @@ fn roles_library(state: &ApiState) -> Value {
         })
         .map_or_else(Vec::new, |file| file.roles.into_keys().collect::<Vec<_>>());
     roles.sort_unstable();
-    json!({ "path": path, "roles": roles })
+    json!({ "roles": roles })
 }
 
 fn project_routing(

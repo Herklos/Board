@@ -4,7 +4,7 @@ Status: four answered on 2026-12-02 (marked Decided), the rest waiting for the o
 
 | # | Question | Proposed default | Blocks |
 | --- | --- | --- | --- |
-| 1 | Settings: read-only first, or editable from the app from the start? | Read-only (PL-03), then an allow-list of editable keys (PL-06), each change an event | PL-06 |
+| 1 | Settings: read-only first, or editable from the app from the start? | PL-03 shipped read-only. WO-28 implements the PL-06 timing allow-list, with an audit event per change and application at restart. | Answered in WO-28 |
 | 2 | **Decided: no.** Owner edits have no "Save and approve" shortcut | The owner proposes, the flow runs (check, review), the owner approves | PL-23 |
 | 3 | **Decided: yes.** Role names `roadmapper`, `releaser`, `challenger` and `strategist`, `designer`, `critic` | Defaults in `hboard init`; roles stay free per project | PL-22, PL-31 |
 | 4 | Where does Sign out live? | In Settings, with the device list | PL-04 |

@@ -84,7 +84,7 @@ async fn real_daemon(root: Scratch) -> Daemon {
         .to_owned();
     Daemon {
         child,
-        root: root,
+        root,
         base,
         secret,
     }
@@ -212,13 +212,13 @@ impl Daemon {
             .unwrap()
     }
 
-    fn patch(&self, key: &str, body: Value) -> reqwest::RequestBuilder {
+    fn patch(&self, key: &str, body: &Value) -> reqwest::RequestBuilder {
         reqwest::Client::new()
             .patch(format!("{}/v1/settings", self.base))
             .header("Cookie", format!("hboard_ui={}", self.secret))
             .header("Origin", &self.base)
             .header("Idempotency-Key", key)
-            .json(&body)
+            .json(body)
     }
 }
 
@@ -227,7 +227,7 @@ async fn get_settings_shows_pending_restart_only_when_value_differs_from_running
     let mut daemon = real_daemon(fixture()).await;
     for (request, value, pending) in [("changed", 17, true), ("same", 120, false)] {
         daemon
-            .patch(request, json!({"lease_build_minutes": value}))
+            .patch(request, &json!({"lease_build_minutes": value}))
             .send()
             .await
             .unwrap()
@@ -263,16 +263,17 @@ impl Daemon {
 }
 
 async fn assert_error(response: reqwest::Response, status: u16, code: &str) {
-    assert_eq!(response.status(), status);
+    let actual_status = response.status();
     let body: Value = response.json().await.unwrap();
-    assert_eq!(body.json_field("error").json_field("code"), code);
+    assert_eq!(actual_status, status, "{body}");
+    assert_eq!(body.json_field("error").json_field("code"), code, "{body}");
 }
 
 #[tokio::test]
 async fn patch_changes_a_listed_key_and_records_an_event() {
     let mut daemon = real_daemon(fixture()).await;
     let reply = daemon
-        .patch("set", json!({"lease_build_minutes": 17}))
+        .patch("set", &json!({"lease_build_minutes": 17}))
         .send()
         .await
         .unwrap();
@@ -298,7 +299,7 @@ async fn patch_refuses_every_unlisted_key_with_its_code() {
         "adapter",
         "nonsense",
     ] {
-        let response = daemon.patch(key, json!({(key): 12})).send().await.unwrap();
+        let response = daemon.patch(key, &json!({(key): 12})).send().await.unwrap();
         assert_error(response, 422, "setting_not_editable").await;
     }
     assert!(
@@ -315,7 +316,7 @@ async fn patch_is_all_or_nothing() {
     let response = daemon
         .patch(
             "atomic",
-            json!({"inactivity_minutes": 17, "lease_build_minutes": 0}),
+            &json!({"inactivity_minutes": 17, "lease_build_minutes": 0}),
         )
         .send()
         .await
@@ -373,7 +374,7 @@ async fn reset_restores_the_file_value() {
     let mut daemon = real_daemon(fixture()).await;
     for (id, value) in [("set", json!(17)), ("reset", Value::Null)] {
         daemon
-            .patch(id, json!({"lease_build_minutes": value}))
+            .patch(id, &json!({"lease_build_minutes": value}))
             .send()
             .await
             .unwrap()
@@ -404,7 +405,7 @@ async fn replay_is_idempotent_and_changed_body_conflicts() {
     for _ in 0..2 {
         assert_eq!(
             daemon
-                .patch("replay", json!({"lease_build_minutes": 17}))
+                .patch("replay", &json!({"lease_build_minutes": 17}))
                 .send()
                 .await
                 .unwrap()
@@ -413,7 +414,7 @@ async fn replay_is_idempotent_and_changed_body_conflicts() {
         );
     }
     let response = daemon
-        .patch("replay", json!({"lease_build_minutes": 18}))
+        .patch("replay", &json!({"lease_build_minutes": 18}))
         .send()
         .await
         .unwrap();
@@ -441,7 +442,7 @@ async fn new_lease_uses_the_changed_duration() {
     )
     .await;
     daemon
-        .patch("set", json!({"lease_build_minutes": 17}))
+        .patch("set", &json!({"lease_build_minutes": 17}))
         .send()
         .await
         .unwrap()
@@ -450,7 +451,16 @@ async fn new_lease_uses_the_changed_duration() {
     daemon.child.kill().await.unwrap();
 
     let mut restarted = real_daemon(daemon.root).await;
-    let clock = &RealClock as &dyn hboard_core::engine::clock::Clock;
+    let first_step = first_claim.json_field("step_id").as_str().unwrap();
+    assert_eq!(
+        store
+            .get_step(first_step)
+            .unwrap()
+            .lease_expires_at
+            .as_deref(),
+        first_claim.json_field("lease_expires_at").as_str()
+    );
+    let clock: &dyn hboard_core::engine::clock::Clock = &RealClock;
     let before = clock.now_epoch();
     let second_claim = call(
         &restarted,
@@ -463,15 +473,6 @@ async fn new_lease_uses_the_changed_duration() {
         |claim: &Value| parse_epoch(claim.json_field("lease_expires_at").as_str().unwrap());
     assert!((before + 17 * 60..=after + 17 * 60).contains(&expires(&second_claim)));
 
-    let first_step = first_claim.json_field("step_id").as_str().unwrap();
-    assert_eq!(
-        store
-            .get_step(first_step)
-            .unwrap()
-            .lease_expires_at
-            .as_deref(),
-        first_claim.json_field("lease_expires_at").as_str()
-    );
     let before = clock.now_epoch();
     call(
         &restarted,
@@ -594,13 +595,15 @@ async fn device_session_uses_the_overridden_idle_window() {
         .unwrap();
     seed_overrides(&root, &[("device_idle_days", Some(1), 90)]);
     let mut daemon = real_daemon(root).await;
-    let response = reqwest::Client::new()
-        .get(format!("{}/v1/settings", daemon.base))
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap();
-    assert_error(response, 403, "device_expired").await;
+    for _ in 0..2 {
+        let response = reqwest::Client::new()
+            .get(format!("{}/v1/settings", daemon.base))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_error(response, 403, "device_expired").await;
+    }
     daemon.child.kill().await.unwrap();
 }
 
@@ -657,19 +660,32 @@ async fn doctor_reports_an_override_that_differs_from_the_file() {
 async fn timing_settings_and_audit_exclude_secrets_paths_and_urls() {
     let root = fixture();
     seed_builder(&root);
-    let mut daemon = real_daemon(root).await;
     let url = "https://private-settings-canary.invalid";
-    let path = "/private/settings-canary";
-    let id = format!("{url}{path}/{}", daemon.secret);
+    let path = root
+        .0
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    {
+        use std::io::Write as _;
+        let mut yaml = std::fs::OpenOptions::new()
+            .append(true)
+            .open(root.0.join(".hboard/daemon.yaml"))
+            .unwrap();
+        writeln!(yaml, "public_url: {url}").unwrap();
+    }
+    let mut daemon = real_daemon(root).await;
+    let id = format!("{url}/{}", daemon.secret);
     daemon
-        .patch(&id, json!({"lease_build_minutes": 17}))
+        .patch(&id, &json!({"lease_build_minutes": 17}))
         .send()
         .await
         .unwrap()
         .error_for_status()
         .unwrap();
     let rejected = daemon
-        .patch("rejected", json!({"repo_path": path, "public_url": url}))
+        .patch("rejected", &json!({"repo_path": path, "public_url": url}))
         .send()
         .await
         .unwrap();
@@ -682,7 +698,12 @@ async fn timing_settings_and_audit_exclude_secrets_paths_and_urls() {
     assert!(output.status.success());
     let dump = String::from_utf8(output.stdout).unwrap();
     let settings = daemon.settings().await.to_string();
-    for canary in [daemon.secret.as_str(), "builder-fixture-token", url, path] {
+    for canary in [
+        daemon.secret.as_str(),
+        "builder-fixture-token",
+        url,
+        path.as_str(),
+    ] {
         assert!(!settings.contains(canary));
         assert!(!dump.contains(canary));
         assert!(!daemon.events().contains(canary));

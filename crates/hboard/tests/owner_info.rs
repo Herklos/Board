@@ -326,7 +326,7 @@ async fn joined_sessions_expose_attach_in_wire_order() {
 }
 
 #[test]
-fn settings_paths_omit_project_paths_outside_the_data_dir() {
+fn settings_paths_retain_only_daemon_local_configuration() {
     let dir = std::env::temp_dir().join(format!("hboard-wo16-paths-{}", std::process::id()));
     let data = dir.join(".hboard");
     std::fs::create_dir_all(&data).unwrap();
@@ -349,6 +349,6 @@ fn settings_paths_omit_project_paths_outside_the_data_dir() {
     };
     let paths = format!("{:?}", hboard::api::SettingsPaths::new(&data, &[project]));
     std::fs::remove_dir_all(dir).unwrap();
-    assert!(paths.contains("board.db"));
+    assert!(!paths.contains("board.db"));
     assert!(!paths.contains("external-config"));
 }

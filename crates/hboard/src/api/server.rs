@@ -645,19 +645,17 @@ fn device_session(state: &ApiState, hash: &str) -> Result<String, DeviceFail> {
         drop(map);
         match state.devices.get_device_by_token_hash(hash) {
             Ok(Some(d)) => {
-                // Revoked (get_device_by_token_hash only matches active
-                // rows, so a Some here is an active row the map missed —
-                // re-add it); a revoked row returns None below.
-                if let Ok(mut m) = state.active_devices.lock() {
-                    m.insert(
-                        hash.to_string(),
-                        (
-                            d.id.clone(),
-                            d.last_seen
-                                .as_deref()
-                                .map_or_else(|| parse_epoch(&d.created_at), parse_epoch),
-                        ),
-                    );
+                // A cache miss can also follow idle expiry. Recheck the
+                // persisted last activity before accepting the session.
+                let last_seen = d
+                    .last_seen
+                    .as_deref()
+                    .map_or_else(|| parse_epoch(&d.created_at), parse_epoch);
+                if now.saturating_sub(last_seen) > state.device_idle_secs {
+                    return Err(DeviceFail::Expired);
+                }
+                if let Ok(mut map) = state.active_devices.lock() {
+                    map.insert(hash.to_string(), (d.id.clone(), last_seen));
                 }
                 Ok(d.id)
             }
@@ -3792,15 +3790,6 @@ async fn status(
     if let Some(r) = gate(&state, &headers, peer.ip()) {
         return r;
     }
-    let timing_overrides = state.settings_paths.data_dir().map_or_else(
-        || Ok(Vec::new()),
-        |dir| {
-            hboard_sqlite::settings::timing_differences(
-                std::path::Path::new(dir),
-                &state.daemon_config,
-            )
-        },
-    );
     let now = state.clock.now_epoch();
     let last_sweep = state.last_sweep.load(std::sync::atomic::Ordering::SeqCst);
     let projects: Vec<Value> = state
@@ -3889,10 +3878,25 @@ async fn status(
         "uptime_secs": now - state.started_at,
         "last_sweep_at": if last_sweep > 0 { Value::String(format_epoch(last_sweep)) } else { Value::Null },
         "now": format_epoch(now),
-        "timing_overrides": timing_overrides.ok(),
+        "timing_overrides": status_timing_overrides(&state),
         "projects": projects,
     }))
     .into_response()
+}
+
+fn status_timing_overrides(
+    state: &ApiState,
+) -> Option<Vec<hboard_sqlite::settings::TimingDifference>> {
+    state.settings_paths.data_dir().map_or_else(
+        || Some(Vec::new()),
+        |dir| {
+            hboard_sqlite::settings::timing_differences(
+                std::path::Path::new(dir),
+                &state.daemon_config,
+            )
+            .ok()
+        },
+    )
 }
 
 /// GET /login: the login form.

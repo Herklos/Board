@@ -2,9 +2,24 @@
 
 | Section 19 name | File | Status |
 |---|---|---|
+| override_is_applied_at_daemon_start | crates/hboard/tests/wo28_timing.rs | pass |
+| get_settings_shows_pending_restart_only_when_value_differs_from_running | crates/hboard/tests/wo28_timing.rs | pass |
+| patch_changes_a_listed_key_and_records_an_event | crates/hboard/tests/wo28_timing.rs | pass |
+| patch_refuses_every_unlisted_key_with_its_code | crates/hboard/tests/wo28_timing.rs | pass |
+| patch_is_all_or_nothing | crates/hboard/tests/wo28_timing.rs | pass |
+| patch_requires_owner_credential_and_origin | crates/hboard/tests/wo28_timing.rs | pass |
+| reset_restores_the_file_value | crates/hboard/tests/wo28_timing.rs | pass |
+| replay_is_idempotent_and_changed_body_conflicts | crates/hboard/tests/wo28_timing.rs | pass |
+| new_lease_uses_the_changed_duration | crates/hboard/tests/wo28_timing.rs | pass |
+| sweeper_uses_the_overridden_inactivity_window | crates/hboard/tests/wo28_timing.rs | pass |
+| approval_order_uses_the_overridden_reminder_window | crates/hboard/tests/wo28_timing.rs | pass |
+| device_session_uses_the_overridden_idle_window | crates/hboard/tests/wo28_timing.rs | pass |
+| doctor_reports_an_override_that_differs_from_the_file | crates/hboard/tests/wo28_timing.rs | pass |
+| timing_settings_and_audit_exclude_secrets_paths_and_urls | crates/hboard/tests/wo28_timing.rs | pass |
+| corrupt_settings_database_falls_back_to_the_file | crates/hboard/tests/wo28_timing.rs | pass |
 | role_metadata_is_optional_and_validates_unicode_length_and_type | crates/hboard-core/tests/config_errors.rs | pass |
 | owner_views_project_health_and_redact_credentials | crates/hboard/tests/owner_info.rs | pass |
-| settings_paths_omit_project_paths_outside_the_data_dir | crates/hboard/tests/owner_info.rs | pass |
+| settings_paths_retain_only_daemon_local_configuration | crates/hboard/tests/owner_info.rs | pass |
 | two_families_accept_one_task | crates/hboard/tests/m1.rs | pass |
 | same_family_verifier_refused | crates/hboard/tests/m1.rs | pass |
 | builder_cannot_verify_own_work | crates/hboard/tests/m1.rs | pass |

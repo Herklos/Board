@@ -7,6 +7,7 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | PL-01 Role display metadata | done | Optional plain-text title and description with E-CFG-045 validation and updated example roles |
 | PL-02 Owner agents directory | done | Project-scoped roles and identity memberships, session health, machine metadata, and credential canaries in tests/owner_info.rs |
 | PL-03 Owner settings and about | done | Allow-listed effective settings and build metadata in tests/owner_info.rs and tests/e2e_auth_matrix.rs |
+| PL-06 Owner timing settings | done | Bounded audited writes, saved and running values, and real restart coverage in crates/hboard/tests/wo28_timing.rs |
 | 1 Mission | done | docs/CONFORMANCE.md |
 | 2 Ground rules (12) | partial | rules enforced in engine; no person-only HTTP test yet (F1.1) |
 | 3 Labels | done | M4/M5/M6 labelled experimental beyond scope (see Scope labels below) |

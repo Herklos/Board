@@ -777,3 +777,16 @@ Local rebuild proves the embedded UI before backing up and replacing the
 executable by rename. It keeps five timestamped backup sets and one previous
 executable. Rollback is explicit and does not restore databases. The sandbox
 starts a demo in a temporary home; dry run makes no changes.
+
+## DN-113 — Apply owner timing overrides at daemon startup
+
+The owner can save six bounded timing values. SQLite commits the
+overrides, the audit rows and the request identity together. Daemon
+startup overlays saved values on the file configuration and keeps the
+file baseline for reset and reporting. An unreadable database leaves
+startup on the file configuration and produces a warning.
+
+Claims created after restart use the new duration. Existing leases renew
+using their granted duration. The settings view exposes saved and running
+values separately so a reset can also show that a restart is pending.
+See [the settings contract](SETTINGS_UI_CONTRACT.md).
