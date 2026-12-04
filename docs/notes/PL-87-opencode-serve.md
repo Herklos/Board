@@ -68,3 +68,19 @@ fi
 ```text
 untested: no key
 ```
+
+## 3. Idle and re-prompt
+
+**Untested: no key.** A real model's use of previous context and the exact
+input and output tokens for a one-line re-prompt were untested. The
+scripted continuation in question 4 verifies transport and persistence.
+
+```sh
+if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
+  printf '%s\n' 'untested: no key'
+fi
+```
+
+```text
+untested: no key
+```
