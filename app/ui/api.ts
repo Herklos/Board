@@ -272,6 +272,11 @@ export function createApi(transport: Transport) {
         method: 'PATCH', body: JSON.stringify(changes),
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
       }),
+    saveRole: (project: string, name: string, changes: Record<string, string | null>, key: string) =>
+      send<JsonObject>(scoped('/v1/roles/' + encodeURIComponent(name), project), {
+        method: 'PATCH', body: JSON.stringify(changes),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      }),
     about: () => send<JsonObject>('/v1/about'),
     allAgents: () => send<JsonObject>('/v1/agents/all'),
     agents: (project: string) => send<JsonObject>(project ? scoped('/v1/agents', project) : '/v1/agents'),

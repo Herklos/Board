@@ -1,5 +1,5 @@
 import type { Answer, Sources } from './app.contract.d.ts';
-import { presentAgents } from './agents';
+import { presentAgents, roleRefusal } from './agents';
 import { collectPages, createApi, requiresSignIn, type ApiError, type BoardEvent, type BoardRecord } from './api';
 import { presentBoard, presentRecord } from './board';
 import { presentPairing } from './devices';
@@ -293,6 +293,24 @@ const sources: Sources = {
       return { ok: true, rule: '', next: '', key: '', unauthorized: false };
     }
     return { ok: false, ...(ownerErrorCopy(reply.error) ?? timingRefusal(reply.error)), key: reply.error.key ?? '',
+      unauthorized: requiresSignIn(reply.error) };
+  },
+  // Each field is "" for unchanged, "r" to go back to the configuration text, or "s:" and the new text.
+  saveRole: async ([project, name, title, description]) => {
+    const changes: Record<string, string | null> = {};
+    for (const [field, value] of [['title', title], ['description', description]] as const) {
+      if (value === 'r') changes[field] = null;
+      else if (value.startsWith('s:')) changes[field] = value.slice(2);
+    }
+    const fingerprint = project + '\u0000' + name + '\u0000' + JSON.stringify(changes);
+    const label = saving.fingerprint === fingerprint ? saving.label : crypto.randomUUID();
+    saving = { fingerprint, label };
+    const reply = await api.saveRole(project, name, changes, label);
+    if (reply.ok) {
+      saving = { fingerprint: '', label: '' };
+      return { ok: true, rule: '', next: '', key: '', unauthorized: false };
+    }
+    return { ok: false, ...(ownerErrorCopy(reply.error) ?? roleRefusal(reply.error)), key: reply.error.key ?? '',
       unauthorized: requiresSignIn(reply.error) };
   },
   agentsView: async ([project]) => {

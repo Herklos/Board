@@ -85,6 +85,36 @@ await withWorld(name, async world => {
           assert(scroll <= 161, 'agent page scrolled to ' + scroll);
           await page.goto(world.url + '/app/agents?project=default');
           await page.getByRole('heading', { name: 'Roles', exact: true }).waitFor({ timeout: 7500 });
+          if (name === 'solo-day') {
+            // Role text is editable: the title and description are display text and apply at once.
+            const role = directory.roles[0]?.name;
+            assert(role, 'The daemon sent no role');
+            await page.goto(world.url + '/app/agents/role/' + encodeURIComponent(role) + '?project=default');
+            await page.getByTestId('role-editor').waitFor({ timeout: 7500 });
+            assert.equal(await page.getByTestId('role-save').isDisabled(), true, 'Nothing to save yet');
+            const roleScroll = await page.evaluate(() => document.documentElement.scrollWidth);
+            assert(roleScroll <= 161, 'role page scrolled to ' + roleScroll);
+            await page.getByTestId('role-title').fill('Edited ' + role);
+            await page.getByTestId('role-description').fill('Edited by the UI check.');
+            await page.getByTestId('role-save').click();
+            await page.getByTestId('role-status').getByText('Saved.', { exact: true }).waitFor({ timeout: 7500 });
+            await page.getByTestId('role-title-source').getByText('Set in app', { exact: true }).waitFor({ timeout: 7500 });
+            const edited = await world.owner('/v1/roles/' + encodeURIComponent(role) + '?project=default');
+            assert.equal(edited.title, 'Edited ' + role);
+            assert.equal(edited.description, 'Edited by the UI check.');
+            assert.deepEqual(edited.editable_fields, ['title', 'description']);
+            await page.getByTestId('role-title').fill(' ');
+            await page.getByText('Enter a title.', { exact: true }).waitFor();
+            assert.equal(await page.getByTestId('role-save').isDisabled(), true, 'A blank title must not be saved');
+            await page.getByTestId('role-title-reset').click();
+            await page.getByTestId('role-title-source').getByText('Config', { exact: true }).waitFor({ timeout: 7500 });
+            await page.getByTestId('role-description-reset').click();
+            await page.getByTestId('role-description-source').getByText('Config', { exact: true }).waitFor({ timeout: 7500 });
+            const restored = await world.owner('/v1/roles/' + encodeURIComponent(role) + '?project=default');
+            assert.equal(restored.title, directory.roles[0].title);
+            await page.goto(world.url + '/app/agents?project=default');
+            await page.getByRole('heading', { name: 'Roles', exact: true }).waitFor({ timeout: 7500 });
+          }
         }
       }
       await page.getByText(/A session is quiet after/).waitFor();

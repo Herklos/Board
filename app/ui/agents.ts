@@ -22,6 +22,8 @@ export interface AgentRole {
   writeItems: string[];
   teams: string;
   summary: string;
+  titleSource: string;
+  descriptionSource: string;
 }
 export interface AgentMachine {
   key: string;
@@ -233,6 +235,8 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
       readItems: items(role.reads),
       writeItems: items(role.writes),
       teams: list(role.teams),
+      titleSource: text(asObject(role.sources).title) === 'override' ? 'override' : 'config',
+      descriptionSource: text(asObject(role.sources).description) === 'override' ? 'override' : 'config',
       summary: [plural(items(role.tools).length, 'tool'), plural(items(role.reads).length, 'read'),
         plural(items(role.writes).length, 'write')].join(' · '),
     };
@@ -347,4 +351,20 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
     hostCount: String(new Set(allSessions.map(session => session.machine).filter(name => name !== 'unknown')).size),
     stuckCount: String(allSessions.filter(session => session.stuck).length),
   };
+}
+
+// The daemon answers a refused role edit with a code and the field's name and no sentence of its own.
+export function roleRefusal(error: { code: string; key?: string; rule: string; next: string }): { rule: string; next: string } {
+  const field = error.key === 'title' ? 'The title' : error.key === 'description' ? 'The description' : 'This field';
+  const copy: Record<string, [string, string]> = {
+    role_field_length: [field + ' is the wrong length.', 'Use 1 to 120 characters for the title and at most 400 for the description.'],
+    role_field_invalid: [field + ' has a character that is not allowed.', 'Remove control characters and save again.'],
+    role_field_type: [field + ' must be text.', 'Reload the page and try again.'],
+    role_field_not_editable: [field + ' cannot be changed here.', 'Tools, reads and writes stay in the project configuration.'],
+    role_not_found: ['This role is not defined in a hosted project.', 'Reload the page.'],
+    bad_idempotency_key: ['The app could not label this save.', 'Reload the page and try again.'],
+    idempotency_conflict: ['This save was already used for different text.', 'Review the text and save again.'],
+  };
+  const known = copy[error.code];
+  return known ? { rule: known[0], next: known[1] } : { rule: error.rule || 'The role text could not be saved.', next: error.next };
 }

@@ -499,6 +499,8 @@ shape AgentRole
   writeItems: string[]
   teams: string
   summary: string
+  titleSource: string
+  descriptionSource: string
 
 shape AgentMachine
   key: string
@@ -1177,7 +1179,7 @@ component Ui
                 link class=NavLink href=(path("agents") + projectQuery) align-self="start"
                   text "Back to Agents"
               PlanningHeading(title=(current.name == "agentPage" ? current.params.id : current.name == "agentRole" ? current.params.name : labels.agents), subtitle=(current.name == "agentPage" ? "Agent" : current.name == "agentRole" ? "Role" : labels.agentsSubtitle), href="", actionLabel="")
-              AgentsScreen(data=agentsData, labels=labels, loading=pending(agentsData), retry=retryAgents, projectQuery=projectQuery, mode=(current.name == "agentPage" ? "agent" : current.name == "agentRole" ? "role" : "list"), target=(current.name == "agentPage" ? current.params.id : current.name == "agentRole" ? current.params.name : ""))
+              AgentsScreen(data=agentsData, labels=labels, loading=pending(agentsData), retry=retryAgents, projectQuery=projectQuery, project=session.project, lostSession=retry, mode=(current.name == "agentPage" ? "agent" : current.name == "agentRole" ? "role" : "list"), target=(current.name == "agentPage" ? current.params.id : current.name == "agentRole" ? current.params.name : ""))
             else if settingsRoute
               text (current.name == "settingsDevices" ? labels.devices : current.name == "settingsProjects" ? labels.projects : current.name == "settingsNetwork" ? labels.network : current.name == "settingsTiming" ? labels.timing : current.name == "settingsAbout" ? labels.about : labels.account) role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
               if current.name == "settingsDevices"
@@ -2304,34 +2306,128 @@ component AgentDetail
                       box flex=(100 - tool.grow) height=8
         text "Roles are defined in the project configuration, so they are read-only here." color="ink-3" font-size=14 overflow-wrap="anywhere"
 
+component RoleEditor
+  props
+    role: AgentRole
+    project: string
+    retry: action
+    lostSession: action
+  mutation saved as shape TimingSaved then onSaved
+  state titleDraft = ""
+  state descriptionDraft = ""
+  state titleTouched = false
+  state descriptionTouched = false
+  state sent = ""
+  derive title = titleTouched ? titleDraft : role.title
+  derive description = descriptionTouched ? descriptionDraft : role.description
+  derive titleChanged = title.trim() != role.title
+  derive descriptionChanged = description.trim() != role.description
+  derive titleProblem = title.trim() == "" ? "Enter a title." : title.trim().length > 120 ? "Use at most 120 characters." : ""
+  derive descriptionProblem = description.trim().length > 400 ? "Use at most 400 characters." : ""
+  action writeTitle(value: string)
+    titleDraft = value
+    titleTouched = true
+    sent = ""
+  action writeDescription(value: string)
+    descriptionDraft = value
+    descriptionTouched = true
+    sent = ""
+  action save
+    if not pending(saved) and (titleChanged or descriptionChanged) and titleProblem == "" and descriptionProblem == ""
+      sent = "save"
+      send saved = saveRole(project, role.name, titleChanged ? "s:" + title.trim() : "", descriptionChanged ? "s:" + description.trim() : "")
+  action resetTitle
+    if not pending(saved)
+      sent = "reset"
+      send saved = saveRole(project, role.name, "r", "")
+  action resetDescription
+    if not pending(saved)
+      sent = "reset"
+      send saved = saveRole(project, role.name, "", "r")
+  action onSaved
+    match saved
+      case some(result)
+        if result.unauthorized
+          lostSession()
+        else if result.ok
+          titleTouched = false
+          descriptionTouched = false
+          retry()
+          focus("role-status")
+      case none
+        sent = ""
+  derive currentResult = match saved { case some(result) => (sent != "" ? some(result) : none), case none => none }
+  view
+    column gap=14 min-width=0 testId="role-editor"
+      text "Title and description" role="heading" aria-level=2 font-size=18 font-weight=600
+      text "This text is shown to people. It applies at once and does not change what the role may do." color="ink-3" font-size=14 overflow-wrap="anywhere"
+      column gap=6 min-width=0
+        row gap=8 align-items="center" justify-content="space-between" flex-wrap="wrap"
+          text "Title" font-size=12 font-weight=600 color="ink-3"
+          row gap=8 align-items="center"
+            text (role.titleSource == "override" ? "Set in app" : "Config") font-size=13 font-weight=600 color=(role.titleSource == "override" ? "accent-ink" : "ink-2") testId="role-title-source"
+            if role.titleSource == "override"
+              button class=Secondary min-height=36 padding-left=12 padding-right=12 border-radius=8 press=resetTitle disabled=pending(saved) testId="role-title-reset"
+                text "Use config"
+        input class=Field aria-label="Role title" autocomplete="off" value=title input=writeTitle disabled=pending(saved) testId="role-title"
+        if titleProblem != ""
+          text titleProblem role="status" color="danger" font-size=14 font-weight=600
+      column gap=6 min-width=0
+        row gap=8 align-items="center" justify-content="space-between" flex-wrap="wrap"
+          text "Description" font-size=12 font-weight=600 color="ink-3"
+          row gap=8 align-items="center"
+            text (role.descriptionSource == "override" ? "Set in app" : "Config") font-size=13 font-weight=600 color=(role.descriptionSource == "override" ? "accent-ink" : "ink-2") testId="role-description-source"
+            if role.descriptionSource == "override"
+              button class=Secondary min-height=36 padding-left=12 padding-right=12 border-radius=8 press=resetDescription disabled=pending(saved) testId="role-description-reset"
+                text "Use config"
+        textarea class=Field aria-label="Role description" value=description input=writeDescription rows=4 disabled=pending(saved) testId="role-description"
+        if descriptionProblem != ""
+          text descriptionProblem role="status" color="danger" font-size=14 font-weight=600
+      match currentResult
+        case some(result)
+          column gap=4 padding=12 border-radius=12 background-color=(result.ok ? "accent-wash" : "red-wash") testId="role-result"
+            text (result.ok ? "Saved." : (result.rule == "" ? "The role text could not be saved." : result.rule)) id="role-status" testId="role-status" tabindex=-1 role="status" aria-live="polite" font-weight=600 color=(result.ok ? "accent-ink" : "red-ink") overflow-wrap="anywhere"
+            if not result.ok and result.next != ""
+              text result.next color="red-ink" overflow-wrap="anywhere"
+        case none
+          box
+      row gap=12 justify-content="end"
+        button class=DecisionPrimary min-height=48 padding-left=28 padding-right=28 border-radius=12 press=save disabled=(pending(saved) or not (titleChanged or descriptionChanged) or titleProblem != "" or descriptionProblem != "") testId="role-save"
+          text "Save"
+
 component RoleDetail
   props
     roles: AgentRole[]
     agents: AgentIdentity[]
     labels: Labels
     projectQuery: string
+    project: string
+    retry: action
+    lostSession: action
   view
-    if roles.length == 0
-      column class=Card padding=20 gap=8
-        text "This role could not be found." role="status" overflow-wrap="anywhere"
-        link class=NavLink href=(path("agents") + projectQuery) align-self="start"
-          text "Back to Agents"
-    for role in roles key=role.key
-      column gap=20 min-width=0 testId="role-detail"
-        column class=Card padding=20 gap=14
-          row gap=8 align-items="center" flex-wrap="wrap"
-            text role.name font-family="ui-monospace" color="muted" overflow-wrap="anywhere"
-            text `${labels.liveSessions} ${role.liveSessions}` font-size=13 color="ink-2" background-color="ground" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3
-            for flag in role.flags key=flag.text
-              text flag.text font-size=13 color="amber-ink" background-color="amber-wash" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3 overflow-wrap="anywhere"
-          RoleConfig(role=role, labels=labels)
-        text "Agents with this role" role="heading" aria-level=2 font-size=18 font-weight=600
-        if agents.length == 0
-          text "No agent holds this role." color="muted" role="status"
-        row gap=16 flex-wrap="wrap" min-width=0
-          for identity in agents key=identity.key
-            AgentCard(identity=identity, href=(path("agentPage", identity.id) + projectQuery), labels=labels)
-        text "Roles are defined in the project configuration, so they are read-only here." color="ink-3" font-size=14 overflow-wrap="anywhere"
+    match roles.at(0)
+      case some(role)
+        column gap=20 min-width=0 testId="role-detail"
+          column class=Card padding=20 gap=14
+            row gap=8 align-items="center" flex-wrap="wrap"
+              text role.name font-family="ui-monospace" color="muted" overflow-wrap="anywhere"
+              text `${labels.liveSessions} ${role.liveSessions}` font-size=13 color="ink-2" background-color="ground" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3
+              for flag in role.flags key=flag.text
+                text flag.text font-size=13 color="amber-ink" background-color="amber-wash" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3 overflow-wrap="anywhere"
+            RoleEditor(role=role, project=project, retry=retry, lostSession=lostSession)
+            RoleConfig(role=role, labels=labels)
+          text "Agents with this role" role="heading" aria-level=2 font-size=18 font-weight=600
+          if agents.length == 0
+            text "No agent holds this role." color="muted" role="status"
+          row gap=16 flex-wrap="wrap" min-width=0
+            for identity in agents key=identity.key
+              AgentCard(identity=identity, href=(path("agentPage", identity.id) + projectQuery), labels=labels)
+          text "Tools, reads and writes are set in the project configuration and change with a daemon restart." color="ink-3" font-size=14 overflow-wrap="anywhere"
+      case none
+        column class=Card padding=20 gap=8
+          text "This role could not be found." role="status" overflow-wrap="anywhere"
+          link class=NavLink href=(path("agents") + projectQuery) align-self="start"
+            text "Back to Agents"
 
 component AgentsScreen
   props
@@ -2342,6 +2438,8 @@ component AgentsScreen
     projectQuery: string
     mode: string
     target: string
+    project: string
+    lostSession: action
   view
     column gap=16 min-width=0 width="100%" testId="agents-body"
       if loading and data.roles.length == 0 and data.identities.length == 0
@@ -2362,7 +2460,7 @@ component AgentsScreen
         if mode == "agent"
           AgentDetail(matches=data.identities.filter(item => item.id == target), labels=labels, projectQuery=projectQuery)
         else if mode == "role"
-          RoleDetail(roles=data.roles.filter(item => item.name == target), agents=data.identities.filter(item => item.projects.map(project => project.role).includes(target)), labels=labels, projectQuery=projectQuery)
+          RoleDetail(roles=data.roles.filter(item => item.name == target), agents=data.identities.filter(item => item.projects.map(project => project.role).includes(target)), labels=labels, projectQuery=projectQuery, project=project, retry=retry, lostSession=lostSession)
         else
           row gap=12 flex-wrap="wrap" min-width=0
             column class=Card padding=16 gap=2 flex="1 1 120px" min-width=0
