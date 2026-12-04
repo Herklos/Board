@@ -90,6 +90,7 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
         await page.goto(new URL(path, origin).href);
         const content = page.getByTestId(ready);
         await content.waitFor({ timeout: 7500 });
+        await content.getByText(/builder|canary/).first().waitFor({ timeout: 7500 });
         assert.match(await content.innerText(), /builder|canary/);
         assert.equal(await page.locator('img[onerror]').count(), 0);
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),

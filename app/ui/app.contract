@@ -1007,8 +1007,10 @@ component Ui
                   text labels.inboxAllUnavailable role="status" overflow-wrap="anywhere" testId="inbox-all-fallback"
                 InboxView(data=inbox, labels=labels, selected=selected, wide=wide, project=session.project, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision, retryInbox=retryInbox, lostSession=retry)
             else if current.name == "record"
-              text `${labels.record} ${current.params.id}` role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
-              RecordView(data=recordData, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
+              link class=NavLink href=(path("board") + projectQuery) align-self="start"
+                text labels.backToBoard
+              text (recordData.ok and not recordData.missing and not pending(recordData) and recordData.title != "" ? recordData.title : `${labels.record} ${current.params.id}`) role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
+              RecordView(data=recordData, wide=wide, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
             else if current.name == "board"
               row align-items="center" justify-content="space-between" gap=12 flex-wrap="wrap" width="100%"
                 column gap=4 min-width=0
@@ -1579,13 +1581,12 @@ component RecordView
   props
     data: RecordDetails
     labels: Labels
+    wide: bool
     loading: bool
     projectQuery: string
     retry: action
   view
     column gap=12
-      link class=NavLink href=(path("board") + projectQuery) align-self="start"
-        text labels.backToBoard
       if loading
         column class=Card padding=16 gap=12
           box height=12 width="75%" background-color="border" border-radius=10
@@ -1597,33 +1598,52 @@ component RecordView
         button class=Primary press=retry align-self="start"
           text labels.retry
       else
-        column class=Card padding=16 gap=10
-          text data.title role="heading" aria-level=2 font-size=26 font-weight=600 overflow-wrap="anywhere"
-          row gap=8
-            text data.status color="muted"
+        column gap=16 min-width=0
+          row gap=8 align-items="center" flex-wrap="wrap"
+            text data.status font-size=13 font-weight=600 padding-left=10 padding-right=10 padding-top=4 padding-bottom=4 border-radius=999 border-width=1 border-style="solid" border-color="border" background-color=(data.status == "Done" ? "accent-wash" : data.status == "In progress" ? "amber-wash" : "surface") color=(data.status == "Done" ? "accent-ink" : data.status == "In progress" ? "amber-ink" : "ink-2") testId="record-status"
             if data.held
-              text labels.onHold color="amber-ink" background-color="amber-wash" border-radius=10 padding=4
-          FieldsSection(title=labels.fields, rows=data.fields)
-          FieldsSection(title=labels.links, rows=data.links)
-          if data.verdicts.length > 0
-            text labels.verdicts font-weight=600 role="heading" aria-level=3
-            for line in data.verdicts key=line.id
-              text line.title font-weight=600 overflow-wrap="anywhere"
-              text line.state white-space="pre-wrap" overflow-wrap="anywhere"
-          if data.steps.length > 0
-            text labels.steps font-weight=600 role="heading" aria-level=3
-            for line in data.steps key=line.id
-              text line.title font-weight=600 overflow-wrap="anywhere"
-              text line.state overflow-wrap="anywhere"
-          if data.questions.length > 0
-            text labels.questions font-weight=600 role="heading" aria-level=3
-            for line in data.questions key=line.id
-              text line.step font-weight=600 overflow-wrap="anywhere"
-              text line.stateLabel color="muted" overflow-wrap="anywhere"
-              text line.question white-space="pre-wrap" overflow-wrap="anywhere"
-              if line.answer != ""
-                text labels.storedAnswer font-weight=600
-                text line.answer white-space="pre-wrap" overflow-wrap="anywhere"
+              text labels.onHold font-size=13 font-weight=600 color="amber-ink" background-color="amber-wash" border-radius=999 padding-left=10 padding-right=10 padding-top=4 padding-bottom=4
+            text data.id font-family="ui-monospace" font-size=13 color="muted" overflow-wrap="anywhere" testId="record-id"
+          row flex-direction=(wide ? "row" : "column") gap=16 align-items=(wide ? "start" : "stretch") min-width=0
+            column gap=16 flex=2 min-width=0
+              if data.fields.length > 0
+                column class=Card padding=20 gap=0 min-width=0
+                  text labels.fields role="heading" aria-level=2 font-size=16 font-weight=600 padding-bottom=10
+                  for field in data.fields key=field.id
+                    column gap=2 padding-top=10 padding-bottom=10 border-top-width=1 border-top-style="solid" border-top-color="border" min-width=0
+                      text field.name font-size=12 font-weight=600 color="ink-3" overflow-wrap="anywhere"
+                      text (field.value == "" or field.value == "[]" or field.value == "{}" ? "None" : field.value) white-space="pre-wrap" overflow-wrap="anywhere" color=(field.value == "" or field.value == "[]" or field.value == "{}" ? "muted" : "ink")
+              if data.questions.length > 0
+                column class=Card padding=20 gap=0 min-width=0
+                  text labels.questions role="heading" aria-level=2 font-size=16 font-weight=600 padding-bottom=10
+                  for line in data.questions key=line.id
+                    column gap=4 padding-top=10 padding-bottom=10 border-top-width=1 border-top-style="solid" border-top-color="border" min-width=0
+                      row gap=8 align-items="center" flex-wrap="wrap"
+                        text line.step font-weight=600 overflow-wrap="anywhere"
+                        text line.stateLabel font-size=12 font-weight=600 color="ink-3" background-color="ground" border-radius=999 padding-left=8 padding-right=8 padding-top=2 padding-bottom=2 overflow-wrap="anywhere"
+                      text line.question white-space="pre-wrap" overflow-wrap="anywhere"
+              if data.verdicts.length > 0
+                column class=Card padding=20 gap=0 min-width=0
+                  text labels.verdicts role="heading" aria-level=2 font-size=16 font-weight=600 padding-bottom=10
+                  for line in data.verdicts key=line.id
+                    column gap=4 padding-top=10 padding-bottom=10 border-top-width=1 border-top-style="solid" border-top-color="border" min-width=0
+                      text line.title font-size=12 font-weight=600 padding-left=8 padding-right=8 padding-top=2 padding-bottom=2 border-radius=999 align-self="start" background-color=(line.title == "accept" ? "accent-wash" : "red-wash") color=(line.title == "accept" ? "accent-ink" : "red-ink") overflow-wrap="anywhere"
+                      text line.state white-space="pre-wrap" overflow-wrap="anywhere"
+            column gap=16 flex=1 min-width=0
+              if data.steps.length > 0
+                column class=Card padding=20 gap=0 min-width=0
+                  text labels.steps role="heading" aria-level=2 font-size=16 font-weight=600 padding-bottom=10
+                  for line in data.steps key=line.id
+                    row gap=8 padding-top=10 padding-bottom=10 border-top-width=1 border-top-style="solid" border-top-color="border" justify-content="space-between" align-items="center" flex-wrap="wrap" min-width=0
+                      text line.title font-weight=600 overflow-wrap="anywhere" flex=1 min-width=0
+                      text line.state font-size=12 font-weight=600 border-radius=999 padding-left=8 padding-right=8 padding-top=2 padding-bottom=2 overflow-wrap="anywhere" background-color=(line.state == "done" ? "accent-wash" : line.state == "failed" or line.state == "rejected" ? "red-wash" : line.state == "queued" ? "ground" : "amber-wash") color=(line.state == "done" ? "accent-ink" : line.state == "failed" or line.state == "rejected" ? "red-ink" : line.state == "queued" ? "ink-3" : "amber-ink")
+              if data.links.length > 0
+                column class=Card padding=20 gap=0 min-width=0
+                  text labels.links role="heading" aria-level=2 font-size=16 font-weight=600 padding-bottom=10
+                  for field in data.links key=field.id
+                    column gap=2 padding-top=10 padding-bottom=10 border-top-width=1 border-top-style="solid" border-top-color="border" min-width=0
+                      text field.name font-size=12 font-weight=600 color="ink-3" overflow-wrap="anywhere"
+                      text field.value white-space="pre-wrap" overflow-wrap="anywhere"
 
 component FieldsSection
   props

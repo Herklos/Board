@@ -44,7 +44,7 @@ export function presentRecord(record: BoardRecord, verdicts: Verdict[], steps: S
     fields: entries(parseObject(record.fields_json)),
     links: entries(parseObject(record.links_json)),
     held: Object.keys(parseObject(record.hold_json)).length > 0,
-    steps: steps.map(step => ({ id: step.id, title: sanitizeText(step.name || step.id), state: sanitizeText(step.state) })),
+    steps: steps.map(step => ({ id: step.id, title: sanitizeText(step.name || step.id), state: sanitizeText(step.state).replaceAll('_', ' ') })),
     questions: presentRecordQuestions(questions, stepNames),
     verdicts: verdicts.slice().sort((a, b) => b.created_at.localeCompare(a.created_at)).map(verdict => ({
       id: verdict.id, title: sanitizeText(verdict.decision), state: sanitizeText(verdict.note ?? ''),
