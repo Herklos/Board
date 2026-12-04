@@ -151,7 +151,10 @@ await withWorld(name, async world => {
             await page.getByTestId('inbox-all').waitFor({ timeout: 5000 });
             await page.getByTestId('inbox-all-totals').waitFor({ timeout: 5000 });
           }
-          if (screen.name === 'questions') await page.getByTestId('questions-list').waitFor({ timeout: 5000 });
+          if (screen.name === 'questions') {
+            await page.locator('[data-testid^="inbox-question:"]').first().click({ timeout: 5000 });
+            await page.getByTestId('questions-list').waitFor({ timeout: 5000 });
+          }
           if (screen.name === 'inbox' && mockLoop && loopWorld(name).inbox.stuck_sessions?.length) {
             await page.getByTestId('stuck-sessions').waitFor({ timeout: 5000 });
           }

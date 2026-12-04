@@ -6,6 +6,7 @@ shape Labels
   reportedEvidence: string
   questionKind: string
   agentAsks: string
+  openInAgents: string
   brand: string
   signIn: string
   signOut: string
@@ -1155,6 +1156,8 @@ component InboxView
   state filter = "all"
   derive shown = data.items.filter(item => filter == "all" or item.kind == filter)
   derive selection = first(data.items.filter(item => item.key == selected))
+  derive selectedQuestions = data.questions.filter(item => item.key == selected)
+  derive selectedStuck = first(data.stuckSessions.filter(item => item.key == selected))
   derive done = match result { case some(result) => result.ok, case none => false }
   action choose(value: string)
     filter = value
@@ -1187,7 +1190,13 @@ component InboxView
               if item.why != ""
                 text item.why color="ink-3" font-size=14 overflow-wrap="anywhere"
           if filter == "all" or filter == "question"
-            QuestionsSection(questions=data.questions, labels=labels, project=project, refreshInbox=retryInbox, lostSession=lostSession)
+            for item in data.questions key=item.key
+              link class=InboxCard href=(path("needsItem", item.key) + projectQuery) aria-current=(item.key == selected ? "page" : "false") border-color=(item.key == selected ? "accent" : "border") border-width=(item.key == selected ? 2 : 1) background-color=(item.key == selected ? "accent-wash" : "surface") testId=`inbox-${item.key}`
+                row justify-content="space-between" gap=8 flex-wrap="wrap"
+                  text labels.questionKind color="accent-ink" font-size=12 font-weight=600 text-transform="uppercase"
+                  text item.age color="ink-3" font-size=12
+                text item.record font-size=16 font-weight=600 overflow-wrap="anywhere"
+                text item.question color="ink-3" font-size=14 overflow-wrap="anywhere"
           if filter == "all" and data.waiting.length > 0
             column gap=8 padding=12
               text labels.waiting role="heading" aria-level=2 font-weight=600
@@ -1200,10 +1209,29 @@ component InboxView
                 text labels.retry
           if (filter == "all" or filter == "stuck") and data.stuckSessions.length > 0
             column gap=8 min-width=0 testId="stuck-sessions"
-              text "Stuck sessions" role="heading" aria-level=2 font-weight=600 overflow-wrap="anywhere"
               for item in data.stuckSessions key=item.key
-                column class=Card gap=6 padding=12 min-width=0
-                  text item.who font-weight=600 overflow-wrap="anywhere"
+                link class=InboxCard href=(path("needsItem", item.key) + projectQuery) aria-current=(item.key == selected ? "page" : "false") border-color=(item.key == selected ? "accent" : "border") border-width=(item.key == selected ? 2 : 1) background-color=(item.key == selected ? "accent-wash" : "surface") testId=`inbox-${item.key}`
+                  row justify-content="space-between" gap=8 flex-wrap="wrap"
+                    text labels.stuck color="danger" font-size=12 font-weight=600 text-transform="uppercase"
+                    text item.age color="ink-3" font-size=12
+                  text item.record font-size=16 font-weight=600 overflow-wrap="anywhere"
+                  text item.who color="ink-3" font-size=14 overflow-wrap="anywhere"
+      if wide or selected != ""
+        column class=Card flex=1 width="100%" min-width=0 box-sizing="border-box" padding=20 gap=12 background-color=(selected == "" ? "ground" : "surface") border-width=(selected == "" ? 0 : 1) testId="inbox-detail"
+          if not wide
+            link class=NavLink href=(path("home") + projectQuery)
+              text labels.backToInbox
+          if selected.startsWith("question:")
+            QuestionsSection(questions=selectedQuestions, labels=labels, project=project, refreshInbox=retryInbox, lostSession=lostSession)
+          match selectedStuck
+            case some(item)
+              column gap=6
+                row justify-content="space-between" gap=8 flex-wrap="wrap"
+                  text labels.stuck color="danger" font-size=12 font-weight=600 text-transform="uppercase"
+                  text item.age color="ink-3" font-size=12
+                text item.record role="heading" aria-level=2 font-size=26 font-weight=600 overflow-wrap="anywhere"
+                column gap=6 padding=12 border-radius=12 background-color="amber-wash"
+                  text item.who font-family="ui-monospace" font-weight=600 overflow-wrap="anywhere"
                   text (item.age == "unknown" ? "Stop time unknown" : "Stopped " + item.age) color="muted" overflow-wrap="anywhere"
                   text (item.step == "" ? "Step unavailable" : "Step " + item.step) overflow-wrap="anywhere"
                   if item.recordId != ""
@@ -1214,11 +1242,10 @@ component InboxView
                   if item.evidence != ""
                     text item.evidence overflow-wrap="anywhere"
                   text "The session stopped asking for work after rounds without progress. The step stays leased until it lapses." overflow-wrap="anywhere"
-      if wide or selected != ""
-        column class=Card flex=1 width="100%" min-width=0 box-sizing="border-box" padding=20 gap=12 background-color=(selected == "" ? "ground" : "surface") border-width=(selected == "" ? 0 : 1) testId="inbox-detail"
-          if not wide
-            link class=NavLink href=(path("home") + projectQuery)
-              text labels.backToInbox
+                  link class=NavLink href=(path("agents") + projectQuery)
+                    text labels.openInAgents
+            case none
+              box
           match result
             case some(result)
               column gap=8 background-color=(result.ok ? "accent-wash" : "amber-wash") padding=12 border-radius=10
@@ -1264,7 +1291,8 @@ component InboxView
                 InheritanceImpact(impact=item.impact, pending=true)
                 DecisionControls(item=item, labels=labels, busy=busy, decide=decide)
               case none
-                text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
+                if not selected.startsWith("question:") and not selected.startsWith("stuck:")
+                  text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
 
 style Secondary
   background-color="surface" color="ink" border-width=1 border-style="solid" border-color="control-edge" border-radius=10 min-height=44 padding-left=12 padding-right=12
@@ -1427,7 +1455,7 @@ component QuestionsSection
               column background-color="ground" border-radius=12 gap=6 padding=12
                 text labels.agentAsks font-weight=600
                 text item.question white-space="pre-wrap" overflow-wrap="anywhere"
-              if active == item.id
+              if active == "" or active == item.id
                 text labels.answerText font-weight=600
                 textarea class=Field aria-label=labels.answerText value=draft input=writeDraft key=keydown disabled=busy rows=4
                 text labels.answerLimit color="muted" font-size=13

@@ -129,6 +129,7 @@ export const strings = {
   reportedEvidence: 'Reported by the agent. HBoard does not run the tests again.',
   questionKind: 'Question',
   agentAsks: 'The agent asks',
+  openInAgents: 'Open in Agents',
   approvals: 'Approvals',
   holds: 'Holds',
   approval: 'Approval',
