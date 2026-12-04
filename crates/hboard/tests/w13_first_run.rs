@@ -8,7 +8,7 @@
 //! a daemon home is not a project, and enroll plus launch reach one session.
 
 use hboard::JsonField;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -183,8 +183,17 @@ impl Stub {
                 match listener.accept() {
                     Ok((mut sock, _)) => {
                         let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
-                        let mut buf = [0_u8; 1024];
-                        let _ = sock.read(&mut buf);
+                        let mut reader = BufReader::new(&sock);
+                        let mut line = String::new();
+                        while matches!(reader.read_line(&mut line), Ok(n) if n > 0) {
+                            if line == "\r\n" {
+                                break;
+                            }
+                            line.clear();
+                        }
+                        if line != "\r\n" {
+                            continue;
+                        }
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
                             payload.len()
