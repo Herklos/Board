@@ -56,6 +56,8 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
     ['/app/agents', [], 'Roles'],
     ['/app/settings/account', ['Sign out', ...sections], 'This browser is signed in. The daemon does not say which device this is.'],
     ['/app/settings/devices', [...sections, 'Revoke', 'Pair another device'], 'Fixture device'],
+    ['/app/settings/timing', [...sections, 'Build lease (minutes)', 'Review lease (minutes)', 'Inactivity (minutes)',
+      'Leases per harness (leases)', 'Approval reminder (hours)', 'Idle device (days)', 'Reset to file values'], 'Build lease'],
   ] as const;
   for (const [path, controls, ready] of screens) {
     const page = await signedIn.newPage();

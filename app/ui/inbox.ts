@@ -51,6 +51,33 @@ export function presentStuckSessions(value: unknown, project: string, now: numbe
   });
 }
 
+export interface DiffLine { key: string; kind: string; mark: string; text: string }
+
+const diffLineLimit = 300;
+const diffTextLimit = 4000;
+
+// The daemon sends changed lines only, each starting `- ` or `+ `, and at most one
+// `[truncated: ...]` line. The text is data: it is cleaned and never interpreted.
+export function presentDiff(value: unknown) {
+  if (typeof value !== 'string') return { has: false, lines: [] as DiffLine[], summary: '', more: '' };
+  const raw = value === '' ? [] : sanitizeText(value).split(/\r?\n/);
+  const kinds = raw.map(line => line.startsWith('- ') ? 'removed' : line.startsWith('+ ') ? 'added' : 'same');
+  const lines = raw.slice(0, diffLineLimit).map((line, index) => {
+    const kind = kinds[index];
+    const body = kind === 'same' ? line : line.slice(2);
+    return {
+      key: 'diff:' + index, kind, mark: kind === 'removed' ? '-' : kind === 'added' ? '+' : '',
+      text: [...body].length > diffTextLimit ? [...body].slice(0, diffTextLimit).join('') + '…' : body,
+    };
+  });
+  const count = (kind: string) => kinds.filter(item => item === kind).length;
+  const plural = (n: number, noun: string) => n + ' ' + noun + (n === 1 ? '' : 's');
+  const summary = raw.length === 0 ? 'No lines differ from the approved revision.'
+    : plural(count('removed'), 'line') + ' removed, ' + plural(count('added'), 'line') + ' added.';
+  const hidden = raw.length - lines.length;
+  return { has: true, lines, summary, more: hidden > 0 ? plural(hidden, 'more line') + ' not shown here.' : '' };
+}
+
 export function presentInbox(
   inbox: Inbox, project: string, records: ReadonlyMap<string, string>, now: () => number = Date.now,
 ) {
@@ -59,12 +86,14 @@ export function presentInbox(
     const title = contextTitle(approval.record) ?? sliceTitle(summary);
     const why = first(summary.slice(summary.indexOf('\n') + 1).trim());
     const { evidence, notes } = approvalNotes(summary);
+    const diff = presentDiff(approval.pm_diff);
     return {
       key: 'approval:' + approval.id, id: approval.id, kind: 'approval', title, why: why === title ? '' : why,
       flow: sanitizeText(approval.step?.name || approval.step_id),
       age: approval.created_at ? relativeAge(approval.created_at, now) : '',
       summary: notes, hash: approval.summary_hash, recordId: approval.record?.id ?? '',
       evidence, impact: inheritedBy(approval.inherited_by),
+      hasDiff: diff.has, diff: diff.lines, diffSummary: diff.summary, diffMore: diff.more,
     };
   });
   const holds = (inbox.holds ?? []).map(hold => {
@@ -76,6 +105,7 @@ export function presentInbox(
       title: sanitizeText(contextTitle(hold.record) || records.get(id) || hold.target),
       why: first(reason), flow: '', age: relativeAge(hold.since, now), summary: reason,
       hash: '', evidence: '', impact: '', recordId: hold.record?.id ?? id,
+      hasDiff: false, diff: [] as DiffLine[], diffSummary: '', diffMore: '',
     };
   });
   return {

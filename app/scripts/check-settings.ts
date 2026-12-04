@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { chromium, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
+import { chromium, type BrowserContext, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
 import { pairForTest } from './native-pair';
 import { withWorld, worlds, type WorldName } from './world';
 
@@ -20,6 +20,87 @@ function fits(page: Page, width: number) {
     assert(measured.scroll <= width + 1, name + ' settings scrolled to ' + measured.scroll + ' at ' + width);
     assert.equal(measured.clipped.length, 0, 'Clipped settings text: ' + measured.clipped.join(' | '));
   });
+}
+
+const timingKeys = ['lease_build_minutes', 'lease_review_minutes', 'inactivity_minutes',
+  'max_leased_per_harness', 'approval_reminder_hours', 'device_idle_days'];
+
+// The Timing page against the real daemon: its values, a save read back from GET /v1/settings, a refusal
+// the daemon words only by code, a replay, and a reset to the file value (WO-28).
+async function checkTimingAgainstDaemon(world: Awaited<Parameters<Parameters<typeof withWorld>[1]>[0]>, context: BrowserContext, page: Page, settings: any) {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  assert.deepEqual(Object.keys(settings.timing).sort(), [...timingKeys].sort(), 'The daemon sends the six timing keys');
+  await page.goto(world.url + '/app/settings/timing?project=default');
+  const build = page.getByTestId('timing-input-lease_build_minutes');
+  await build.waitFor();
+  for (const key of timingKeys) {
+    const entry = settings.timing[key];
+    assert.equal(await page.getByTestId('timing-input-' + key).inputValue(), String(entry.value), key);
+    assert.equal(await page.getByTestId('timing-source-' + key).innerText(),
+      { app: 'Set in app', file: 'File', default: 'Default' }[entry.source as string], key + ' source');
+    assert.equal(entry.restart_required, entry.value !== entry.running_value);
+  }
+  const before = settings.timing.lease_build_minutes;
+  const save = page.getByTestId('timing-save');
+  const sent: { key?: string; body: unknown }[] = [];
+  await page.route(/\/v1\/settings$/, route => {
+    const request = route.request();
+    if (request.method() === 'PATCH') sent.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() });
+    return route.continue();
+  });
+  const wanted = before.value + 5;
+  await build.fill(String(wanted));
+  assert.equal(sent.length, 0, 'Typing must not save');
+  await save.click();
+  await page.getByText('Saved. The change applies after the daemon restarts.').waitFor();
+  assert.deepEqual(sent.map(item => item.body), [{ lease_build_minutes: wanted }]);
+  assert(sent[0].key && sent[0].key.length <= 128);
+  const after = (await world.owner('/v1/settings')).timing.lease_build_minutes;
+  assert.deepEqual([after.value, after.source, after.restart_required, after.running_value],
+    [wanted, 'app', true, before.running_value], 'The saved value reads back from the daemon');
+  await page.getByTestId('timing-restart-lease_build_minutes')
+    .getByText('Restart required. Running with ' + before.running_value + ' minutes.').waitFor();
+  assert.equal(await page.getByTestId('timing-source-lease_build_minutes').innerText(), 'Set in app');
+  // A reload shows the same thing: the daemon, not the page, holds it.
+  await page.reload();
+  await build.waitFor();
+  assert.equal(await build.inputValue(), String(wanted));
+  // The daemon refuses a value the page would not send. The page words the refusal from its code.
+  await page.unroute(/\/v1\/settings$/);
+  await page.route(/\/v1\/settings$/, route => route.request().method() === 'PATCH'
+    ? route.continue({ postData: JSON.stringify({ lease_build_minutes: 99999 }) }) : route.continue());
+  await build.fill(String(wanted + 1));
+  await save.click();
+  await page.getByText('Build lease is outside its allowed range.').waitFor();
+  await page.getByText('Use a whole number from 1 to 10,080.').waitFor();
+  assert.equal((await world.owner('/v1/settings')).timing.lease_build_minutes.value, wanted, 'A refused save changes nothing');
+  await page.unroute(/\/v1\/settings$/);
+  // The same label with the same body is a replay; with another body it is a conflict.
+  const patch = (key: string, data: object) => context.request.patch(world.url + '/v1/settings', {
+    headers: { 'Idempotency-Key': key, Origin: world.url }, data,
+  });
+  assert.equal((await patch('replay-1', { inactivity_minutes: 41 })).status(), 200);
+  assert.equal((await patch('replay-1', { inactivity_minutes: 41 })).status(), 200);
+  const conflict = await patch('replay-1', { inactivity_minutes: 42 });
+  assert.equal(conflict.status(), 409);
+  assert.equal((await conflict.json()).error.code, 'idempotency_conflict');
+  assert.equal((await world.owner('/v1/settings')).timing.inactivity_minutes.value, 41);
+  // Reset to file values sends null for each key set in the app and the daemon falls back to its baseline.
+  await page.goto(world.url + '/app/settings/timing?project=default');
+  await page.getByTestId('timing-source-inactivity_minutes').getByText('Set in app').waitFor();
+  const resetBody = page.waitForRequest(request => request.method() === 'PATCH');
+  await page.getByTestId('timing-reset').click();
+  assert.deepEqual((await resetBody).postDataJSON(), { lease_build_minutes: null, inactivity_minutes: null });
+  await page.getByText('Reset to the file values. The change applies after the daemon restarts.').waitFor();
+  const reset = (await world.owner('/v1/settings')).timing;
+  for (const key of ['lease_build_minutes', 'inactivity_minutes']) {
+    assert.notEqual(reset[key].source, 'app', key + ' reset');
+    assert.equal(reset[key].restart_required, false, key + ' matches what is running again');
+  }
+  assert.equal(reset.lease_build_minutes.value, before.value);
+  await page.getByTestId('timing-reset').waitFor();
+  assert.equal(await page.getByTestId('timing-reset').isDisabled(), true);
+  console.log(JSON.stringify({ world: name, timing: { saved: wanted, refused: true, replay: true, reset: true } }));
 }
 
 await withWorld(name, async world => {
@@ -72,17 +153,19 @@ await withWorld(name, async world => {
       assert.equal(await page.locator('#pairing-link').count(), 0);
     }
 
+    if (name !== 'degraded') await checkTimingAgainstDaemon(world, context, page, settings);
+
     const sections = [
       ['/app/settings/account', 'Account', 'This browser is signed in'],
       ['/app/settings/projects', 'Projects', settings.projects[0].name],
       ['/app/settings/network', 'Network', settings.listen],
-      ['/app/settings/timing', 'Timing', 'Not available from this daemon.'],
+      ['/app/settings/timing', 'Timing', name === 'degraded' ? 'This information is unavailable.' : 'Build lease'],
       ['/app/settings/about', 'About', about.versions.commit],
     ] as const;
     for (const width of widths) {
       await page.setViewportSize({ width, height: width === 160 ? 400 : 900 });
       for (const [path, heading, text] of sections) {
-        if (name === 'degraded' && (path.endsWith('/projects') || path.endsWith('/network') || path.endsWith('/about'))) {
+        if (name === 'degraded' && (path.endsWith('/projects') || path.endsWith('/network') || path.endsWith('/about') || path.endsWith('/timing'))) {
           await page.goto(world.url + path);
           await page.getByText('This information is unavailable.', { exact: true }).waitFor({ timeout: 7500 });
         } else {

@@ -172,6 +172,8 @@ shape Labels
   answerLimit: string
   storedAnswer: string
   askedBy: string
+  pmDiffHeading: string
+  pmDiffNote: string
 
 shape Session
   state: string
@@ -284,6 +286,16 @@ shape InboxItem
   recordId: string
   evidence: string
   impact: string
+  hasDiff: bool
+  diff: DiffLine[]
+  diffSummary: string
+  diffMore: string
+
+shape DiffLine
+  key: string
+  kind: string
+  mark: string
+  text: string
 
 shape Waiting
   id: string
@@ -438,6 +450,35 @@ shape SettingsView
   appSource: string
   uptime: string
   rolesLibrary: string
+  timingKnown: bool
+  timingError: string
+  timing: TimingRow[]
+
+shape TimingRow
+  key: string
+  label: string
+  help: string
+  unit: string
+  value: number
+  min: number
+  max: number
+  source: string
+  sourceLabel: string
+  editable: bool
+  running: number
+  restartRequired: bool
+  note: string
+  original: string
+  draft: string
+  changed: bool
+  invalid: string
+
+shape TimingSaved
+  ok: bool
+  rule: string
+  next: string
+  key: string
+  unauthorized: bool
 
 shape AgentFlag
   text: string
@@ -680,6 +721,24 @@ shape Theme
   radius: number
   elevation: number
   modes: ThemeMode[]
+  proposed: ThemeSet[]
+  changes: ThemeChange[]
+  changesSummary: string
+  changesMore: string
+
+shape ThemeSet
+  title: string
+  family: string
+  bodySize: number
+  titleSize: number
+  spacing: number
+  radius: number
+  elevation: number
+  modes: ThemeMode[]
+
+shape ThemeChange
+  key: string
+  text: string
 
 shape PlanningDraft
   ok: bool
@@ -1104,7 +1163,7 @@ component Ui
                 else
                   text labels.devicesUnavailable role="status" color="muted"
               else if current.name == "settingsTiming"
-                text labels.notAvailable role="status"
+                TimingScreen(data=settingsData, labels=labels, loading=pending(settingsData), retry=retrySettings, lostSession=retry)
               else if current.name == "settingsAccount" or current.name == "settings"
                 column class=Card padding=16 gap=8 min-width=0
                   text labels.thisDevice color="ink-3" overflow-wrap="anywhere"
@@ -1345,6 +1404,19 @@ component InboxView
                     text labels.testEvidence font-weight=600
                     text item.evidence font-family="ui-monospace" white-space="pre-wrap" overflow-wrap="anywhere"
                     text labels.reportedEvidence color="ink-3" font-size=13
+                if item.hasDiff
+                  column gap=6 min-width=0 testId="pm-diff"
+                    text labels.pmDiffHeading role="heading" aria-level=3 font-weight=600
+                    text labels.pmDiffNote color="ink-3" font-size=14 overflow-wrap="anywhere"
+                    text item.diffSummary font-size=14 font-weight=600 overflow-wrap="anywhere" testId="pm-diff-summary"
+                    if item.diff.length > 0
+                      column border-width=1 border-style="solid" border-color="border" border-radius=12 overflow="hidden" min-width=0 testId="pm-diff-lines"
+                        for line in item.diff key=line.key
+                          row gap=12 padding="6px 12px" min-width=0 background-color=(line.kind == "removed" ? "red-wash" : line.kind == "added" ? "accent-wash" : "surface") color=(line.kind == "removed" ? "red-ink" : line.kind == "added" ? "accent-ink" : "ink-2") font-family="ui-monospace" font-size=13 line-height=1.5 testId="pm-diff-line"
+                            text line.mark width=12 flex-shrink=0 font-weight=600
+                            text line.text flex=1 min-width=0 overflow-wrap="anywhere" white-space="pre-wrap"
+                    if item.diffMore != ""
+                      text item.diffMore color="ink-3" font-size=13 overflow-wrap="anywhere"
                 column background-color=(item.kind == "approval" ? "ground" : "amber-wash") padding=12 gap=6 border-radius=12 border-left-width=3 border-left-style="solid" border-left-color=(item.kind == "approval" ? "border" : "amber-ink")
                   text (item.kind == "approval" ? labels.agentNotes : labels.whyHold) font-weight=600
                   if item.kind == "approval"
@@ -2552,34 +2624,199 @@ component ThemeScreen
     loading: bool
     retry: action
   state mode = "light"
+  derive approvedSet = ThemeSet(title=data.title, family=data.family, bodySize=data.bodySize, titleSize=data.titleSize, spacing=data.spacing, radius=data.radius, elevation=data.elevation, modes=data.modes)
+  derive comparing = data.proposed.length > 0
   action choose(value: string)
     mode = value
   view
     column gap=12 min-width=0
       if (loading and data.id == "") or not data.ok
         ReadMessage(loading=loading, rule=(data.missing ? "This design document could not be found." : data.rule), next=data.next, retry=retry)
-      else if data.modes.length == 0
+      else if data.modes.length == 0 and not comparing
         text "No approved theme tokens to preview." role="status" color="muted"
       else
-        text "Approved preview" class=SectionTitle role="heading" aria-level=2
+        text (comparing ? "Approved and proposed" : "Approved preview") class=SectionTitle role="heading" aria-level=2
         ProductStatus(status=data.status)
+        if comparing
+          column gap=6 min-width=0 testId="theme-changes"
+            text data.changesSummary font-weight=600 overflow-wrap="anywhere" testId="theme-changes-summary"
+            text "The proposed tokens are not approved yet. The preview below is drawn on this page only and sends nothing." color="ink-3" font-size=14 overflow-wrap="anywhere"
+            for change in data.changes key=change.key
+              text change.text font-family="ui-monospace" font-size=13 overflow-wrap="anywhere" testId="theme-change"
+            if data.changesMore != ""
+              text data.changesMore color="ink-3" font-size=13 overflow-wrap="anywhere"
         row gap=8 flex-wrap="wrap"
           button class=Filter aria-pressed=(mode == "light") press=choose("light")
             text "Light"
           button class=Filter aria-pressed=(mode == "dark") press=choose("dark")
             text "Dark"
-        for palette in data.modes.filter(item => item.id == mode) key=palette.id
-          column testId="theme-preview" padding=data.spacing gap=data.spacing border-radius=data.radius background-color=palette.background color=palette.ink font-family=data.family min-width=0
-            column padding=data.spacing gap=data.spacing border-radius=data.radius background-color=palette.surface box-shadow=`0 ${data.elevation}px ${data.elevation * 3}px #0003`
-              text data.title font-size=data.titleSize font-weight=600 overflow-wrap="anywhere"
-              text "Sample text" font-size=data.bodySize overflow-wrap="anywhere"
-              box width=32 height=4 max-width="100%" background-color=palette.accent border-radius=data.radius
-            row gap=data.spacing flex-wrap="wrap" min-width=0
-              for swatch in palette.colors key=swatch.name
-                column gap=4 min-width=0
-                  box width=36 max-width="100%" height=24 background-color=swatch.value border-color=palette.ink border-width=1 border-style="solid" border-radius=data.radius
-                  text swatch.name overflow-wrap="anywhere"
-                  text swatch.value font-size=12 overflow-wrap="anywhere"
+        if comparing
+          row gap=16 flex-wrap="wrap" align-items="flex-start" min-width=0 testId="theme-compare"
+            column gap=8 flex="1 1 280px" min-width=0
+              text "Approved" font-weight=600
+              if data.modes.length == 0
+                text "No approved theme tokens to preview." role="status" color="muted"
+              else
+                ThemePreview(look=approvedSet, mode=mode, previewId="theme-preview")
+            for proposal in data.proposed key=proposal.title
+              column gap=8 flex="1 1 280px" min-width=0
+                text "Proposed" font-weight=600
+                if proposal.modes.length == 0
+                  text "The proposed tokens have no complete light and dark colour sets to preview." role="status" color="muted" overflow-wrap="anywhere"
+                else
+                  ThemePreview(look=proposal, mode=mode, previewId="theme-preview-proposed")
+        else
+          ThemePreview(look=approvedSet, mode=mode, previewId="theme-preview")
+
+component ThemePreview
+  props
+    look: ThemeSet
+    mode: string
+    previewId: string
+  view
+    column gap=12 min-width=0
+      for palette in look.modes.filter(item => item.id == mode) key=palette.id
+        column testId=previewId padding=look.spacing gap=look.spacing border-radius=look.radius background-color=palette.background color=palette.ink font-family=look.family min-width=0
+          column padding=look.spacing gap=look.spacing border-radius=look.radius background-color=palette.surface box-shadow=`0 ${look.elevation}px ${look.elevation * 3}px #0003`
+            text look.title font-size=look.titleSize font-weight=600 overflow-wrap="anywhere"
+            text "Sample text" font-size=look.bodySize overflow-wrap="anywhere"
+            box width=32 height=4 max-width="100%" background-color=palette.accent border-radius=look.radius
+          row gap=look.spacing flex-wrap="wrap" min-width=0
+            for swatch in palette.colors key=swatch.name
+              column gap=4 min-width=0
+                box width=36 max-width="100%" height=24 background-color=swatch.value border-color=palette.ink border-width=1 border-style="solid" border-radius=look.radius
+                text swatch.name overflow-wrap="anywhere"
+                text swatch.value font-size=12 overflow-wrap="anywhere"
+
+component TimingScreen
+  props
+    data: SettingsView
+    labels: Labels
+    loading: bool
+    retry: action
+    lostSession: action
+  mutation saved as shape TimingSaved then onSaved
+  state draftKeys: string[] = []
+  state draftValues: string[] = []
+  state recent: string[] = []
+  state summary: string[] = []
+  state sent = ""
+  derive typed = data.timing.map(row => TimingRow(row, draft=(draftKeys.includes(row.key) ? (match draftValues.at(draftKeys.indexOf(row.key)) { case some(value) => value, case none => row.original }) : row.original)))
+  derive rows = typed.map(row => TimingRow(row, changed=(row.editable and row.draft.trim() != row.original and (match parseNumber(row.draft) { case some(value) => value != row.value, case none => true })), invalid=(row.editable and row.draft.trim() != row.original ? (match parseNumber(row.draft) { case some(value) => (floor(value) != value or value < row.min or value > row.max ? `Enter a whole number from ${row.min} to ${row.max}.` : ""), case none => `Enter a whole number from ${row.min} to ${row.max}.` }) : "")))
+  derive changedRows = rows.filter(row => row.changed)
+  derive problems = rows.filter(row => row.invalid != "")
+  derive overridden = rows.filter(row => row.editable and row.source == "app")
+  derive waiting = rows.filter(row => row.restartRequired)
+  derive currentResult = match saved { case some(result) => (sent != "" ? some(result) : none), case none => none }
+  action write(key: string, value: string)
+    if draftKeys.includes(key)
+      let at = draftKeys.indexOf(key)
+      draftValues = draftValues.map((item, index) => index == at ? value : item)
+    else
+      draftKeys = draftKeys.concat([key])
+      draftValues = draftValues.concat([value])
+    sent = ""
+  action save
+    if not pending(saved) and changedRows.length > 0 and problems.length == 0
+      summary = changedRows.map(row => `${row.label} ${row.original} → ${row.draft.trim()} ${row.unit}`)
+      sent = "save"
+      send saved = saveTiming(changedRows.map(row => row.key).join(","), changedRows.map(row => row.draft.trim()).join(","))
+  action reset
+    if not pending(saved) and overridden.length > 0
+      summary = overridden.map(row => `${row.label} back to the file value`)
+      sent = "reset"
+      send saved = saveTiming(overridden.map(row => row.key).join(","), overridden.map(row => "null").join(","))
+  action onSaved
+    match saved
+      case some(result)
+        if result.unauthorized
+          lostSession()
+        else if result.ok
+          draftKeys = []
+          draftValues = []
+          recent = summary.concat(recent.filter(line => not summary.includes(line))).slice(0, 8)
+          retry()
+          focus("timing-status")
+      case none
+        sent = ""
+  view
+    column gap=16 min-width=0 width="100%" testId="timing-body"
+      if loading and data.timing.length == 0 and data.listen == ""
+        column class=Card padding=16 gap=12
+          box height=12 width="75%" background-color="border" border-radius=10
+          text labels.loadingSettings role="status"
+      else if not data.ok
+        column class=Card padding=16 gap=8 background-color="amber-wash"
+          text (data.unavailable ? labels.unavailable : (data.rule == "" ? labels.settingsFailed : data.rule)) role="status" color="amber-ink" overflow-wrap="anywhere"
+          if data.next != ""
+            text data.next overflow-wrap="anywhere"
+          if not data.unavailable
+            button class=Secondary press=retry align-self="start"
+              text labels.retry
+      else if not data.timingKnown
+        text labels.notAvailable role="status" testId="timing-unavailable"
+      else
+        row gap=24 flex-wrap="wrap" align-items="flex-start" min-width=0
+          column gap=12 flex="2 1 480px" min-width=0
+            column class=Card padding=24 gap=0 min-width=0 testId="timing-card"
+              row justify-content="space-between" align-items="center" gap=12 flex-wrap="wrap" padding-bottom=16
+                text "Timing and approvals" class=SectionTitle role="heading" aria-level=2
+                text "An existing lease keeps the time it was granted with." color="ink-3" font-size=14 overflow-wrap="anywhere"
+              if data.timingError != ""
+                column gap=4 padding=12 border-radius=12 background-color="amber-wash" margin-bottom=12 testId="timing-error"
+                  text "The saved timing changes could not be read." color="amber-ink" font-weight=600 overflow-wrap="anywhere"
+                  text data.timingError color="amber-ink" overflow-wrap="anywhere"
+              if waiting.length > 0
+                column gap=4 padding=12 border-radius=12 background-color="amber-wash" margin-bottom=12 testId="timing-restart"
+                  text (waiting.length == 1 ? "1 saved change applies after the daemon restarts." : `${waiting.length} saved changes apply after the daemon restarts.`) color="amber-ink" font-weight=600 overflow-wrap="anywhere"
+                  text "Until then the daemon keeps the values it started with. HBoard cannot restart it for you." color="amber-ink" overflow-wrap="anywhere"
+              for row in rows key=row.key
+                row gap=16 flex-wrap="wrap" align-items="center" padding-top=16 padding-bottom=16 border-top-width=1 border-top-style="solid" border-top-color="border" min-width=0 testId=`timing-row-${row.key}`
+                  column gap=2 flex="1 1 200px" min-width=0
+                    text row.label font-weight=600 overflow-wrap="anywhere"
+                    if row.help != ""
+                      text row.help color="ink-3" font-size=14 overflow-wrap="anywhere"
+                    if row.invalid != ""
+                      text row.invalid role="status" color="danger" font-size=14 font-weight=600 overflow-wrap="anywhere" testId=`timing-invalid-${row.key}`
+                  row gap=8 align-items="center" min-width=0
+                    if row.editable
+                      input class=Field width=96 max-width="100%" font-family="ui-monospace" font-size=16 autocomplete="off" aria-label=`${row.label} (${row.unit})` value=row.draft input=write(row.key) disabled=pending(saved) testId=`timing-input-${row.key}`
+                    else
+                      text row.original font-family="ui-monospace" font-size=16 font-weight=600 testId=`timing-value-${row.key}`
+                    text row.unit color="ink-3" font-size=14 overflow-wrap="anywhere"
+                  column gap=4 align-items="flex-start" flex="0 1 170px" min-width=0
+                    text row.sourceLabel background-color=(row.source == "app" ? "accent-wash" : "ground") color=(row.source == "app" ? "accent-ink" : "ink-2") border-width=1 border-style="solid" border-color=(row.source == "app" ? "accent-wash" : "border") border-radius=999 padding="4px 10px" font-size=13 font-weight=600 overflow-wrap="anywhere" testId=`timing-source-${row.key}`
+                    if row.restartRequired
+                      text `Restart required. Running with ${row.running} ${row.unit}.` color="amber-ink" font-size=13 font-weight=600 overflow-wrap="anywhere" testId=`timing-restart-${row.key}`
+                    else
+                      text (row.editable ? row.note : "Read only.") color="muted" font-size=13 overflow-wrap="anywhere"
+              if data.timing.length == 0
+                text "The daemon sent no timing values." color="muted" role="status"
+              match currentResult
+                case some(result)
+                  column gap=4 padding=12 border-radius=12 margin-top=12 background-color=(result.ok ? "accent-wash" : "red-wash") testId="timing-result"
+                    text (result.ok ? (sent == "reset" ? "Reset to the file values. The change applies after the daemon restarts." : "Saved. The change applies after the daemon restarts.") : (result.rule == "" ? "The timing settings could not be saved." : result.rule)) id="timing-status" testId="timing-status" tabindex=-1 role="status" aria-live="polite" font-weight=600 color=(result.ok ? "accent-ink" : "red-ink") overflow-wrap="anywhere"
+                    if not result.ok and result.next != ""
+                      text result.next color="red-ink" overflow-wrap="anywhere"
+                case none
+                  box
+              row gap=12 justify-content="end" flex-wrap="wrap" padding-top=16 border-top-width=1 border-top-style="solid" border-top-color="border"
+                button class=Secondary min-height=48 padding-left=24 padding-right=24 border-radius=12 border-color="ink" border-width=1.5 font-weight=600 press=reset disabled=(pending(saved) or overridden.length == 0) testId="timing-reset"
+                  text "Reset to file values"
+                button class=DecisionPrimary min-height=48 padding-left=28 padding-right=28 border-radius=12 press=save disabled=(pending(saved) or changedRows.length == 0 or problems.length > 0) testId="timing-save"
+                  text "Save changes"
+          column gap=16 flex="1 1 260px" min-width=0
+            column class=Card padding=20 gap=6 min-width=0
+              text "What you cannot change here" font-weight=600
+              text "Listen address, public URL, token storage, adapters and projects stay in the daemon file. A stolen browser session must not be able to widen who reaches the daemon." color="ink-2" font-size=14 line-height=1.5 overflow-wrap="anywhere"
+            column class=Card padding=20 gap=10 min-width=0 testId="timing-recent"
+              text "Recent changes" font-weight=600
+              if recent.length == 0
+                text "Nothing saved from this page yet. The daemon records every change with who made it, when, and the old and new values." color="muted" font-size=14 overflow-wrap="anywhere"
+              for line in recent key=line
+                text line color="ink-2" font-size=14 overflow-wrap="anywhere"
+              if recent.length > 0
+                text "Saved from this page since it was opened." color="muted" font-size=13
 
 component ProposalForm
   props

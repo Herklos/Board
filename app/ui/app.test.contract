@@ -54,7 +54,68 @@ test "Needs you shows a passed question with its answer field"
 
 test "Projects shows the shared roles library"
   answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"org","projects":["org","web"],"devices":true,"agents":true}
-  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"builder, critic"}
+  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"builder, critic","timingKnown":false,"timingError":"","timing":[]}
   at "/settings/projects?project=org"
   clock settle
   expect text "roles-library" == "Roles library · builder, critic"
+
+test "Needs you shows the planning diff above the decision buttons"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source inbox with {"aggregate":false,"fallback":false,"groups":[],"totalsText":"","totalCount":0,"loadedAt":0,"ok":true,"unauthorized":false,"rule":"","next":"","items":[{"key":"approval:a1","id":"a1","kind":"approval","title":"Roadmap: move offline pairing","why":"","flow":"human.approve","age":"5 h ago","summary":"","hash":"fixture-hash","recordId":"r1","evidence":"","impact":"","hasDiff":true,"diff":[{"key":"diff:0","kind":"removed","mark":"-","text":"body: Offline pairing"},{"key":"diff:1","kind":"added","mark":"+","text":"body: Offline pairing, later"}],"diffSummary":"1 line removed, 1 line added.","diffMore":""}],"waiting":[],"allCount":1,"approvalCount":1,"holdCount":0,"stuckSessions":[],"stuckUnknown":false,"questions":[]}
+  at "/needs/approval%3Aa1?project=default"
+  clock settle
+  expect tree has "pm-diff"
+  expect text "pm-diff-summary" == "1 line removed, 1 line added."
+
+test "Theme compares approved and proposed tokens"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source themeView with {"ok":true,"missing":false,"unauthorized":false,"rule":"","next":"","id":"d1","title":"Theme","status":"pending","family":"system-ui","bodySize":16,"titleSize":24,"spacing":12,"radius":8,"elevation":0,"modes":[{"id":"light","background":"#ffffff","ink":"#111111","surface":"#f4f4f5","accent":"#1d4ed8","colors":[{"name":"accent","value":"#1d4ed8"}]},{"id":"dark","background":"#111111","ink":"#f5f5f5","surface":"#1c1c1f","accent":"#93c5fd","colors":[{"name":"accent","value":"#93c5fd"}]}],"proposed":[{"title":"Theme","family":"system-ui","bodySize":18,"titleSize":24,"spacing":12,"radius":8,"elevation":0,"modes":[{"id":"light","background":"#ffffff","ink":"#111111","surface":"#f4f4f5","accent":"#0b6b63","colors":[{"name":"accent","value":"#0b6b63"}]},{"id":"dark","background":"#111111","ink":"#f5f5f5","surface":"#1c1c1f","accent":"#93c5fd","colors":[{"name":"accent","value":"#93c5fd"}]}]}],"changes":[{"key":"change:0","text":"color.light.accent: #1d4ed8 → #0b6b63"}],"changesSummary":"1 token differs.","changesMore":""}
+  at "/product/theme/d1?project=default"
+  clock settle
+  expect tree has "theme-compare"
+  expect tree has "theme-preview"
+  expect tree has "theme-preview-proposed"
+  expect text "theme-changes-summary" == "1 token differs."
+
+test "Theme without a proposal shows the approved preview only"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source themeView with {"ok":true,"missing":false,"unauthorized":false,"rule":"","next":"","id":"d1","title":"Theme","status":"pending","family":"system-ui","bodySize":16,"titleSize":24,"spacing":12,"radius":8,"elevation":0,"modes":[{"id":"light","background":"#ffffff","ink":"#111111","surface":"#f4f4f5","accent":"#1d4ed8","colors":[{"name":"accent","value":"#1d4ed8"}]},{"id":"dark","background":"#111111","ink":"#f5f5f5","surface":"#1c1c1f","accent":"#93c5fd","colors":[{"name":"accent","value":"#93c5fd"}]}],"proposed":[],"changes":[],"changesSummary":"","changesMore":""}
+  at "/product/theme/d1?project=default"
+  clock settle
+  expect tree has "theme-preview"
+
+test "Timing lists each setting with its source and a restart note"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"127.0.0.1:1","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"","timingKnown":true,"timingError":"","timing":[{"key":"lease_build_minutes","label":"Build lease","help":"","unit":"minutes","value":120,"min":1,"max":10080,"source":"default","sourceLabel":"Default","editable":true,"running":120,"restartRequired":false,"note":"Applies at restart to new builder leases.","original":"120","draft":"120","changed":false,"invalid":""},{"key":"lease_review_minutes","label":"Review lease","help":"","unit":"minutes","value":30,"min":1,"max":10080,"source":"app","sourceLabel":"Set in app","editable":true,"running":20,"restartRequired":true,"note":"Applies at restart to new builder leases.","original":"30","draft":"30","changed":false,"invalid":""}]}
+  at "/settings/timing?project=default"
+  clock settle
+  expect text "page-title" == "Timing"
+  expect tree has "timing-input-lease_build_minutes"
+  expect text "timing-source-lease_review_minutes" == "Set in app"
+  expect text "timing-restart-lease_review_minutes" == "Restart required. Running with 20 minutes."
+
+test "Timing saves only after Save is pressed and says a restart is needed"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"127.0.0.1:1","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"","timingKnown":true,"timingError":"","timing":[{"key":"lease_build_minutes","label":"Build lease","help":"","unit":"minutes","value":120,"min":1,"max":10080,"source":"default","sourceLabel":"Default","editable":true,"running":120,"restartRequired":false,"note":"Applies at restart to new builder leases.","original":"120","draft":"120","changed":false,"invalid":""},{"key":"lease_review_minutes","label":"Review lease","help":"","unit":"minutes","value":30,"min":1,"max":10080,"source":"app","sourceLabel":"Set in app","editable":true,"running":20,"restartRequired":true,"note":"Applies at restart to new builder leases.","original":"30","draft":"30","changed":false,"invalid":""}]}
+  answer source saveTiming with {"ok":true,"rule":"","next":"","key":"","unauthorized":false}
+  at "/settings/timing?project=default"
+  clock settle
+  type "timing-input-lease_build_minutes" "45"
+  tap "timing-save"
+  clock settle
+  expect text "timing-status" == "Saved. The change applies after the daemon restarts."
+
+test "Timing refuses a value outside its range before sending it"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"127.0.0.1:1","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"","timingKnown":true,"timingError":"","timing":[{"key":"lease_build_minutes","label":"Build lease","help":"","unit":"minutes","value":120,"min":1,"max":10080,"source":"default","sourceLabel":"Default","editable":true,"running":120,"restartRequired":false,"note":"Applies at restart to new builder leases.","original":"120","draft":"120","changed":false,"invalid":""},{"key":"lease_review_minutes","label":"Review lease","help":"","unit":"minutes","value":30,"min":1,"max":10080,"source":"app","sourceLabel":"Set in app","editable":true,"running":20,"restartRequired":true,"note":"Applies at restart to new builder leases.","original":"30","draft":"30","changed":false,"invalid":""}]}
+  at "/settings/timing?project=default"
+  clock settle
+  type "timing-input-lease_build_minutes" "0"
+  expect text "timing-invalid-lease_build_minutes" == "Enter a whole number from 1 to 10080."
+
+test "Timing says when the daemon does not send timing"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"127.0.0.1:1","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"","timingKnown":false,"timingError":"","timing":[]}
+  at "/settings/timing?project=default"
+  clock settle
+  expect text "timing-unavailable" == "Not available from this daemon."

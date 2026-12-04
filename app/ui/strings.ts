@@ -35,6 +35,8 @@ export const strings = {
   network: 'Network',
   about: 'About',
   timing: 'Timing',
+  pmDiffHeading: 'What changes',
+  pmDiffNote: 'This is the change the approval applies, captured when the gate opened. It is plain text: lines starting with - are removed and lines starting with + are added.',
   notAvailable: 'Not available from this daemon.',
   unavailable: 'This information is unavailable.',
   settingsFailed: 'Could not load settings.',

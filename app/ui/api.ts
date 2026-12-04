@@ -6,6 +6,8 @@ export interface ApiError {
   rule: string;
   next: string;
   retryAfter?: number;
+  // Names the setting a refusal is about (settings contract).
+  key?: string;
 }
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
@@ -35,6 +37,8 @@ export interface Approval {
   record?: RecordContext;
   step?: StepContext;
   created_at?: string;
+  // Planning gates only (WO-27): the proposal against the approved revision, as plain text.
+  pm_diff?: string;
 }
 export interface Hold {
   target: string;
@@ -208,6 +212,7 @@ export function createApi(transport: Transport) {
         rule: text(problem.rule),
         next: text(problem.next),
         retryAfter: retryAfter(response),
+        ...(typeof problem.key === 'string' && { key: problem.key }),
       },
     };
   }
@@ -262,6 +267,11 @@ export function createApi(transport: Transport) {
     revoke: (id: string) => post<JsonObject>('/v1/owner/devices/' + encodeURIComponent(id) + '/revoke'),
     pairCode: () => post<PairCode>('/v1/owner/pair-codes'),
     settings: () => send<JsonObject>('/v1/settings'),
+    saveSettings: (changes: Record<string, number | null>, key: string) =>
+      send<JsonObject>('/v1/settings', {
+        method: 'PATCH', body: JSON.stringify(changes),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      }),
     about: () => send<JsonObject>('/v1/about'),
     allAgents: () => send<JsonObject>('/v1/agents/all'),
     agents: (project: string) => send<JsonObject>(project ? scoped('/v1/agents', project) : '/v1/agents'),
