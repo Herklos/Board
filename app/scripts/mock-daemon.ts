@@ -66,6 +66,42 @@ export const hostileDiffLines = [
 ];
 const planningDiff = (hostile: boolean) => (hostile ? hostileDiffLines : planningDiffLines).join('\n');
 
+// A design document with approved tokens. `design-fixture` has an unapproved edit, as the daemon sends
+// it while one is pending (WO-27 `proposed`); `design-plain` has none and must render as before.
+const approvedTokens = {
+  color: {
+    light: { background: '#ffffff', surface: '#f4f4f5', text: '#111111', accent: '#1d4ed8', danger: '#b91c1c' },
+    dark: { background: '#111111', surface: '#1c1c1f', text: '#f5f5f5', accent: '#93c5fd', danger: '#fca5a5' },
+  },
+  type: { scale: { body: 16, title: 24 } }, space: { md: 12 }, radius: { sm: 8 },
+};
+export const proposedTokens = {
+  color: {
+    light: { ...approvedTokens.color.light, background: '#f5f6f4', accent: '#0b6b63' },
+    dark: { ...approvedTokens.color.dark, accent: '#5eead4' },
+  },
+  type: { scale: { body: 18, title: 24 } }, space: { md: 12 }, radius: { sm: 8 },
+};
+const hostileTokens = {
+  color: {
+    light: { ...approvedTokens.color.light, background: '#fedcba', 'url(javascript:canary)': 'red; display:none' },
+    dark: { ...approvedTokens.color.dark, '<img onerror="canary">': '#123456' },
+  },
+  type: { family: '<script>canary</script>', scale: { body: 99999, title: -5 } }, space: { md: 'wide' },
+  ['x'.repeat(300)]: { value: 'y'.repeat(500) }, injected: 'left\u202Eright javascript:canary',
+};
+// `design-bad` proposes colours the preview refuses (not six-digit hex): the text summary still lists them.
+const badTokens = { ...approvedTokens, color: { light: { background: 'red', text: 'url(x)', surface: '#fff', accent: '#0b6b63' }, dark: approvedTokens.color.dark } };
+function designDocument(id: string, hostile: boolean) {
+  const tokens = id === 'design-bad' ? badTokens : hostile ? hostileTokens : proposedTokens;
+  const proposed = id === 'design-plain' ? undefined
+    : { body: 'Proposed body.', fields: { title: hostile ? '<b>Proposed canary</b>' : 'Proposed theme', tokens }, revision_id: null };
+  return {
+    id, kind: 'design', status: proposed ? 'pending' : 'approved', body: 'Approved body.', revision_id: 'rev-1',
+    digest: 'sha256:abc', fields: { title: 'Fixture theme', tokens: approvedTokens }, ...(proposed && { proposed }),
+  };
+}
+
 const events = [41, 42].map(seq => ({
   seq, at: epoch, project: 'default', record_id: 'r0', step_id: 's0',
   session_id: null, kind: 'fixture', idempotency_key: null, result_json: null,
@@ -185,6 +221,9 @@ export async function mockDaemon(request: Request, world: WorldName = 'solo-day'
 
   if (method === 'GET' && pathname === '/v1/board') {
     return page('records', records, row => 'board-' + project + '-' + row.id);
+  }
+  if (method === 'GET' && (pathname === '/v1/documents/design-fixture' || pathname === '/v1/documents/design-plain' || pathname === '/v1/documents/design-bad')) {
+    return Response.json(designDocument(pathname.split('/').at(-1)!, fixtureWorld === 'hostile'));
   }
   if (method === 'GET' && pathname === '/v1/documents/persona-fixture' && shared) {
     return Response.json({ id: 'persona-fixture', kind: 'persona', status: 'pending', fields: { name: 'Ada' }, body: 'Release reviewer.' });

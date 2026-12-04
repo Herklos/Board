@@ -692,6 +692,24 @@ shape Theme
   radius: number
   elevation: number
   modes: ThemeMode[]
+  proposed: ThemeSet[]
+  changes: ThemeChange[]
+  changesSummary: string
+  changesMore: string
+
+shape ThemeSet
+  title: string
+  family: string
+  bodySize: number
+  titleSize: number
+  spacing: number
+  radius: number
+  elevation: number
+  modes: ThemeMode[]
+
+shape ThemeChange
+  key: string
+  text: string
 
 shape PlanningDraft
   ok: bool
@@ -2577,34 +2595,69 @@ component ThemeScreen
     loading: bool
     retry: action
   state mode = "light"
+  derive approvedSet = ThemeSet(title=data.title, family=data.family, bodySize=data.bodySize, titleSize=data.titleSize, spacing=data.spacing, radius=data.radius, elevation=data.elevation, modes=data.modes)
+  derive comparing = data.proposed.length > 0
   action choose(value: string)
     mode = value
   view
     column gap=12 min-width=0
       if (loading and data.id == "") or not data.ok
         ReadMessage(loading=loading, rule=(data.missing ? "This design document could not be found." : data.rule), next=data.next, retry=retry)
-      else if data.modes.length == 0
+      else if data.modes.length == 0 and not comparing
         text "No approved theme tokens to preview." role="status" color="muted"
       else
-        text "Approved preview" class=SectionTitle role="heading" aria-level=2
+        text (comparing ? "Approved and proposed" : "Approved preview") class=SectionTitle role="heading" aria-level=2
         ProductStatus(status=data.status)
+        if comparing
+          column gap=6 min-width=0 testId="theme-changes"
+            text data.changesSummary font-weight=600 overflow-wrap="anywhere" testId="theme-changes-summary"
+            text "The proposed tokens are not approved yet. The preview below is drawn on this page only and sends nothing." color="ink-3" font-size=14 overflow-wrap="anywhere"
+            for change in data.changes key=change.key
+              text change.text font-family="ui-monospace" font-size=13 overflow-wrap="anywhere" testId="theme-change"
+            if data.changesMore != ""
+              text data.changesMore color="ink-3" font-size=13 overflow-wrap="anywhere"
         row gap=8 flex-wrap="wrap"
           button class=Filter aria-pressed=(mode == "light") press=choose("light")
             text "Light"
           button class=Filter aria-pressed=(mode == "dark") press=choose("dark")
             text "Dark"
-        for palette in data.modes.filter(item => item.id == mode) key=palette.id
-          column testId="theme-preview" padding=data.spacing gap=data.spacing border-radius=data.radius background-color=palette.background color=palette.ink font-family=data.family min-width=0
-            column padding=data.spacing gap=data.spacing border-radius=data.radius background-color=palette.surface box-shadow=`0 ${data.elevation}px ${data.elevation * 3}px #0003`
-              text data.title font-size=data.titleSize font-weight=600 overflow-wrap="anywhere"
-              text "Sample text" font-size=data.bodySize overflow-wrap="anywhere"
-              box width=32 height=4 max-width="100%" background-color=palette.accent border-radius=data.radius
-            row gap=data.spacing flex-wrap="wrap" min-width=0
-              for swatch in palette.colors key=swatch.name
-                column gap=4 min-width=0
-                  box width=36 max-width="100%" height=24 background-color=swatch.value border-color=palette.ink border-width=1 border-style="solid" border-radius=data.radius
-                  text swatch.name overflow-wrap="anywhere"
-                  text swatch.value font-size=12 overflow-wrap="anywhere"
+        if comparing
+          row gap=16 flex-wrap="wrap" align-items="flex-start" min-width=0 testId="theme-compare"
+            column gap=8 flex="1 1 280px" min-width=0
+              text "Approved" font-weight=600
+              if data.modes.length == 0
+                text "No approved theme tokens to preview." role="status" color="muted"
+              else
+                ThemePreview(look=approvedSet, mode=mode, previewId="theme-preview")
+            for proposal in data.proposed key=proposal.title
+              column gap=8 flex="1 1 280px" min-width=0
+                text "Proposed" font-weight=600
+                if proposal.modes.length == 0
+                  text "The proposed tokens have no complete light and dark colour sets to preview." role="status" color="muted" overflow-wrap="anywhere"
+                else
+                  ThemePreview(look=proposal, mode=mode, previewId="theme-preview-proposed")
+        else
+          ThemePreview(look=approvedSet, mode=mode, previewId="theme-preview")
+
+component ThemePreview
+  props
+    look: ThemeSet
+    mode: string
+    previewId: string
+  view
+    column gap=12 min-width=0
+      for palette in look.modes.filter(item => item.id == mode) key=palette.id
+        column testId=previewId padding=look.spacing gap=look.spacing border-radius=look.radius background-color=palette.background color=palette.ink font-family=look.family min-width=0
+          column padding=look.spacing gap=look.spacing border-radius=look.radius background-color=palette.surface box-shadow=`0 ${look.elevation}px ${look.elevation * 3}px #0003`
+            text look.title font-size=look.titleSize font-weight=600 overflow-wrap="anywhere"
+            text "Sample text" font-size=look.bodySize overflow-wrap="anywhere"
+            box width=32 height=4 max-width="100%" background-color=palette.accent border-radius=look.radius
+          row gap=look.spacing flex-wrap="wrap" min-width=0
+            for swatch in palette.colors key=swatch.name
+              column gap=4 min-width=0
+                box width=36 max-width="100%" height=24 background-color=swatch.value border-color=palette.ink border-width=1 border-style="solid" border-radius=look.radius
+                text swatch.name overflow-wrap="anywhere"
+                text swatch.value font-size=12 overflow-wrap="anywhere"
 
 component ProposalForm
   props

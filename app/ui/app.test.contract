@@ -66,3 +66,20 @@ test "Needs you shows the planning diff above the decision buttons"
   clock settle
   expect tree has "pm-diff"
   expect text "pm-diff-summary" == "1 line removed, 1 line added."
+
+test "Theme compares approved and proposed tokens"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source themeView with {"ok":true,"missing":false,"unauthorized":false,"rule":"","next":"","id":"d1","title":"Theme","status":"pending","family":"system-ui","bodySize":16,"titleSize":24,"spacing":12,"radius":8,"elevation":0,"modes":[{"id":"light","background":"#ffffff","ink":"#111111","surface":"#f4f4f5","accent":"#1d4ed8","colors":[{"name":"accent","value":"#1d4ed8"}]},{"id":"dark","background":"#111111","ink":"#f5f5f5","surface":"#1c1c1f","accent":"#93c5fd","colors":[{"name":"accent","value":"#93c5fd"}]}],"proposed":[{"title":"Theme","family":"system-ui","bodySize":18,"titleSize":24,"spacing":12,"radius":8,"elevation":0,"modes":[{"id":"light","background":"#ffffff","ink":"#111111","surface":"#f4f4f5","accent":"#0b6b63","colors":[{"name":"accent","value":"#0b6b63"}]},{"id":"dark","background":"#111111","ink":"#f5f5f5","surface":"#1c1c1f","accent":"#93c5fd","colors":[{"name":"accent","value":"#93c5fd"}]}]}],"changes":[{"key":"change:0","text":"color.light.accent: #1d4ed8 → #0b6b63"}],"changesSummary":"1 token differs.","changesMore":""}
+  at "/product/theme/d1?project=default"
+  clock settle
+  expect tree has "theme-compare"
+  expect tree has "theme-preview"
+  expect tree has "theme-preview-proposed"
+  expect text "theme-changes-summary" == "1 token differs."
+
+test "Theme without a proposal shows the approved preview only"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source themeView with {"ok":true,"missing":false,"unauthorized":false,"rule":"","next":"","id":"d1","title":"Theme","status":"pending","family":"system-ui","bodySize":16,"titleSize":24,"spacing":12,"radius":8,"elevation":0,"modes":[{"id":"light","background":"#ffffff","ink":"#111111","surface":"#f4f4f5","accent":"#1d4ed8","colors":[{"name":"accent","value":"#1d4ed8"}]},{"id":"dark","background":"#111111","ink":"#f5f5f5","surface":"#1c1c1f","accent":"#93c5fd","colors":[{"name":"accent","value":"#93c5fd"}]}],"proposed":[],"changes":[],"changesSummary":"","changesMore":""}
+  at "/product/theme/d1?project=default"
+  clock settle
+  expect tree has "theme-preview"

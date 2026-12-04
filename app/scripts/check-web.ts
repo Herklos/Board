@@ -4,6 +4,7 @@ import { appHeaders, serveApp } from './app-static';
 import { mockDaemon } from './mock-daemon';
 import { checkAccessibility } from './check-accessibility';
 import { checkPmDiff } from './check-pm-diff';
+import { checkThemeCompare } from './check-theme-compare';
 
 const directory = process.argv[2];
 const chrome = process.env.CHROME;
@@ -415,6 +416,7 @@ try {
   }
   if (!remote) await checkAccessibility(browser, root);
   if (!remote) await checkPmDiff(browser, root);
+  if (!remote) await checkThemeCompare(browser, root);
   const secret = process.argv[4] ? (await Bun.file(process.argv[4]).text()).trim() : 'fake-ui-secret';
   for (const json of [true, false]) {
     const signedIn = await browser.newContext();

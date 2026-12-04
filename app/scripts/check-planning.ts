@@ -260,6 +260,17 @@ await withWorld('empty', async world => {
     await page.getByRole('link', { name: 'Back to design document' }).click();
     await page.getByText('Initial design.', { exact: true }).waitFor();
     await review(critic, designId);
+    // With the gate open the pending edit comes back as `proposed` (WO-27) and is previewed beside the approved tokens.
+    await page.getByRole('link', { name: 'Theme preview' }).click();
+    const proposedPreview = page.getByTestId('theme-preview-proposed');
+    await proposedPreview.waitFor();
+    assert.equal(await preview.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+    assert.equal(await proposedPreview.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(229, 231, 235)');
+    assert.equal((await page.getByTestId('theme-changes-summary').innerText()).trim(), '1 token differs.');
+    await page.getByText('color.light.background: #ffffff → #e5e7eb', { exact: true }).waitFor();
+    await fits(page);
+    await page.getByRole('link', { name: 'Back to design document' }).click();
+    await page.getByText('Initial design.', { exact: true }).waitFor();
     await approve(designId);
     await page.getByText('Approved revision two.', { exact: true }).waitFor({ timeout: 15000 });
     await page.getByText(/\+Approved revision two\./).waitFor();
