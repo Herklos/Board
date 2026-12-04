@@ -711,6 +711,7 @@ component Ui
   resource viewport = exactViewport() as shape Viewport
   derive wide = viewport.width >= 1024
   derive inboxRoute = current.name == "home" or current.name == "needsItem"
+  derive navPage = (inboxRoute ? "needs" : settingsRoute ? "settings" : current.name == "record" or current.name == "newItem" ? "board" : current.name == "release" ? "releases" : current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" ? "product" : current.name == "pmNew" or current.name == "pmEdit" ? "roadmap" : current.name)
   derive planningPoll = current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "product" or current.name == "productPage"
   derive allProjects = current.name == "home" and session.projects.length > 1 and searchParam(current, "inbox") == "all"
   derive watchEvents = (inboxRoute and not allProjects) or planningPoll
@@ -930,13 +931,20 @@ component Ui
               text labels.signIn
       else if session.signedIn
         row min-height="100dvh" flex-direction=(wide ? "row" : "column")
-          column background-color="surface" width=(wide ? "232px" : "auto") min-width=(wide ? 232 : 0) padding=16 gap=16
-            text labels.brand color="accent-ink" font-weight=600
-            select class=Field value=session.project change=selectProject aria-label=labels.project testId="project"
+          column background-color="surface" width=(wide ? "232px" : "auto") min-width=(wide ? 232 : 0) padding=16 gap=16 box-sizing="border-box" border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="border"
+            row gap=10 align-items="center"
+              row width=28 height=28 border-radius=8 background-color="accent" align-items="start" justify-content="center" padding-top=8 box-sizing="border-box" gap=4 aria-hidden="true"
+                box width=4 height=12 background-color="surface"
+                box width=4 height=7 background-color="surface"
+              text labels.brand color="ink" font-size=20 font-weight=600
+            select class=Field background-color="ground" font-family="ui-monospace" font-size=13 value=session.project change=selectProject aria-label=labels.project testId="project"
               for name in session.projects key=name
                 option name value=name
             if wide
-              Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide)
+              Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
+              row margin-top="auto" gap=8 align-items="center" padding=8
+                box width=8 height=8 border-radius=4 background-color=(showLive ? "accent" : "amber-ink") aria-hidden="true"
+                text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") font-size=13
           column flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
             if inboxRoute
               row align-items="center" justify-content="space-between" gap=12
@@ -1032,7 +1040,7 @@ component Ui
               else if current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsAbout"
                 SettingsBody(data=settingsData, labels=labels, loading=pending(settingsData), section=(current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : "about"), retry=retrySettings)
           if not wide
-            Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide)
+            Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide, current=navPage, count=0, countKnown=false)
       else
         column padding=24 gap=12
           text labels.brand class=PageTitle role="heading" aria-level=1
@@ -1049,12 +1057,19 @@ component Navigation
     projectQuery: string
     agents: bool
     wide: bool
+    current: string
+    count: number
+    countKnown: bool
   derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="board", label=labels.board, href=path("board") + projectQuery), NavEntry(id="roadmap", label="Roadmap", href=path("roadmap") + projectQuery), NavEntry(id="releases", label="Releases", href=path("releases") + projectQuery), NavEntry(id="product", label="Product", href=path("product") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
   view
     column role="navigation" background-color="surface" flex-direction=(wide ? "column" : "row") flex-wrap="wrap" gap=4 padding=4 position=(wide ? "static" : "sticky") bottom=0 z-index=1 min-width=0
       for entry in entries key=entry.id
-        link class=NavLink href=entry.href min-width=0
-          text entry.label overflow-wrap="anywhere"
+        link class=NavLink href=entry.href min-width=0 aria-current=(entry.id == current ? "page" : "false") background-color=(entry.id == current ? "accent-wash" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2") font-weight=(entry.id == current ? 600 : 500) gap=12
+          if wide
+            text (entry.id == "needs" ? "◇" : entry.id == "board" ? "▤" : entry.id == "roadmap" ? "↗" : entry.id == "releases" ? "□" : entry.id == "product" ? "▧" : entry.id == "agents" ? "♙" : "⚙") font-size=20 width=20 aria-hidden="true"
+          text entry.label overflow-wrap="anywhere" flex=1
+          if entry.id == "needs" and countKnown
+            text `${count}` background-color="accent" color="surface" font-family="ui-monospace" font-size=12 border-radius=999 padding-left=8 padding-right=8 testId="needs-count"
 
 style InboxCard
   color="ink" background-color="surface" border-color="border" border-width=1 border-style="solid" border-radius=12 display="flex" flex-direction="column" min-height=68 padding=14 gap=6
