@@ -947,7 +947,7 @@ component Ui
               if wide or viewport.width >= 320
                 text labels.brand color="ink" font-size=(wide ? 20 : 18) font-weight=600
             if not wide
-              text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") font-size=12 overflow-wrap="anywhere"
+              text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") font-size=12 overflow-wrap="anywhere" role="status" testId="live-status"
             select class=Field min-width=0 flex=(wide ? "none" : "1") background-color="ground" font-family="ui-monospace" font-size=13 value=session.project change=selectProject aria-label=labels.project testId="project"
               for name in session.projects key=name
                 option name value=name
@@ -955,7 +955,7 @@ component Ui
               Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
               row margin-top="auto" gap=8 align-items="center" padding=8
                 box width=8 height=8 border-radius=4 background-color=(showLive ? "accent" : "amber-ink") aria-hidden="true"
-                text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") font-size=13
+                text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") font-size=13 role="status" testId="live-status"
           column flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
             if inboxRoute
               row align-items="center" justify-content="space-between" gap=12 flex-wrap="wrap"
@@ -964,7 +964,6 @@ component Ui
                   text (allProjects ? labels.allInboxSubtitle : labels.inboxSubtitle) color="ink-3" overflow-wrap="anywhere"
                 link class=Primary href=(path("newItem") + projectQuery) display="flex" align-items="center" testId="new-item"
                   text labels.newItem
-              text (showLive ? labels.live : labels.reconnecting) color=(showLive ? "accent-ink" : "amber-ink") font-size=13 role="status" testId="live-status"
               if session.projects.length > 1 and current.name == "home"
                 row gap=8 flex-wrap="wrap"
                   link class=NavLink href=(path("home") + projectQuery) aria-current=(allProjects ? "false" : "page") background-color=(allProjects ? "surface" : "ink") color=(allProjects ? "ink" : "surface") font-weight=600
@@ -1162,7 +1161,7 @@ component InboxView
   action choose(value: string)
     filter = value
   view
-    row display="flex" flex-direction=(wide ? "row" : "column") align-items="start" gap=16
+    row display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "stretch" : "start") gap=16
       if wide or selected == ""
         column flex=1 min-width=0 width="100%" gap=12 testId="inbox-list"
           row gap=4 flex-wrap="wrap"
@@ -1223,6 +1222,8 @@ component InboxView
               text labels.backToInbox
           if selected.startsWith("question:")
             QuestionsSection(questions=selectedQuestions, labels=labels, project=project, refreshInbox=retryInbox, lostSession=lostSession)
+            if selectedQuestions.length == 0
+              text labels.itemGone color="muted"
           match selectedStuck
             case some(item)
               column gap=6
@@ -1291,8 +1292,12 @@ component InboxView
                 InheritanceImpact(impact=item.impact, pending=true)
                 DecisionControls(item=item, labels=labels, busy=busy, decide=decide)
               case none
-                if not selected.startsWith("question:") and not selected.startsWith("stuck:")
-                  text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
+                if not selected.startsWith("question:")
+                  match selectedStuck
+                    case some(item)
+                      box
+                    case none
+                      text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
 
 style Secondary
   background-color="surface" color="ink" border-width=1 border-style="solid" border-color="control-edge" border-radius=10 min-height=44 padding-left=12 padding-right=12
