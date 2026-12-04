@@ -1146,6 +1146,26 @@ fn launchd_restarts_the_daemon_it_started() {
     let new_pid = wait_new_pid(&home, &installed, old_pid);
     guard.pids.push(u32::try_from(new_pid).unwrap());
     assert!(alive(u32::try_from(new_pid).unwrap()), "new pid is dead");
+    let restart = Command::new(&installed)
+        .arg("restart")
+        .current_dir(&project)
+        .env("HOME", &home)
+        .env_remove("HBOARD_URL")
+        .output()
+        .unwrap();
+    assert!(restart.status.success(), "{}", blob(&restart));
+    let restarted_pid = wait_new_pid(&home, &installed, new_pid);
+    guard.pids.push(u32::try_from(restarted_pid).unwrap());
+    let job = Command::new("launchctl")
+        .args(["print", &format!("gui/{}/dev.hboard.daemon", uid())])
+        .output()
+        .unwrap();
+    let expected_pid = format!("pid = {restarted_pid}");
+    assert!(
+        blob(&job).lines().any(|line| line.trim() == expected_pid),
+        "{}",
+        blob(&job)
+    );
     let doctor = Command::new(&installed)
         .arg("doctor")
         .current_dir(&project)
