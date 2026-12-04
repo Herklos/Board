@@ -11,7 +11,7 @@ const widths = [
   [160, 400, true], [180, 400, true], [320, 740, true], [360, 800, true], [390, 844, true],
   [740, 320, true], [800, 360, true], [844, 390, true], [768, 1024, true], [1280, 900, false],
 ] as const;
-const work = join(import.meta.dir, '../.work/z2');
+const work = process.env.UI_LAYOUT_OUTPUT || join(import.meta.dir, '../.work/z2');
 const name = process.argv[2] as WorldName;
 const widthFilter = Number(process.argv[3] || 0);
 const screenFilter = process.argv[4]?.startsWith('--') ? '' : process.argv[4] || '';
@@ -20,6 +20,24 @@ const pixels = process.argv.includes('--pixels');
 const mockLoop = process.argv.includes('--mock-loop');
 const assertWidth = process.argv.includes('--assert-width');
 const widthViolations: string[] = [];
+
+async function checkDecisionButtonFill(page: Page, screen: 'approval' | 'hold') {
+  const expected = screen === 'approval'
+    ? [['Approve', '11,107,99,255'], ['Reject', '255,255,255,255']]
+    : [['Withdraw item', '255,255,255,255']];
+  for (const [name, rgba] of expected) {
+    const image = await page.getByRole('button', { name, exact: true }).screenshot({ scale: 'css', timeout: 5000 });
+    const pixel = await page.evaluate(async data => {
+      const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const context = canvas.getContext('2d')!;
+      context.drawImage(bitmap, 0, 0);
+      return context.getImageData(12, 6, 1, 1).data.join(',');
+    }, image.toString('base64'));
+    assert.equal(pixel, rgba, `${name} rendered background pixel`);
+  }
+}
 assert(Object.hasOwn(worlds, name), 'Select a real fixture world');
 
 async function inspectLayout(page: Page) {
@@ -100,6 +118,9 @@ await withWorld(name, async world => {
   if (name === 'many-projects') {
     screens.push({ name: 'inbox-all', path: '/app/?project=default&inbox=all' });
   }
+  if (mockLoop && loopWorld(name).inbox.stuck_sessions?.length) {
+    screens.push({ name: 'stuck', path: '/app/needs/stuck%3A0' });
+  }
   if (name === 'many-projects' && screenFilter.startsWith('shared-')) {
     const { id, approval } = await world.proposeSharedPersona();
     screens.push(
@@ -127,7 +148,7 @@ await withWorld(name, async world => {
         }
         const unsigned = screen.name === 'pair' || screen.name === 'sign-in';
         const page = await (unsigned ? guest : context).newPage();
-        if (mockLoop && screen.name === 'inbox') {
+        if (mockLoop && (screen.name === 'inbox' || screen.name === 'stuck')) {
           await page.route(/\/v1\/needs-you(\?|$)/, route => route.fulfill({ json: { ...inbox, ...loopWorld(name).inbox } }));
         }
         const errors: string[] = [];
@@ -142,6 +163,7 @@ await withWorld(name, async world => {
           await page.goto(href, { timeout: 5000 });
           if (screen.name === 'pair') await page.getByRole('heading', { name: 'Pair this device' }).waitFor({ timeout: 5000 });
           else await page.getByTestId('page-title').waitFor({ timeout: 5000 });
+          if (screen.name === 'stuck') await page.getByRole('link', { name: 'Open in Agents' }).waitFor({ timeout: 5000 });
           if (screen.name.startsWith('shared-')) await page.getByTestId('inheritance-impact').waitFor({ timeout: 5000 });
           if (name === 'many-projects' && screen.name === 'settings-projects') {
             await page.getByTestId('roles-library').waitFor({ timeout: 5000 });
@@ -186,6 +208,9 @@ await withWorld(name, async world => {
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
           const screenshot = join(dir, `${screen.name}-${width}x${height}.png`);
           await page.screenshot({ path: screenshot, timeout: 5000 });
+          if (screen.name === 'approval' || screen.name === 'hold') {
+            await checkDecisionButtonFill(page, screen.name);
+          }
           const measured = await inspectLayout(page);
           const pixelContrast = pixels ? await sampleContrast(page, screenshot.replace('.png', '-pixels')) : undefined;
           if (screen.name === 'inbox-all') {
@@ -212,7 +237,9 @@ await withWorld(name, async world => {
             small: touch ? measured.sizes.filter(size => size.width < 44 || size.height < 44) : [],
             tab, errors, network, pixelContrast }));
         } catch (error) {
-          if (assertWidth) widthViolations.push(screen.name + ' failed at ' + width + 'px: ' + String(error));
+          if (assertWidth || screen.name === 'approval' || screen.name === 'hold') {
+            widthViolations.push(screen.name + ' failed at ' + width + 'px: ' + String(error));
+          }
           console.log(JSON.stringify({ world: name, width, height, screen: screen.name,
             notRun: error instanceof Error ? error.name : 'browser error', errors, network }));
         } finally {

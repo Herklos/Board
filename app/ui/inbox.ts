@@ -18,11 +18,14 @@ function contextTitle(record: RecordContext | undefined): string | undefined {
 const first = (value: string) => value.split(/\r?\n/, 1)[0].trim();
 const sliceTitle = (value: string) => [...sanitizeText(first(value))].slice(0, 90).join('');
 
-function evidenceFrom(summary: string): string {
-  const structured = parseObject(summary).evidence;
-  return typeof structured === 'string'
-    ? sanitizeText(structured)
-    : /^test evidence:\s*(.+)$/im.exec(summary)?.[1]?.trim() ?? '';
+function approvalNotes(summary: string): { evidence: string; notes: string } {
+  const parsed = parseObject(summary);
+  if (typeof parsed.evidence === 'string') {
+    const { evidence, ...notes } = parsed;
+    return { evidence: sanitizeText(evidence), notes: Object.keys(notes).length ? JSON.stringify(notes, null, 2) : '' };
+  }
+  const line = /^test evidence:[^\S\r\n]*(.+)$/im;
+  return { evidence: line.exec(summary)?.[1]?.trim() ?? '', notes: summary.replace(line, '').trim() };
 }
 
 // `null` (DN-104) and malformed values both give no rows here. presentInbox
@@ -55,12 +58,13 @@ export function presentInbox(
     const summary = sanitizeText(approval.summary);
     const title = contextTitle(approval.record) ?? sliceTitle(summary);
     const why = first(summary.slice(summary.indexOf('\n') + 1).trim());
+    const { evidence, notes } = approvalNotes(summary);
     return {
       key: 'approval:' + approval.id, id: approval.id, kind: 'approval', title, why: why === title ? '' : why,
       flow: sanitizeText(approval.step?.name || approval.step_id),
       age: approval.created_at ? relativeAge(approval.created_at, now) : '',
-      summary, hash: approval.summary_hash, recordId: approval.record?.id ?? '',
-      evidence: evidenceFrom(summary), impact: inheritedBy(approval.inherited_by),
+      summary: notes, hash: approval.summary_hash, recordId: approval.record?.id ?? '',
+      evidence, impact: inheritedBy(approval.inherited_by),
     };
   });
   const holds = (inbox.holds ?? []).map(hold => {

@@ -1430,7 +1430,6 @@ component QuestionsSection
   view
     if questions.length > 0 or match answered { case some(result) => result.project == project, case none => false }
       column gap=10 min-width=0 testId="questions"
-        text labels.questions role="heading" aria-level=2 font-weight=600
         match answered
           case some(result)
             if result.project == project
@@ -1448,7 +1447,7 @@ component QuestionsSection
             box
         column gap=10 testId="questions-list"
           for item in questions key=item.key
-            column class=InboxCard testId=`question-${item.id}`
+            column gap=10 min-width=0 testId=`question-${item.id}`
               row justify-content="space-between" align-items="center" gap=8 flex-wrap="wrap"
                 text labels.questionKind color="accent-ink" font-size=12 font-weight=600 text-transform="uppercase"
                 if item.age != ""
