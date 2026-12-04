@@ -734,3 +734,55 @@ async fn corrupt_settings_database_falls_back_to_the_file() {
     assert_eq!(timing.json_field("source"), "file");
     daemon.child.kill().await.unwrap();
 }
+
+#[tokio::test]
+async fn get_settings_keeps_the_owner_fields() {
+    use std::io::Write as _;
+
+    let root = fixture();
+    let data = root.0.join(".hboard").canonicalize().unwrap();
+    let config_dir = data.join("project-config");
+    let public_url = "https://owner-settings.example";
+    copy_config(&root.0.join("project/.hboard"), &config_dir);
+    let daemon_config = data.join("daemon.yaml");
+    {
+        let mut yaml = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&daemon_config)
+            .unwrap();
+        writeln!(
+            yaml,
+            "    config_dir: {}\npublic_url: {public_url}",
+            config_dir.display()
+        )
+        .unwrap();
+    }
+    let mut daemon = real_daemon(root).await;
+    let settings = daemon.settings().await;
+    assert_eq!(settings.json_field("public_url"), public_url);
+    assert_eq!(settings.json_field("data_dir"), data.to_str().unwrap());
+    assert_eq!(
+        settings.json_field("daemon_config"),
+        daemon_config.to_str().unwrap()
+    );
+    let project = settings
+        .json_field("projects")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    assert_eq!(project.json_field("name"), "default");
+    assert_eq!(
+        project.json_field("config_dir"),
+        config_dir.to_str().unwrap()
+    );
+    assert_eq!(
+        project.json_field("db_path"),
+        data.join("board.db").to_str().unwrap()
+    );
+    assert!(settings
+        .json_field("timing")
+        .json_field("lease_build_minutes")
+        .is_object());
+    daemon.child.kill().await.unwrap();
+}
