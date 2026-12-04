@@ -56,7 +56,7 @@ passes: 12 in `n7_packaging` (the baseline fails identically) and
 runs `fish -n` and there is no `fish` binary. There is no `sqlite3` CLI either;
 no test of this change needs it. `scripts/verify.sh` itself stops at its first
 step on the `n7_packaging` failures, so its remaining steps (dependency rules,
-`daemon --check` on the shipped example, `probe-shim.sh` against a throwaway
+`daemon --check` on the shipped example, `scripts/probe-shim.sh` against a throwaway
 daemon, leftover checks) were run from a copy of the script that starts at
 `dependency rules` and points at the built binary.
 
