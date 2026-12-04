@@ -23,7 +23,7 @@ Status as of 2026-12-04 (`origin/main` at `b1769a1`, schema version 13). The spe
 ## In progress
 
 - WO-28 (editable timing settings, PL-06): on branch `wo-28-timing`, settings store and `timing` in `GET /v1/settings` done, `PATCH` not yet. Not on `main`.
-- WO-34 (`scripts/rebuild.sh` and `.fish`, service-aware `hboard restart` and `stop`, `hboard backup --all`): on branch `wo-34-rebuild`, restart and backup done, the script not yet pushed. Not on `main`.
+- WO-34 (the one-command rebuild script and its fish twin, service-aware `hboard restart` and `stop`, `hboard backup --all`): on branch `wo-34-rebuild`, restart and backup done, the script not yet pushed. Not on `main`.
 
 ## Next (prompts written, in order of value)
 
