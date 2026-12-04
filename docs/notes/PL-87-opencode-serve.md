@@ -108,3 +108,26 @@ old session listed True
 prompt_async HTTP 204
 resumed session idle, message roles ['user', 'assistant', 'user', 'assistant']
 ```
+
+## 5. RSS of three role servers
+
+**Yes.** Three simultaneous servers used separate ports, project and
+state directories, and builder, reviewer and planner tokens from the
+same disposable daemon. Each connected its HBoard MCP. The probe took
+`ps -o rss=` samples in KiB after session creation and two seconds
+idle, and again after each server finished one short fixture turn.
+Figures cover the OpenCode PIDs only. MCP children, HBoard and the
+fixture process are outside the sample.
+
+```sh
+python3 scripts/spikes/opencode/probe.py memory --opencode "$OC"
+```
+
+```text
+prompt_async HTTP 204
+prompt_async HTTP 204
+prompt_async HTTP 204
+builder pid=16033 port=57646 idle_kib=887712 after_run_kib=1234032
+reviewer pid=16052 port=57675 idle_kib=687440 after_run_kib=942032
+planner pid=16097 port=57699 idle_kib=464432 after_run_kib=924720
+```
