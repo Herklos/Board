@@ -220,7 +220,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/needs-you", &["GET"]),
     ("/v1/needs-you/all", &["GET"]),
     ("/v1/board", &["GET"]),
-    ("/v1/settings", &["GET"]),
+    ("/v1/settings", &["GET", "PATCH"]),
     ("/v1/about", &["GET"]),
     ("/v1/agents", &["GET"]),
     ("/v1/agents/all", &["GET"]),
@@ -263,6 +263,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/needs-you/all", "GET") => get(needs_you_all),
         ("/v1/board", "GET") => get(board),
         ("/v1/settings", "GET") => get(owner_info::settings),
+        ("/v1/settings", "PATCH") => axum::routing::patch(patch_settings),
         ("/v1/about", "GET") => get(owner_info::about),
         ("/v1/agents", "GET") => get(owner_info::agents),
         ("/v1/agents/all", "GET") => get(owner_info::agents_all),
@@ -756,6 +757,89 @@ pub(super) fn gate(state: &ApiState, headers: &HeaderMap, peer: IpAddr) -> Optio
         return Some(source_not_allowed());
     }
     owner_auth(state, headers, peer).err().map(|r| *r)
+}
+
+async fn patch_settings(
+    State(state): State<Arc<ApiState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if !peer_allowed(peer.ip()) {
+        return source_not_allowed();
+    }
+    let actor = match owner_auth(&state, &headers, peer.ip()) {
+        Ok(Owner::FileSecret) => "local-ui".to_owned(),
+        Ok(Owner::Device(id)) => format!("device:{id}"),
+        Err(response) => return *response,
+    };
+    if !origin_ok(&state, &headers) {
+        return foreign_origin();
+    }
+    let error = |status: StatusCode, code: &str, key: Option<&str>| {
+        (
+            status,
+            Json(json!({"ok": false, "error": {"code": code, "key": key}})),
+        )
+            .into_response()
+    };
+    let Some(request_key) = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.trim().is_empty() && value.len() <= 128)
+    else {
+        return error(StatusCode::BAD_REQUEST, "bad_idempotency_key", None);
+    };
+    let body = match body {
+        Ok(Json(body)) => body,
+        Err(rejection) => return error(rejection.status(), "invalid_json", None),
+    };
+    let Some(object) = body.as_object().filter(|object| !object.is_empty()) else {
+        return error(StatusCode::BAD_REQUEST, "invalid_settings_object", None);
+    };
+    let mut changes = Vec::new();
+    for (name, value) in object {
+        let Some(key) = hboard_core::config::daemon::TIMING_KEYS
+            .iter()
+            .find(|key| key.name == name)
+        else {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "setting_not_editable",
+                Some(name),
+            );
+        };
+        let value = if value.is_null() {
+            None
+        } else if let Some(value) = value.as_i64() {
+            if !(1..=key.max).contains(&value) {
+                return error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "setting_range",
+                    Some(name),
+                );
+            }
+            Some(value)
+        } else {
+            return error(StatusCode::UNPROCESSABLE_ENTITY, "setting_type", Some(name));
+        };
+        changes.push((key.name, value, (key.read)(&state.daemon_config)));
+    }
+    let Some(dir) = state.settings_paths.data_dir() else {
+        return page_store_error();
+    };
+    let path = std::path::Path::new(dir).join("settings.db");
+    match hboard_sqlite::settings::apply_changes(
+        &path,
+        &actor,
+        state.clock.now_epoch(),
+        (request_key, &body.to_string()),
+        &changes,
+    ) {
+        Ok(true) => Json(json!({"ok": true})).into_response(),
+        Ok(false) => error(StatusCode::CONFLICT, "idempotency_conflict", None),
+        Err(_) => page_store_error(),
+    }
 }
 
 /// S4: failed /login attempts per peer: 5 within 60 s -> 429 with

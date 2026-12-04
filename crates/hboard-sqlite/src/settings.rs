@@ -75,8 +75,9 @@ pub fn apply_changes(
     path: &Path,
     actor: &str,
     when: i64,
+    request: (&str, &str),
     changes: &[TimingChange<'_>],
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
     let mut conn = open(path)?;
@@ -88,7 +89,28 @@ pub fn apply_changes(
             id INTEGER PRIMARY KEY,
             actor TEXT NOT NULL, changed_at INTEGER NOT NULL, key TEXT NOT NULL,
             old_value INTEGER NOT NULL, new_value INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS timing_requests (
+            actor TEXT NOT NULL, request_key TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            PRIMARY KEY (actor, request_key)
         );",
+    )
+    .map_err(sql_err)?;
+    let (request_key, fingerprint) = request;
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT fingerprint FROM timing_requests WHERE actor = ?1 AND request_key = ?2",
+            params![actor, request_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    if let Some(previous) = previous {
+        return Ok(previous == fingerprint);
+    }
+    tx.execute(
+        "INSERT INTO timing_requests VALUES (?1, ?2, ?3)",
+        params![actor, request_key, fingerprint],
     )
     .map_err(sql_err)?;
     for &(key, new, fallback) in changes {
@@ -127,7 +149,8 @@ pub fn apply_changes(
         )
         .map_err(sql_err)?;
     }
-    tx.commit().map_err(sql_err)
+    tx.commit().map_err(sql_err)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -152,6 +175,7 @@ mod tests {
             &path,
             "owner",
             123,
+            ("a", "a"),
             &[("lease_build_minutes", Some(60), 120)],
         )
         .unwrap();
@@ -163,8 +187,22 @@ mod tests {
     fn store_records_changes_and_resets() {
         let dir = test_dir();
         let path = dir.join("settings.db");
-        apply_changes(&path, "owner", 123, &[("device_idle_days", Some(30), 90)]).unwrap();
-        apply_changes(&path, "owner", 456, &[("device_idle_days", None, 90)]).unwrap();
+        apply_changes(
+            &path,
+            "owner",
+            123,
+            ("a", "a"),
+            &[("device_idle_days", Some(30), 90)],
+        )
+        .unwrap();
+        apply_changes(
+            &path,
+            "owner",
+            456,
+            ("b", "b"),
+            &[("device_idle_days", None, 90)],
+        )
+        .unwrap();
         assert!(read_overrides(&path).unwrap().is_empty());
         let conn = Connection::open(path).unwrap();
         let event: (String, i64, String, i64, i64) = conn
