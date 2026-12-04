@@ -30,6 +30,7 @@ use super::server::{gate, page_store_error, ApiState};
 /// Settings paths captured at startup. Project paths outside the data directory are omitted.
 #[derive(Debug, Default)]
 pub struct SettingsPaths {
+    running_timing: BTreeMap<&'static str, i64>,
     data_dir: Option<String>,
     daemon_config: Option<String>,
     config_dirs: HashMap<String, String>,
@@ -49,6 +50,7 @@ impl SettingsPaths {
                 .then(|| path.to_string_lossy().into_owned())
         };
         Self {
+            running_timing: BTreeMap::new(),
             data_dir: Some(root.to_string_lossy().into_owned()),
             daemon_config: within_root(&data_dir.join("daemon.yaml")),
             config_dirs: projects
@@ -60,6 +62,19 @@ impl SettingsPaths {
                 .filter_map(|p| Some((p.name.clone(), within_root(Path::new(&p.db_path))?)))
                 .collect(),
         }
+    }
+
+    /// Capture the effective timing configuration used by the running daemon.
+    #[must_use]
+    pub fn with_running_config(
+        mut self,
+        config: &hboard_core::config::daemon::DaemonConfig,
+    ) -> Self {
+        self.running_timing = TIMING_KEYS
+            .iter()
+            .map(|key| (key.name, (key.read)(config)))
+            .collect();
+        self
     }
 
     /// Canonical data directory, when it could be resolved.
@@ -212,6 +227,11 @@ fn timing_settings_from_overrides(
                 };
                 ((key.read)(config), source)
             };
+            let running_value = paths
+                .running_timing
+                .get(key.name)
+                .copied()
+                .unwrap_or_else(|| (key.read)(config));
             (
                 key.name,
                 json!({
@@ -221,7 +241,8 @@ fn timing_settings_from_overrides(
                     "min": 1,
                     "max": key.max,
                     "unit": key.unit,
-                    "restart_required": true,
+                    "running_value": running_value,
+                    "restart_required": value != running_value,
                 }),
             )
         })

@@ -53,7 +53,7 @@ struct Daemon {
     child: tokio::process::Child,
     _root: Scratch,
     base: String,
-    _secret: String,
+    secret: String,
 }
 
 async fn real_daemon(root: Scratch) -> Daemon {
@@ -86,7 +86,7 @@ async fn real_daemon(root: Scratch) -> Daemon {
         child,
         _root: root,
         base,
-        _secret: secret,
+        secret,
     }
 }
 
@@ -190,5 +190,50 @@ async fn override_is_applied_at_daemon_start() {
     let expires = parse_epoch(claim.json_field("lease_expires_at").as_str().unwrap());
     let after = hboard_core::engine::clock::Clock::now_epoch(&RealClock);
     assert!((now + 17 * 60..=after + 17 * 60).contains(&expires));
+    daemon.child.kill().await.unwrap();
+}
+
+impl Daemon {
+    async fn settings(&self) -> Value {
+        reqwest::Client::new()
+            .get(format!("{}/v1/settings", self.base))
+            .header("Cookie", format!("hboard_ui={}", self.secret))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    fn patch(&self, key: &str, body: Value) -> reqwest::RequestBuilder {
+        reqwest::Client::new()
+            .patch(format!("{}/v1/settings", self.base))
+            .header("Cookie", format!("hboard_ui={}", self.secret))
+            .header("Origin", &self.base)
+            .header("Idempotency-Key", key)
+            .json(&body)
+    }
+}
+
+#[tokio::test]
+async fn get_settings_shows_pending_restart_only_when_value_differs_from_running() {
+    let mut daemon = real_daemon(fixture()).await;
+    for (request, value, pending) in [("changed", 17, true), ("same", 120, false)] {
+        daemon
+            .patch(request, json!({"lease_build_minutes": value}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let reply = daemon.settings().await;
+        let timing = reply.json_field("timing").json_field("lease_build_minutes");
+        assert_eq!(timing.json_field("value"), value);
+        assert_eq!(timing.json_field("running_value"), 120);
+        assert_eq!(timing.json_field("restart_required"), pending);
+    }
     daemon.child.kill().await.unwrap();
 }
