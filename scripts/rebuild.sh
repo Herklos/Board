@@ -5,6 +5,7 @@ source "$ROOT/scripts/packaging-common.sh"
 
 mode=replace
 prefix="$HOME/.local"
+explicit_prefix=false
 dry=false force=false start=false keep=false
 while (($#)); do
     case "$1" in
@@ -17,7 +18,7 @@ while (($#)); do
         --keep) keep=true ;;
         --prefix)
             (($# >= 2)) && [[ -n "$2" ]] || die "rebuild: --prefix needs a path"
-            prefix=$2; shift ;;
+            prefix=$2; explicit_prefix=true; shift ;;
         --help)
             echo "Usage: bash scripts/rebuild.sh [--sandbox [--keep] | --rollback] [--dry-run] [--prefix DIR] [--force-ui] [--start]"
             exit 0 ;;
@@ -26,6 +27,20 @@ while (($#)); do
     shift
 done
 refuse_root rebuild
+if [[ "$mode" != sandbox && "$(uname -s)" == Darwin ]]; then
+    if job=$(launchctl print "gui/$(id -u)/dev.hboard.daemon" 2>/dev/null); then
+        service_bin=$(awk '/^[[:space:]]*arguments = \{/ { getline; sub(/^[[:space:]]+/, ""); print; exit }' <<<"$job")
+        [[ "$service_bin" == /*/bin/hboard ]] || die 'rebuild: cannot identify the loaded launchd executable'
+        if $explicit_prefix; then
+            [[ "$(expand_prefix "$prefix")/bin/hboard" == "$service_bin" ]] ||
+                die "rebuild: launchd runs $service_bin, which does not match --prefix"
+        else
+            prefix=${service_bin%/bin/hboard}
+        fi
+    elif ! $explicit_prefix && [[ -d "$HOME/.hboard" ]]; then
+        die 'rebuild: launchd service is not loaded; pass --prefix for the installed daemon'
+    fi
+fi
 prefix=$(expand_prefix "$prefix")
 cd "$ROOT"
 unset HBOARD_URL HBOARD_APP_DIR
