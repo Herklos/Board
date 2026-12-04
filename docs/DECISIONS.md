@@ -798,3 +798,49 @@ canonical daemon-local paths used by Settings Network and Settings
 Projects. Project and roles library paths are confined to the daemon
 data directory. The timing entries, audit records and timing database
 exclude filesystem paths, URLs and credentials.
+
+## DN-115 — Presence history, usage counters and host details are advisory telemetry
+
+Migrations 14 to 16 add `session_presence` (append-only session events),
+`usage_hourly` (a rollup per hour, agent and tool), call and token columns
+and `os`, `arch`, `harness_version` on `sessions`. The `Session` struct and
+its constructors are unchanged; telemetry has its own rows and trait methods
+with no-op defaults.
+
+Presence is written at join, by the sweeper pass that already exists
+(`tick`), at startup, and inside the transaction that already stamps
+`last_call_at` (a `recovered` row only on a state change, one indexed read per
+call). There is no timer per session. A session is up from `joined` or
+`recovered` until `expired`, and an `expired` row carries the last call as the
+end of the interval. At startup every session still marked up is closed at its
+last call with reason `daemon_restart`, because a daemon that was down cannot
+vouch for its sessions; the next call reopens. The directory read runs the same
+sync, so it is correct between sweeps. Rows older than 90 days are pruned at
+startup and daily, keeping each session's newest row. `left` is not emitted:
+there is no leave call.
+
+Call counts are noted in memory (fixed tool list, authenticated calls only)
+and flushed by the sweeper, by the agents endpoints and at shutdown, not by a
+write per call. This departs from "flushed with the existing session update":
+that update runs inside the call's transaction, and the in-memory path keeps
+the call path free of any added write. The cost is up to one sweeper interval
+of counts lost on a kill. The rollup is hourly rather than daily so
+`calls_24h` is a rolling window and not a calendar day; hour rows sum to days.
+
+Token totals, `os`, `arch` and `harness_version` are self-reported optional
+fields, size capped, integer-only for tokens, never zero-filled and never
+required. Nothing about prompts, arguments, contents or addresses is stored.
+See [the telemetry contract](AGENT_TELEMETRY_CONTRACT.md).
+
+## DN-116 — Owner role text overrides live in the settings database
+
+`PATCH /v1/roles/{name}` edits only `title` and `description`. The text is
+stored per role name in `settings.db` (`role_overrides`, `role_events`), next to
+the timing overrides, and is applied over the project config when roles are
+displayed. Tools, reads, writes, independence and teams stay read-only: they
+are an access boundary and change through the project config and a restart.
+The tables are created on first write and `user_version` is unchanged, so an
+older binary still opens the database. The request key table is shared with
+timing writes. Display text needs no restart, so the response says
+`restart_required: false`. The agents view keeps `title` and `description` as
+the effective text and adds `sources`.

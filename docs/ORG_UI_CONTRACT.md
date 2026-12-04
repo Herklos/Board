@@ -20,7 +20,7 @@ Empty project lists of inheritance rules or consumers are omitted. Each impact r
 
 ## Agents
 
-`GET /v1/agents/all` returns one row per enrolled identity across hosted projects. `GET /v1/agents?project=web` continues to supply the selected project's role descriptions and role health.
+`GET /v1/agents/all` returns one row per enrolled identity across hosted projects. `GET /v1/agents?project=web` continues to supply the selected project's role descriptions and role health. Uptime, usage, token and host fields, and role text editing, are in [the agent telemetry contract](AGENT_TELEMETRY_CONTRACT.md).
 
 ```json
 {

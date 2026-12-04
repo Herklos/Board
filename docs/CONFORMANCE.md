@@ -235,3 +235,12 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | Step | Status | Evidence |
 |---|---|---|
 | PL-81 attach session adapter | done | `SessionAdapter` names the current connection mode. `GET /v1/agents` emits `session_adapter: "attach"` immediately after `loop`. DN-111. |
+
+## Agent telemetry (WO-37)
+
+| Step | Status | Evidence |
+|---|---|---|
+| Presence history and uptime | done | `session_presence` (migration 14), interval math in `engine/telemetry.rs`, `GET /v1/agents` and `/all` carry `uptime`. DN-115, [contract](AGENT_TELEMETRY_CONTRACT.md). |
+| Usage counters and tokens | done | Migration 15, in-memory counts flushed by the sweeper, `usage` and `tokens` on identities, `calls` and `tokens` on sessions. |
+| Host details | done | Migration 16, `os`, `arch`, `harness_version` on sessions and machines. |
+| Role text editing | done | `GET` and `PATCH /v1/roles/{name}`, DN-116 (`wo37_daemon.rs`). |

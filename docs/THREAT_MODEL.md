@@ -77,6 +77,7 @@ test proves each row.
 | 18 | Intercepted pairing code | 128-bit random, valid 300 s, consumed exactly once (atomic UPDATE), only the hash stored; bad attempts share the login limiter (5/60 s per peer -> 429); the GET page never consumes and the query string is never logged | `pair_code_valid_299s_refused_at_301`, `pair_concurrent_posts_exactly_one_winner`, `pair_bad_codes_hit_the_limiter_429`, `pair_get_page_never_consumes_the_code`, `devices_db_file_holds_only_hashes_and_is_mode_600`, `logs_never_contain_secrets` (pair canaries) | A code read off a shoulder within 5 minutes, from an allowed peer |
 | 19 | CSRF pairing from a foreign web page | POST /pair checks Origin/Host like every UI POST; the confirmation form carries the code as a hidden field over the same origin | `pair_post_rejects_role_token_and_foreign_origin` | None known |
 | 20 | A backup mirror copy leaves the data directory | A set is the project snapshot (`VACUUM INTO`), an NDJSON tail of later events, and a manifest of schema version, binary version, last event id, file hashes, and row counts. Files are mode 0600, directories 0700. `devices` and the token store are omitted unless `include` lists them. The UI secret is never copied. A `command` target is an argv list, not a shell, and its environment is only `HBOARD_BACKUP_DIR` and `PATH` | `devices_and_tokens_are_opt_in_and_the_ui_secret_is_absent`, `failing_command_is_recorded_and_dir_still_succeeds`, `flipped_byte_is_refused` | `include` for `devices` or `tokens` copies credential material (device-session hashes, token hashes). That copy needs an encrypted target. A plain directory is readable by the same user. The mirror does not encrypt |
+| 21 | A harness lies in its telemetry: invented token totals, host strings or call patterns | Token totals, `os`, `arch` and `harness_version` are optional self-reported fields: integers within a cap, strings cleaned to a short allow-list of characters and shown as text only. Call counts and presence come from the daemon's own clock and authenticated calls, counted against a fixed tool list, so an invented tool name or an unauthenticated caller adds nothing. Nothing about prompts, arguments, contents or addresses is stored | `host_text_is_sanitized_and_capped`, `report_ignores_wrong_types_and_never_zero_fills`, `directory_shows_uptime_usage_tokens_and_host_details`, `counters_flush_per_session_and_into_the_hourly_rollup` | The counters are advisory. A harness can overstate or understate tokens and its host. A compromised machine can make real calls to inflate counts. Nothing gates on them |
 
 ## Three facts, stated plainly
 
@@ -112,3 +113,12 @@ values. Request identifiers and fingerprints are stored as hashes.
 The owner-only settings view includes the configured public URL and
 canonical paths confined to the daemon data directory. The timing entries,
 audit records and timing database exclude credentials, paths and URLs.
+
+## Owner role text writes
+
+`PATCH /v1/roles/{name}` accepts `title` and `description` only, under the same
+owner credential, origin and idempotency rules as timing writes. Tools, reads,
+writes, independence and teams are an access boundary and cannot be written
+here; naming one is refused before any write. A role override is display text:
+it changes what the owner reads, not what a session may do. Each change is
+audited with the actor, role, field and old and new text.
