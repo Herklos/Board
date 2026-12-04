@@ -64,12 +64,6 @@ impl SettingsPaths {
         }
     }
 
-    /// Canonical data directory, when it could be resolved.
-    #[must_use]
-    pub fn data_dir(&self) -> Option<&str> {
-        self.data_dir.as_deref()
-    }
-
     /// Capture the effective timing configuration used by the running daemon.
     #[must_use]
     pub fn with_running_config(

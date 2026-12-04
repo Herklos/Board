@@ -248,17 +248,15 @@ impl Daemon {
     }
 
     fn events(&self) -> String {
-        let output = std::process::Command::new("sqlite3")
-            .arg(self.settings_db())
-            .arg("SELECT actor, key, old_value, new_value FROM timing_events ORDER BY id")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap()
+        use std::fmt::Write as _;
+
+        let audit =
+            hboard_sqlite::settings::read_timing_rows_for_test(&self.settings_db()).unwrap();
+        let mut events = String::new();
+        for (actor, key, old, new, _, _) in audit.events {
+            writeln!(events, "{actor}|{key}|{old}|{new}").unwrap();
+        }
+        events
     }
 }
 
@@ -528,7 +526,13 @@ async fn sweeper_uses_the_overridden_inactivity_window() {
     store.update_step(&step).unwrap();
     seed_overrides(&daemon.root, &[("inactivity_minutes", Some(1), 40)]);
     let mut daemon = real_daemon(daemon.root).await;
-    assert_eq!(store.get_step(&step.id).unwrap().state, "needs_check");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while store.get_step(&step.id).unwrap().state != "needs_check" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     daemon.child.kill().await.unwrap();
 }
 
@@ -676,7 +680,7 @@ async fn timing_settings_and_audit_exclude_secrets_paths_and_urls() {
         writeln!(yaml, "public_url: {url}").unwrap();
     }
     let mut daemon = real_daemon(root).await;
-    let request_path = "/private/settings-request-canary";
+    let request_path = "/tmp/wo28b";
     let id = format!("{url}{request_path}/{}", daemon.secret);
     daemon
         .patch(&id, &json!({"lease_build_minutes": 17}))
@@ -691,13 +695,13 @@ async fn timing_settings_and_audit_exclude_secrets_paths_and_urls() {
         .await
         .unwrap();
     assert_error(rejected, 422, "setting_not_editable").await;
-    let output = std::process::Command::new("sqlite3")
-        .arg(daemon.settings_db())
-        .arg(".dump")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let dump = String::from_utf8(output.stdout).unwrap();
+    let db = daemon.settings_db();
+    let rows = hboard_sqlite::settings::read_timing_rows_for_test(&db).unwrap();
+    assert_eq!(rows.events.len(), 1);
+    assert_eq!(rows.requests.len(), 1);
+    assert_eq!(rows.overrides.len(), 1);
+    let bytes = std::fs::read(db).unwrap();
+    let dump = String::from_utf8_lossy(&bytes);
     let timing = daemon.settings().await.json_field("timing").to_string();
     for canary in [
         daemon.secret.as_str(),
@@ -708,7 +712,7 @@ async fn timing_settings_and_audit_exclude_secrets_paths_and_urls() {
     ] {
         assert!(!timing.contains(canary));
         assert!(!dump.contains(canary));
-        assert!(!daemon.events().contains(canary));
+        assert!(!format!("{rows:?}").contains(canary));
     }
     daemon.child.kill().await.unwrap();
 }

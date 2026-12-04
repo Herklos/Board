@@ -294,3 +294,59 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// Event columns in the order actor, key, old value, new value, sequence, timestamp.
+#[doc(hidden)]
+pub type TimingEventRow = (String, String, i64, i64, i64, i64);
+
+/// Logical row dump of the settings database for daemon integration tests.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct TimingRows {
+    /// Event rows, ordered by sequence.
+    pub events: Vec<TimingEventRow>,
+    /// Request rows, ordered by actor and request key.
+    pub requests: Vec<String>,
+    /// Override rows, ordered by key.
+    pub overrides: Vec<String>,
+}
+
+/// Inspect the settings rows without migrating or modifying the database.
+///
+/// # Errors
+/// Returns a store error when the database cannot be opened or read.
+#[doc(hidden)]
+pub fn read_timing_rows_for_test(path: &Path) -> Result<TimingRows, StoreError> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(sql_err)?;
+    let read = |sql: &str| -> Result<Vec<String>, StoreError> {
+        let mut statement = conn.prepare(sql).map_err(sql_err)?;
+        let rows = statement.query_map([], |row| row.get(0)).map_err(sql_err)?;
+        rows.collect::<Result<_, _>>().map_err(sql_err)
+    };
+    let mut statement = conn
+        .prepare("SELECT actor, key, old_value, new_value, id, changed_at FROM timing_events ORDER BY id")
+        .map_err(sql_err)?;
+    let events = statement
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })
+        .map_err(sql_err)?
+        .collect::<Result<_, _>>()
+        .map_err(sql_err)?;
+    Ok(TimingRows {
+        events,
+        requests: read(
+            "SELECT actor || '|' || request_key || '|' || fingerprint
+             FROM timing_requests ORDER BY actor, request_key",
+        )?,
+        overrides: read("SELECT key || '|' || value FROM timing_overrides ORDER BY key")?,
+    })
+}
