@@ -129,11 +129,18 @@ export async function checkTiming(browser: Browser, origin: string | URL) {
     await page.getByTestId('timing-recent').getByText('Build lease 120 → 45 minutes', { exact: true }).waitFor();
     assert.equal(await save.isDisabled(), true, 'Nothing left to save');
     // Saving the old value again must not replay the first save: a new body gets a new label.
+    // Each save is followed by a reload of /v1/settings; wait for it so the next edit starts from settled data.
+    const settle = async () => {
+      const reloaded = page.waitForResponse(r => r.url().includes('/v1/settings') && r.request().method() === 'GET');
+      await save.click();
+      await reloaded;
+    };
     await build.fill('50');
-    await save.click();
+    await settle();
     await page.getByTestId('timing-recent').getByText('Build lease 45 → 50 minutes', { exact: true }).waitFor();
+    assert.equal(await build.inputValue(), '50');
     await build.fill('45');
-    await save.click();
+    await settle();
     await page.waitForFunction(() => document.querySelector('[data-testid="timing-recent"]')?.textContent?.includes('Build lease 50 → 45 minutes'));
     // Five requests, three saves: the failed attempts reused their label, each later save took a new one.
     assert.equal(patches.length, 5);
