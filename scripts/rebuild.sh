@@ -102,13 +102,15 @@ if [[ "$mode" != rollback ]]; then
     ' | sum)
     stamp=app/.work/rebuild-ui.sha256
     if $force || [[ ! -f app/dist/index.html || ! -f "$stamp" || "$(<"$stamp")" != "$inputs" ]]; then
-        bash app/scripts/build.sh
+        CARGO_NET_OFFLINE=true bash app/scripts/build.sh
         mkdir -p app/.work
         printf '%s\n' "$inputs" >"$stamp"
         echo "UI rebuilt"
     else
         echo "UI up to date"
     fi
+    HBOARD_REBUILD_GIT=$( { git rev-parse HEAD; git status --porcelain; } | sum )
+    export HBOARD_REBUILD_GIT
     cargo build --release --locked --offline
     prove_embedded "$built"
 fi

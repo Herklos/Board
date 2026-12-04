@@ -12,6 +12,9 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    // The local rebuild supplies a Git fingerprint so a cached build script
+    // refreshes binary provenance even when only documentation changed.
+    println!("cargo:rerun-if-env-changed=HBOARD_REBUILD_GIT");
     let sha = std::process::Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .output()

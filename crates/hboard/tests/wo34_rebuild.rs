@@ -55,7 +55,7 @@ impl Fixture {
         this.tool("bun", "echo \"${FAKE_BUN:-1.4.2}\"");
         this.tool(
             "git",
-            r#"case "$*" in *rev-parse*) echo pinned;; *) printf 'app/exact.pin\0';; esac"#,
+            r#"case "$*" in *rev-parse*) echo pinned;; status*) :;; *) printf 'app/exact.pin\0';; esac"#,
         );
         this.tool(
             "cargo",

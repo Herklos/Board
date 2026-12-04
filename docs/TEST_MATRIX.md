@@ -414,6 +414,16 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | a_running_daemon_is_left_running | crates/hboard/tests/n7_packaging.rs | pass |
 | launchd_restarts_the_daemon_it_started | crates/hboard/tests/n7_packaging.rs | pass |
 
+## WO-34 daemon maintenance
+
+| Acceptance tests | Suite | Result |
+|---|---|---|
+| `restart_uses_launchctl_when_supervised`, `restart_uses_systemctl_when_supervised`, `restart_unsupervised_is_unchanged`, `stop_under_supervisor_never_lies` | crates/hboard/tests/w13_first_run.rs | pass |
+| `backup_all_writes_every_project_and_a_manifest`, `backup_all_modes_are_700_and_600`, `backup_single_project_unchanged`, `backup_never_migrates` | crates/hboard/tests/h6_backup.rs | pass |
+| `rebuild_refuses_root`, `rebuild_stops_without_the_pinned_bun_and_prints_the_fix`, `rebuild_skips_ui_when_inputs_are_unchanged` | crates/hboard/tests/wo34_rebuild.rs | pass |
+| `rebuild_backs_up_before_the_swap`, `rebuild_swaps_by_rename_and_keeps_prev`, `rebuild_checks_the_binary_embeds_the_real_ui` | crates/hboard/tests/wo34_rebuild.rs | pass |
+| `rebuild_dry_run_changes_nothing`, `rebuild_sandbox_never_touches_the_real_home`, `rebuild_rollback_restores_prev`, `rebuild_keeps_only_five_backup_sets`, `rebuild_fish_twin_runs_the_same_script` | crates/hboard/tests/wo34_rebuild.rs | pass |
+
 ## Work-loop enrollment and inbox (WO-25)
 
 | Check | Test | Expected |

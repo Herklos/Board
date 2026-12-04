@@ -163,6 +163,14 @@ Status: done / partial / missing. A feature with no test is partial at best.
 |---|---|---|
 | User-level install and host archive | partial | `bash scripts/release.sh` and `fish scripts/release.fish` build a host archive under dist-release after the UI build. `bash scripts/install.sh` and `fish scripts/install.fish` check SHA256SUMS before copying the binary or writing a unit. Uninstall is `bash scripts/uninstall.sh` and `fish scripts/uninstall.fish`. Shared helpers are `scripts/packaging-common.sh`. Units are packaging/hboard.service and packaging/dev.hboard.daemon.plist. DN-87, DN-88, DN-89, DN-90. No new migration. On this Mac, tests/n7_packaging.rs loads the user agent, `hboard doctor` exits 0, and launchd starts a new pid after the first one stops. The Linux systemd runtime was not started. systemd-analyze is absent, so that lint returns early. scripts/verify.sh on this tree: workspace 519 passed, VERIFY OK 970 (default 519 + failpoint 451). |
 
+## Daemon maintenance (WO-34)
+
+| Step | Status | Evidence |
+|---|---|---|
+| Supervised lifecycle | done | PID-matched launchd and systemd user routing, detached restart, and honest stop. Live launchd and fixture-backed systemd coverage. DN-112. |
+| All-store snapshots | done | Non-migrating project and daemon SQLite snapshots, hashed manifest, owner-only permissions, and unchanged single-project backup. DN-112. |
+| Local rebuild and rollback | done | `scripts/rebuild.sh`, `scripts/rebuild.fish`, [runbook](RELEASE.md#rebuild-a-local-install), and the WO-34 test matrix. No schema change. DN-112. |
+
 ## Work-loop enrollment and inbox (WO-25)
 
 | Step | Status | Evidence |

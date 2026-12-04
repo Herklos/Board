@@ -73,6 +73,11 @@ A release archive is the other way in. `bash scripts/release.sh` (or `fish scrip
 
 fish and bash both work for everything below.
 
+To rebuild an existing user-level install from this checkout, run
+`bash scripts/rebuild.sh --dry-run` first. Use `--sandbox` for a disposable
+rehearsal. See the [local rebuild runbook](docs/RELEASE.md#rebuild-a-local-install)
+for replacement, backup retention, and rollback.
+
 ## Usage
 
 ### 1. Set up a project

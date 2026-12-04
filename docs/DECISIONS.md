@@ -762,3 +762,18 @@ the agent program in `Session.harness` and `max_leased_per_harness`. The
 `GET /v1/settings` names the storage adapter. Every session derives its
 adapter as `attach`. A trait, a migration and a configuration key are deferred
 until a second adapter exists. See [PL-81](plans/11-session-adapters.md).
+
+## DN-112: Rebuild locally with supervised restart and explicit rollback
+
+Restart delegates to a user service manager only when the manager reports
+the proved daemon PID. Detached restart is unchanged. For launchd KeepAlive,
+stop explains how to unload the job instead of claiming the daemon stopped.
+
+An all-store backup snapshots the configured project databases and existing
+daemon SQLite stores without migrating them. Its manifest records the binary
+commit, schema versions and hashes. Backup directory and files are owner-only.
+
+Local rebuild proves the embedded UI before backing up and replacing the
+executable by rename. It keeps five timestamped backup sets and one previous
+executable. Rollback is explicit and does not restore databases. The sandbox
+starts a demo in a temporary home; dry run makes no changes.
