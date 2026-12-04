@@ -209,6 +209,10 @@ async fn probe_all_routes(
                     .post(&url)
                     .header("Content-Type", "application/json")
                     .body("{}"),
+                "PATCH" => client
+                    .patch(&url)
+                    .header("Content-Type", "application/json")
+                    .body("{}"),
                 _ => unreachable!(),
             };
             for (k, v) in headers {
