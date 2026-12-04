@@ -7,6 +7,8 @@ shape Labels
   questionKind: string
   agentAsks: string
   openInAgents: string
+  unknownProjectCount: string
+  moreNavigation: string
   brand: string
   signIn: string
   signOut: string
@@ -985,7 +987,7 @@ component Ui
                   button class=Primary press=retryInbox align-self="start"
                     text labels.retry
               else if inbox.aggregate
-                AggregateInbox(data=inbox)
+                AggregateInbox(data=inbox, labels=labels)
               else
                 if inbox.fallback
                   text labels.inboxAllUnavailable role="status" overflow-wrap="anywhere" testId="inbox-all-fallback"
@@ -1105,7 +1107,7 @@ component Navigation
                 text `${count}` background-color="accent" color="surface" font-family="ui-monospace" border-radius=999 padding-left=4 padding-right=4 testId="needs-count"
           button class=MobileTab press=toggleMore aria-expanded=more aria-current=(moreCurrent and not more ? "page" : "false") border-top-color=(moreCurrent ? "accent" : "surface") color=(moreCurrent ? "accent-ink" : "ink-2")
             text "⋯" font-size=24 aria-hidden="true"
-            text "More"
+            text labels.moreNavigation
 
 style MobileTab
   display="flex" flex-direction="column" align-items="center" justify-content="center" flex=1 min-width=0 min-height=64 font-size=12 font-weight=600 text-align="center" padding=0 border-width=0 border-top-width=3 border-top-style="solid" border-radius=0 background-color="surface"
@@ -1118,6 +1120,7 @@ style Filter
 component AggregateInbox
   props
     data: Inbox
+    labels: Labels
   view
     column gap=16 min-width=0 testId="inbox-all"
       text data.totalsText color="muted" overflow-wrap="anywhere" testId="inbox-all-totals"
@@ -1125,7 +1128,7 @@ component AggregateInbox
         column gap=8 min-width=0 testId="inbox-project"
           text group.name role="heading" aria-level=2 font-weight=600 font-family="ui-monospace" overflow-wrap="anywhere"
           if group.error != ""
-            text (group.name + ": " + group.error) role="status" color="amber-ink" background-color="amber-wash" border-radius=12 padding=12 overflow-wrap="anywhere" testId="inbox-project-error"
+            text (group.name + ": " + labels.unknownProjectCount + " (" + group.error + ")") role="status" color="amber-ink" background-color="amber-wash" border-radius=12 padding=12 overflow-wrap="anywhere" testId="inbox-project-error"
           else
             text group.counts color="muted" overflow-wrap="anywhere"
             for item in group.rows key=item.key

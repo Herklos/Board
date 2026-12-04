@@ -130,6 +130,8 @@ export const strings = {
   questionKind: 'Question',
   agentAsks: 'The agent asks',
   openInAgents: 'Open in Agents',
+  unknownProjectCount: 'Count unknown',
+  moreNavigation: 'More',
   approvals: 'Approvals',
   holds: 'Holds',
   approval: 'Approval',
