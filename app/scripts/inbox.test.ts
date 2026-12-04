@@ -106,3 +106,46 @@ test('stuck items handle a missing key, malformed rows, and hostile text', () =>
     age: 'unknown', recordId: '',
   });
 });
+
+test('a planning approval carries its diff as plain marked lines, and others render as before', () => {
+  const shape = {
+    id: 'a0', step_id: 's0', summary: 'Plan\nWhy', summary_hash: 'hash',
+    state: 'pending', decided_by: null, decided_at: null, note: null,
+  };
+  const view = presentInbox({
+    approvals: [
+      { ...shape, pm_diff: '- body: old\n+ body: new\n+ body: <b>more</b>\n[truncated: diff is 9 bytes, limit 4]' },
+      { ...shape, id: 'a1' }, { ...shape, id: 'a2', pm_diff: '' }, { ...shape, id: 'a3', pm_diff: 7 as unknown as string },
+    ],
+    holds: [], needs_check: [], waiting_spec_rows: [],
+  }, 'default', new Map());
+  const [planning, plain, empty, wrong] = view.items;
+  expect(planning.hasDiff).toBe(true);
+  expect(planning.diff.map(line => [line.kind, line.mark, line.text])).toEqual([
+    ['removed', '-', 'body: old'], ['added', '+', 'body: new'], ['added', '+', 'body: <b>more</b>'],
+    ['same', '', '[truncated: diff is 9 bytes, limit 4]'],
+  ]);
+  expect(planning.diffSummary).toBe('1 line removed, 2 lines added.');
+  expect(plain.hasDiff).toBe(false);
+  expect(plain.diff).toEqual([]);
+  expect(empty.hasDiff).toBe(true);
+  expect(empty.diffSummary).toBe('No lines differ from the approved revision.');
+  expect(wrong.hasDiff).toBe(false);
+});
+
+test('a hostile diff is bounded, cleaned and never interpreted', () => {
+  const long = '+ ' + 'W'.repeat(9000);
+  const many = Array.from({ length: 450 }, (_, index) => '+ line ' + index).join('\n');
+  const view = presentInbox({
+    approvals: [{
+      id: 'a0', step_id: 's0', summary: 'Plan', summary_hash: 'h', state: 'pending', decided_by: null, decided_at: null,
+      note: null, pm_diff: long + '\n- left‮right⁧\n' + many,
+    }],
+    holds: [], needs_check: [], waiting_spec_rows: [],
+  }, 'default', new Map());
+  const item = view.items[0];
+  expect(item.diff).toHaveLength(300);
+  expect(item.diff[0].text.length).toBe(4001);
+  expect(item.diff[1].text).toBe('leftright');
+  expect(item.diffMore).toBe('152 more lines not shown here.');
+});

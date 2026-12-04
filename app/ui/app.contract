@@ -172,6 +172,8 @@ shape Labels
   answerLimit: string
   storedAnswer: string
   askedBy: string
+  pmDiffHeading: string
+  pmDiffNote: string
 
 shape Session
   state: string
@@ -284,6 +286,16 @@ shape InboxItem
   recordId: string
   evidence: string
   impact: string
+  hasDiff: bool
+  diff: DiffLine[]
+  diffSummary: string
+  diffMore: string
+
+shape DiffLine
+  key: string
+  kind: string
+  mark: string
+  text: string
 
 shape Waiting
   id: string
@@ -1345,6 +1357,19 @@ component InboxView
                     text labels.testEvidence font-weight=600
                     text item.evidence font-family="ui-monospace" white-space="pre-wrap" overflow-wrap="anywhere"
                     text labels.reportedEvidence color="ink-3" font-size=13
+                if item.hasDiff
+                  column gap=6 min-width=0 testId="pm-diff"
+                    text labels.pmDiffHeading role="heading" aria-level=3 font-weight=600
+                    text labels.pmDiffNote color="ink-3" font-size=14 overflow-wrap="anywhere"
+                    text item.diffSummary font-size=14 font-weight=600 overflow-wrap="anywhere" testId="pm-diff-summary"
+                    if item.diff.length > 0
+                      column border-width=1 border-style="solid" border-color="border" border-radius=12 overflow="hidden" min-width=0 testId="pm-diff-lines"
+                        for line in item.diff key=line.key
+                          row gap=12 padding="6px 12px" min-width=0 background-color=(line.kind == "removed" ? "red-wash" : line.kind == "added" ? "accent-wash" : "surface") color=(line.kind == "removed" ? "red-ink" : line.kind == "added" ? "accent-ink" : "ink-2") font-family="ui-monospace" font-size=13 line-height=1.5 testId="pm-diff-line"
+                            text line.mark width=12 flex-shrink=0 font-weight=600
+                            text line.text flex=1 min-width=0 overflow-wrap="anywhere" white-space="pre-wrap"
+                    if item.diffMore != ""
+                      text item.diffMore color="ink-3" font-size=13 overflow-wrap="anywhere"
                 column background-color=(item.kind == "approval" ? "ground" : "amber-wash") padding=12 gap=6 border-radius=12 border-left-width=3 border-left-style="solid" border-left-color=(item.kind == "approval" ? "border" : "amber-ink")
                   text (item.kind == "approval" ? labels.agentNotes : labels.whyHold) font-weight=600
                   if item.kind == "approval"

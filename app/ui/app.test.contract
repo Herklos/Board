@@ -58,3 +58,11 @@ test "Projects shows the shared roles library"
   at "/settings/projects?project=org"
   clock settle
   expect text "roles-library" == "Roles library · builder, critic"
+
+test "Needs you shows the planning diff above the decision buttons"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source inbox with {"aggregate":false,"fallback":false,"groups":[],"totalsText":"","totalCount":0,"loadedAt":0,"ok":true,"unauthorized":false,"rule":"","next":"","items":[{"key":"approval:a1","id":"a1","kind":"approval","title":"Roadmap: move offline pairing","why":"","flow":"human.approve","age":"5 h ago","summary":"","hash":"fixture-hash","recordId":"r1","evidence":"","impact":"","hasDiff":true,"diff":[{"key":"diff:0","kind":"removed","mark":"-","text":"body: Offline pairing"},{"key":"diff:1","kind":"added","mark":"+","text":"body: Offline pairing, later"}],"diffSummary":"1 line removed, 1 line added.","diffMore":""}],"waiting":[],"allCount":1,"approvalCount":1,"holdCount":0,"stuckSessions":[],"stuckUnknown":false,"questions":[]}
+  at "/needs/approval%3Aa1?project=default"
+  clock settle
+  expect tree has "pm-diff"
+  expect text "pm-diff-summary" == "1 line removed, 1 line added."

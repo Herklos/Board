@@ -188,6 +188,13 @@ await withWorld('empty', async world => {
     const approvalLink = page.getByTestId('inbox-approval:' + approval.id);
     await approvalLink.click({ timeout: 15000 });
     await page.getByText('Agent notes', { exact: true }).waitFor();
+    // A new item diffs against empty content: every line is added, none removed (WO-27 pm_diff).
+    const newDiff = page.getByTestId('pm-diff');
+    await newDiff.waitFor();
+    const newMarks = await newDiff.getByTestId('pm-diff-line').evaluateAll(rows => rows.map(row => row.firstElementChild?.textContent));
+    assert(newMarks.length > 0 && newMarks.every(mark => mark === '+'), 'A new item should only add lines: ' + newMarks);
+    await newDiff.getByText(/Browser checkpoint/).first().waitFor();
+    await fits(page);
     await capture(page, 'planning-approval');
     await approve(checkpoint);
     await open('roadmap/change/' + encodeURIComponent(checkpoint));
@@ -197,6 +204,18 @@ await withWorld('empty', async world => {
     assert.equal(previous.owner_note, 'Browser checkpoint');
     await pmFields.fill(JSON.stringify({ ...previous, owner_note: 'Revised browser checkpoint' }));
     assert.equal(await submit(page, /\/proposals$/), checkpoint);
+    // The change against the approved revision shows only the changed line, removed then added.
+    await review(challenger, checkpoint);
+    const changed = await approvalFor(checkpoint);
+    assert.match(changed.pm_diff ?? '', /^- .*owner_note.*Browser checkpoint/m);
+    await page.goto(world.url + '/app/needs/' + encodeURIComponent('approval:' + changed.id) + '?project=default');
+    const changeDiff = page.getByTestId('pm-diff');
+    await changeDiff.waitFor();
+    const changeLines = await changeDiff.getByTestId('pm-diff-line').allInnerTexts();
+    assert(changeLines.some(line => line.startsWith('-') && line.includes('Browser checkpoint')), changeLines.join(' | '));
+    assert(changeLines.some(line => line.startsWith('+') && line.includes('Revised browser checkpoint')), changeLines.join(' | '));
+    await fits(page);
+    await approve(checkpoint);
 
     await navLink('Product').click();
     await page.getByRole('link', { name: 'Propose a document' }).click();

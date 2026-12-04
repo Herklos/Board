@@ -53,6 +53,19 @@ function passedQuestions(world: WorldName) {
   })).filter(question => !answered.has(question.id));
 }
 
+// What `pm_diff` looks like: changed lines only, each `- ` or `+ `, one optional truncation note.
+export const planningDiffLines = [
+  '- body: Offline pairing', '+ body: Offline pairing (moved to the release after next)',
+  '+ body: Two-machine field test', '- target_date: "2026-12-19"', '+ target_date: "2026-12-26"',
+];
+export const hostileDiffLines = [
+  '- body: <script>canary diff</script>', '+ body: <img onerror="canary"> ' + 'W'.repeat(400),
+  '- links: ' + '[{"type":"depends_on","target":"x"}]'.repeat(12), '+ links: {{state.title}} javascript:canary',
+  '+ body: left\u202Eright \u05E9\u05DC\u05D5\u05DD \u0645\u0631\u062D\u0628\u0627 \u200Bzero\u200Bwidth',
+  '[truncated: diff is 99999 bytes, limit 65536]',
+];
+const planningDiff = (hostile: boolean) => (hostile ? hostileDiffLines : planningDiffLines).join('\n');
+
 const events = [41, 42].map(seq => ({
   seq, at: epoch, project: 'default', record_id: 'r0', step_id: 's0',
   session_id: null, kind: 'fixture', idempotency_key: null, result_json: null,
@@ -124,7 +137,12 @@ export async function mockDaemon(request: Request, world: WorldName = 'solo-day'
   if (method === 'GET' && pathname === '/v1/needs-you') {
     return Response.json({
       approvals: approvals.map((item, index) => shared && index === 0 ? { ...item, inherited_by: inheritedBy }
-        : world === 'solo-day' ? { ...item, summary: item.summary + '\nTest evidence: fixture verification passed (exit code 0)' } : item),
+        : world === 'solo-day' ? { ...item, summary: item.summary + '\nTest evidence: fixture verification passed (exit code 0)' } : item)
+        // Planning gates carry the proposal diff (WO-27). a2 shows one in every world but degraded, where the
+        // daemon could not read the staged proposal and so sends no field; a1 has an empty diff in hostile.
+        .map((item, index) => world === 'degraded' || fixtureWorld === 'degraded' || forced === 'no-pm-diff' ? item
+          : index === 2 ? { ...item, pm_diff: planningDiff(fixtureWorld === 'hostile') }
+          : index === 1 && fixtureWorld === 'hostile' ? { ...item, pm_diff: '' } : item),
       needs_check: [], waiting_spec_rows: [],
       holds: [{ target: 'default#r1', reason: 'Verifier evidence pending', who: 'owner', since: epoch, record: recordContext[1] }],
       // The fixture 'no-questions' omits the key, as a daemon before N3 does.
