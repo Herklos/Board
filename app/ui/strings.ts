@@ -126,6 +126,7 @@ export const strings = {
   allInboxSubtitle: 'Everything waiting on you, across every project this daemon hosts.',
   stuck: 'Stuck',
   noFilterItems: 'Nothing matches this filter.',
+  reportedEvidence: 'Reported by the agent. HBoard does not run the tests again.',
   approvals: 'Approvals',
   holds: 'Holds',
   approval: 'Approval',

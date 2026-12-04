@@ -3,6 +3,7 @@ shape Labels
   allInboxSubtitle: string
   stuck: string
   noFilterItems: string
+  reportedEvidence: string
   brand: string
   signIn: string
   signOut: string
@@ -1170,8 +1171,10 @@ component InboxView
               text `${labels.questions} ${data.questions.length}`
             button class=Filter aria-pressed=(filter == "stuck") background-color=(filter == "stuck" ? "ink" : "surface") color=(filter == "stuck" ? "surface" : "ink") press=choose("stuck") testId="filter-stuck"
               text `${labels.stuck} ${data.stuckSessions.length}`
-          if shown.length == 0 and data.stuckSessions.length == 0 and not data.stuckUnknown and data.questions.length == 0
+          if data.allCount == 0 and data.stuckSessions.length == 0 and not data.stuckUnknown and data.questions.length == 0
             text labels.emptyInbox color="muted" padding=12 role="status"
+          else if filter != "all" and shown.length == 0 and (filter != "question" or data.questions.length == 0) and (filter != "stuck" or (data.stuckSessions.length == 0 and not data.stuckUnknown))
+            text labels.noFilterItems color="muted" padding=12 role="status"
           for item in shown key=item.key
             link class=InboxCard href=(path("needsItem", item.key) + projectQuery) aria-current=(item.key == selected ? "page" : "false") border-width=(item.key == selected ? 2 : 1) border-color=(item.key == selected ? "accent" : "border") background-color=(item.key == selected ? "accent-wash" : "surface") testId=`inbox-${item.key}`
               row justify-content="space-between" align-items="center" gap=8
@@ -1241,17 +1244,19 @@ component InboxView
                 if verdict.decision != ""
                   column background-color="ground" padding=12 border-radius=12 gap=6
                     text labels.verifier font-weight=600
-                    text verdict.decision overflow-wrap="anywhere"
+                    text verdict.decision align-self="start" background-color=(verdict.decision == "Accepted" or verdict.decision == "accept" or verdict.decision == "accepted" ? "accent-wash" : "amber-wash") color=(verdict.decision == "Accepted" or verdict.decision == "accept" or verdict.decision == "accepted" ? "accent-ink" : "amber-ink") padding=6 border-radius=999 font-weight=600 overflow-wrap="anywhere"
                     if verdict.note != ""
                       text verdict.note overflow-wrap="anywhere" white-space="pre-wrap"
                 if item.evidence != ""
                   column background-color="ground" padding=12 border-radius=12 gap=6
                     text labels.testEvidence font-weight=600
-                    text item.evidence overflow-wrap="anywhere"
-                text (item.kind == "approval" ? labels.agentNotes : labels.whyHold) font-weight=600
-                if item.kind == "approval"
-                  text labels.untrusted color="muted" font-size=13
-                text item.summary white-space="pre-wrap" overflow-wrap="anywhere"
+                    text item.evidence font-family="ui-monospace" white-space="pre-wrap" overflow-wrap="anywhere"
+                    text labels.reportedEvidence color="ink-3" font-size=13
+                column background-color=(item.kind == "approval" ? "ground" : "amber-wash") padding=12 gap=6 border-radius=12 border-left-width=3 border-left-style="solid" border-left-color=(item.kind == "approval" ? "border" : "amber-ink")
+                  text (item.kind == "approval" ? labels.agentNotes : labels.whyHold) font-weight=600
+                  if item.kind == "approval"
+                    text labels.untrusted color="ink-3" font-size=13
+                  text item.summary white-space="pre-wrap" overflow-wrap="anywhere"
                 if item.hash != ""
                   text `${labels.fingerprint} ${item.hash.slice(0, 12)}` color="muted" font-family="ui-monospace" font-size=12
                 InheritanceImpact(impact=item.impact, pending=true)
@@ -1261,6 +1266,9 @@ component InboxView
 
 style Secondary
   background-color="surface" color="ink" border-width=1 border-style="solid" border-color="control-edge" border-radius=10 min-height=44 padding-left=12 padding-right=12
+
+style DecisionPrimary
+  background-color="accent" color="surface" border-width=0 border-radius=10 min-height=48 padding-left=16 padding-right=16 font-weight=600
 
 component DecisionControls
   props
@@ -1301,7 +1309,7 @@ component DecisionControls
         decide(item.key, item.id, intent, item.hash, note.trim())
         cancel()
   view
-    column gap=10
+    column gap=10 margin-top="auto" padding-top=12 border-top-color="border" border-top-width=1 border-top-style="solid"
       if editing
         text (intent == "decline" ? labels.changeNote : labels.reason) font-weight=600
         textarea class=Field aria-label=(intent == "decline" ? labels.changeNote : labels.reason) value=note input=write key=keydown disabled=busy rows=4
@@ -1310,22 +1318,22 @@ component DecisionControls
         row gap=8 flex-wrap="wrap"
           button class=Secondary press=cancel key=keydown disabled=busy
             text labels.cancel
-          button class=Primary press=sendNote key=keydown disabled=busy
+          button class=DecisionPrimary press=sendNote key=keydown disabled=busy
             text (intent == "decline" ? labels.sendRejection : intent == "withdraw" ? (confirm ? labels.confirmWithdraw : labels.withdraw) : labels.reopen)
       else
         row gap=8 flex-wrap="wrap"
           if item.kind == "approval"
-            button class=Secondary press=begin("decline") disabled=busy
+            button class=Secondary min-height=48 press=begin("decline") disabled=busy
               text labels.reject
-            button class=Primary press=decide(item.key, item.id, "approve", item.hash, "") disabled=busy
+            button class=DecisionPrimary press=decide(item.key, item.id, "approve", item.hash, "") disabled=busy testId="approve"
               text labels.approve
           else
-            button class=Primary press=decide(item.key, item.id, "release", "", "") disabled=busy
-              text labels.release
-            button class=Secondary press=begin("reopen") disabled=busy
-              text labels.reopen
-            button class=Secondary press=begin("withdraw") disabled=busy
+            button class=Secondary min-height=48 color="danger" border-color="danger" press=begin("withdraw") disabled=busy
               text labels.withdraw
+            button class=Secondary min-height=48 press=begin("reopen") disabled=busy
+              text labels.reopen
+            button class=DecisionPrimary press=decide(item.key, item.id, "release", "", "") disabled=busy
+              text labels.release
 
 component QuestionsSection
   props
