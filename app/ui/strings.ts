@@ -127,6 +127,8 @@ export const strings = {
   stuck: 'Stuck',
   noFilterItems: 'Nothing matches this filter.',
   reportedEvidence: 'Reported by the agent. HBoard does not run the tests again.',
+  questionKind: 'Question',
+  agentAsks: 'The agent asks',
   approvals: 'Approvals',
   holds: 'Holds',
   approval: 'Approval',

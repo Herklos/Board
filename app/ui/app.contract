@@ -4,6 +4,8 @@ shape Labels
   stuck: string
   noFilterItems: string
   reportedEvidence: string
+  questionKind: string
+  agentAsks: string
   brand: string
   signIn: string
   signOut: string
@@ -1410,18 +1412,21 @@ component QuestionsSection
             box
         column gap=10 testId="questions-list"
           for item in questions key=item.key
-            column class=Card gap=8 padding=14 min-width=0 testId=`question-${item.id}`
+            column class=InboxCard testId=`question-${item.id}`
               row justify-content="space-between" align-items="center" gap=8 flex-wrap="wrap"
+                text labels.questionKind color="accent-ink" font-size=12 font-weight=600 text-transform="uppercase"
                 if item.age != ""
                   text item.age color="muted" font-size=12
               text item.who color="muted" font-size=12 overflow-wrap="anywhere"
               if item.recordId != ""
-                link class=NavLink href=(path("record", item.recordId) + item.projectQuery)
+                link class=NavLink padding-left=0 padding-right=0 font-size=16 font-weight=600 href=(path("record", item.recordId) + item.projectQuery)
                   text item.record overflow-wrap="anywhere"
               else
                 text item.record font-weight=600 overflow-wrap="anywhere"
               text item.step font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
-              text item.question white-space="pre-wrap" overflow-wrap="anywhere"
+              column background-color="ground" border-radius=12 gap=6 padding=12
+                text labels.agentAsks font-weight=600
+                text item.question white-space="pre-wrap" overflow-wrap="anywhere"
               if active == item.id
                 text labels.answerText font-weight=600
                 textarea class=Field aria-label=labels.answerText value=draft input=writeDraft key=keydown disabled=busy rows=4
@@ -1431,7 +1436,7 @@ component QuestionsSection
                 row gap=8 flex-wrap="wrap"
                   button class=Secondary press=cancelAnswer key=keydown disabled=busy
                     text labels.cancel
-                  button class=Primary press=sendAnswer(item.id) key=keydown disabled=busy
+                  button class=DecisionPrimary press=sendAnswer(item.id) key=keydown disabled=busy
                     text labels.sendAnswer
               else
                 button class=Secondary press=begin(item.id) disabled=busy align-self="start"
