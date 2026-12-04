@@ -6,7 +6,7 @@ mod telemetry;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
-use hboard_core::store::telemetry::PresenceEvent;
+use hboard_core::store::telemetry::{PresenceEvent, SessionTelemetry, UsageDelta, UsageHour};
 use hboard_core::store::{
     Agent, Approval, ContentDrift, DocumentPointer, Event, Fact, Hold, LandingLease, Question,
     Record, RecordFilter, ResourceLease, Run, Schedule, Session, SessionLoop, Step, Store,
@@ -152,10 +152,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
          );",
     ),
     (14, "session presence", telemetry::PRESENCE_MIGRATION),
+    (15, "session usage counters", telemetry::USAGE_MIGRATION),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -1164,10 +1165,35 @@ impl Store for SqliteStore {
     fn prune_telemetry(
         &self,
         presence_before: i64,
-        usage_before_day: &str,
+        usage_before_hour: &str,
     ) -> Result<(), StoreError> {
         let c = self.lock()?;
-        telemetry::prune_telemetry(&c, presence_before, usage_before_day)
+        telemetry::prune_telemetry(&c, presence_before, usage_before_hour)
+    }
+
+    fn add_usage(&self, deltas: &[UsageDelta]) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        telemetry::add_usage(&c, deltas)
+    }
+
+    fn list_usage_hours(&self, since_hour: &str) -> Result<Vec<UsageHour>, StoreError> {
+        let c = self.lock()?;
+        telemetry::list_usage_hours(&c, since_hour)
+    }
+
+    fn list_session_telemetry(&self) -> Result<Vec<SessionTelemetry>, StoreError> {
+        let c = self.lock()?;
+        telemetry::list_session_telemetry(&c)
+    }
+
+    fn set_session_tokens(
+        &self,
+        session_id: &str,
+        input: Option<i64>,
+        output: Option<i64>,
+    ) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        telemetry::set_session_tokens(&c, session_id, input, output)
     }
 
     fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {
@@ -2818,9 +2844,30 @@ impl Store for TxView<'_> {
     fn prune_telemetry(
         &self,
         presence_before: i64,
-        usage_before_day: &str,
+        usage_before_hour: &str,
     ) -> Result<(), StoreError> {
-        telemetry::prune_telemetry(self.0, presence_before, usage_before_day)
+        telemetry::prune_telemetry(self.0, presence_before, usage_before_hour)
+    }
+
+    fn add_usage(&self, deltas: &[UsageDelta]) -> Result<(), StoreError> {
+        telemetry::add_usage(self.0, deltas)
+    }
+
+    fn list_usage_hours(&self, since_hour: &str) -> Result<Vec<UsageHour>, StoreError> {
+        telemetry::list_usage_hours(self.0, since_hour)
+    }
+
+    fn list_session_telemetry(&self) -> Result<Vec<SessionTelemetry>, StoreError> {
+        telemetry::list_session_telemetry(self.0)
+    }
+
+    fn set_session_tokens(
+        &self,
+        session_id: &str,
+        input: Option<i64>,
+        output: Option<i64>,
+    ) -> Result<(), StoreError> {
+        telemetry::set_session_tokens(self.0, session_id, input, output)
     }
 
     fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {

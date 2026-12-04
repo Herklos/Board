@@ -1047,7 +1047,7 @@ pub trait Store: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// Add call counts to the session totals and the daily rollup.
+    /// Add call counts to the session totals and the hourly rollup.
     ///
     /// # Errors
     ///
@@ -1057,13 +1057,13 @@ pub trait Store: Send + Sync {
         Ok(())
     }
 
-    /// Daily rollup rows on or after `since_day` (`YYYY-MM-DD`).
+    /// Usage rollup rows in hours on or after `since_hour` (`YYYY-MM-DDTHH`).
     ///
     /// # Errors
     ///
     /// Returns `StoreError::Backend` when the adapter cannot read.
-    fn list_usage_days(&self, since_day: &str) -> Result<Vec<telemetry::UsageDay>, StoreError> {
-        let _ = since_day;
+    fn list_usage_hours(&self, since_hour: &str) -> Result<Vec<telemetry::UsageHour>, StoreError> {
+        let _ = since_hour;
         Ok(Vec::new())
     }
 
@@ -1108,7 +1108,7 @@ pub trait Store: Send + Sync {
     }
 
     /// Delete presence rows older than `presence_before` (epoch seconds), keeping the
-    /// newest row of each session, and usage days before `usage_before_day`.
+    /// newest row of each session, and usage hours before `usage_before_hour`.
     ///
     /// # Errors
     ///
@@ -1116,9 +1116,9 @@ pub trait Store: Send + Sync {
     fn prune_telemetry(
         &self,
         presence_before: i64,
-        usage_before_day: &str,
+        usage_before_hour: &str,
     ) -> Result<(), StoreError> {
-        let _ = (presence_before, usage_before_day);
+        let _ = (presence_before, usage_before_hour);
         Ok(())
     }
 

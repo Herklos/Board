@@ -190,13 +190,16 @@ pub fn board_tool_definitions(include_experimental: bool) -> Vec<Value> {
         match name {
             "join" => props(&json!({
                 "harness": {"type":"string"}, "model": {"type":"string"}, "model_family": {"type":"string"},
-                "team": {"type":"string"}, "role": {"type":"string"}
+                "team": {"type":"string"}, "role": {"type":"string"},
+                "os": {"type":"string"}, "arch": {"type":"string"}, "harness_version": {"type":"string"},
+                "tokens_input": {"type":"integer"}, "tokens_output": {"type":"integer"}
             })),
             "claim_next" | "read_item" => props(&json!({
                 "session_id": {"type":"string"}, "record_id": {"type":"string"}
             })),
             "heartbeat" => props(&json!({
-                "session_id": {"type":"string"}, "step_id": {"type":"string"}
+                "session_id": {"type":"string"}, "step_id": {"type":"string"},
+                "tokens_input": {"type":"integer"}, "tokens_output": {"type":"integer"}
             })),
             "submit" => props(&json!({
                 "session_id": {"type":"string"}, "step_id": {"type":"string"},

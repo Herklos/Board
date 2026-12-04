@@ -287,3 +287,113 @@ fn prune_drops_old_rows_but_keeps_each_sessions_newest() {
     assert!(rows.iter().any(|row| row.session_id == sid));
     let _ = format_epoch(0);
 }
+
+// ---- item 2: usage counters ----
+
+use hboard_core::engine::telemetry::UsageSummary;
+
+#[test]
+fn counters_flush_per_session_and_into_the_hourly_rollup() {
+    let path = temp_db("usage");
+    let clock = Arc::new(FakeClock::new(T0));
+    let (engine, store) = open(&path, &clock);
+    let token = enroll(&store, "laptop");
+    let sid = join(&engine, &token, "j1");
+    for _ in 0..3 {
+        engine.note_call(&sid, "submit");
+    }
+    engine.note_call(&sid, "claim_next");
+    // Names outside the fixed tool list and calls without a session are not counted.
+    engine.note_call(&sid, "invented_tool");
+    engine.note_call("", "submit");
+    // Nothing is written until a flush: the call path stays free of writes.
+    assert_eq!(store.list_usage_hours("0").unwrap().len(), 0);
+    engine.flush_usage().unwrap();
+    engine.flush_usage().unwrap();
+    let rows = store.list_usage_hours("0").unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let telemetry = store.list_session_telemetry().unwrap();
+    assert_eq!(telemetry.len(), 1);
+    assert_eq!(telemetry.first().unwrap().calls, 4);
+
+    // Later hours land in their own rows; the windows are hour aligned.
+    clock.advance(30 * 3600);
+    engine.note_call(&sid, "submit");
+    engine.flush_usage().unwrap();
+    let now = clock.now_epoch();
+    let rows = store.list_usage_hours("0").unwrap();
+    let summary = UsageSummary::from_rows(&rows, "builder-laptop", now);
+    assert_eq!(summary.calls_24h, 1);
+    assert_eq!(summary.calls_7d, 5);
+    assert_eq!(summary.submits_7d, 4);
+    assert_eq!(summary.by_tool.get("submit"), Some(&4));
+    assert_eq!(summary.by_tool.get("claim_next"), Some(&1));
+    assert_eq!(summary.by_tool.get("invented_tool"), None);
+    let other = UsageSummary::from_rows(&rows, "nobody", now);
+    assert_eq!(other, UsageSummary::default());
+}
+
+#[test]
+fn a_flush_for_an_unknown_session_is_dropped_and_old_hours_are_pruned() {
+    let path = temp_db("usage-prune");
+    let clock = Arc::new(FakeClock::new(T0));
+    let (engine, store) = open(&path, &clock);
+    let token = enroll(&store, "laptop");
+    let sid = join(&engine, &token, "j1");
+    engine.note_call("sess-that-does-not-exist", "submit");
+    engine.flush_usage().unwrap();
+    assert_eq!(store.list_usage_hours("0").unwrap().len(), 0);
+
+    engine.note_call(&sid, "submit");
+    engine.flush_usage().unwrap();
+    assert_eq!(store.list_usage_hours("0").unwrap().len(), 1);
+    // 31 days on, the hour is older than the 30 day retention.
+    clock.advance(31 * 86_400);
+    engine.telemetry_startup().unwrap();
+    assert_eq!(store.list_usage_hours("0").unwrap().len(), 0);
+    // The per-session total is part of the session row and stays.
+    assert_eq!(
+        store
+            .list_session_telemetry()
+            .unwrap()
+            .first()
+            .unwrap()
+            .calls,
+        1
+    );
+}
+
+#[test]
+fn reported_tokens_replace_earlier_totals_and_absent_sides_stay_absent() {
+    let path = temp_db("tokens");
+    let clock = Arc::new(FakeClock::new(T0));
+    let (engine, store) = open(&path, &clock);
+    let token = enroll(&store, "laptop");
+    let sid = join(&engine, &token, "j1");
+    let row = |store: &SqliteStore| store.list_session_telemetry().unwrap().pop().unwrap();
+    assert_eq!(row(&store).tokens_input, None);
+    assert_eq!(row(&store).tokens_output, None);
+    engine
+        .report_host(
+            &sid,
+            &hboard_core::engine::telemetry::HostReport {
+                tokens_input: Some(100),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(row(&store).tokens_input, Some(100));
+    assert_eq!(row(&store).tokens_output, None);
+    engine
+        .report_host(
+            &sid,
+            &hboard_core::engine::telemetry::HostReport {
+                tokens_input: Some(250),
+                tokens_output: Some(40),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(row(&store).tokens_input, Some(250));
+    assert_eq!(row(&store).tokens_output, Some(40));
+}

@@ -296,7 +296,9 @@ async fn joined_sessions_expose_attach_in_wire_order() {
     ];
     for session in sessions {
         assert_eq!(session.json_field("session_adapter"), "attach");
-        assert_eq!(session.as_object().unwrap().len(), keys.len());
+        // WO-37 adds keys after the original ones: the original keys keep their
+        // names, types and wire order as a prefix of the object.
+        assert!(session.as_object().unwrap().len() >= keys.len());
         let fields = keys.map(|key| {
             format!(
                 r#""{key}":{}"#,
@@ -304,7 +306,7 @@ async fn joined_sessions_expose_attach_in_wire_order() {
             )
         });
         assert!(
-            body.contains(&format!("{{{}}}", fields.join(","))),
+            body.contains(&format!("{{{}", fields.join(","))),
             "{session}"
         );
     }

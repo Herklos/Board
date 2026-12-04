@@ -19,7 +19,9 @@ use hboard_core::{
     engine::{
         clock::parse_epoch,
         machine::Engine,
-        telemetry::{agent_intervals, merge_intervals, Interval, Uptime},
+        telemetry::{
+            agent_intervals, hour_of, merge_intervals, Interval, TokenTotals, Uptime, UsageSummary,
+        },
     },
     store::content::{capability_names, sqlite_content_capabilities},
     store::{Session, StoreError},
@@ -393,24 +395,29 @@ pub(super) async fn agents_all(
                 row.live_session_count,
                 row.projects,
                 row.machines,
-                row.intervals,
+                (row.intervals, row.usage_summary, row.token_totals),
             );
         }
     }
     let rows: Vec<_> = identities
         .into_iter()
         .map(|(id, row)| {
-            json!({
+            let mut identity = json!({
                 "id": id,
                 "machines": row.machines.into_values().collect::<Vec<_>>(),
                 "projects": row.projects,
                 "total_live_sessions": row.total_live_sessions,
+                "usage": row.usage.to_json(),
                 "uptime": Uptime::from_intervals(
                     &merge_intervals(row.intervals, now, None),
                     now,
                 )
                 .to_json(),
-            })
+            });
+            if let (Some(tokens), Some(object)) = (row.tokens.to_json(), identity.as_object_mut()) {
+                object.insert("tokens".into(), tokens);
+            }
+            identity
         })
         .collect();
     Json(json!({ "identities": rows })).into_response()
@@ -422,6 +429,8 @@ struct AllIdentity {
     projects: Vec<AgentProject>,
     total_live_sessions: usize,
     intervals: Vec<Interval>,
+    usage: UsageSummary,
+    tokens: TokenTotals,
 }
 
 impl AllIdentity {
@@ -430,10 +439,12 @@ impl AllIdentity {
         count: usize,
         projects: [AgentProject; 1],
         [machine]: [Value; 1],
-        intervals: Vec<Interval>,
+        (intervals, usage, tokens): (Vec<Interval>, UsageSummary, TokenTotals),
     ) {
         self.total_live_sessions += count;
         self.intervals.extend(intervals);
+        self.usage.merge(&usage);
+        self.tokens.add(tokens.input, tokens.output);
         self.projects.extend(projects);
         let name = machine.json_field("name").as_str().unwrap_or_default();
         let existing = self
@@ -495,9 +506,16 @@ struct AgentIdentity {
     live_session_count: usize,
     machines: [Value; 1],
     projects: [AgentProject; 1],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: Option<Value>,
     uptime: Value,
+    usage: Value,
     #[serde(skip)]
     intervals: Vec<Interval>,
+    #[serde(skip)]
+    usage_summary: UsageSummary,
+    #[serde(skip)]
+    token_totals: TokenTotals,
 }
 
 #[derive(Serialize)]
@@ -522,6 +540,10 @@ struct AgentSession {
     model: String,
     model_family: String,
     started_at: String,
+    // WO-37 additions follow the original keys, so older readers see the same prefix.
+    calls: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: Option<Value>,
 }
 
 fn agent_directory(
@@ -534,6 +556,19 @@ fn agent_directory(
     // Advisory: bring presence up to date; a failure leaves the history as stored.
     let _ = engine.presence_sync();
     let presence = engine.store.list_presence().unwrap_or_default();
+    // Counts noted since the last sweep are written first so the figures are current.
+    let _ = engine.flush_usage();
+    let telemetry: HashMap<_, _> = engine
+        .store
+        .list_session_telemetry()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| (row.session_id.clone(), row))
+        .collect();
+    let usage_rows = engine
+        .store
+        .list_usage_hours(&hour_of(now.saturating_sub(167 * 3600)))
+        .unwrap_or_default();
     let inactivity_secs = engine.config.lease.inactivity_secs.max(1);
     let mut sessions_by_identity: HashMap<_, Vec<_>> = HashMap::new();
     for session in engine.store.list_sessions()? {
@@ -546,22 +581,33 @@ fn agent_directory(
     let mut session_counts = HashMap::new();
     let mut identities = Vec::new();
     for agent in engine.store.list_agents_with_revoked()? {
+        let mut token_totals = TokenTotals::default();
         let sessions: Vec<_> = sessions_by_identity
             .remove(&agent.id)
             .unwrap_or_default()
             .into_iter()
             .filter(|session| agent.revoked_at.is_none() && session.role == agent.role)
-            .map(|session| AgentSession {
-                health: session_status(&session, now, inactivity_secs),
-                work_loop: session_loop(engine, &session.id),
-                session_adapter: include_adapter.then(|| session.adapter()),
-                harness: session.harness,
-                id: session.id,
-                last_seen_at: session.last_call_at,
-                machine: session.machine,
-                model: session.model,
-                model_family: session.model_family,
-                started_at: session.joined_at,
+            .map(|session| {
+                let reported = telemetry.get(&session.id).cloned().unwrap_or_default();
+                token_totals.add(reported.tokens_input, reported.tokens_output);
+                let session_tokens = TokenTotals {
+                    input: reported.tokens_input,
+                    output: reported.tokens_output,
+                };
+                AgentSession {
+                    calls: reported.calls,
+                    tokens: session_tokens.to_json(),
+                    health: session_status(&session, now, inactivity_secs),
+                    work_loop: session_loop(engine, &session.id),
+                    session_adapter: include_adapter.then(|| session.adapter()),
+                    harness: session.harness,
+                    id: session.id,
+                    last_seen_at: session.last_call_at,
+                    machine: session.machine,
+                    model: session.model,
+                    model_family: session.model_family,
+                    started_at: session.joined_at,
+                }
             })
             .collect();
         let count = sessions.len();
@@ -572,9 +618,14 @@ fn agent_directory(
             .map(parse_epoch)
             .filter(|epoch| *epoch > 0);
         let intervals = agent_intervals(&presence, &agent.id, now, revoked);
+        let usage_summary = UsageSummary::from_rows(&usage_rows, &agent.id, now);
         identities.push(AgentIdentity {
             uptime: Uptime::from_intervals(&intervals, now).to_json(),
             intervals,
+            usage: usage_summary.to_json(),
+            usage_summary,
+            tokens: token_totals.to_json(),
+            token_totals,
             id: agent.id,
             live_session_count: count,
             machines: [json!({
@@ -592,35 +643,49 @@ fn agent_directory(
         });
     }
 
-    let mut role_names: Vec<_> = board.roles.roles.iter().collect();
-    role_names.sort_unstable_by_key(|(name, _)| *name);
-    let roles: Vec<_> = role_names.into_iter().map(|(name, role)| {
-        let mut teams: Vec<_> = board.teams.teams.iter()
-            .filter(|(_, team)| team.roles.contains(name))
-            .map(|(name, _)| name)
-            .collect();
-        teams.sort_unstable();
-        let count = session_counts.get(name).copied().unwrap_or_default();
-        json!({
-            "name": name,
-            "title": role.title.as_ref().unwrap_or(name),
-            "description": role.description,
-            "tools": role.tools,
-            "reads": role.reads,
-            "writes": role.writes,
-            "independent_of": role.independent_of,
-            "teams": teams,
-            "live_session_count": count,
-            "health": {
-                "missing_description": role.description.as_deref().is_none_or(|text| text.trim().is_empty()),
-                "no_live_session": count == 0,
-            },
-        })
-    }).collect();
+    let roles = role_views(board, &session_counts);
     Ok(AgentDirectory {
         project,
         quiet_after_secs: inactivity_secs / 2,
         roles,
         identities,
     })
+}
+
+/// Role entries of the agent directory, sorted by name.
+fn role_views(
+    board: &hboard_core::config::workflows::BoardConfig,
+    session_counts: &HashMap<String, usize>,
+) -> Vec<Value> {
+    let mut role_names: Vec<_> = board.roles.roles.iter().collect();
+    role_names.sort_unstable_by_key(|(name, _)| *name);
+    role_names
+        .into_iter()
+        .map(|(name, role)| {
+            let mut teams: Vec<_> = board
+                .teams
+                .teams
+                .iter()
+                .filter(|(_, team)| team.roles.contains(name))
+                .map(|(name, _)| name)
+                .collect();
+            teams.sort_unstable();
+            let count = session_counts.get(name).copied().unwrap_or_default();
+            json!({
+                "name": name,
+                "title": role.title.as_ref().unwrap_or(name),
+                "description": role.description,
+                "tools": role.tools,
+                "reads": role.reads,
+                "writes": role.writes,
+                "independent_of": role.independent_of,
+                "teams": teams,
+                "live_session_count": count,
+                "health": {
+                    "missing_description": role.description.as_deref().is_none_or(|text| text.trim().is_empty()),
+                    "no_live_session": count == 0,
+                },
+            })
+        })
+        .collect()
 }

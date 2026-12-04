@@ -2101,6 +2101,7 @@ async fn run_daemon(
     let sweeping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let last_sweep = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let sweeper_engines = engines.clone();
+    let sweeper_engines_for_flush = engines.clone();
     let sweeper_stores = stores.clone();
     let sweeper_projects: Vec<(String, String)> = projects
         .iter()
@@ -2308,6 +2309,10 @@ async fn run_daemon(
     while sweeping.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < deadline
     {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // WO-37: write the call counts still held in memory before the checkpoint.
+    for e in &sweeper_engines_for_flush {
+        let _ = e.flush_usage();
     }
     for s in &stores {
         let _ = s.checkpoint_truncate();

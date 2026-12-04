@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use super::clock::format_epoch;
 use super::machine::Engine;
-use crate::store::telemetry::PresenceEvent;
+use crate::store::telemetry::{PresenceEvent, UsageHour};
 use crate::store::{Session, StoreError};
 
 /// Presence kinds.
@@ -29,7 +29,7 @@ pub const WINDOW_SECS: i64 = 30 * 86_400;
 pub const MAX_INTERVALS: usize = 200;
 /// Presence rows older than this are pruned.
 pub const PRESENCE_RETENTION_SECS: i64 = 90 * 86_400;
-/// Daily usage rows older than this are pruned.
+/// Hourly usage rows older than this are pruned.
 pub const USAGE_RETENTION_SECS: i64 = 30 * 86_400;
 /// Pruning runs at most this often.
 const PRUNE_EVERY_SECS: i64 = 86_400;
@@ -273,6 +273,100 @@ impl HostReport {
     }
 }
 
+/// Call counts for one agent, from the hourly rollup.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageSummary {
+    /// Calls in the current UTC hour and the 23 before it.
+    pub calls_24h: i64,
+    /// Calls in the current UTC hour and the 167 before it.
+    pub calls_7d: i64,
+    /// `submit` calls in the same 7 day window, accepted or refused.
+    pub submits_7d: i64,
+    /// Calls per tool in the same 7 day window.
+    pub by_tool: BTreeMap<String, i64>,
+}
+
+impl UsageSummary {
+    /// Sum the rows of `agent_id`.
+    #[must_use]
+    pub fn from_rows(rows: &[UsageHour], agent_id: &str, now: i64) -> Self {
+        let since_24h = hour_of(now.saturating_sub(23 * 3600));
+        let since_7d = hour_of(now.saturating_sub(167 * 3600));
+        let mut out = Self::default();
+        for row in rows.iter().filter(|row| row.agent_id == agent_id) {
+            if row.hour >= since_24h {
+                out.calls_24h += row.calls;
+            }
+            if row.hour >= since_7d {
+                out.calls_7d += row.calls;
+                if row.tool == "submit" {
+                    out.submits_7d += row.calls;
+                }
+                *out.by_tool.entry(row.tool.clone()).or_insert(0) += row.calls;
+            }
+        }
+        out
+    }
+
+    /// Add another summary, for an agent that works in several projects.
+    pub fn merge(&mut self, other: &Self) {
+        self.calls_24h += other.calls_24h;
+        self.calls_7d += other.calls_7d;
+        self.submits_7d += other.submits_7d;
+        for (tool, calls) in &other.by_tool {
+            *self.by_tool.entry(tool.clone()).or_insert(0) += calls;
+        }
+    }
+
+    /// The wire form of the `usage` object.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "calls_24h": self.calls_24h,
+            "calls_7d": self.calls_7d,
+            "submits_7d": self.submits_7d,
+            "by_tool": self.by_tool,
+        })
+    }
+}
+
+/// Token totals the harnesses reported. A side stays `None` until one reports it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenTotals {
+    /// Input tokens.
+    pub input: Option<i64>,
+    /// Output tokens.
+    pub output: Option<i64>,
+}
+
+impl TokenTotals {
+    /// Add reported values. An absent side adds nothing and stays absent.
+    pub fn add(&mut self, input: Option<i64>, output: Option<i64>) {
+        if let Some(value) = input {
+            *self.input.get_or_insert(0) += value;
+        }
+        if let Some(value) = output {
+            *self.output.get_or_insert(0) += value;
+        }
+    }
+
+    /// The `tokens` object, or `None` when nothing was reported.
+    #[must_use]
+    pub fn to_json(&self) -> Option<serde_json::Value> {
+        if self.input.is_none() && self.output.is_none() {
+            return None;
+        }
+        let mut object = serde_json::Map::new();
+        if let Some(value) = self.input {
+            object.insert("input".into(), value.into());
+        }
+        if let Some(value) = self.output {
+            object.insert("output".into(), value.into());
+        }
+        Some(serde_json::Value::Object(object))
+    }
+}
+
 /// In-memory state the engine keeps between sweeper passes.
 #[derive(Debug, Default)]
 pub struct TelemetryState {
@@ -303,8 +397,10 @@ pub const COUNTED_TOOLS: &[&str] = &[
     "landing_record",
 ];
 
-fn day_of(epoch: i64) -> String {
-    format_epoch(epoch).chars().take(10).collect()
+/// UTC hour bucket, `YYYY-MM-DDTHH`.
+#[must_use]
+pub fn hour_of(epoch: i64) -> String {
+    format_epoch(epoch).chars().take(13).collect()
 }
 
 impl Engine {
@@ -420,7 +516,7 @@ impl Engine {
         self.telemetry.last_prune.store(now, Ordering::SeqCst);
         self.store.prune_telemetry(
             now.saturating_sub(PRESENCE_RETENTION_SECS),
-            &day_of(now.saturating_sub(USAGE_RETENTION_SECS)),
+            &hour_of(now.saturating_sub(USAGE_RETENTION_SECS)),
         )
     }
 
@@ -445,10 +541,10 @@ impl Engine {
         let Some(tool) = COUNTED_TOOLS.iter().find(|known| **known == tool) else {
             return;
         };
-        let day = day_of(self.clock.now_epoch());
+        let hour = hour_of(self.clock.now_epoch());
         if let Ok(mut pending) = self.telemetry.pending.lock() {
             *pending
-                .entry((day, session_id.to_owned(), (*tool).to_owned()))
+                .entry((hour, session_id.to_owned(), (*tool).to_owned()))
                 .or_insert(0) += 1;
         }
     }
@@ -470,8 +566,8 @@ impl Engine {
         let deltas: Vec<_> = taken
             .iter()
             .map(
-                |((day, session_id, tool), calls)| crate::store::telemetry::UsageDelta {
-                    day: day.clone(),
+                |((hour, session_id, tool), calls)| crate::store::telemetry::UsageDelta {
+                    hour: hour.clone(),
                     session_id: session_id.clone(),
                     tool: tool.clone(),
                     calls: *calls,

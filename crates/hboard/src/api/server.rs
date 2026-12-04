@@ -16,6 +16,7 @@ use std::sync::Arc;
 use hboard_core::engine::clock::{format_epoch, parse_epoch, SharedClock};
 use hboard_core::engine::machine::{Engine, EngineError};
 use hboard_core::engine::pm::{self, LinkItem};
+use hboard_core::engine::telemetry::HostReport;
 use hboard_core::store::{Approval, Record, RecordFilter, Step, Store, StoreError};
 
 use crate::hlog;
@@ -1121,6 +1122,7 @@ async fn call_tool(
         let result = if let Err(error) = engine.authenticate_call(token, sid) {
             Err(error)
         } else {
+            engine.note_call(sid, "wait_for_work");
             crate::work_wait::run_wait_call(&state, &engine, sid, requested).await
         };
         return finish_call(&engine, &tool, started, result);
@@ -1367,6 +1369,11 @@ fn dispatch(
     // B8: every call authenticates the role token, so a revoked or
     // rotated-out token is refused on its next call with bad_token.
     let agent = engine.authenticate_call(token, sid)?;
+    // WO-37: counted in memory only, and only after authentication, so an
+    // unauthenticated caller cannot grow the counters.
+    if tool != "join" {
+        engine.note_call(sid, tool);
+    }
     if matches!(tool, "landing_acquire" | "landing_record")
         && (!hboard_mcp::tools::experimental_enabled()
             || !engine
@@ -1382,21 +1389,40 @@ fn dispatch(
         }));
     }
     match tool {
-        "join" => engine.join(
-            token,
-            body.get("harness").and_then(|v| v.as_str()).unwrap_or(""),
-            body.get("model").and_then(|v| v.as_str()).unwrap_or(""),
-            body.get("model_family").and_then(|v| v.as_str()),
-            body.get("team").and_then(|v| v.as_str()).unwrap_or(""),
-            body.get("role").and_then(|v| v.as_str()).unwrap_or(""),
-            key,
-        ),
+        "join" => {
+            let result = engine.join(
+                token,
+                body.get("harness").and_then(|v| v.as_str()).unwrap_or(""),
+                body.get("model").and_then(|v| v.as_str()).unwrap_or(""),
+                body.get("model_family").and_then(|v| v.as_str()),
+                body.get("team").and_then(|v| v.as_str()).unwrap_or(""),
+                body.get("role").and_then(|v| v.as_str()).unwrap_or(""),
+                key,
+            )?;
+            // WO-37: self-reported host details and token totals are advisory; a
+            // failure to store them never fails the join.
+            if let Some(new_sid) = result.get("session_id").and_then(Value::as_str) {
+                engine.note_call(new_sid, "join");
+                let _ = engine.report_host(new_sid, &HostReport::from_body(body));
+            }
+            Ok(result)
+        }
         "claim_next" => engine.claim_next(sid, body.get("record_id").and_then(|v| v.as_str()), key),
-        "heartbeat" => engine.heartbeat(
-            sid,
-            body.get("step_id").and_then(|v| v.as_str()).unwrap_or(""),
-            key,
-        ),
+        "heartbeat" => {
+            // Token totals may ride on a heartbeat; host details belong to the join.
+            let report = HostReport {
+                os: None,
+                arch: None,
+                harness_version: None,
+                ..HostReport::from_body(body)
+            };
+            let _ = engine.report_host(sid, &report);
+            engine.heartbeat(
+                sid,
+                body.get("step_id").and_then(|v| v.as_str()).unwrap_or(""),
+                key,
+            )
+        }
         "submit" => engine.submit(
             sid,
             body.get("step_id").and_then(|v| v.as_str()).unwrap_or(""),

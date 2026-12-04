@@ -22,11 +22,11 @@ pub struct PresenceEvent {
     pub reason: String,
 }
 
-/// A batch increment of engine calls, attributed to the UTC day it happened on.
+/// A batch increment of engine calls, attributed to the UTC hour it happened in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageDelta {
-    /// UTC day, `YYYY-MM-DD`.
-    pub day: String,
+    /// UTC hour, `YYYY-MM-DDTHH`.
+    pub hour: String,
     /// Session that made the calls.
     pub session_id: String,
     /// Tool name from the fixed tool list.
@@ -35,16 +35,16 @@ pub struct UsageDelta {
     pub calls: i64,
 }
 
-/// One row of the per-agent daily rollup.
+/// One row of the per-agent usage rollup. Hour buckets sum to days and to rolling windows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UsageDay {
-    /// UTC day, `YYYY-MM-DD`.
-    pub day: String,
+pub struct UsageHour {
+    /// UTC hour, `YYYY-MM-DDTHH`.
+    pub hour: String,
     /// Agent the calls are attributed to.
     pub agent_id: String,
     /// Tool name.
     pub tool: String,
-    /// Calls on that day.
+    /// Calls in that hour.
     pub calls: i64,
 }
 
