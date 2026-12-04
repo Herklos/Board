@@ -47,7 +47,7 @@ test "Needs you says stuck sessions could not load"
 test "Needs you shows a passed question with its answer field"
   answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
   answer source inbox with {"aggregate":false,"fallback":false,"groups":[],"totalsText":"","totalCount":0,"loadedAt":0,"ok":true,"unauthorized":false,"rule":"","next":"","items":[],"waiting":[],"allCount":0,"approvalCount":0,"holdCount":0,"stuckSessions":[],"stuckUnknown":false,"questions":[{"key":"question:q-1","id":"q-1","who":"Asked by sess-1","step":"Build","record":"Fix the gate","recordId":"default#1","projectQuery":"?project=default","age":"2 min ago","question":"which file?"}]}
-  at "/?project=default"
+  at "/needs/question%3Aq-1?project=default"
   clock settle
   expect tree has "questions-list"
   expect tree has "question-q-1"

@@ -120,7 +120,12 @@ try {
       const list = page.getByTestId('inbox-list');
       await list.waitFor();
       const cards = list.locator('a[data-testid^="inbox-"]');
-      assert.equal(await cards.count(), 5);
+      assert.equal(await cards.count(), 7);
+      await list.getByTestId('filter-questions').click();
+      assert.equal(await cards.count(), 2);
+      assert.equal(await list.locator('[data-testid^="inbox-question:"]').count(), 2);
+      await list.getByTestId('filter-stuck').click();
+      assert.equal(await cards.count(), 0);
       await page.getByRole('button', { name: 'Holds 1' }).click();
       assert.equal(await cards.count(), 1);
       await page.getByRole('button', { name: 'Approvals 4' }).click();

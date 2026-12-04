@@ -28,11 +28,11 @@ try {
         await context.addCookies([{ name: 'hboard_ui', value: 'fake-session', url: server.url.href }]);
         const page = await context.newPage();
         await page.goto(new URL('/app/?project=default&inbox=all', server.url).href);
-        await page.getByTestId('inbox-project-error').getByText('scratch: store_error', { exact: true }).waitFor();
+        await page.getByTestId('inbox-project-error').getByText('scratch: Count unknown (store_error)', { exact: true }).waitFor();
         const rows = page.getByTestId('inbox-all-item');
         assert.equal(await rows.count(), 3);
         assert.match(await rows.nth(1).getAttribute('href') ?? '', /[?&]project=secondary(?:&|$)/);
-        assert.equal(await page.getByRole('status').filter({ hasText: 'scratch: store_error' }).count(), 1);
+        assert.equal(await page.getByRole('status').filter({ hasText: 'scratch: Count unknown (store_error)' }).count(), 1);
         await rows.nth(1).focus();
         assert(await rows.nth(1).evaluate(node => document.activeElement === node), 'Aggregate links must be keyboard-focusable');
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

@@ -45,7 +45,7 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
     '/app/new', 'All 7', 'Approvals 4', 'Holds 1', 'Questions 2', 'Stuck 0',
     '/app/needs/approval%3Aa0', '/app/needs/approval%3Aa1', '/app/needs/approval%3Aa2',
     '/app/needs/approval%3Aa3', '/app/needs/hold%3Adefault%23r1',
-    '/app/board/r0', 'Answer', '/app/board/r1', 'Answer',
+    '/app/needs/question%3Aq-0', '/app/needs/question%3Aq-1',
   ];
   const screens = [
     ['/app/', ['/app/new', '/app/', '/app/', ...inboxControls.slice(1)], 'All 7'],
@@ -135,7 +135,7 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
       await page.goto(new URL('/app/?project=default&inbox=all', origin).href);
       await page.getByTestId('inbox-all').waitFor();
       await page.getByTestId('inbox-all-totals').waitFor();
-      await page.getByTestId('inbox-project-error').getByText('scratch: store_error', { exact: true }).waitFor();
+      await page.getByTestId('inbox-project-error').getByText('scratch: Count unknown (store_error)', { exact: true }).waitFor();
       const row = page.getByTestId('inbox-all-item').first();
       await row.focus();
       assert(await row.evaluate(node => node === document.activeElement), 'Aggregate item is not keyboard-focusable');
@@ -167,8 +167,9 @@ export async function checkLoopAccessibility(browser: Browser, origin: string | 
       await page.getByText('0 submitted, 3 rounds without progress', { exact: true }).waitFor();
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
       await page.goto(new URL('/app/', origin).href);
-      const section = page.getByTestId('stuck-sessions');
-      await section.getByRole('heading', { name: 'Stuck sessions', exact: true }).waitFor();
+      await page.getByTestId('stuck-sessions').getByRole('link').first().click();
+      const section = page.getByTestId('inbox-detail');
+      await section.getByRole('link', { name: 'Open in Agents', exact: true }).waitFor();
       const record = section.getByRole('link', { name: 'Record r0', exact: true });
       await record.focus();
       assert(await record.evaluate(node => node === document.activeElement));
