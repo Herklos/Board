@@ -169,3 +169,35 @@ fi
 ```text
 untested: no key
 ```
+
+## 8. Billing guard
+
+**Untested: no key.** This run has no observed real-provider identifier
+or field from `GET /session/{id}` for PL-85. The provider selection in a
+prompt does not establish credential provenance.
+
+```sh
+if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
+  printf '%s\n' 'untested: no key'
+fi
+```
+
+```text
+untested: no key
+```
+
+## Recommendation
+
+Start PL-88 against the classic surface with a narrow version gate.
+Pin exactly `1.19.6` initially and treat `>=1.19.6,<1.20.0` as the
+candidate range for later validation of each patch. Implement bounded
+permission handling and SSE reconnect with session reconciliation first.
+Keep the per-role server count bounded and measure process-tree memory
+on the deployment host before choosing a default. Run with an API key
+before enabling paid unattended work and verify the billing guard
+independently of the requested model.
+
+Still untested are real providers, pending permission rejection and
+scoped edit and shell rules, real context recall and token usage,
+version-upgrade recovery, durable event replay, the `/api/...` surface,
+abort latency and lease cleanup, and the reported billing-provider field.
