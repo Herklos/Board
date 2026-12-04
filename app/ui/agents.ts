@@ -3,6 +3,8 @@ import { asObject, sanitizeText } from './text';
 import { loopCopy, loopReasons } from './strings';
 import { formatUptime, parseInstant, shownTime } from './time';
 
+const DAY = 86_400_000;
+
 export interface AgentFlag { text: string }
 export interface AgentRole {
   key: string;
@@ -26,7 +28,10 @@ export interface AgentMachine {
   name: string;
   lastSeen: string;
   revoked: boolean;
+  details: string;
 }
+export interface UpSegment { key: string; up: boolean; grow: number }
+export interface UsageTool { key: string; name: string; count: string; grow: number }
 export interface AgentSession {
   key: string;
   harness: string;
@@ -42,6 +47,9 @@ export interface AgentSession {
   stuck: boolean;
   uptime: string;
   tasks: string;
+  calls: string;
+  tokens: string;
+  hostDetails: string;
 }
 export interface AgentProject {
   key: string;
@@ -68,6 +76,20 @@ export interface AgentIdentity {
   stuck: boolean;
   online: boolean;
   initial: string;
+  uptimeKnown: boolean;
+  since: string;
+  up24: string;
+  up7: string;
+  up30: string;
+  strip: UpSegment[];
+  usageKnown: boolean;
+  calls24: string;
+  calls7: string;
+  submits7: string;
+  tools: UsageTool[];
+  tokensKnown: boolean;
+  tokensIn: string;
+  tokensOut: string;
 }
 export interface AgentsView {
   ok: boolean;
@@ -88,6 +110,54 @@ export interface AgentsView {
 const text = (value: unknown) => typeof value === 'string' ? sanitizeText(value) : '';
 const list = (value: unknown) => Array.isArray(value) ? value.map(text).filter(Boolean).join(', ') : '';
 const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? String(value) : '0';
+
+
+const whole = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const grouped = (value: number) => value.toLocaleString('en-US');
+export function shownDuration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return seconds > 0 ? 'Under 1 min' : '0 min';
+  if (minutes < 60) return minutes + ' min';
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return hours + ' h' + (minutes % 60 > 0 && hours < 10 ? ' ' + minutes % 60 + ' min' : '');
+  return Math.floor(hours / 24) + ' d ' + hours % 24 + ' h';
+}
+const share = (seconds: unknown, window: number) => whole(seconds)
+  ? shownDuration(seconds) + ' · ' + Math.min(100, Math.round(seconds / window * 100)) + '%' : 'unknown';
+
+// The last 30 days as alternating up and down stretches, weighted by minutes, for one strip.
+export function uptimeStrip(intervals: unknown, now: number): UpSegment[] {
+  const start = now - 30 * DAY;
+  const spans = (Array.isArray(intervals) ? intervals : []).flatMap(row => {
+    const item = asObject(row);
+    const from = parseInstant(item.from);
+    const to = item.to === null || item.to === undefined ? now : parseInstant(item.to);
+    if (from === null || to === null) return [];
+    const low = Math.max(from, start);
+    const high = Math.min(to, now);
+    return high > low ? [[low, high] as const] : [];
+  }).sort((a, b) => a[0] - b[0]);
+  const parts: UpSegment[] = [];
+  let at = start;
+  const push = (up: boolean, from: number, to: number) => {
+    const grow = Math.round((to - from) / 60_000);
+    if (grow >= 1) parts.push({ key: 'u' + parts.length, up, grow });
+  };
+  for (const [low, high] of spans) {
+    if (low > at) push(false, at, low);
+    if (high > Math.max(at, low)) push(true, Math.max(at, low), high);
+    at = Math.max(at, high);
+  }
+  if (now > at) push(false, at, now);
+  return parts.length > 0 ? parts : [{ key: 'u0', up: false, grow: 1 }];
+}
+const hostLine = (item: Record<string, unknown>) =>
+  [text(item.os), text(item.arch), text(item.harness_version) ? 'v' + text(item.harness_version) : ''].filter(Boolean).join(' · ');
+const tokenLine = (value: unknown) => {
+  const tokens = asObject(value);
+  const parts = [whole(tokens.input) ? 'in ' + grouped(tokens.input) : '', whole(tokens.output) ? 'out ' + grouped(tokens.output) : ''];
+  return parts.filter(Boolean).join(' · ');
+};
 
 const empty = (): AgentsView => ({
   ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
@@ -181,6 +251,7 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
         name: text(machine.name) || 'unknown',
         lastSeen: shownTime(machine.last_seen_at, now),
         revoked: machine.revoked_at !== null && machine.revoked_at !== undefined && machine.revoked_at !== '',
+        details: hostLine(machine),
       };
     });
     const projects = (Array.isArray(identity.projects) ? identity.projects : []).map((row, projectIndex) => {
@@ -196,6 +267,9 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
           started: shownTime(session.started_at, now),
           uptime: formatUptime(session.started_at, now),
           lastSeen: shownTime(session.last_seen_at, now),
+          calls: whole(session.calls) ? grouped(session.calls) : '',
+          tokens: tokenLine(session.tokens),
+          hostDetails: hostLine(session),
           ...health(session.health),
           ...presentLoop(session.loop),
         };
@@ -223,9 +297,31 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
     const liveHosts = [...new Set(sessions.map(session => session.machine))].filter(name => name !== 'unknown');
     const hostNames = liveHosts.length > 0 ? liveHosts
       : machines.filter(machine => !machine.revoked).map(machine => machine.name).filter(name => name !== 'unknown');
+    const up = asObject(identity.uptime);
+    const uptimeKnown = Object.keys(up).length > 0;
+    const usage = asObject(identity.usage);
+    const byTool = asObject(usage.by_tool);
+    const top = Object.entries(byTool).filter((entry): entry is [string, number] => whole(entry[1]) && entry[1] > 0)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 8);
+    const peak = top.length > 0 ? top[0][1] : 1;
+    const tokens = asObject(identity.tokens);
     return {
       key: 'i' + index,
       id: text(identity.id) || 'unknown',
+      uptimeKnown,
+      since: typeof up.current_since === 'string' ? shownTime(up.current_since, now) : '',
+      up24: share(up.up_secs_24h, 86_400),
+      up7: share(up.up_secs_7d, 7 * 86_400),
+      up30: share(up.up_secs_30d, 30 * 86_400),
+      strip: uptimeStrip(up.intervals, now),
+      usageKnown: whole(usage.calls_7d),
+      calls24: whole(usage.calls_24h) ? grouped(usage.calls_24h) : '0',
+      calls7: whole(usage.calls_7d) ? grouped(usage.calls_7d) : '0',
+      submits7: whole(usage.submits_7d) ? grouped(usage.submits_7d) : '0',
+      tools: top.map(([name, value]) => ({ key: text(name) || 'tool', name: text(name) || 'unknown', count: grouped(value), grow: Math.max(1, Math.round(value / peak * 100)) })),
+      tokensKnown: whole(tokens.input) || whole(tokens.output),
+      tokensIn: whole(tokens.input) ? grouped(tokens.input) : '',
+      tokensOut: whole(tokens.output) ? grouped(tokens.output) : '',
       liveSessions: count(all?.ok ? identity.total_live_sessions : identity.live_session_count),
       machines,
       projects,

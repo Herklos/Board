@@ -383,15 +383,26 @@ export async function mockDaemon(request: Request, world: WorldName = 'solo-day'
       ],
       identities: [
         {
-          id: 'builder-fixture', live_session_count: sessionCount - (world === 'empty' ? 0 : 1), total_live_sessions: sessionCount,
+          id: 'builder-fixture',
+          uptime: world === 'empty' ? { current_since: null, up_secs_24h: 0, up_secs_7d: 0, up_secs_30d: 0, intervals: [] } : {
+            current_since: new Date(Date.now() - 5 * 3_600_000).toISOString(), up_secs_24h: 18_000 + 3_600, up_secs_7d: 90_000, up_secs_30d: 400_000,
+            intervals: [
+              { from: new Date(Date.now() - 9 * 86_400_000).toISOString(), to: new Date(Date.now() - 9 * 86_400_000 + 4 * 3_600_000).toISOString() },
+              { from: new Date(Date.now() - 2 * 86_400_000).toISOString(), to: new Date(Date.now() - 2 * 86_400_000 + 3_600_000).toISOString() },
+              { from: new Date(Date.now() - 5 * 3_600_000).toISOString(), to: null },
+            ],
+          },
+          usage: { calls_24h: 1234, calls_7d: 5678, submits_7d: 9, by_tool: { list_items: 300, claim_next: 40, submit: 9, '<script>canary text</script>': 3 } },
+          ...(world === 'empty' ? {} : { tokens: { input: 1_200_000, output: 34_000 } }),
+          live_session_count: sessionCount - (world === 'empty' ? 0 : 1), total_live_sessions: sessionCount,
           machines: [
-            { name: 'fixture', created_at: epoch, last_seen_at: epoch, revoked_at: null },
+            { name: 'fixture', created_at: epoch, last_seen_at: epoch, revoked_at: null, os: 'Linux 6.8', arch: 'x86_64', harness_version: '2.1.0' },
             { name: 'old-laptop', created_at: '1780000000', last_seen_at: null, revoked_at: epoch },
           ],
           projects: [
             { project, role: loop.role, unknown_role: false, sessions: world === 'empty' ? [] : [
               ...(world === 'solo-day' ? [] : [loop.sessions[2]]),
-              { loop: loop.sessions[0]?.loop, id: 'session-active', harness: 'ui-fixture', model: 'claude-sonnet', model_family: 'anthropic', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'active' },
+              { loop: loop.sessions[0]?.loop, id: 'session-active', harness: 'ui-fixture', model: 'claude-sonnet', model_family: 'anthropic', machine: 'fixture', started_at: epoch, last_seen_at: epoch, health: 'active', calls: 1200, tokens: { input: 1_000_000, output: 30_000 }, os: 'Linux 6.8', arch: 'x86_64', harness_version: '2.1.0' },
               { loop: loop.sessions[1]?.loop, id: 'session-quiet', harness: hostile, model: long, model_family: 'fixture', machine: 'fixture', started_at: 'not-a-time', last_seen_at: 1780000000, health: 'quiet' },
             ] },
             { project: shared ? consumer : 'secondary', role: 'planner', unknown_role: false, sessions: world === 'empty' ? [] : [

@@ -505,6 +505,18 @@ shape AgentMachine
   name: string
   lastSeen: string
   revoked: bool
+  details: string
+
+shape UpSegment
+  key: string
+  up: bool
+  grow: number
+
+shape UsageTool
+  key: string
+  name: string
+  count: string
+  grow: number
 
 shape AgentSession
   key: string
@@ -521,6 +533,9 @@ shape AgentSession
   stuck: bool
   uptime: string
   tasks: string
+  calls: string
+  tokens: string
+  hostDetails: string
 
 shape AgentProject
   key: string
@@ -547,6 +562,20 @@ shape AgentIdentity
   stuck: bool
   online: bool
   initial: string
+  uptimeKnown: bool
+  since: string
+  up24: string
+  up7: string
+  up30: string
+  strip: UpSegment[]
+  usageKnown: bool
+  calls24: string
+  calls7: string
+  submits7: string
+  tools: UsageTool[]
+  tokensKnown: bool
+  tokensIn: string
+  tokensOut: string
 
 shape AgentsView
   ok: bool
@@ -2196,6 +2225,12 @@ component AgentDetail
                     AgentStat(label="Started", value=session.started, mono=false)
                     AgentStat(label=labels.lastSeen, value=session.lastSeen, mono=false)
                     AgentStat(label=labels.modelFamily, value=session.modelFamily, mono=false)
+                    if session.calls != ""
+                      AgentStat(label="Calls", value=session.calls, mono=false)
+                    if session.tokens != ""
+                      AgentStat(label="Tokens", value=session.tokens, mono=false)
+                    if session.hostDetails != ""
+                      AgentStat(label="System", value=session.hostDetails, mono=false)
                   text session.loopState color=(session.stuck ? "red-ink" : "ink") background-color=(session.stuck ? "red-wash" : "ground") border-radius=8 padding=8 overflow-wrap="anywhere" testId="session-loop"
                   text session.loopCounters color="ink-3" font-size=14 overflow-wrap="anywhere"
         text "Hosts" role="heading" aria-level=2 font-size=18 font-weight=600
@@ -2204,6 +2239,8 @@ component AgentDetail
             column class=Card padding=20 gap=6 flex="1 1 300px" min-width=0 box-sizing="border-box"
               text machine.name font-family="ui-monospace" font-weight=600 overflow-wrap="anywhere"
               text `${labels.lastSeen} ${machine.lastSeen}` color="ink-2" font-size=14 overflow-wrap="anywhere"
+              if machine.details != ""
+                text machine.details color="ink-2" font-size=14 overflow-wrap="anywhere" testId="machine-details"
               if machine.revoked
                 text labels.revoked color="red-ink" font-weight=600
         text "Role settings" role="heading" aria-level=2 font-size=18 font-weight=600
@@ -2218,10 +2255,53 @@ component AgentDetail
               text "This role is not configured in the selected project." color="muted" role="status"
             for role in project.roleConfig key=role.key
               RoleConfig(role=role, labels=labels)
-        text "Usage and uptime history" role="heading" aria-level=2 font-size=18 font-weight=600
-        column class=Card padding=20 gap=6
-          text `${identity.tasks} tasks submitted by the live sessions.` overflow-wrap="anywhere"
-          text "Usage over time and uptime history are not recorded yet. This page shows the current state only." color="ink-3" font-size=14 overflow-wrap="anywhere"
+        text "Uptime" role="heading" aria-level=2 font-size=18 font-weight=600
+        column class=Card padding=20 gap=14 min-width=0 testId="agent-uptime"
+          if not identity.uptimeKnown
+            text "This daemon does not report uptime history." color="muted" role="status"
+          else
+            row gap=16 flex-wrap="wrap" min-width=0
+              AgentStat(label="Up since", value=(identity.since == "" ? "Offline" : identity.since), mono=false)
+              AgentStat(label="Last 24 hours", value=identity.up24, mono=false)
+              AgentStat(label="Last 7 days", value=identity.up7, mono=false)
+              AgentStat(label="Last 30 days", value=identity.up30, mono=false)
+            row gap=1 height=12 border-radius=6 overflow="hidden" background-color="ground" role="img" aria-label=`Uptime over the last 30 days. Currently ${identity.online ? "up" : "down"}.` testId="uptime-strip"
+              for part in identity.strip key=part.key
+                box flex=part.grow height=12 background-color=(part.up ? "accent" : "border")
+            row justify-content="space-between" gap=8
+              text "30 days ago" font-size=12 color="ink-3"
+              text "Now" font-size=12 color="ink-3"
+            text "Time while the daemon was down is not counted. A session ends when it goes quiet." color="ink-3" font-size=13 overflow-wrap="anywhere"
+        text "Usage" role="heading" aria-level=2 font-size=18 font-weight=600
+        column class=Card padding=20 gap=14 min-width=0 testId="agent-usage"
+          if not identity.usageKnown
+            text "This daemon does not report usage." color="muted" role="status"
+          else
+            row gap=16 flex-wrap="wrap" min-width=0
+              AgentStat(label="Calls, 24 hours", value=identity.calls24, mono=false)
+              AgentStat(label="Calls, 7 days", value=identity.calls7, mono=false)
+              AgentStat(label="Submits, 7 days", value=identity.submits7, mono=false)
+              AgentStat(label="Tasks done", value=identity.tasks, mono=false)
+            if identity.tokensKnown
+              row gap=16 flex-wrap="wrap" min-width=0 testId="agent-tokens"
+                if identity.tokensIn != ""
+                  AgentStat(label="Input tokens", value=identity.tokensIn, mono=false)
+                if identity.tokensOut != ""
+                  AgentStat(label="Output tokens", value=identity.tokensOut, mono=false)
+              text "Token totals are reported by the harness and are not checked." color="ink-3" font-size=13 overflow-wrap="anywhere"
+            else
+              text "No token totals reported by this agent's harness." color="ink-3" font-size=14 overflow-wrap="anywhere"
+            if identity.tools.length > 0
+              column gap=6 min-width=0 testId="usage-tools"
+                text "Calls by tool, 7 days" font-size=12 font-weight=600 color="ink-3"
+                for tool in identity.tools key=tool.key
+                  column gap=4 min-width=0
+                    row gap=8 justify-content="space-between" min-width=0
+                      text tool.name font-family="ui-monospace" font-size=13 min-width=0 overflow-wrap="anywhere"
+                      text tool.count font-size=13 flex-shrink=0
+                    row height=8 min-width=0
+                      box flex=tool.grow height=8 border-radius=4 background-color="accent"
+                      box flex=(100 - tool.grow) height=8
         text "Roles are defined in the project configuration, so they are read-only here." color="ink-3" font-size=14 overflow-wrap="anywhere"
 
 component RoleDetail

@@ -77,6 +77,10 @@ await withWorld(name, async world => {
           await page.getByText(session.health === 'active' ? 'Active' : session.health, { exact: false }).first().waitFor();
           await page.getByTestId('session-loop').filter({ hasText: presentLoop(session.loop).loopState }).first().waitFor();
           await page.getByText(presentLoop(session.loop).loopCounters, { exact: true }).first().waitFor();
+          // Telemetry from the daemon: uptime windows and strip, usage, tokens, host details.
+          await page.getByTestId('agent-uptime').getByText('Last 7 days', { exact: true }).waitFor();
+          await page.getByTestId('uptime-strip').waitFor();
+          await page.getByTestId('agent-usage').getByText('Calls, 7 days', { exact: true }).waitFor();
           const scroll = await page.evaluate(() => document.documentElement.scrollWidth);
           assert(scroll <= 161, 'agent page scrolled to ' + scroll);
           await page.goto(world.url + '/app/agents?project=default');

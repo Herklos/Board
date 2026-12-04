@@ -128,3 +128,36 @@ test('loop worlds preserve the old inbox shape and exercise all states in busy w
     }
   }
 });
+
+test('telemetry from the daemon is projected, and absence stays absent', () => {
+  const day = 86_400_000;
+  const stamp = (ms: number) => new Date(now - ms).toISOString();
+  const view = presentAgents({ ok: true, data: { roles: [], identities: [
+    { id: 'a', machines: [{ name: 'desk', os: 'Linux 6.8', arch: 'x86_64', harness_version: '2.1.0', last_seen_at: null, revoked_at: null }],
+      projects: [{ project: 'p', role: 'r', sessions: [{ id: 's', calls: 1234, tokens: { input: 1200, output: 5 }, os: 'Linux', started_at: stamp(3600_000), last_seen_at: stamp(0), health: 'active' }] }],
+      uptime: { current_since: stamp(3600_000), up_secs_24h: 7200, up_secs_7d: 3600, up_secs_30d: 0,
+        intervals: [{ from: stamp(40 * day), to: stamp(29 * day) }, { from: stamp(day), to: stamp(day - 3600_000) }, { from: stamp(3600_000), to: null }] },
+      usage: { calls_24h: 12, calls_7d: 1500, submits_7d: 3, by_tool: { submit: 3, list_items: 30, bogus: -1 } },
+      tokens: { input: 1_000_000 } },
+    { id: 'b', machines: [], projects: [] },
+  ] } }, now);
+  const [a, b] = view.identities;
+  expect(a.machines[0].details).toBe('Linux 6.8 · x86_64 · v2.1.0');
+  expect(a.projects[0].sessions[0]).toMatchObject({ calls: '1,234', tokens: 'in 1,200 · out 5', hostDetails: 'Linux' });
+  expect(a.up24).toBe('2 h · 8%');
+  expect(a.up30).toBe('0 min · 0%');
+  expect(a.tools.map(tool => tool.name)).toEqual(['list_items', 'submit']);
+  expect(a.tools[0].grow).toBe(100);
+  expect(a.calls7).toBe('1,500');
+  expect(a.tokensIn).toBe('1,000,000');
+  expect(a.tokensOut).toBe('');
+  expect(a.strip.every(part => part.grow >= 1)).toBe(true);
+  expect(a.strip.some(part => part.up) && a.strip.some(part => !part.up)).toBe(true);
+  expect(a.strip.at(-1)).toMatchObject({ up: true });
+  // The 40-day-old interval is clipped to the last 30 days, so the strip starts inside it.
+  expect(a.strip[0]).toMatchObject({ up: true });
+  expect(b.uptimeKnown).toBe(false);
+  expect(b.usageKnown).toBe(false);
+  expect(b.tokensKnown).toBe(false);
+  expect(b.strip).toHaveLength(1);
+});
