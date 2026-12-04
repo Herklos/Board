@@ -25,7 +25,7 @@ export async function checkPairing(browser: Browser, origin: string, daemon: str
     const page = await context.newPage();
     page.setDefaultTimeout(7000);
     await pairForTest(page, pair.href, origin);
-    await page.getByRole('link', { name: 'Board', exact: true }).click();
+    await page.getByRole('link', { name: 'Project', exact: true }).click();
     await page.getByTestId('board-groups').getByText('Approve the demo item', { exact: true }).waitFor();
     // UI-10 moved Devices under Settings.
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
@@ -37,7 +37,7 @@ export async function checkPairing(browser: Browser, origin: string, daemon: str
     assert(typeof device?.id === 'string', 'The paired device did not appear in the device API');
     cli(['devices', 'revoke', device.id]);
 
-    await page.getByRole('link', { name: 'Board', exact: true }).click();
+    await page.getByRole('link', { name: 'Project', exact: true }).click();
     await page.waitForURL(url => url.pathname === '/app/signin');
     await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
     await page.getByText(/device session has ended/i).waitFor();

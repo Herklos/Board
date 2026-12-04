@@ -35,7 +35,7 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
 
   const signedIn = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   await signedIn.request.post(new URL('/login', origin).href, { data: { secret: 'fake-ui-secret' } });
-  const nav = ['Project', '/app/', '/app/board', '/app/roadmap', '/app/releases', '/app/product', '/app/agents', '/app/settings/account'];
+  const nav = ['Project', '/app/', '/app/board', '/app/product', '/app/agents', '/app/settings/account'];
   const sections = [
     '/app/settings/account', '/app/settings/devices', '/app/settings/projects',
     '/app/settings/network', '/app/settings/timing', '/app/settings/about',
@@ -50,7 +50,7 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
   const screens = [
     ['/app/', ['/app/new', '/app/', '/app/', ...inboxControls.slice(1)], 'All 7'],
     ['/app/needs/approval%3Aa0', [...inboxControls, 'Reject', 'Approve'], 'Approve'],
-    ['/app/board', ['/app/new', 'All statuses', 'Open', 'In progress', 'Done', 'fixture unknown', '/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'All statuses'],
+    ['/app/board', ['/app/new', '/app/board', '/app/roadmap', '/app/releases', 'All statuses', 'Open', 'In progress', 'Done', 'fixture unknown', '/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'All statuses'],
     ['/app/board/r1', ['/app/board'], 'Back to Board'],
     ['/app/new', ['Title', 'Criterion', 'More options', 'Create item'], 'Create item'],
     ['/app/agents', [], 'Roles'],

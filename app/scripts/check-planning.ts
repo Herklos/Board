@@ -96,6 +96,13 @@ await withWorld('empty', async world => {
       await page.goto(world.url + '/app/' + path + '?project=default');
     }
     const navLink = (name: string) => nav.getByRole('link', { name, exact: true });
+    // Roadmap and Releases are tabs of the Project page now, not sidebar items.
+    const projectTab = {
+      click: async (tab: string) => {
+        await nav.getByRole('link', { name: 'Project', exact: true }).click();
+        await page.getByRole('navigation', { name: 'Project', exact: true }).getByRole('link', { name: tab, exact: true }).click();
+      },
+    };
     const approvalFor = async (id: string) => {
       const { approvals } = await world.owner('/v1/needs-you?project=default') as { approvals: Approval[] };
       const approval = approvals.find(item => item.record?.id === id);
@@ -116,10 +123,10 @@ await withWorld('empty', async world => {
       await actor('verify', { step_id: result.step_id, decision: 'accept', note: 'Checked in the UI fixture.' });
     };
 
-    await navLink('Roadmap').click();
+    await projectTab.click('Roadmap');
     await page.getByText('No phases or epics yet.').waitFor();
     await fits(page);
-    await navLink('Releases').click();
+    await projectTab.click('Releases');
     await page.getByText('No releases yet.').waitFor();
     await navLink('Product').click();
     await page.getByText('No product documents yet.').waitFor();
@@ -132,7 +139,7 @@ await withWorld('empty', async world => {
       kind: 'milestone', workflow: 'roadmap-change', title: 'Review checkpoint', criterion: '2026-12-10',
     });
 
-    await navLink('Releases').click();
+    await projectTab.click('Releases');
     await page.getByRole('link', { name: 'Propose a release' }).click();
     await page.getByLabel('Version').fill('2.4.0');
     await page.getByLabel('Target date (YYYY-MM-DD)').fill('2026-12-19');
@@ -150,7 +157,7 @@ await withWorld('empty', async world => {
         { type: 'depends_on', target: milestone.result.record_id },
       ],
     });
-    await navLink('Releases').click();
+    await projectTab.click('Releases');
     const releaseLink = page.getByRole('link', { name: /2\.4\.0/ });
     await releaseLink.waitFor();
     await capture(page, 'releases');
@@ -162,7 +169,7 @@ await withWorld('empty', async world => {
     await fits(page);
     await capture(page, 'release');
 
-    await navLink('Roadmap').click();
+    await projectTab.click('Roadmap');
     await page.getByRole('heading', { name: longName, exact: true }).waitFor();
     await page.getByLabel('Filter by release').selectOption(releaseId);
     await page.getByText('0/0 tasks complete', { exact: true }).waitFor();
@@ -279,7 +286,7 @@ await withWorld('empty', async world => {
     await page.getByText('This document could not be found.').waitFor();
     await fits(page);
     await page.route('**/v1/roadmap?*', route => route.fulfill({ status: 503, json: { ok: false } }));
-    await navLink('Roadmap').click();
+    await projectTab.click('Roadmap');
     await page.getByText('Could not load this page.').waitFor();
     await fits(page);
     await page.unroute('**/v1/roadmap?*');
