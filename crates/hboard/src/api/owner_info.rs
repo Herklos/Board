@@ -102,10 +102,11 @@ pub(super) async fn settings(
         return response;
     }
     let paths = &state.settings_paths;
-    let timing = match timing_settings(paths, &state.daemon_config) {
-        Ok(timing) => timing,
-        Err(_) => return page_store_error(),
-    };
+    let timing_result = timing_settings(paths, &state.daemon_config);
+    let timing_error = timing_result.is_err();
+    let timing = timing_result.unwrap_or_else(|_| {
+        timing_settings_from_overrides(paths, &state.daemon_config, &BTreeMap::new())
+    });
     let projects: Vec<_> = state
         .engines
         .iter()
@@ -164,6 +165,7 @@ pub(super) async fn settings(
         "roles_library": roles_library(&state),
         "backup": backup,
         "timing": timing,
+        "timing_error": timing_error.then_some("settings.db could not be read; showing daemon.yaml timing values"),
         "versions": versions(),
     }))
     .into_response()
@@ -174,19 +176,30 @@ fn timing_settings(
     config: &hboard_core::config::daemon::DaemonConfig,
 ) -> Result<BTreeMap<&'static str, Value>, StoreError> {
     let mut overrides = BTreeMap::new();
-    let mut explicit = serde_yaml::Mapping::new();
     if let Some(dir) = paths.data_dir() {
         let db = Path::new(dir).join("settings.db");
-        if db.exists() {
+        if db
+            .try_exists()
+            .map_err(|error| StoreError::Backend(error.to_string()))?
+        {
             overrides = hboard_sqlite::settings::read_overrides(&db)?;
         }
     }
+    Ok(timing_settings_from_overrides(paths, config, &overrides))
+}
+
+fn timing_settings_from_overrides(
+    paths: &SettingsPaths,
+    config: &hboard_core::config::daemon::DaemonConfig,
+    overrides: &BTreeMap<String, i64>,
+) -> BTreeMap<&'static str, Value> {
+    let mut explicit = serde_yaml::Mapping::new();
     if let Some(path) = &paths.daemon_config {
         if let Ok(text) = std::fs::read_to_string(path) {
             explicit = serde_yaml::from_str(&text).unwrap_or_default();
         }
     }
-    Ok(TIMING_KEYS
+    TIMING_KEYS
         .iter()
         .map(|key| {
             let (value, source) = if let Some(&value) = overrides.get(key.name) {
@@ -212,7 +225,7 @@ fn timing_settings(
                 }),
             )
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

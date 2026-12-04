@@ -1,0 +1,194 @@
+//! WO-28 timing settings through the daemon process.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
+
+use hboard::JsonField;
+use hboard_core::config::workflows::BoardConfig;
+use hboard_core::engine::clock::{parse_epoch, RealClock};
+use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::{Agent, Store};
+use hboard_sqlite::SqliteStore;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("hboard-wo28-{}-{id}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ignored = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_config(source: &Path, target: &Path) {
+    std::fs::create_dir_all(target).unwrap();
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let to = target.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_config(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+struct Daemon {
+    child: tokio::process::Child,
+    _root: Scratch,
+    base: String,
+    _secret: String,
+}
+
+async fn real_daemon(root: Scratch) -> Daemon {
+    use tokio::io::AsyncBufReadExt as _;
+    let data = root.0.join(".hboard");
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .arg("daemon")
+        .env("HOME", &root.0)
+        .env("RUST_LOG", "off")
+        .current_dir(root.0.join("project"))
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut output = tokio::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(10), output.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    let base = format!(
+        "http://{}",
+        line.trim().strip_prefix("listening on ").unwrap()
+    );
+    let secret = std::fs::read_to_string(data.join("ui-secret"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    Daemon {
+        child,
+        _root: root,
+        base,
+        _secret: secret,
+    }
+}
+
+fn fixture() -> Scratch {
+    let root = Scratch::new();
+    let data = root.0.join(".hboard");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hboard");
+    let project = root.0.join("project");
+    copy_config(&example, &project.join(".hboard"));
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("daemon.yaml"), format!(
+        "listen: 127.0.0.1:0\nlease_build_minutes: 120\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+        project.display(), data.join("board.db").display()
+    )).unwrap();
+    root
+}
+
+fn seed_builder(root: &Scratch) -> String {
+    let data = root.0.join(".hboard");
+    let store = Arc::new(SqliteStore::open(data.join("board.db").to_str().unwrap()).unwrap());
+    store
+        .create_agent(&Agent {
+            id: "builder-fixture".into(),
+            role: "builder".into(),
+            machine: "fixture".into(),
+            token_hash: hex::encode(Sha256::digest("builder-fixture-token")),
+            last_seen_at: None,
+            project: String::new(),
+            created_at: None,
+            revoked_at: None,
+            memberships: None,
+        })
+        .unwrap();
+    let engine = Engine::new(
+        store,
+        Arc::new(RealClock),
+        EngineConfig {
+            board: BoardConfig::load(&root.0.join("project/.hboard")).unwrap(),
+            project: "default".into(),
+            ..EngineConfig::default()
+        },
+    );
+    engine
+        .file_record(
+            "task",
+            "coding-task",
+            "Timing fixture",
+            "[test] timing",
+            &[],
+            "default#src",
+            "file-fixture",
+        )
+        .unwrap()
+        .json_field("record_id")
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn call(daemon: &Daemon, tool: &str, body: Value) -> Value {
+    let reply: Value = reqwest::Client::new()
+        .post(format!("{}/v1/call/{tool}", daemon.base))
+        .bearer_auth("builder-fixture-token")
+        .header("Idempotency-Key", format!("timing-{tool}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reply.json_field("ok"), true, "{reply}");
+    reply.json_field("result").clone()
+}
+
+#[tokio::test]
+async fn override_is_applied_at_daemon_start() {
+    let root = fixture();
+    let record = seed_builder(&root);
+    hboard_sqlite::settings::apply_changes(
+        &root.0.join(".hboard/settings.db"),
+        "local-ui",
+        123,
+        ("seed", "seed"),
+        &[("lease_build_minutes", Some(17), 120)],
+    )
+    .unwrap();
+    let mut daemon = real_daemon(root).await;
+    let joined = call(&daemon, "join", json!({
+        "harness": "claude-code", "model": "claude-sonnet-4", "team": "implementation", "role": "builder"
+    })).await;
+    let now = hboard_core::engine::clock::Clock::now_epoch(&RealClock);
+    let claim = call(
+        &daemon,
+        "claim_next",
+        json!({
+            "session_id": joined.json_field("session_id"), "record_id": record
+        }),
+    )
+    .await;
+    let expires = parse_epoch(claim.json_field("lease_expires_at").as_str().unwrap());
+    let after = hboard_core::engine::clock::Clock::now_epoch(&RealClock);
+    assert!((now + 17 * 60..=after + 17 * 60).contains(&expires));
+    daemon.child.kill().await.unwrap();
+}

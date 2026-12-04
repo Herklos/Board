@@ -1937,6 +1937,25 @@ async fn run_daemon(
         eprint!("{e}");
         std::process::exit(2);
     }
+    let file_config = cfg;
+    let mut cfg = file_config.clone();
+    let settings_db = daemon_path.with_file_name("settings.db");
+    match settings_db.try_exists().and_then(|exists| {
+        if exists {
+            hboard_sqlite::settings::read_overrides(&settings_db).map_err(std::io::Error::other)
+        } else {
+            Ok(std::collections::BTreeMap::new())
+        }
+    }) {
+        Ok(overrides) => {
+            for key in &config::daemon::TIMING_KEYS {
+                if let Some(&value) = overrides.get(key.name) {
+                    (key.write)(&mut cfg, value);
+                }
+            }
+        }
+        Err(_) => eprintln!("settings.db could not be read; using daemon.yaml timing values"),
+    }
     let projects = daemon_projects(&cfg);
     let lease = LeaseConfig {
         lease_build_secs: cfg.lease_build_minutes * 60,
@@ -2216,7 +2235,7 @@ async fn run_daemon(
         devices: std::sync::Arc::new(devices_db),
         active_devices,
         device_idle_secs,
-        daemon_config: cfg.clone(),
+        daemon_config: file_config,
         work_wake,
         stopping,
     });

@@ -15,6 +15,8 @@ pub struct TimingKey {
     pub max: i64,
     /// Read the corresponding baseline configuration value.
     pub read: fn(&DaemonConfig) -> i64,
+    /// Update the corresponding effective configuration value.
+    pub write: fn(&mut DaemonConfig, i64),
 }
 
 /// The complete owner-editable timing allow-list. Every minimum is one.
@@ -24,36 +26,42 @@ pub const TIMING_KEYS: [TimingKey; 6] = [
         unit: "minutes",
         max: 10_080,
         read: |cfg| cfg.lease_build_minutes,
+        write: |cfg, value| cfg.lease_build_minutes = value,
     },
     TimingKey {
         name: "lease_review_minutes",
         unit: "minutes",
         max: 10_080,
         read: |cfg| cfg.lease_review_minutes,
+        write: |cfg, value| cfg.lease_review_minutes = value,
     },
     TimingKey {
         name: "inactivity_minutes",
         unit: "minutes",
         max: 10_080,
         read: |cfg| cfg.inactivity_minutes,
+        write: |cfg, value| cfg.inactivity_minutes = value,
     },
     TimingKey {
         name: "max_leased_per_harness",
         unit: "leases",
         max: 100,
         read: |cfg| cfg.max_leased_per_harness,
+        write: |cfg, value| cfg.max_leased_per_harness = value,
     },
     TimingKey {
         name: "approval_reminder_hours",
         unit: "hours",
         max: 8_760,
         read: |cfg| cfg.approval_reminder_hours,
+        write: |cfg, value| cfg.approval_reminder_hours = value,
     },
     TimingKey {
         name: "device_idle_days",
         unit: "days",
         max: 365,
         read: |cfg| cfg.device_idle_days,
+        write: |cfg, value| cfg.device_idle_days = value,
     },
 ];
 
