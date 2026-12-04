@@ -1171,7 +1171,9 @@ fn launchd_restarts_the_daemon_it_started() {
             .collect();
         assert_eq!(warnings.len(), 1, "{output}");
         assert!(
-            warnings[0].starts_with("warn embedded app bundle: placeholder"),
+            warnings
+                .first()
+                .is_some_and(|line| line.starts_with("warn embedded app bundle: placeholder")),
             "{output}"
         );
         assert_eq!(doctor.status.code(), Some(1), "{output}");
