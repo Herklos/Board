@@ -1412,7 +1412,6 @@ component QuestionsSection
           for item in questions key=item.key
             column class=Card gap=8 padding=14 min-width=0 testId=`question-${item.id}`
               row justify-content="space-between" align-items="center" gap=8 flex-wrap="wrap"
-                text labels.askedBy color="muted" font-size=12 overflow-wrap="anywhere"
                 if item.age != ""
                   text item.age color="muted" font-size=12
               text item.who color="muted" font-size=12 overflow-wrap="anywhere"

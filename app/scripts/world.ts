@@ -342,7 +342,8 @@ class World {
           await review(step_id, 'Waiting for replay evidence');
         }
       } else {
-        const summary = corpus.length ? corpus[i % corpus.length] : `Review evidence for record ${i + 1}`;
+        const summary = corpus.length ? corpus[i % corpus.length] : `Review evidence for record ${i + 1}`
+          + (this.name === 'solo-day' ? '\nTest evidence: fixture verification passed (exit code 0)' : '');
         await this.agent('request_approval', { step_id, summary });
       }
     }
