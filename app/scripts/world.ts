@@ -146,7 +146,7 @@ class World {
     const experimental = questionPlan[this.name] ? { HBOARD_EXPERIMENTAL: '1' } : {};
     await writeFile(join(this.folder, 'daemon.log'), '');
     this.daemon = Bun.spawn([this.binary, 'daemon'], {
-      cwd: this.project, env: { ...process.env, ...experimental, HOME: this.home, HBOARD_APP_DIR: join(app, 'dist') },
+      cwd: this.project, env: { ...process.env, ...experimental, HOME: this.home, HBOARD_APP_DIR: process.env.HBOARD_APP_DIR || join(app, 'dist') },
       stdout: Bun.file(join(this.folder, 'daemon-address.log')), stderr: Bun.file(join(this.folder, 'daemon.log')),
     });
     for (let attempt = 0; attempt < 100; attempt++) {

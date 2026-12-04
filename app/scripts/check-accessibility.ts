@@ -50,7 +50,7 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
   const screens = [
     ['/app/', ['/app/new', '/app/', '/app/', ...inboxControls.slice(1)], 'All 7'],
     ['/app/needs/approval%3Aa0', [...inboxControls, 'Reject', 'Approve'], 'Approve'],
-    ['/app/board', ['/app/new', '/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'Open 1'],
+    ['/app/board', ['/app/new', 'All statuses', 'Open', 'In progress', 'Done', 'fixture unknown', '/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'All statuses'],
     ['/app/board/r1', ['/app/board'], 'Back to Board'],
     ['/app/new', ['Title', 'Criterion', 'More options', 'Create item'], 'Create item'],
     ['/app/agents', [], 'Roles'],

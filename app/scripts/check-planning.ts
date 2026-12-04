@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { mkdir } from 'node:fs/promises';
 import { Database } from 'bun:sqlite';
 import { chromium, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
 import type { Approval } from '../ui/api';
@@ -12,10 +13,24 @@ async function fits(page: Page) {
     await page.setViewportSize({ width, height: 900 });
     await page.waitForFunction(wide => {
       const nav = document.querySelector('[role="navigation"]');
-      return nav && getComputedStyle(nav).flexDirection === (wide ? 'column' : 'row');
+      return nav && Boolean(document.querySelector('[data-testid="mobile-tabs"]')) === !wide;
     }, width >= 1024);
     const measured = await page.evaluate(() => document.documentElement.scrollWidth);
     assert(measured <= width + 1, new URL(page.url()).pathname + ' scrolls to ' + measured + ' at ' + width);
+  }
+}
+
+async function capture(page: Page, name: string) {
+  const dir = process.env.UI_PLANNING_OUTPUT;
+  if (!dir) return;
+  await mkdir(dir, { recursive: true });
+  for (const [width, height] of [[390, 844], [1280, 900]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      window.scrollTo(0, 0);
+    });
+    await page.screenshot({ path: join(dir, `${name}-${width}x${height}.png`), animations: 'disabled' });
   }
 }
 
@@ -136,12 +151,16 @@ await withWorld('empty', async world => {
       ],
     });
     await navLink('Releases').click();
-    await page.getByRole('link', { name: /2\.4\.0/ }).click();
+    const releaseLink = page.getByRole('link', { name: /2\.4\.0/ });
+    await releaseLink.waitFor();
+    await capture(page, 'releases');
+    await releaseLink.click();
     await page.getByText('Checklist 1/2 complete').waitFor();
     await page.getByText('notes-draft', { exact: true }).waitFor();
     await page.getByRole('link', { name: 'Ship the planning views', exact: true }).waitFor();
     await page.getByRole('link', { name: 'Review checkpoint', exact: true }).waitFor();
     await fits(page);
+    await capture(page, 'release');
 
     await navLink('Roadmap').click();
     await page.getByRole('heading', { name: longName, exact: true }).waitFor();
@@ -149,6 +168,7 @@ await withWorld('empty', async world => {
     await page.getByText('0/0 tasks complete', { exact: true }).waitFor();
     await page.getByText('Blocked by', { exact: true }).waitFor();
     await fits(page);
+    await capture(page, 'roadmap');
     await page.getByRole('link', { name: 'Propose an item' }).click();
     await page.getByLabel('Planning item type').selectOption('milestone');
     await page.getByLabel('Owner note').fill('Browser checkpoint');
@@ -161,6 +181,7 @@ await withWorld('empty', async world => {
     const approvalLink = page.getByTestId('inbox-approval:' + approval.id);
     await approvalLink.click({ timeout: 15000 });
     await page.getByText('Agent notes', { exact: true }).waitFor();
+    await capture(page, 'planning-approval');
     await approve(checkpoint);
     await open('roadmap/change/' + encodeURIComponent(checkpoint));
     const pmFields = page.getByLabel('Fields (JSON)');
@@ -189,9 +210,13 @@ await withWorld('empty', async world => {
     await review(critic, designId);
     await approve(designId);
     await navLink('Product').click();
-    await page.getByRole('link', { name: /ThemeLongName/ }).click();
+    const designLink = page.getByRole('link', { name: /ThemeLongName/ });
+    await designLink.waitFor();
+    await capture(page, 'product');
+    await designLink.click();
     await page.getByText('Initial design.', { exact: true }).waitFor();
     await fits(page);
+    await capture(page, 'document');
     await page.getByRole('link', { name: 'Propose changes' }).click();
     assert.equal(await page.getByLabel('Document text').inputValue(), 'Initial design.');
     await page.getByLabel('Document text').fill('Approved revision two.');
@@ -217,6 +242,7 @@ await withWorld('empty', async world => {
     await page.getByRole('link', { name: 'Theme preview' }).click();
     await preview.waitFor();
     assert.equal(await preview.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(229, 231, 235)');
+    await capture(page, 'theme');
     const recordRequest = (request: { url: () => string }) => previewRequests.push(request.url());
     page.on('request', recordRequest);
     await page.getByRole('button', { name: 'Dark', exact: true }).click();

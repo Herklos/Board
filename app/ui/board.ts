@@ -16,11 +16,12 @@ export function presentBoard(records: BoardRecord[]) {
     else groups.set(record.status, [record]);
   }
   const known = Object.keys(statusLabels);
-  const keys = [...known.filter(key => groups.has(key)), ...[...groups.keys()].filter(key => !known.includes(key)).sort()];
+  const keys = [...known.filter(key => groups.has(key) || ['open', 'in_progress', 'done'].includes(key)), ...[...groups.keys()].filter(key => !known.includes(key)).sort()];
   let offset = 0;
   return keys.map(status => {
-    const rows = groups.get(status)!.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map(record => ({
+    const rows = (groups.get(status) ?? []).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map(record => ({
       id: record.id, title: recordTitle(record), workflow: sanitizeText(record.workflow ?? ''),
+      held: Object.keys(parseObject(record.hold_json)).length > 0,
     }));
     const group = { status, label: statusName(status), offset, rows };
     offset += rows.length;

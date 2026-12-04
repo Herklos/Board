@@ -71,6 +71,20 @@ shape Labels
   allStatuses: string
   statusFilter: string
   boardEmpty: string
+  boardColumnEmpty: string
+  boardSubtitle: string
+  devicesSubtitle: string
+  showDone: string
+  waitingOwner: string
+  roadmapSubtitle: string
+  releasesSubtitle: string
+  releaseSubtitle: string
+  productSubtitle: string
+  documentSubtitle: string
+  themeSubtitle: string
+  newItemSubtitle: string
+  agentsSubtitle: string
+  attachAdapter: string
   boardFailed: string
   recordFailed: string
   recordMissing: string
@@ -180,6 +194,7 @@ shape BoardRow
   id: string
   title: string
   workflow: string
+  held: bool
 
 shape BoardGroup
   status: string
@@ -700,7 +715,7 @@ style Primary
 style NavLink
   color="ink-2" min-height=44 display="flex" align-items="center" padding-left=12 padding-right=12 border-radius=10 font-size=14
 style Field
-  background-color="surface" color="ink" border-width=1 border-style="solid" border-color="control-edge" border-radius=10 min-height=44 width="100%" box-sizing="border-box" padding-left=12 padding-right=12
+  background-color="surface" color="ink" border-width=1.5 border-style="solid" border-color="control-edge" border-radius=10 min-height=44 width="100%" box-sizing="border-box" padding-left=12 padding-right=12
 style PageTitle
   font-size=32 font-weight=600 letter-spacing=-0.7 color="ink"
 style Card
@@ -927,7 +942,7 @@ component Ui
             text labels.brand color="accent-ink" font-weight=600
             text labels.signIn role="heading" aria-level=1 testId="page-title" class=PageTitle
             if session.message != ""
-              text session.message role="status" color="danger" testId="session-message"
+              text session.message role="status" color="red-ink" background-color="red-wash" border-radius=10 padding=8 overflow-wrap="anywhere" testId="session-message"
             text labels.secretHelp color="ink-3" line-height=1.5
             text labels.secret font-size=14 font-weight=600
             input class=Field type="password" value=secretDraft input=writeSecret submit=signIn autocomplete="off" aria-label=labels.secret testId="ui-secret"
@@ -997,39 +1012,41 @@ component Ui
               RecordView(data=recordData, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
             else if current.name == "board"
               row align-items="center" justify-content="space-between" gap=12 flex-wrap="wrap" width="100%"
-                text labels.board role="heading" aria-level=1 testId="page-title" class=PageTitle
+                column gap=4 min-width=0
+                  text labels.board role="heading" aria-level=1 testId="page-title" class=PageTitle
+                  text labels.boardSubtitle color="ink-3" font-size=15 overflow-wrap="anywhere"
                 link class=Primary href=(path("newItem") + projectQuery) display="flex" align-items="center" align-self="start" testId="new-item"
                   text labels.newItem
               BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard, limit=boardLimit, more=showMoreBoard, highlight=highlightId, created=showCreated)
             else if current.name == "newItem"
-              text labels.newItem role="heading" aria-level=1 testId="page-title" class=PageTitle
+              PlanningHeading(title=labels.newItem, subtitle=labels.newItemSubtitle, href="", actionLabel="")
               NewItem(project=session.project, labels=labels, projectQuery=projectQuery, epochAtZero=time.epochAtZero, lostSession=retry, openBoard=openBoard)
             else if current.name == "roadmap"
-              PlanningHeading(title="Roadmap", href=(path("pmNew") + projectQuery), actionLabel="Propose an item")
+              PlanningHeading(title="Roadmap", subtitle=labels.roadmapSubtitle, href=(path("pmNew") + projectQuery), actionLabel="Propose an item")
               RoadmapScreen(data=roadmapData, loading=pending(roadmapData), projectQuery=projectQuery, wide=wide, retry=retryPlanning)
             else if current.name == "releases"
-              PlanningHeading(title="Releases", href=(path("pmNew") + projectQuery + "&kind=release"), actionLabel="Propose a release")
+              PlanningHeading(title="Releases", subtitle=labels.releasesSubtitle, href=(path("pmNew") + projectQuery + "&kind=release"), actionLabel="Propose a release")
               ReleaseListScreen(data=releasesData, loading=pending(releasesData), projectQuery=projectQuery, retry=retryPlanning)
             else if current.name == "release"
               link class=NavLink align-self="start" href=(path("releases") + projectQuery)
                 text "Back to Releases"
-              PlanningHeading(title=(releaseData.version == "" ? "Release" : releaseData.version), href=(releaseData.id == "" ? "" : path("pmEdit", releaseData.id) + projectQuery), actionLabel="Propose changes")
+              PlanningHeading(title=(releaseData.version == "" ? "Release" : releaseData.version), subtitle=labels.releaseSubtitle, href=(releaseData.id == "" ? "" : path("pmEdit", releaseData.id) + projectQuery), actionLabel="Propose changes")
               ReleaseScreen(data=releaseData, loading=pending(releaseData), projectQuery=projectQuery, retry=retryPlanning)
             else if current.name == "product"
-              PlanningHeading(title="Product", href=(path("productNew") + projectQuery), actionLabel="Propose a document")
+              PlanningHeading(title="Product", subtitle=labels.productSubtitle, href=(path("productNew") + projectQuery), actionLabel="Propose a document")
               ProductListScreen(data=documentsData, loading=pending(documentsData), projectQuery=projectQuery, retry=retryPlanning)
             else if current.name == "productPage"
               link class=NavLink align-self="start" href=(path("product") + projectQuery)
                 text "Back to Product"
-              PlanningHeading(title=(documentData.title == "" ? "Product document" : documentData.title), href=(documentData.id == "" or documentData.status == "pending" or documentData.status == "superseded" ? "" : path("productEdit", documentData.id) + projectQuery), actionLabel=(documentData.immutable ? "Propose a replacement" : "Propose changes"))
+              PlanningHeading(title=(documentData.title == "" ? "Product document" : documentData.title), subtitle=labels.documentSubtitle, href=(documentData.id == "" or documentData.status == "pending" or documentData.status == "superseded" ? "" : path("productEdit", documentData.id) + projectQuery), actionLabel=(documentData.immutable ? "Propose a replacement" : "Propose changes"))
               ProductDocumentScreen(data=documentData, loading=pending(documentData), projectQuery=projectQuery, retry=retryPlanning)
             else if current.name == "theme"
               link class=NavLink align-self="start" href=(path("productPage", current.params.id) + projectQuery)
                 text "Back to design document"
-              text "Theme" class=PageTitle role="heading" aria-level=1 testId="page-title"
+              PlanningHeading(title="Theme", subtitle=labels.themeSubtitle, href="", actionLabel="")
               ThemeScreen(data=themeData, loading=pending(themeData), retry=retryPlanning)
             else if pmForm or productForm
-              PlanningHeading(title=proposalCaption, href="", actionLabel="")
+              PlanningHeading(title=proposalCaption, subtitle="", href="", actionLabel="")
               link class=NavLink align-self="start" href=(proposalBack + projectQuery)
                 text "Back"
               if loadingDraft or (editing and (wrongDraft or (productForm and (documentData.status == "pending" or documentData.status == "superseded"))))
@@ -1037,14 +1054,15 @@ component Ui
               else
                 ProposalForm(scope=(session.project + current.url), project=session.project, projectQuery=projectQuery, product=productForm, editing=editing, replacement=productForm and documentData.immutable, id=(editing ? current.params.id : ""), initialKind=(productForm ? (editing ? documentData.kind : "vision") : editing ? planningDraft.kind : releaseForm ? "release" : "phase"), initialTitle=planningDraft.title, initialBody=documentData.body, initialFields=(editing ? (productForm ? documentData.fields : planningDraft.fields) : "{}"), initialLinks=planningDraft.links, initialWorkflow=(editing ? planningDraft.workflow : ""), epochAtZero=time.epochAtZero, lostSession=retry)
             else if current.name == "agents"
-              text labels.agents role="heading" aria-level=1 testId="page-title" class=PageTitle
-              AgentsScreen(data=agentsData, labels=labels, loading=pending(agentsData), retry=retryAgents)
+              PlanningHeading(title=labels.agents, subtitle=labels.agentsSubtitle, href="", actionLabel="")
+              AgentsScreen(data=agentsData, labels=labels, loading=pending(agentsData), retry=retryAgents, projectQuery=projectQuery)
             else if settingsRoute
               text (current.name == "settingsDevices" ? labels.devices : current.name == "settingsProjects" ? labels.projects : current.name == "settingsNetwork" ? labels.network : current.name == "settingsTiming" ? labels.timing : current.name == "settingsAbout" ? labels.about : labels.account) role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
+              if current.name == "settingsDevices"
+                text labels.devicesSubtitle color="ink-3" font-size=15 overflow-wrap="anywhere"
               if current.name == "settingsAccount" or current.name == "settings"
                 button class=Primary press=signOut align-self="start" testId="sign-out"
                   text labels.signOut
-                text labels.thisDevice color="ink-3" overflow-wrap="anywhere"
               SettingsNav(labels=labels, projectQuery=projectQuery, devices=session.devices, current=(current.name == "settingsDevices" ? "devices" : current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : current.name == "settingsTiming" ? "timing" : current.name == "settingsAbout" ? "about" : "account"))
               if current.name == "settingsDevices"
                 if session.devices
@@ -1053,6 +1071,9 @@ component Ui
                   text labels.devicesUnavailable role="status" color="muted"
               else if current.name == "settingsTiming"
                 text labels.notAvailable role="status"
+              else if current.name == "settingsAccount" or current.name == "settings"
+                column class=Card padding=16 gap=8 min-width=0
+                  text labels.thisDevice color="ink-3" overflow-wrap="anywhere"
               else if current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsAbout"
                 SettingsBody(data=settingsData, labels=labels, loading=pending(settingsData), section=(current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : "about"), retry=retrySettings)
           if not wide
@@ -1268,7 +1289,7 @@ component InboxView
             match selection
               case some(item)
                 row align-items="center" justify-content="space-between" gap=8
-                  text (item.kind == "approval" ? labels.approval : labels.hold) color=(item.kind == "approval" ? "accent-ink" : "amber-ink") font-size=12 font-weight=600
+                  text (item.kind == "approval" ? labels.approval : labels.hold) color=(item.kind == "approval" ? "accent-ink" : "amber-ink") font-size=12 font-weight=600 text-transform="uppercase"
                   if item.age != ""
                     text item.age color="muted" font-size=12
                 text item.title role="heading" aria-level=2 font-size=26 font-weight=600 overflow-wrap="anywhere"
@@ -1359,7 +1380,7 @@ component DecisionControls
           button class=DecisionPrimary press=sendNote key=keydown disabled=busy
             text (intent == "decline" ? labels.sendRejection : intent == "withdraw" ? (confirm ? labels.confirmWithdraw : labels.withdraw) : labels.reopen)
       else
-        row gap=8 flex-wrap="wrap"
+        row gap=8 flex-wrap="wrap" justify-content="end"
           if item.kind == "approval"
             button class=Secondary min-height=48 press=begin("decline") disabled=busy
               text labels.reject
@@ -1490,17 +1511,22 @@ component BoardView
     highlight: string
     created: bool
   state status = ""
+  state showDone = false
   derive shownGroups = data.groups.filter(group => status == "" or group.status == status)
   derive total = sum(shownGroups.map(group => group.rows.length))
   action selectStatus(value: string)
     status = value
+  action toggleDone
+    showDone = not showDone
   view
     column gap=16
-      if not wide
-        select class=Field aria-label=labels.statusFilter value=status change=selectStatus
-          option labels.allStatuses value=""
+      if data.ok
+        row gap=8 flex-wrap="wrap" aria-label=labels.statusFilter
+          button class=Filter aria-pressed=(status == "") background-color=(status == "" ? "ink" : "surface") color=(status == "" ? "surface" : "ink") press=selectStatus("")
+            text labels.allStatuses
           for group in data.groups key=group.status
-            option group.label value=group.status
+            button class=Filter aria-pressed=(status == group.status) background-color=(status == group.status ? "ink" : "surface") color=(status == group.status ? "surface" : "ink") press=selectStatus(group.status)
+              text group.label
       if created
         text labels.itemCreated role="status" aria-live="polite" font-weight=600 testId="created-status"
       if loading and data.groups.length == 0
@@ -1508,26 +1534,37 @@ component BoardView
           box height=12 width="75%" background-color="border" border-radius=10
           box height=12 width="55%" background-color="border" border-radius=10
       else if not data.ok
-        column class=Card padding=16 gap=8
-          text (data.rule == "" ? labels.boardFailed : data.rule) role="status" color="danger"
+        column class=Card padding=16 gap=8 background-color="amber-wash"
+          text (data.rule == "" ? labels.boardFailed : data.rule) role="status" color="amber-ink" overflow-wrap="anywhere"
           if data.next != ""
             text data.next
-          button class=Primary press=retry align-self="start"
+          button class=Secondary press=retry align-self="start"
             text labels.retry
-      else if total == 0
-        text labels.boardEmpty color="muted" role="status"
       else
-        column flex-direction=(wide ? "row" : "column") align-items="stretch" gap=12 overflow-x=(wide ? "auto" : "visible") testId="board-groups"
+        if total == 0 and status == ""
+          text labels.boardEmpty color="muted" role="status"
+        column flex-direction=(wide ? "row" : "column") flex-wrap=(wide ? "wrap" : "nowrap") align-items="stretch" gap=12 testId="board-groups"
           for group in shownGroups key=group.status
-            column class=Card flex=1 min-width=(wide ? 200 : 0) padding=12 gap=8
-              text `${group.label} ${group.rows.length}` role="heading" aria-level=2 font-weight=600
-              for record in group.rows.slice(0, max(0, limit - (status == "" ? group.offset : 0))) key=record.id
+            column class=Card flex=1 min-width=(wide ? 190 : 0) padding=12 gap=8
+              row gap=8 align-items="center" flex-wrap="wrap" role="heading" aria-level=2 aria-label=`${group.label} ${group.rows.length}`
+                box width=8 height=8 border-radius=999 background-color=(group.status == "failed" ? "danger" : group.status == "open" ? "muted" : group.status == "in_progress" ? "amber-ink" : "accent")
+                text group.label font-weight=600 overflow-wrap="anywhere"
+                text `${group.rows.length}` font-family="ui-monospace" font-size=12 color="muted"
+              if group.rows.length == 0
+                text labels.boardColumnEmpty color="muted" padding=12 border-width=1 border-style="dashed" border-color="control-edge" border-radius=10 overflow-wrap="anywhere"
+              for record in group.rows.slice(0, (group.status == "done" ? (showDone ? group.rows.length : 3) : max(0, limit - (status == "" ? group.offset : 0)))) key=record.id
                 link class=InboxCard href=(path("record", record.id) + projectQuery) testId=`board-record-${record.id}` background-color=(record.id == highlight and highlight != "" ? "accent-wash" : "surface")
-                  text record.title font-weight=600 overflow-wrap="anywhere"
+                  text record.title font-size=15 font-weight=600 overflow-wrap="anywhere"
+                  text record.id font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
+                  if record.held
+                    text labels.waitingOwner align-self="start" background-color="amber-wash" color="amber-ink" padding=6 border-radius=999 font-size=12 overflow-wrap="anywhere"
                   if record.id == highlight and highlight != ""
                     text labels.itemCreated font-size=13 color="accent-ink"
                   if record.workflow != ""
                     text record.workflow font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
+              if group.status == "done" and group.rows.length > 3
+                button class=Secondary aria-pressed=showDone press=toggleDone align-self="start"
+                  text labels.showDone
       if data.ok and (data.hasMore or limit < total)
         button class=Secondary press=more disabled=loading align-self="start"
           text labels.showMore
@@ -1686,7 +1723,7 @@ component NewItem
                 text result.next color="muted"
           case none
             box
-        button class=Primary press=submit disabled=(pending(filed) or token.key == "") align-self="start"
+        button class=DecisionPrimary press=submit disabled=(pending(filed) or token.key == "") align-self="start"
           text labels.saveItem
 
 component DevicesView
@@ -1753,10 +1790,11 @@ component DevicesView
           box height=12 width="75%" background-color="border" border-radius=10
           box height=12 width="55%" background-color="border" border-radius=10
       else if not devices.ok
-        text (devices.unavailable ? labels.devicesUnavailable : labels.devicesFailed) role="status" color="muted"
-        if not devices.unavailable
-          button class=Secondary press=retryDevices align-self="start"
-            text labels.retry
+        column class=Card padding=16 gap=8 background-color="amber-wash"
+          text (devices.unavailable ? labels.devicesUnavailable : labels.devicesFailed) role="status" color="amber-ink" overflow-wrap="anywhere"
+          if not devices.unavailable
+            button class=Secondary press=retryDevices align-self="start"
+              text labels.retry
       else
         if devices.rows.length == 0
           text labels.noDevices color="muted" role="status"
@@ -1817,7 +1855,7 @@ component SettingsNav
   view
     row role="navigation" aria-label=labels.settings flex-wrap="wrap" gap=4 min-width=0
       for entry in entries key=entry.id
-        link class=NavLink href=entry.href aria-current=(entry.id == current ? "page" : "false") min-width=0
+        link class=NavLink href=entry.href aria-current=(entry.id == current ? "page" : "false") min-width=0 border-radius=0 border-bottom-width=3 border-bottom-style="solid" border-bottom-color=(entry.id == current ? "accent" : "border") color=(entry.id == current ? "accent-ink" : "ink")
           text entry.label overflow-wrap="anywhere"
 
 component SettingsBody
@@ -1834,12 +1872,13 @@ component SettingsBody
           box height=12 width="75%" background-color="border" border-radius=10
           text labels.loadingSettings role="status"
       else if not data.ok
-        text (data.unavailable ? labels.unavailable : (data.rule == "" ? labels.settingsFailed : data.rule)) role="status" color="muted"
-        if data.next != ""
-          text data.next overflow-wrap="anywhere"
-        if not data.unavailable
-          button class=Secondary press=retry align-self="start"
-            text labels.retry
+        column class=Card padding=16 gap=8 background-color="amber-wash"
+          text (data.unavailable ? labels.unavailable : (data.rule == "" ? labels.settingsFailed : data.rule)) role="status" color="amber-ink" overflow-wrap="anywhere"
+          if data.next != ""
+            text data.next overflow-wrap="anywhere"
+          if not data.unavailable
+            button class=Secondary press=retry align-self="start"
+              text labels.retry
       else if section == "projects"
         if data.projects.length == 0
           text labels.none color="muted" role="status"
@@ -1876,6 +1915,7 @@ component AgentsScreen
     labels: Labels
     loading: bool
     retry: action
+    projectQuery: string
   view
     column gap=16 min-width=0 width="100%" testId="agents-body"
       if loading and data.roles.length == 0 and data.identities.length == 0
@@ -1883,24 +1923,30 @@ component AgentsScreen
           box height=12 width="75%" background-color="border" border-radius=10
           text labels.loadingAgents role="status"
       else if not data.ok
-        text (data.unavailable ? labels.unavailable : (data.rule == "" ? labels.agentsFailed : data.rule)) role="status" color="muted"
-        if data.next != ""
-          text data.next overflow-wrap="anywhere"
-        if not data.unavailable
-          button class=Secondary press=retry align-self="start"
-            text labels.retry
+        column class=Card padding=16 gap=8 background-color="amber-wash"
+          text (data.unavailable ? labels.unavailable : (data.rule == "" ? labels.agentsFailed : data.rule)) role="status" color="amber-ink" overflow-wrap="anywhere"
+          if data.next != ""
+            text data.next overflow-wrap="anywhere"
+          if not data.unavailable
+            button class=Secondary press=retry align-self="start"
+              text labels.retry
       else
         if data.projectOnly
           text "This daemon shows agents for the selected project only." role="status" overflow-wrap="anywhere"
         if data.quietLine != ""
           text data.quietLine color="ink-3" overflow-wrap="anywhere"
+        if data.identities.map(identity => identity.projects.map(project => project.sessions.map(session => session.stuck).includes(true)).includes(true)).includes(true)
+          column class=Card background-color="amber-wash" padding=12 gap=6
+            text labels.stuck role="status" color="amber-ink" font-weight=600
+            link class=NavLink href=(path("home") + projectQuery) align-self="start"
+              text labels.needsYou
         text labels.rolesHeading role="heading" aria-level=2 font-weight=600
         if data.roles.length == 0
           text labels.noRoles color="muted" role="status"
         for role in data.roles key=role.key
           column class=Card padding=16 gap=6 width="100%" min-width=0 box-sizing="border-box"
             text role.title font-weight=600 overflow-wrap="anywhere"
-            text role.name color="muted" overflow-wrap="anywhere"
+            text role.name color="muted" font-family="ui-monospace" overflow-wrap="anywhere"
             if role.description != ""
               text role.description overflow-wrap="anywhere"
             text `${labels.tools} ${role.tools == "" ? labels.none : role.tools}` overflow-wrap="anywhere"
@@ -1908,7 +1954,7 @@ component AgentsScreen
             text `${labels.writes} ${role.writes == "" ? labels.none : role.writes}` overflow-wrap="anywhere"
             if role.independentOf != ""
               text `${labels.independentOf} ${role.independentOf}` overflow-wrap="anywhere"
-            text `${labels.liveSessions} ${role.liveSessions}` overflow-wrap="anywhere"
+            text `${labels.liveSessions} ${role.liveSessions}` align-self="start" background-color="ground" border-radius=999 padding=6 overflow-wrap="anywhere"
             for flag in role.flags key=flag.text
               text flag.text overflow-wrap="anywhere"
         text labels.identitiesHeading role="heading" aria-level=2 font-weight=600
@@ -1916,8 +1962,11 @@ component AgentsScreen
           text labels.noIdentities color="muted" role="status"
         for identity in data.identities key=identity.key
           column class=Card padding=16 gap=8 width="100%" min-width=0 box-sizing="border-box"
-            text identity.id font-weight=600 overflow-wrap="anywhere"
-            text `${labels.liveSessions} ${identity.liveSessions}` overflow-wrap="anywhere"
+            row gap=8 align-items="center" flex-wrap="wrap"
+              text identity.id font-weight=600 overflow-wrap="anywhere"
+              if identity.liveSessions != "0"
+                text labels.attachAdapter font-family="ui-monospace" background-color="ground" border-radius=999 padding=6
+              text `${labels.liveSessions} ${identity.liveSessions}` overflow-wrap="anywhere"
             text labels.machines font-weight=600
             for machine in identity.machines key=machine.key
               text machine.name overflow-wrap="anywhere"
@@ -1940,7 +1989,7 @@ component AgentsScreen
                     text `${labels.machines} ${session.machine}` overflow-wrap="anywhere"
                     text `${labels.createdAt} ${session.started}` overflow-wrap="anywhere"
                     text `${labels.lastSeen} ${session.lastSeen}` overflow-wrap="anywhere"
-                    text `${labels.health} ${session.health}` color=(session.healthKey == "active" ? "accent-ink" : session.healthKey == "quiet" ? "amber-ink" : session.healthKey == "at_risk" ? "red-ink" : "ink") overflow-wrap="anywhere"
+                    text `${labels.health} ${session.health}` align-self="start" border-radius=999 padding=6 background-color="surface" color=(session.healthKey == "active" ? "accent-ink" : session.healthKey == "quiet" ? "amber-ink" : session.healthKey == "at_risk" ? "red-ink" : "ink") overflow-wrap="anywhere"
                     text session.loopState color=(session.stuck ? "red-ink" : "ink") background-color=(session.stuck ? "red-wash" : "ground") border-radius=4 overflow-wrap="anywhere" testId="session-loop"
                     text session.loopCounters color="ink-3" overflow-wrap="anywhere"
             column gap=4 min-width=0 testId=`identity-status-${identity.key}`
@@ -1955,11 +2004,15 @@ style DataText
 component PlanningHeading
   props
     title: string
+    subtitle: string
     href: string
     actionLabel: string
   view
     row justify-content="space-between" align-items="center" gap=12 flex-wrap="wrap" min-width=0
-      text title class=PageTitle role="heading" aria-level=1 testId="page-title" overflow-wrap="anywhere" min-width=0
+      column gap=4 min-width=0
+        text title class=PageTitle role="heading" aria-level=1 testId="page-title" overflow-wrap="anywhere" min-width=0
+        if subtitle != ""
+          text subtitle color="ink-3" font-size=15 overflow-wrap="anywhere"
       if href != ""
         link class=Primary href=href display="flex" align-items="center" overflow-wrap="anywhere"
           text actionLabel
@@ -1974,8 +2027,8 @@ component ReadMessage
     if loading
       text "Loading…" role="status" color="muted"
     else
-      column class=Card padding=16 gap=8
-        text (rule == "" ? "Could not load this page." : rule) role="status" color="danger" overflow-wrap="anywhere"
+      column class=Card padding=16 gap=8 background-color="amber-wash"
+        text (rule == "" ? "Could not load this page." : rule) role="status" color="amber-ink" overflow-wrap="anywhere"
         if next != ""
           text next overflow-wrap="anywhere"
         button class=Secondary press=retry align-self="start"

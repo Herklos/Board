@@ -265,9 +265,13 @@ try {
     await page.goto(new URL('/app/board?project=default', root).href);
     const groups = page.getByTestId('board-groups');
     await groups.waitFor();
-    assert.deepEqual(await groups.getByRole('heading', { level: 2 }).allTextContents(),
+    assert.deepEqual(await groups.getByRole('heading', { level: 2 }).evaluateAll(elements =>
+      elements.map(element => element.getAttribute('aria-label'))),
       ['Open 1', 'In progress 1', 'Done 1', 'fixture unknown 1']);
-    await page.getByLabel('Status', { exact: true }).selectOption('in_progress');
+    const inProgress = page.getByRole('button', { name: 'In progress', exact: true });
+    assert.equal(await inProgress.getAttribute('aria-pressed'), 'false');
+    await inProgress.click();
+    assert.equal(await inProgress.getAttribute('aria-pressed'), 'true');
     assert.equal(await groups.getByRole('link').count(), 1);
     await groups.getByRole('link').click();
     await page.getByRole('heading', { name: 'Check the timeout fallback' }).waitFor();

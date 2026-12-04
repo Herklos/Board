@@ -52,8 +52,7 @@ async function inspectLayout(page: Page) {
     const sizes = controls.map(el => {
       const { width, height, left, right, top, bottom } = el.getBoundingClientRect();
       return { label: label(el), role: el.tagName, width: Math.round(width), height: Math.round(height),
-        clipped: (right > innerWidth + 1 || left < -1) &&
-          !el.closest('[data-testid="board-groups"]'), viewport: top < innerHeight && bottom > 0 };
+        clipped: right > innerWidth + 1 || left < -1, viewport: top < innerHeight && bottom > 0 };
     });
     const clippedText = [...document.querySelectorAll<HTMLElement>('p,span,h1,h2,h3,label,[role=heading]')]
       .filter(el => visible(el) && el.children.length === 0 && el.innerText.trim() &&
@@ -105,6 +104,12 @@ await withWorld(name, async world => {
     { name: 'approval', path: inbox.approvals[0] && '/app/needs/' + encodeURIComponent('approval:' + inbox.approvals[0].id) },
     { name: 'hold', path: inbox.holds[0] && '/app/needs/' + encodeURIComponent('hold:' + inbox.holds[0].target) },
     { name: 'board', path: '/app/board' },
+    { name: 'roadmap', path: '/app/roadmap' },
+    { name: 'releases', path: '/app/releases' },
+    { name: 'release-missing', path: '/app/releases/fixture-missing' },
+    { name: 'product', path: '/app/product' },
+    { name: 'document-missing', path: '/app/product/document/fixture-missing' },
+    { name: 'theme-missing', path: '/app/product/theme/fixture-missing' },
     { name: 'record', path: board.records[0] && '/app/board/' + encodeURIComponent(board.records[0].id) },
     { name: 'new', path: '/app/new' },
     { name: 'devices', path: '/app/settings/devices' },
@@ -212,6 +217,26 @@ await withWorld(name, async world => {
             await checkDecisionButtonFill(page, screen.name);
           }
           const measured = await inspectLayout(page);
+          if (assertWidth) {
+            assert.deepEqual(measured.clippedText, [], 'UI-21 no clipped text');
+            assert.deepEqual(measured.insufficientContrast, [], 'UI-21 readable text contrast');
+            if (!unsigned) {
+              const primaryNav = page.getByRole('navigation').filter({ has: page.getByRole('link', { name: /Needs you/ }) });
+              assert.equal(await primaryNav.locator('[aria-current="page"]').count(), 1, 'UI-21 one current primary destination');
+              for (const target of await primaryNav.locator('a,button').all()) {
+                assert((await target.boundingBox())!.height >= 44, 'UI-21 primary navigation target height');
+              }
+            }
+          }
+          if (screen.name === 'board') {
+            const filters = page.getByLabel('Status', { exact: true }).getByRole('button');
+            assert((await filters.count()) > 1, 'UI-21 Board has status filter pills');
+            assert.equal(await filters.locator('xpath=self::*[@aria-pressed="true"]').count(), 1, 'UI-21 Board has one active status');
+            for (const filter of await filters.all()) {
+              assert((await filter.boundingBox())!.height >= 44, 'UI-21 Board status pill target');
+              assert.match((await filter.getAttribute('aria-pressed')) ?? '', /^(true|false)$/, 'UI-21 Board status pill state');
+            }
+          }
           const pixelContrast = pixels ? await sampleContrast(page, screenshot.replace('.png', '-pixels')) : undefined;
           if (screen.name === 'inbox-all') {
             assert(measured.scrollWidth <= measured.viewport + 1,
