@@ -11,6 +11,31 @@ const errorStatus: Record<string, number> = {
   rate_limited: 429, server_error: 500,
 };
 
+// The WO-28 settings refusals send a code and the setting's name and no sentence (docs/SETTINGS_UI_CONTRACT.md).
+const settingStatus: Record<string, number> = {
+  bad_idempotency_key: 400, invalid_settings_object: 400, invalid_json: 400,
+  setting_not_editable: 422, setting_range: 422, setting_type: 422, idempotency_conflict: 409,
+};
+const timingKeys = [
+  ['lease_build_minutes', 'minutes', 10_080, 120], ['lease_review_minutes', 'minutes', 10_080, 30],
+  ['inactivity_minutes', 'minutes', 10_080, 40], ['max_leased_per_harness', 'leases', 100, 2],
+  ['approval_reminder_hours', 'hours', 8_760, 24], ['device_idle_days', 'days', 365, 90],
+] as const;
+// What daemon.yaml says. The first is set, so it shows `file`; the rest are defaults.
+const timingFile: Record<string, number> = { lease_review_minutes: 20, inactivity_minutes: 30 };
+const timingWorlds = new Map<string, { overrides: Map<string, number>; seen: Map<string, string>; saves: number }>();
+// A check names its own state with X-HBoard-Fixture-Id so runs do not share saved timing.
+function timingState(id: string) {
+  let state = timingWorlds.get(id);
+  if (!state) {
+    // Review lease was saved earlier as 30 and the daemon has not restarted since: it still runs 20.
+    state = { overrides: new Map([['lease_review_minutes', 30]]), seen: new Map(), saves: 0 };
+    timingWorlds.set(id, state);
+  }
+  return state;
+}
+export const mockTimingSaves = (id = 'shared') => timingState(id).saves;
+
 const epoch = '2026-12-01T08:18:00Z';
 const titles = ['Publish the release notes', 'Check the timeout fallback', 'Approve the test plan', 'Confirm the deployment window'];
 const records = ['open', 'in_progress', 'done', 'fixture_unknown'].map((status, index) => ({
@@ -107,6 +132,29 @@ const events = [41, 42].map(seq => ({
   session_id: null, kind: 'fixture', idempotency_key: null, result_json: null,
 }));
 
+// The `timing` object of GET /v1/settings. `running_value` is the value the daemon started with.
+function timingView(hostile: boolean, state: ReturnType<typeof timingState>) {
+  const view: Record<string, unknown> = {};
+  for (const [name, unit, max, fallback] of timingKeys) {
+    const baseline = timingFile[name] ?? fallback;
+    const saved = state.overrides.get(name);
+    const value = saved ?? baseline;
+    view[name] = {
+      value, source: saved !== undefined ? 'app' : name in timingFile ? 'file' : 'default', editable: true,
+      min: 1, max, unit, running_value: baseline, restart_required: value !== baseline,
+    };
+  }
+  if (hostile) {
+    // Keys and sources the contract does not list are shown read only, as text.
+    view['<img onerror="canary">' + 'K'.repeat(200)] = {
+      value: 7, source: '<script>canary source</script>', editable: true, min: 1, max: 9, unit: 'javascript:canary',
+      running_value: 7, restart_required: false,
+    };
+    view.listen_port = { value: 9, source: 'file', editable: false, min: 1, max: 65_535, unit: 'ports', running_value: 9, restart_required: false };
+  }
+  return view;
+}
+
 export async function mockDaemon(request: Request, world: WorldName = 'solo-day'): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -123,6 +171,7 @@ export async function mockDaemon(request: Request, world: WorldName = 'solo-day'
   const inheritedBy = [{ project: consumer, kinds }];
   const hosted = shared ? ['default', 'secondary', 'org', consumer, 'scratch'] : ['default', 'secondary'];
   const forced = request.headers.get('X-HBoard-Fixture');
+  const stateId = request.headers.get('X-HBoard-Fixture-Id') ?? 'shared';
   if (forced === 'slow') await Bun.sleep(200);
   if (forced === 'non-json') return new Response('fixture text');
   if (forced === 'truncated') return new Response('{"ok"');
@@ -281,7 +330,39 @@ export async function mockDaemon(request: Request, world: WorldName = 'solo-day'
         })),
       }),
       versions: { binary_version: '0.1.0', commit: 'fixture', schema_version: 9 },
+      ...(forced !== 'no-timing' && { timing: timingView(fixtureWorld === 'hostile', timingState(stateId)) }),
+      ...((world === 'degraded' || fixtureWorld === 'degraded') && forced !== 'no-timing' && {
+        timing_error: 'settings.db could not be read; showing daemon.yaml timing values',
+      }),
     });
+  }
+  if (method === 'PATCH' && pathname === '/v1/settings') {
+    const refuse = (code: string, key: string | null = null) =>
+      Response.json({ ok: false, error: { code, key } }, { status: settingStatus[code] });
+    const label = request.headers.get('Idempotency-Key')?.trim() ?? '';
+    if (!label || label.length > 128) return refuse('bad_idempotency_key');
+    const body = await request.json().catch(() => null);
+    if (body === null || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length === 0) {
+      return refuse('invalid_settings_object');
+    }
+    const state = timingState(stateId);
+    const fingerprint = JSON.stringify(body);
+    for (const [name, value] of Object.entries(body as Record<string, unknown>)) {
+      const key = timingKeys.find(([known]) => known === name);
+      if (!key) return refuse('setting_not_editable', name);
+      if (value === null) continue;
+      if (typeof value !== 'number' || !Number.isInteger(value)) return refuse('setting_type', name);
+      if (value < 1 || value > key[2]) return refuse('setting_range', name);
+    }
+    const earlier = state.seen.get(label);
+    if (earlier !== undefined) return earlier === fingerprint ? Response.json({ ok: true }) : refuse('idempotency_conflict');
+    state.seen.set(label, fingerprint);
+    state.saves++;
+    for (const [name, value] of Object.entries(body as Record<string, number | null>)) {
+      if (value === null) state.overrides.delete(name);
+      else state.overrides.set(name, value);
+    }
+    return Response.json({ ok: true });
   }
   if (method === 'GET' && pathname === '/v1/about') {
     return Response.json({

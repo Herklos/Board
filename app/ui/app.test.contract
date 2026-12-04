@@ -54,7 +54,7 @@ test "Needs you shows a passed question with its answer field"
 
 test "Projects shows the shared roles library"
   answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"org","projects":["org","web"],"devices":true,"agents":true}
-  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"builder, critic"}
+  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"builder, critic","timingKnown":false,"timingError":"","timing":[]}
   at "/settings/projects?project=org"
   clock settle
   expect text "roles-library" == "Roles library · builder, critic"
@@ -83,3 +83,39 @@ test "Theme without a proposal shows the approved preview only"
   at "/product/theme/d1?project=default"
   clock settle
   expect tree has "theme-preview"
+
+test "Timing lists each setting with its source and a restart note"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"127.0.0.1:1","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"","timingKnown":true,"timingError":"","timing":[{"key":"lease_build_minutes","label":"Build lease","help":"","unit":"minutes","value":120,"min":1,"max":10080,"source":"default","sourceLabel":"Default","editable":true,"running":120,"restartRequired":false,"note":"Applies at restart to new builder leases.","original":"120","draft":"120","changed":false,"invalid":""},{"key":"lease_review_minutes","label":"Review lease","help":"","unit":"minutes","value":30,"min":1,"max":10080,"source":"app","sourceLabel":"Set in app","editable":true,"running":20,"restartRequired":true,"note":"Applies at restart to new builder leases.","original":"30","draft":"30","changed":false,"invalid":""}]}
+  at "/settings/timing?project=default"
+  clock settle
+  expect text "page-title" == "Timing"
+  expect tree has "timing-input-lease_build_minutes"
+  expect text "timing-source-lease_review_minutes" == "Set in app"
+  expect text "timing-restart-lease_review_minutes" == "Restart required. Running with 20 minutes."
+
+test "Timing saves only after Save is pressed and says a restart is needed"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"127.0.0.1:1","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"","timingKnown":true,"timingError":"","timing":[{"key":"lease_build_minutes","label":"Build lease","help":"","unit":"minutes","value":120,"min":1,"max":10080,"source":"default","sourceLabel":"Default","editable":true,"running":120,"restartRequired":false,"note":"Applies at restart to new builder leases.","original":"120","draft":"120","changed":false,"invalid":""},{"key":"lease_review_minutes","label":"Review lease","help":"","unit":"minutes","value":30,"min":1,"max":10080,"source":"app","sourceLabel":"Set in app","editable":true,"running":20,"restartRequired":true,"note":"Applies at restart to new builder leases.","original":"30","draft":"30","changed":false,"invalid":""}]}
+  answer source saveTiming with {"ok":true,"rule":"","next":"","key":"","unauthorized":false}
+  at "/settings/timing?project=default"
+  clock settle
+  type "timing-input-lease_build_minutes" "45"
+  tap "timing-save"
+  clock settle
+  expect text "timing-status" == "Saved. The change applies after the daemon restarts."
+
+test "Timing refuses a value outside its range before sending it"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"127.0.0.1:1","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"","timingKnown":true,"timingError":"","timing":[{"key":"lease_build_minutes","label":"Build lease","help":"","unit":"minutes","value":120,"min":1,"max":10080,"source":"default","sourceLabel":"Default","editable":true,"running":120,"restartRequired":false,"note":"Applies at restart to new builder leases.","original":"120","draft":"120","changed":false,"invalid":""},{"key":"lease_review_minutes","label":"Review lease","help":"","unit":"minutes","value":30,"min":1,"max":10080,"source":"app","sourceLabel":"Set in app","editable":true,"running":20,"restartRequired":true,"note":"Applies at restart to new builder leases.","original":"30","draft":"30","changed":false,"invalid":""}]}
+  at "/settings/timing?project=default"
+  clock settle
+  type "timing-input-lease_build_minutes" "0"
+  expect text "timing-invalid-lease_build_minutes" == "Enter a whole number from 1 to 10080."
+
+test "Timing says when the daemon does not send timing"
+  answer source session with {"state":"signed_in","message":"","signedIn":true,"project":"default","projects":["default"],"devices":true,"agents":true}
+  answer source settingsView with {"ok":true,"unavailable":false,"unauthorized":false,"rule":"","next":"","listen":"127.0.0.1:1","publicUrl":"","reachable":false,"phoneOrigin":"","projects":[],"version":"","commit":"","schema":"","appSource":"","uptime":"","rolesLibrary":"","timingKnown":false,"timingError":"","timing":[]}
+  at "/settings/timing?project=default"
+  clock settle
+  expect text "timing-unavailable" == "Not available from this daemon."

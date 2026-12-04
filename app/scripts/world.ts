@@ -261,6 +261,22 @@ class World {
     return { id, approval };
   }
 
+  // A milestone proposal reviewed by the challenger, so the owner's gate is open and carries `pm_diff` (WO-27).
+  async proposePlanningChange() {
+    const { result } = await this.owner('/v1/records?project=default', {
+      kind: 'milestone', workflow: 'roadmap-change', title: 'Layout checkpoint', criterion: '2026-12-14',
+    });
+    const id = String(result.record_id);
+    const challenger = await this.joinRole('challenger', 'planning');
+    const { step_id } = await challenger('claim_next', { record_id: id });
+    assert(step_id, 'Planning proposal was not claimed for review');
+    await challenger('verify', { step_id, decision: 'accept', note: 'Checked the proposal.' });
+    const { approvals } = await this.owner('/v1/needs-you?project=default');
+    const approval = approvals.find((item: Approval) => item.record?.id === id);
+    assert(approval?.pm_diff, 'The planning gate carries no pm_diff');
+    return { id, approval: approval as Approval };
+  }
+
   private async seedQuestions(spare: string[]) {
     const plan = questionPlan[this.name];
     if (!plan) return;

@@ -7,6 +7,7 @@ import { runDecision } from './decisions';
 import { documentTemplates, presentDocument, presentDocuments, presentTheme } from './product';
 import { presentPmDraft, presentReleasePage, presentReleases, presentRoadmap } from './roadmap';
 import { presentSettings } from './settings';
+import { timingRefusal } from './timing';
 import { asObject, sanitizeText, type JsonObject } from './text';
 import { presentInboxAll, presentInbox, recordTitle } from './inbox';
 import { runAnswer } from './questions';
@@ -25,6 +26,7 @@ const errorMessage = (error: ApiError) => {
   return [rule, next].filter(Boolean).join(' ');
 };
 const polls = new Map<string, PollState>();
+let saving = { fingerprint: '', label: '' };
 let aggregateUnavailable = false;
 const emptyInbox = {
   aggregate: false, fallback: false, groups: [], totalsText: '', totalCount: 0, loadedAt: 0,
@@ -268,7 +270,31 @@ const sources: Sources = {
     ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
     listen: '', publicUrl: '', reachable: false, phoneOrigin: '', projects: [],
     version: '', commit: '', schema: '', appSource: '', uptime: '', rolesLibrary: '',
+    timingKnown: false, timingError: '', timing: [],
   } : presentSettings(await api.settings(), await api.about()),
+  saveTiming: async ([names, values]) => {
+    const keys = names.split(',').filter(Boolean);
+    const raw = values.split(',');
+    const changes: Record<string, number | null> = {};
+    for (const [index, key] of keys.entries()) {
+      const value = raw[index] === 'null' ? null : Number(raw[index]);
+      if (value !== null && !Number.isSafeInteger(value)) {
+        return { ok: false, ...timingRefusal({ status: 0, code: 'setting_type', rule: '', next: '', key }), key, unauthorized: false };
+      }
+      changes[key] = value;
+    }
+    // One label per request body: a retry of the same body replays, a different body gets a fresh label.
+    const fingerprint = JSON.stringify(changes);
+    const label = saving.fingerprint === fingerprint ? saving.label : crypto.randomUUID();
+    saving = { fingerprint, label };
+    const reply = await api.saveSettings(changes, label);
+    if (reply.ok) {
+      saving = { fingerprint: '', label: '' };
+      return { ok: true, rule: '', next: '', key: '', unauthorized: false };
+    }
+    return { ok: false, ...(ownerErrorCopy(reply.error) ?? timingRefusal(reply.error)), key: reply.error.key ?? '',
+      unauthorized: requiresSignIn(reply.error) };
+  },
   agentsView: async ([project]) => {
     if (!project) return { ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
       quietLine: '', projectOnly: false, roles: [], identities: [],

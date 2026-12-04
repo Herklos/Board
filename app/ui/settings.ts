@@ -2,6 +2,7 @@ import { inheritanceRows } from './inheritance';
 import type { ApiResult } from './api';
 import { asObject, sanitizeText } from './text';
 import { formatUptime } from './time';
+import { presentTiming, type TimingRow } from './timing';
 
 export interface SettingsPath {
   key: string;
@@ -36,12 +37,17 @@ export interface SettingsView {
   appSource: string;
   uptime: string;
   rolesLibrary: string;
+  // Timing settings (WO-28). `timingKnown` is false for a daemon that does not send them.
+  timingKnown: boolean;
+  timingError: string;
+  timing: TimingRow[];
 }
 
 const empty = (): SettingsView => ({
   ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
   listen: '', publicUrl: '', reachable: false, phoneOrigin: '', projects: [],
   version: '', commit: '', schema: '', appSource: '', uptime: '', rolesLibrary: '',
+  timingKnown: false, timingError: '', timing: [],
 });
 
 const text = (value: unknown) => typeof value === 'string' ? sanitizeText(value) : '';
@@ -111,5 +117,8 @@ export function presentSettings(
     schema: info.schema === 'unknown' ? aboutVersions.schema : info.schema,
     appSource: text(aboutBody.app_source) || 'unknown',
     uptime: about.ok ? formatUptime(aboutBody.started_at, now) : 'unknown',
+    timingKnown: typeof body.timing === 'object' && body.timing !== null && !Array.isArray(body.timing),
+    timingError: text(body.timing_error),
+    timing: presentTiming(body.timing),
   };
 }

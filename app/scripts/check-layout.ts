@@ -40,6 +40,55 @@ async function checkDecisionButtonFill(page: Page, screen: 'approval' | 'hold') 
 }
 assert(Object.hasOwn(worlds, name), 'Select a real fixture world');
 
+async function pixelAt(page: Page, target: ReturnType<Page['locator']>, x: number, y: number) {
+  const image = await target.screenshot({ scale: 'css', timeout: 5000 });
+  return page.evaluate(async ({ data, x, y }) => {
+    const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext('2d')!;
+    context.drawImage(bitmap, 0, 0);
+    return context.getImageData(x, y, 1, 1).data.join(',');
+  }, { data: image.toString('base64'), x, y });
+}
+
+// UI-16: the planning diff. Added and removed lines differ by marker text and by fill, and fit the viewport.
+async function checkPlanningDiffLayout(page: Page, width: number) {
+  const diff = page.getByTestId('pm-diff');
+  const lines = diff.getByTestId('pm-diff-line');
+  const marks = await lines.evaluateAll(rows => rows.map(row => row.firstElementChild?.textContent ?? ''));
+  assert(marks.length > 0 && marks.every(mark => mark === '+' || mark === '-'), 'diff markers at ' + width + ': ' + marks);
+  const box = await diff.getByTestId('pm-diff-lines').boundingBox();
+  assert(box && box.x >= 0 && box.x + box.width <= width + 1, 'The planning diff overflows at ' + width);
+  assert(await diff.getByTestId('pm-diff-lines').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'A diff line scrolls at ' + width);
+  // Measure both before any element screenshot scrolls the page.
+  const decision = await page.getByRole('button', { name: 'Approve', exact: true }).boundingBox();
+  assert(decision && box.y < decision.y, 'The diff must sit above the decision buttons at ' + width);
+  const added = lines.filter({ hasText: /^\+/ }).first();
+  await added.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  const rowBox = await added.boundingBox();
+  assert.equal(await pixelAt(page, added, 4, Math.floor((rowBox?.height ?? 8) / 2)), '227,241,239,255', 'added line fill');
+  assert.equal(await page.getByTestId('pm-diff').getByText(/plain text/).count(), 1);
+}
+
+// UI-16: Timing. Controls are 44 px or more, nothing clips, and the enabled Save button paints the accent.
+async function checkTimingLayout(page: Page, width: number, world: string) {
+  const body = page.getByTestId('timing-body');
+  const small = await body.locator('input, button').evaluateAll(els => els.filter(el => el.getBoundingClientRect().height < 44)
+    .map(el => el.getAttribute('aria-label') || el.textContent));
+  assert.deepEqual(small, [], 'Timing controls under 44px at ' + width);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'Timing scrolls at ' + width);
+  assert.equal(await body.locator('input').count(), 6, world + ' timing inputs');
+  const build = page.getByTestId('timing-input-lease_build_minutes');
+  const value = Number(await build.inputValue());
+  await build.fill(String(value + 1));
+  const save = page.getByRole('button', { name: 'Save changes', exact: true });
+  await save.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  assert.equal(await pixelAt(page, save, 12, 6), '11,107,99,255', 'Save changes rendered pixel');
+  assert.equal(await pixelAt(page, page.getByRole('button', { name: 'Reset to file values', exact: true }), 12, 6), '255,255,255,255');
+  await build.fill(String(value));
+}
+
 async function inspectLayout(page: Page) {
   return page.evaluate(() => {
     const visible = (el: Element) => {
@@ -127,6 +176,10 @@ await withWorld(name, async world => {
   if (mockLoop && loopWorld(name).inbox.stuck_sessions?.length) {
     screens.push({ name: 'stuck', path: '/app/needs/stuck%3A0' });
   }
+  if (screenFilter.startsWith('planning-')) {
+    const { approval } = await world.proposePlanningChange();
+    screens.push({ name: 'planning-approval', path: '/app/needs/' + encodeURIComponent('approval:' + approval.id) });
+  }
   if (name === 'many-projects' && screenFilter.startsWith('shared-')) {
     const { id, approval } = await world.proposeSharedPersona();
     screens.push(
@@ -171,6 +224,8 @@ await withWorld(name, async world => {
           else await page.getByTestId('page-title').waitFor({ timeout: 5000 });
           if (screen.name === 'stuck') await page.getByRole('link', { name: 'Open in Agents' }).waitFor({ timeout: 5000 });
           if (screen.name.startsWith('shared-')) await page.getByTestId('inheritance-impact').waitFor({ timeout: 5000 });
+          if (screen.name === 'planning-approval') await page.getByTestId('pm-diff').waitFor({ timeout: 5000 });
+          if (screen.name === 'settings-timing') await page.getByTestId('timing-input-lease_build_minutes').waitFor({ timeout: 5000 });
           if (name === 'many-projects' && screen.name === 'settings-projects') {
             await page.getByTestId('roles-library').waitFor({ timeout: 5000 });
           }
@@ -229,6 +284,8 @@ await withWorld(name, async world => {
               }
             }
           }
+          if (screen.name === 'planning-approval') await checkPlanningDiffLayout(page, width);
+          if (screen.name === 'settings-timing') await checkTimingLayout(page, width, name);
           if (screen.name === 'board') {
             const filters = page.getByLabel('Status', { exact: true }).getByRole('button');
             assert((await filters.count()) > 1, 'UI-21 Board has status filter pills');
