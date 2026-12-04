@@ -1161,11 +1161,21 @@ fn launchd_restarts_the_daemon_it_started() {
             blob(&doctor)
         ),
     );
-    assert!(
-        doctor.status.success(),
-        "doctor was not clean:\n{}",
-        blob(&doctor)
-    );
+    let output = blob(&doctor);
+    if std::path::Path::new(&repo().join("app/dist/index.html")).is_file() {
+        assert!(doctor.status.success(), "doctor was not clean:\n{output}");
+    } else {
+        let warnings: Vec<_> = output
+            .lines()
+            .filter(|line| line.starts_with("warn ") || line.starts_with("fail "))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{output}");
+        assert!(
+            warnings[0].starts_with("warn embedded app bundle: placeholder"),
+            "{output}"
+        );
+        assert_eq!(doctor.status.code(), Some(1), "{output}");
+    }
     guard.finish();
     assert_real_home_unchanged(&before);
 }
