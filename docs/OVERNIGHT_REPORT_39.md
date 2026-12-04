@@ -61,7 +61,7 @@ daemon, leftover checks) were run from a copy of the script that starts at
 `dependency rules` and points at the built binary.
 
 New tests: `wo37_telemetry.rs` (9), `wo37_daemon.rs` (5 real-daemon tests),
-unit tests in `engine/telemetry.rs` (11), `api/roles.rs` (2) and
+unit tests in `engine/telemetry.rs` (10), `api/roles.rs` (2) and
 `hboard-sqlite/src/settings.rs` (1).
 
 ## One real-daemon run
@@ -107,7 +107,8 @@ audit rows (role_events):
 
 ## Not done
 
-- The branch was not merged to `main`; the reviewer merges. It was rebased on
-  `origin/main` (a docs-only commit) before the last push.
+- The branch was not merged to `main`; the reviewer merges. `origin/main` moved
+  by one docs-only commit during the work and is merged into the branch, not
+  rebased, because the earlier commits were already pushed.
 - `left` presence events are not emitted: there is no leave call, so a session
   ends only by going silent.
