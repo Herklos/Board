@@ -1,10 +1,12 @@
 //! SQLite adapter: the only storage backend in v0.
 
 pub mod content;
+mod telemetry;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
+use hboard_core::store::telemetry::PresenceEvent;
 use hboard_core::store::{
     Agent, Approval, ContentDrift, DocumentPointer, Event, Fact, Hold, LandingLease, Question,
     Record, RecordFilter, ResourceLease, Run, Schedule, Session, SessionLoop, Step, Store,
@@ -149,10 +151,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
             SELECT role FROM sessions WHERE sessions.id = questions.asked_by_session
          );",
     ),
+    (14, "session presence", telemetry::PRESENCE_MIGRATION),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -1143,6 +1146,30 @@ impl Store for SqliteStore {
         list_sessions(&c)
     }
 
+    fn record_presence(&self, event: &PresenceEvent) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        telemetry::record_presence(&c, event)
+    }
+
+    fn list_presence_states(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let c = self.lock()?;
+        telemetry::list_presence_states(&c)
+    }
+
+    fn list_presence(&self) -> Result<Vec<PresenceEvent>, StoreError> {
+        let c = self.lock()?;
+        telemetry::list_presence(&c)
+    }
+
+    fn prune_telemetry(
+        &self,
+        presence_before: i64,
+        usage_before_day: &str,
+    ) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        telemetry::prune_telemetry(&c, presence_before, usage_before_day)
+    }
+
     fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {
         let c = self.lock()?;
         create_schedule(&c, s)
@@ -2031,7 +2058,7 @@ pub(crate) fn update_session_activity(
         params![id, at],
     )
     .map_err(sql_err)?;
-    Ok(())
+    telemetry::presence_on_activity(c, id, at)
 }
 
 pub(crate) fn list_sessions(c: &Connection) -> Result<Vec<Session>, StoreError> {
@@ -2774,6 +2801,26 @@ impl Store for TxView<'_> {
 
     fn list_sessions(&self) -> Result<Vec<Session>, StoreError> {
         list_sessions(self.0)
+    }
+
+    fn record_presence(&self, event: &PresenceEvent) -> Result<(), StoreError> {
+        telemetry::record_presence(self.0, event)
+    }
+
+    fn list_presence_states(&self) -> Result<Vec<(String, String)>, StoreError> {
+        telemetry::list_presence_states(self.0)
+    }
+
+    fn list_presence(&self) -> Result<Vec<PresenceEvent>, StoreError> {
+        telemetry::list_presence(self.0)
+    }
+
+    fn prune_telemetry(
+        &self,
+        presence_before: i64,
+        usage_before_day: &str,
+    ) -> Result<(), StoreError> {
+        telemetry::prune_telemetry(self.0, presence_before, usage_before_day)
     }
 
     fn create_schedule(&self, s: &Schedule) -> Result<(), StoreError> {

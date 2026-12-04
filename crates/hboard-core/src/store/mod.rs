@@ -2,6 +2,7 @@
 
 pub mod content;
 pub mod devices;
+pub mod telemetry;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1015,6 +1016,110 @@ pub trait Store: Send + Sync {
     fn session_progress_seq(&self, session_id: &str) -> Result<i64, StoreError> {
         let _ = session_id;
         Ok(0)
+    }
+
+    // Agent telemetry. Advisory data: adapters without it keep these defaults.
+    /// Append one presence event.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write.
+    fn record_presence(&self, event: &telemetry::PresenceEvent) -> Result<(), StoreError> {
+        let _ = event;
+        Ok(())
+    }
+
+    /// Kind of the newest presence event of every session that has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
+    fn list_presence_states(&self) -> Result<Vec<(String, String)>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    /// Every retained presence event, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
+    fn list_presence(&self) -> Result<Vec<telemetry::PresenceEvent>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    /// Add call counts to the session totals and the daily rollup.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write.
+    fn add_usage(&self, deltas: &[telemetry::UsageDelta]) -> Result<(), StoreError> {
+        let _ = deltas;
+        Ok(())
+    }
+
+    /// Daily rollup rows on or after `since_day` (`YYYY-MM-DD`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
+    fn list_usage_days(&self, since_day: &str) -> Result<Vec<telemetry::UsageDay>, StoreError> {
+        let _ = since_day;
+        Ok(Vec::new())
+    }
+
+    /// Host details, call totals and reported tokens for every session.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot read.
+    fn list_session_telemetry(&self) -> Result<Vec<telemetry::SessionTelemetry>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    /// Store the host details a session reported at join. `None` keeps the stored value.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write.
+    fn set_session_host(
+        &self,
+        session_id: &str,
+        os: Option<&str>,
+        arch: Option<&str>,
+        harness_version: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let _ = (session_id, os, arch, harness_version);
+        Ok(())
+    }
+
+    /// Replace the reported token totals. `None` keeps the stored value.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write.
+    fn set_session_tokens(
+        &self,
+        session_id: &str,
+        input: Option<i64>,
+        output: Option<i64>,
+    ) -> Result<(), StoreError> {
+        let _ = (session_id, input, output);
+        Ok(())
+    }
+
+    /// Delete presence rows older than `presence_before` (epoch seconds), keeping the
+    /// newest row of each session, and usage days before `usage_before_day`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Backend` when the adapter cannot write.
+    fn prune_telemetry(
+        &self,
+        presence_before: i64,
+        usage_before_day: &str,
+    ) -> Result<(), StoreError> {
+        let _ = (presence_before, usage_before_day);
+        Ok(())
     }
 
     // N4: resource leases. Adapters without resources return the unsupported

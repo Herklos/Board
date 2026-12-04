@@ -16,7 +16,11 @@ use axum::{
 use hboard_core::{
     config::daemon::{ProjectConfig, TIMING_KEYS},
     config::routing::{route_views, routed_adapter_names},
-    engine::{clock::parse_epoch, machine::Engine},
+    engine::{
+        clock::parse_epoch,
+        machine::Engine,
+        telemetry::{agent_intervals, merge_intervals, Interval, Uptime},
+    },
     store::content::{capability_names, sqlite_content_capabilities},
     store::{Session, StoreError},
 };
@@ -378,9 +382,10 @@ pub(super) async fn agents_all(
     if let Some(response) = gate(&state, &headers, peer.ip()) {
         return response;
     }
+    let now = state.clock.now_epoch();
     let mut identities = BTreeMap::<String, AllIdentity>::new();
     for engine in &state.engines {
-        let Ok(directory) = agent_directory(engine, state.clock.now_epoch(), false) else {
+        let Ok(directory) = agent_directory(engine, now, false) else {
             return page_store_error();
         };
         for row in directory.identities {
@@ -388,6 +393,7 @@ pub(super) async fn agents_all(
                 row.live_session_count,
                 row.projects,
                 row.machines,
+                row.intervals,
             );
         }
     }
@@ -399,6 +405,11 @@ pub(super) async fn agents_all(
                 "machines": row.machines.into_values().collect::<Vec<_>>(),
                 "projects": row.projects,
                 "total_live_sessions": row.total_live_sessions,
+                "uptime": Uptime::from_intervals(
+                    &merge_intervals(row.intervals, now, None),
+                    now,
+                )
+                .to_json(),
             })
         })
         .collect();
@@ -410,11 +421,19 @@ struct AllIdentity {
     machines: BTreeMap<String, Value>,
     projects: Vec<AgentProject>,
     total_live_sessions: usize,
+    intervals: Vec<Interval>,
 }
 
 impl AllIdentity {
-    fn add(&mut self, count: usize, projects: [AgentProject; 1], [machine]: [Value; 1]) {
+    fn add(
+        &mut self,
+        count: usize,
+        projects: [AgentProject; 1],
+        [machine]: [Value; 1],
+        intervals: Vec<Interval>,
+    ) {
         self.total_live_sessions += count;
+        self.intervals.extend(intervals);
         self.projects.extend(projects);
         let name = machine.json_field("name").as_str().unwrap_or_default();
         let existing = self
@@ -476,6 +495,9 @@ struct AgentIdentity {
     live_session_count: usize,
     machines: [Value; 1],
     projects: [AgentProject; 1],
+    uptime: Value,
+    #[serde(skip)]
+    intervals: Vec<Interval>,
 }
 
 #[derive(Serialize)]
@@ -509,6 +531,9 @@ fn agent_directory(
 ) -> Result<AgentDirectory<'_>, StoreError> {
     let board = &engine.config.board;
     let project = &engine.config.project;
+    // Advisory: bring presence up to date; a failure leaves the history as stored.
+    let _ = engine.presence_sync();
+    let presence = engine.store.list_presence().unwrap_or_default();
     let inactivity_secs = engine.config.lease.inactivity_secs.max(1);
     let mut sessions_by_identity: HashMap<_, Vec<_>> = HashMap::new();
     for session in engine.store.list_sessions()? {
@@ -541,7 +566,15 @@ fn agent_directory(
             .collect();
         let count = sessions.len();
         *session_counts.entry(agent.role.clone()).or_insert(0) += count;
+        let revoked = agent
+            .revoked_at
+            .as_deref()
+            .map(parse_epoch)
+            .filter(|epoch| *epoch > 0);
+        let intervals = agent_intervals(&presence, &agent.id, now, revoked);
         identities.push(AgentIdentity {
+            uptime: Uptime::from_intervals(&intervals, now).to_json(),
+            intervals,
             id: agent.id,
             live_session_count: count,
             machines: [json!({

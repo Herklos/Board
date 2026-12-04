@@ -338,6 +338,8 @@ pub struct Engine {
     /// Project, leases, roles, and limits loaded at start.
     pub config: EngineConfig,
     inherited_sources: Vec<canon::InheritedSource>,
+    /// Usage counts and prune stamp kept between sweeper passes.
+    pub(crate) telemetry: super::telemetry::TelemetryState,
 }
 
 /// One `landing_record` call: the proof the landing role reports (N5).
@@ -375,6 +377,7 @@ impl Engine {
             clock,
             config,
             inherited_sources: Vec::new(),
+            telemetry: super::telemetry::TelemetryState::default(),
         }
     }
 
@@ -644,6 +647,7 @@ impl Engine {
             last_call_at: now.clone(),
         };
         store.create_session(&session)?;
+        self.record_joined(store, &session)?;
         store.update_agent_seen(&agent.id, &now)?;
         let tools = self
             .config
@@ -5384,6 +5388,7 @@ impl Engine {
                 fired += 1;
             }
         }
+        self.telemetry_tick();
         Ok(serde_json::json!({ "moved_to_needs_check": moved, "schedules_fired": fired }))
     }
 }

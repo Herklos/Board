@@ -2080,6 +2080,17 @@ async fn run_daemon(
         })
         .collect();
 
+    // WO-37: close presence for sessions a stopped daemon cannot vouch for, and prune.
+    for engine in &engines {
+        if let Err(error) = engine.telemetry_startup() {
+            hlog!(
+                Warn,
+                "telemetry_startup",
+                serde_json::json!({ "project": engine.config.project, "err": error.to_string() })
+            );
+        }
+    }
+
     let projects: Vec<_> = projects
         .into_iter()
         .filter(|project| hosted_stores.contains_key(&project.name))
