@@ -314,13 +314,14 @@ class World {
     this.commit = git.stdout.toString().trim();
 
     const review = this.name === 'overnight' ? await this.reviewer() : undefined;
+    const soloReviewer = this.name === 'solo-day' ? await this.joinRole('reviewer', 'implementation') : undefined;
     const ids: string[] = [];
     const corpus = this.name === 'hostile' || this.name === 'hostile-all' ? hostile
       : this.name === 'multilingual' ? multilingual : [];
     for (let i = 0; i < size; i++) {
       const title = corpus.length ? `${i + 1} ${corpus[i % corpus.length]}` : `World record ${i + 1}`;
       const criterion = corpus.length ? corpus[(i + 1) % corpus.length] : 'The world verification passes';
-      const workflow = i < holds ? 'world-gate' : 'world-review';
+      const workflow = i < holds ? 'world-gate' : soloReviewer && i < holds + approvals ? 'world-verified-gate' : 'world-review';
       const id = i === 0
         ? this.field(this.command(['file', '--title', title, '--criterion', criterion, '--workflow', workflow, '--project', 'default']), 'record')
         : (await this.owner('/v1/records', { title, criterion, workflow })).result.record_id;
@@ -341,9 +342,13 @@ class World {
           assert(review, 'The fixture needs an independent reviewer');
           await review(step_id, 'Waiting for replay evidence');
         }
+      } else if (soloReviewer) {
+        await this.agent('submit', { step_id, commit: this.commit, evidence: 'Test evidence: fixture verification passed (exit code 0)' });
+        const verification = await soloReviewer('claim_next', { record_id: id });
+        assert(typeof verification.step_id === 'string', 'Fixture verifier claim returned no step');
+        await soloReviewer('verify', { step_id: verification.step_id, decision: 'accept', note: 'Checked the fixture submission.' });
       } else {
-        const summary = corpus.length ? corpus[i % corpus.length] : `Review evidence for record ${i + 1}`
-          + (this.name === 'solo-day' ? '\nTest evidence: fixture verification passed (exit code 0)' : '');
+        const summary = corpus.length ? corpus[i % corpus.length] : `Review evidence for record ${i + 1}`;
         await this.agent('request_approval', { step_id, summary });
       }
     }
@@ -400,6 +405,8 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
           'name: world-review\napplies_to: task\nflow:\n  - step: builder.implement\n  - step: reviewer.verify\n    on_reject: builder.implement\n    max_loops: 3\n    on_exhausted: human\n');
         await writeFile(join(path, '.hboard/workflows/world-gate.yaml'),
           'name: world-gate\napplies_to: task\nflow:\n  - step: builder.implement\n  - gate: human.approve\n    then: { status: approved }\n');
+        if (name === 'solo-day') await writeFile(join(path, '.hboard/workflows/world-verified-gate.yaml'),
+          'name: world-verified-gate\napplies_to: task\nflow:\n  - step: builder.implement\n  - step: reviewer.verify\n    on_reject: builder.implement\n    max_loops: 3\n    on_exhausted: human\n  - gate: human.approve\n    then: { status: approved }\n');
       }
       const roles = fixtureRoles(name);
       const coordinator = questionPlan[name] && project === 'default' ? { coordinator: coordinatorRole } : null;
