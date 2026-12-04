@@ -54,7 +54,7 @@ Adapters, in the order I would build them:
 | --- | --- | --- |
 | `attach` | passive: the harness connects to the daemon | exists today; only renamed and made explicit |
 | `t3` | drive, through T3 Code | first candidate, after a spike (PL-80) |
-| `opencode` | drive, through OpenCode's HTTP server | later, if wanted; pin a version |
+| `opencode` | drive, through `opencode serve` (HTTP and SSE) | chosen by the owner on 2026-12-04 as the first driving adapter, ahead of `t3`; pin a version; see the section below |
 | `acp` | drive, through the Agent Client Protocol over stdio | later; one adapter would cover every ACP agent |
 | `command` | drive, by spawning an official CLI | plan 09, on hold |
 
@@ -141,11 +141,37 @@ Source: clone of `AgentWorkforce/relay` at `5105021` (2026-12-02), Apache-2.0. P
 
 **Not read or not verified.** `docs/node-lifecycle.md` (cited by `spawn.rs`, absent from the checkout); `plans/001-adopt-ai-sdk-harnesses.md` is a plan, not running code; the rest of `specs/fleet-delivery.md` (sections 8.4 onward); `specs/mcp-events.md`, `specs/observer-plane.md`.
 
+## OpenCode through `opencode serve` (read and tried on 2026-12-04)
+
+The owner prefers `opencode serve` to a CLI-and-plugin setup and accepts that it is experimental. Why it is the better fit for `drive`: one first-party server runs the same agent for many providers; the runner owns the loop, so no Stop hook and no model turn while waiting; the session, its events and its permission requests are all reachable over HTTP. It does not replace `attach` (a session the owner opens in a terminal), which stays as it is.
+
+**What I ran** (OpenCode 1.19.6 from npm on Linux x64, a local fake provider, no real model, no real `hboard mcp`):
+
+| Question | Result |
+| --- | --- |
+| Start and auth | `opencode serve --port P --hostname 127.0.0.1` listens; with `OPENCODE_SERVER_PASSWORD` set, a request without credentials gets 401 and basic auth (user `opencode`) gets `{"healthy":true,"version":"1.19.6"}` on `GET /global/health` |
+| API surface | `GET /doc` is OpenAPI 3.1 with 162 paths. Two surfaces coexist: the classic one (`/session`, `/session/{id}/prompt_async`, `/session/{id}/abort`, `/event` SSE, `/permission`, `/permission/{id}/reply`, `/session/status`, `/mcp`) and a newer `/api/...` one (`/api/session/{id}/prompt`, `/wait`, `/interrupt`, `/api/event`, `/api/permission/...`) |
+| Project selection | A request carries `?directory=<path>`; a new directory is bootstrapped on its first request (config, plugins, their npm install). That first request took about a minute here through a proxy; later ones were immediate |
+| MCP token path | A local MCP entry with `"environment": {"HBOARD_TOKEN": "{env:HBOARD_TOKEN}"}` started its command with `HBOARD_TOKEN` set from the server's environment. The token is in no file and not in argv |
+| Events | `GET /event?directory=...` streams SSE: `server.connected`, `session.created`, `session.status` (`busy`, `idle`), `session.idle`, `server.heartbeat` |
+| Prompting | `POST /session/{id}/prompt_async` returns 204 at once |
+| Loop | A plugin on `session.idle` that called `client.session.promptAsync` re-prompted the model twice, as it was told to; the provider saw the second and third user turns. So "keep going while work exists" works with events plus a prompt, from a plugin or from outside |
+
+**Design that follows**
+
+1. One `opencode serve` per enrolled role instance, started by `hboard runner` (never by the daemon), bound to 127.0.0.1, with `HBOARD_TOKEN`, `HBOARD_URL` and a random `OPENCODE_SERVER_PASSWORD` in its environment only. Never `--password` (it lands in argv). A server holds one environment, so one token means one server; several sessions of that role share it.
+2. The runner creates a session per work batch, sends the fixed initial text with `prompt_async`, and follows `/event`. On `session.idle` it asks the daemon's queue endpoint (PL-82) and either re-prompts with a fixed text or lets the session end. The caps, cooldown and kill switch of the runner apply. No plugin is needed; a plugin on `session.idle` is the fallback for an `attach` session.
+3. No unattended `ask`. The runner renders the role's grants into explicit `allow` and `deny` rules (`hboard_*` allowed, shell and edit scoped to the worktree) before starting the server, because an `ask` with nobody to answer stalls the session. `/permission` requests that still appear are denied and recorded.
+4. Rust talks to the OpenAPI over a thin client in the `hboard` crate (no TypeScript SDK, no new runtime). Route names live in one module so the classic surface can be swapped for `/api/...` without touching the adapter. Pin `1.19.x`; `hboard doctor` reports the server version and refuses an unknown major or minor.
+5. Billing guard (PL-85): Claude models through OpenCode are API-key only. Anthropic stopped accepting subscription OAuth from third-party tools in 2026 and its legal page says so; the adapter declares `api_key` for Anthropic and refuses a subscription credential for it.
+
+**Not tried:** a real provider; the real `hboard mcp` handshake and tool calls under `hboard_*` allow rules; what a pending permission does to a session over HTTP; behaviour after a server crash or an OpenCode update; memory use of one server per role; the `/api/...` surface beyond its path list.
+
 ## Things I could not verify
 
 - Everything under "Hard parts" for T3 Code, notably environment and MCP passthrough to a thread and Stop hooks under the Agent SDK.
 - What Supervised mode asks a human to approve.
 - T3 Code's versioning and compatibility policy; whether the OAuth flow supports a headless client without a browser.
 - Whether Anthropic accepts T3 Code's statement that it is within the terms. The legal page says an end user signing in to unmodified Claude Code is fine; it does not name T3.
-- OpenCode's authentication, event names and MCP configuration (my earlier fetch of its docs was cut off), and whether ACP's Streamable HTTP transport, still a draft, will matter.
+- Whether ACP's Streamable HTTP transport, still a draft, will matter. (OpenCode's server, events and MCP configuration: see the next section.)
 - Whether Codex has an equivalent of `/loop` or `/goal`.
