@@ -156,6 +156,18 @@ await withWorld(name, async world => {
             await page.getByTestId('stuck-sessions').waitFor({ timeout: 5000 });
           }
           if (screen.name === 'inbox') {
+            const nav = page.getByRole('navigation').filter({ has: page.getByRole('link', { name: /Needs you/ }) });
+            assert.equal(await nav.locator('[aria-current="page"]').count(), 1, 'UI-20 current navigation');
+            if (width < 1024) {
+              const tabs = page.getByTestId('mobile-tabs').locator('a,button');
+              assert.equal(await tabs.count(), 5, 'UI-20 mobile navigation count');
+              for (const tab of await tabs.all()) {
+                assert((await tab.boundingBox())!.height >= 44, 'UI-20 mobile navigation target');
+              }
+            }
+            const filters = page.getByTestId('inbox-list').locator('button[data-testid^="filter-"]');
+            assert.equal(await filters.count(), 5, 'UI-20 inbox filters');
+            assert.equal(await filters.locator('xpath=self::*[@aria-pressed]').count(), 5, 'UI-20 pressed filter semantics');
             const unknown = mockLoop && loopWorld(name).inbox.stuck_sessions === null;
             const notice = page.getByTestId('stuck-sessions-unknown');
             if (unknown) {
