@@ -1111,16 +1111,17 @@ component Navigation
   view
     if wide
       column role="navigation" background-color="surface" gap=4 min-width=0 flex=1
-        for entry in entries.filter(entry => entry.id != "settings") key=entry.id
+        for entry in entries.filter(entry => entry.id != "settings" and entry.id != "agents") key=entry.id
           link class=NavLink href=entry.href min-width=0 aria-current=(entry.id == current ? "page" : "false") background-color=(entry.id == current ? "accent-wash" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2") font-weight=(entry.id == current ? 600 : 500) gap=12
-            text (entry.id == "needs" ? "◇" : entry.id == "project" ? "▤" : entry.id == "product" ? "▧" : entry.id == "growth" ? "↗" : entry.id == "agents" ? "♙" : "⚙") font-size=20 width=20 aria-hidden="true"
+            text (entry.id == "needs" ? "◇" : entry.id == "project" ? "⚑" : entry.id == "product" ? "◫" : entry.id == "growth" ? "↗" : entry.id == "agents" ? "♙" : "⚙") font-size=20 width=20 aria-hidden="true"
             text entry.label overflow-wrap="anywhere" flex=1
             if entry.id == "needs" and countKnown
               text `${count}` background-color="accent" color="surface" font-family="ui-monospace" font-size=12 border-radius=999 padding-left=8 padding-right=8 testId="needs-count"
-        for entry in entries.filter(entry => entry.id == "settings") key=entry.id
-          link class=NavLink href=entry.href min-width=0 margin-top="auto" aria-current=(entry.id == current ? "page" : "false") background-color=(entry.id == current ? "accent-wash" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2") font-weight=(entry.id == current ? 600 : 500) gap=12 testId="nav-settings"
-            text "⚙" font-size=20 width=20 aria-hidden="true"
-            text entry.label overflow-wrap="anywhere" flex=1
+        column gap=4 margin-top="auto" min-width=0
+          for entry in entries.filter(entry => entry.id == "agents" or entry.id == "settings") key=entry.id
+            link class=NavLink href=entry.href min-width=0 aria-current=(entry.id == current ? "page" : "false") background-color=(entry.id == current ? "accent-wash" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2") font-weight=(entry.id == current ? 600 : 500) gap=12 testId=(entry.id == "agents" ? "nav-agents" : "nav-settings")
+              text (entry.id == "agents" ? "♙" : "⚙") font-size=20 width=20 aria-hidden="true"
+              text entry.label overflow-wrap="anywhere" flex=1
     else
       column role="navigation" background-color="surface" position="sticky" bottom=0 z-index=1 min-width=0 padding-bottom="env(safe-area-inset-bottom)"
         if more
@@ -1131,7 +1132,7 @@ component Navigation
         row testId="mobile-tabs" border-top-width=1 border-top-style="solid" border-top-color="border"
           for entry in tabs key=entry.id
             link class=MobileTab href=entry.href aria-current=(entry.id == current ? "page" : "false") border-top-color=(entry.id == current ? "accent" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2")
-              text (entry.id == "needs" ? "◇" : entry.id == "project" ? "▤" : entry.id == "product" ? "▧" : "♙") font-size=24 aria-hidden="true"
+              text (entry.id == "needs" ? "◇" : entry.id == "project" ? "⚑" : entry.id == "product" ? "◫" : "♙") font-size=24 aria-hidden="true"
               text entry.label overflow-wrap="anywhere"
               if entry.id == "needs" and countKnown
                 text `${count}` background-color="accent" color="surface" font-family="ui-monospace" border-radius=999 padding-left=4 padding-right=4 testId="needs-count"
