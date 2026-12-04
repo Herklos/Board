@@ -451,6 +451,10 @@ async fn owner_get(client: &reqwest::Client, base: &str, path: &str) -> Value {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one daemon-surface scenario reads better as one test"
+)]
 async fn directory_shows_uptime_usage_tokens_and_host_details() {
     let path = temp_db("http");
     let clock = Arc::new(FakeClock::new(T0));
