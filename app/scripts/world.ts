@@ -8,6 +8,8 @@ const root = resolve(app, '..');
 export const worlds = {
   'org-sharing': [0, 0, 0], empty: [0, 0, 0], 'solo-day': [20, 6, 2], overnight: [60, 25, 3], crowded: [500, 200, 50],
   hostile: [16, 8, 2], multilingual: [16, 8, 2], 'many-projects': [8, 2, 1], degraded: [3, 1, 0],
+  // Three-project aggregate fixtures for UI-15 real-daemon checks.
+  'hostile-all': [6, 2, 1], 'degraded-all': [3, 1, 0],
   // No approvals or holds, so a null stuck list is the only thing that keeps the empty-inbox text away.
   unreadable: [3, 0, 0],
 } as const;
@@ -16,6 +18,7 @@ export type WorldName = keyof typeof worlds;
 // Open ones stay with the coordinator. They sit on records that are not otherwise claimed.
 export const questionPlan: Partial<Record<WorldName, readonly [number, number]>> = {
   'solo-day': [2, 1], overnight: [3, 1], crowded: [40, 5], hostile: [4, 1], multilingual: [4, 1], degraded: [1, 0],
+  'hostile-all': [2, 0],
 };
 // The coordinator role that answers or passes questions (N3). Only question worlds get it.
 const coordinatorRole = {
@@ -40,7 +43,7 @@ export function loopWorld(name: WorldName) {
   const waiting = { ...working, state: 'waiting', tasks: 2, idle_used_secs: 95 };
   const stopped = { ...working, state: 'stopped', reason: 'queue_empty', tasks: 1 };
   const stuck = { ...working, state: 'stopped', reason: 'no_progress', continues: 3 };
-  const stress = name === 'hostile';
+  const stress = name === 'hostile' || name === 'hostile-all';
   const role = stress ? '<img onerror="canary">' : 'builder';
   const machine = stress ? 'A'.repeat(400) : name === 'multilingual' ? 'Montréal · 東京' : 'fixture';
   const loops = name === 'empty' ? [] : [
@@ -57,7 +60,7 @@ export function loopWorld(name: WorldName) {
     evidence: stress ? '<script>canary evidence</script>' : 'Three rounds without progress on step s0.',
   }] : [];
   // unreadable: the daemon could not read stuck sessions (DN-104), sent as JSON null.
-  const stuckSessions = name === 'unreadable' ? null : name === 'degraded' ? [] : items;
+  const stuckSessions = name === 'unreadable' ? null : name === 'degraded' || name === 'degraded-all' ? [] : items;
   return { sessions, role, inbox: name === 'solo-day' ? {} : { stuck_sessions: stuckSessions } };
 }
 
@@ -71,9 +74,9 @@ function clip(value: string) {
 // built-in model families. Planner has no description in the hostile world
 // so the missing-description flag is real data.
 function fixtureRoles(name: WorldName) {
-  if (name !== 'hostile' && name !== 'multilingual') return null;
-  const corpus = name === 'hostile' ? hostile : multilingual;
-  const mark = name === 'hostile' ? 'A'.repeat(400) : clip(corpus[6] ?? 'note');
+  if (name !== 'hostile' && name !== 'hostile-all' && name !== 'multilingual') return null;
+  const corpus = name === 'multilingual' ? multilingual : hostile;
+  const mark = name === 'multilingual' ? clip(corpus[6] ?? 'note') : 'A'.repeat(400);
   const title = clip(corpus[0] ?? 'role');
   const description = clip(corpus.join(' '));
   const base = (skill: string) => ({
@@ -98,7 +101,7 @@ function fixtureRoles(name: WorldName) {
     writes: [] as string[],
     independent_of: 'builder',
   };
-  const planner = name === 'hostile' ? base('plan') : { ...base('plan'), description };
+  const planner = name === 'multilingual' ? { ...base('plan'), description } : base('plan');
   return { planner, builder, reviewer };
 }
 
@@ -263,7 +266,8 @@ class World {
     if (!plan) return;
     const [passed, open] = plan;
     assert(spare.length >= passed + open, 'The fixture has too few unclaimed records for its questions');
-    const corpus = this.name === 'hostile' ? hostile : this.name === 'multilingual' ? multilingual : [];
+    const corpus = this.name === 'hostile' || this.name === 'hostile-all' ? hostile
+      : this.name === 'multilingual' ? multilingual : [];
     const coordinate = await this.joinRole('coordinator', 'implementation');
     for (let k = 0; k < passed + open; k++) {
       // Each question gets its own builder session: one session hits the claim limit (harness_limit).
@@ -287,9 +291,9 @@ class World {
     const detail = reply.result?.content?.[0]?.text;
     assert(!reply.result?.isError && detail, 'The fixture could not join through the MCP shim');
     this.session = JSON.parse(detail).session_id;
-    if (this.name === 'hostile' || this.name === 'multilingual') {
-      const corpus = this.name === 'hostile' ? hostile : multilingual;
-      const machine = this.name === 'hostile' ? 'hostile-machine' : 'multilingual-machine';
+    if (this.name === 'hostile' || this.name === 'hostile-all' || this.name === 'multilingual') {
+      const corpus = this.name === 'multilingual' ? multilingual : hostile;
+      const machine = this.name === 'multilingual' ? 'multilingual-machine' : 'hostile-machine';
       const token = this.field(this.command(['token', 'create', '--role', 'reviewer', '--machine', machine, '--project', 'default']), 'token');
       await this.json('/v1/call/join', {
         harness: corpus[0], model: corpus[1], role: 'reviewer', team: 'product', model_family: 'fixture-family',
@@ -311,7 +315,8 @@ class World {
 
     const review = this.name === 'overnight' ? await this.reviewer() : undefined;
     const ids: string[] = [];
-    const corpus = this.name === 'hostile' ? hostile : this.name === 'multilingual' ? multilingual : [];
+    const corpus = this.name === 'hostile' || this.name === 'hostile-all' ? hostile
+      : this.name === 'multilingual' ? multilingual : [];
     for (let i = 0; i < size; i++) {
       const title = corpus.length ? `${i + 1} ${corpus[i % corpus.length]}` : `World record ${i + 1}`;
       const criterion = corpus.length ? corpus[(i + 1) % corpus.length] : 'The world verification passes';
@@ -348,9 +353,12 @@ class World {
     assert.equal(inbox.holds.length, holds);
     if (this.name === 'overnight') assert.equal(inbox.needs_check.length, 3);
     await this.seedQuestions(ids.slice(holds + approvals + (this.name === 'overnight' ? 3 : 0)));
-    for (const project of this.projects.filter(name => name !== 'default' && name !== 'Broken')) {
+    for (const project of this.projects.filter(name => name !== 'default' && name !== 'Broken' && name !== 'alpha')) {
+      const title = this.name === 'hostile-all'
+        ? `Board ${hostile[this.projects.indexOf(project) % hostile.length]}`
+        : 'Board for ' + project;
       await this.owner('/v1/records?project=' + encodeURIComponent(project),
-        { title: 'Board for ' + project, criterion: 'Select the project', workflow: 'world-review' });
+        { title, criterion: 'Select the project', workflow: 'world-review' });
     }
     console.log(JSON.stringify({ world: this.name, records: size, approvals, holds,
       needsCheck: inbox.needs_check.length, projects: (await this.owner('/v1/status')).projects.map(p => p.name) }));
@@ -365,6 +373,8 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
   const folder = await mkdtemp(join(work, 'world-'));
   const projects = name === 'many-projects'
     ? ['default', 'org', 'web', 'scratch', 'team-2', 'Team3', 'équipe', '東京', '2026', 'North', 'Broken']
+    : name === 'hostile-all' ? ['default', '<script>canary</script>', '<img onerror="x">']
+    : name === 'degraded-all' ? ['default', 'alpha', 'zeta']
     : name === 'org-sharing' ? ['org', 'web'] : ['default'];
   const hasLibrary = name === 'many-projects' || name === 'org-sharing';
   const world = new World(folder, binary, name, projects);
@@ -392,13 +402,21 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
       }
       const roles = fixtureRoles(name);
       const coordinator = questionPlan[name] && project === 'default' ? { coordinator: coordinatorRole } : null;
-      if ((roles || coordinator) && project !== 'Broken') {
+      if ((roles || coordinator) && project !== 'Broken' && project !== 'alpha') {
         const rolesPath = join(path, '.hboard/roles.yaml');
         const example = Bun.YAML.parse(await readFile(rolesPath, 'utf8')) as { roles: Record<string, unknown> };
         await writeFile(rolesPath, JSON.stringify({ ...example, roles: { ...example.roles, ...roles, ...coordinator } }));
       }
-      configs.push({ name: project, repo_path: path, trunk: 'main', adapter: 'sqlite', db_path: join(path, 'board.db'),
-        ...(project === 'web' && { inherits: [{ from: 'org', kinds: ['persona'] }] }) });
+      const dbPath = join(path, 'board.db');
+      if (name === 'degraded-all' && project === 'alpha') {
+        // Corrupt before start. zeta inherits from alpha so the daemon still boots (WO-26).
+        await writeFile(dbPath, 'not a SQLite database');
+      }
+      configs.push({
+        name: project, repo_path: path, trunk: 'main', adapter: 'sqlite', db_path: dbPath,
+        ...(project === 'web' && { inherits: [{ from: 'org', kinds: ['persona'] }] }),
+        ...(name === 'degraded-all' && project === 'zeta' && { inherits: [{ from: 'alpha', kinds: ['vision'] }] }),
+      });
     }
     if (hasLibrary) {
       const library = join(folder, 'home/.hboard/library');

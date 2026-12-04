@@ -108,9 +108,7 @@ export function presentInboxAll(value: unknown, now = Date.now) {
     const projectQuery = '?project=' + encodeURIComponent(project.toWellFormed());
     const name = sanitizeText(project);
     const error = typeof slot.error === 'string' ? sanitizeText(slot.error) : '';
-    const counts = sections.map(([key, label]) => label + ' ' +
-      (slot[key] === null ? 'unavailable' : Array.isArray(slot[key]) ? slot[key].length : 0)).join(' · ');
-    const rows = sections.flatMap(([section, label]) => {
+    const rows = error ? [] : sections.flatMap(([section, label]) => {
       const values = slot[section];
       if (!Array.isArray(values)) return [];
       return values.flatMap((rawItem, itemIndex) => {
@@ -152,7 +150,10 @@ export function presentInboxAll(value: unknown, now = Date.now) {
         }];
       });
     });
-    return [{ key: 'project-' + index, name, projectQuery, error, counts, rows: error ? [] : rows }];
+    // Count only rows that survive the project-scope filter. null stays "unavailable".
+    const counts = sections.map(([key, label]) => label + ' ' +
+      (slot[key] === null ? 'unavailable' : rows.filter(row => row.label === label).length)).join(' · ');
+    return [{ key: 'project-' + index, name, projectQuery, error, counts, rows }];
   });
   return { groups, totalsText, totalCount, loadedAt: now() };
 }

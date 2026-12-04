@@ -147,7 +147,10 @@ await withWorld(name, async world => {
             await page.getByTestId('roles-library').waitFor({ timeout: 5000 });
           }
           if (screen.name === 'inbox') await page.getByTestId('inbox-list').waitFor({ timeout: 5000 });
-          if (screen.name === 'inbox-all') await page.getByTestId('inbox-all').waitFor({ timeout: 5000 });
+          if (screen.name === 'inbox-all') {
+            await page.getByTestId('inbox-all').waitFor({ timeout: 5000 });
+            await page.getByTestId('inbox-all-totals').waitFor({ timeout: 5000 });
+          }
           if (screen.name === 'questions') await page.getByTestId('questions-list').waitFor({ timeout: 5000 });
           if (screen.name === 'inbox' && mockLoop && loopWorld(name).inbox.stuck_sessions?.length) {
             await page.getByTestId('stuck-sessions').waitFor({ timeout: 5000 });
@@ -170,6 +173,12 @@ await withWorld(name, async world => {
           await page.screenshot({ path: screenshot, timeout: 5000 });
           const measured = await inspectLayout(page);
           const pixelContrast = pixels ? await sampleContrast(page, screenshot.replace('.png', '-pixels')) : undefined;
+          if (screen.name === 'inbox-all') {
+            assert(measured.scrollWidth <= measured.viewport + 1,
+              `inbox-all overflows at ${width}px (${measured.scrollWidth} > ${measured.viewport})`);
+            assert.equal(measured.clippedText.length, 0,
+              `inbox-all clipped text at ${width}px: ${measured.clippedText.join(' | ')}`);
+          }
           if (assertWidth && measured.scrollWidth > measured.viewport + 1) {
             widthViolations.push(`${screen.name} at ${width}px needs ${measured.scrollWidth}px`);
           }
