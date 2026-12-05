@@ -53,9 +53,9 @@ Adapters, in the order I would build them:
 | Adapter | Kind | Status in this plan |
 | --- | --- | --- |
 | `attach` | passive: the harness connects to the daemon | exists today; only renamed and made explicit |
-| `t3` | drive, through T3 Code | reopened on 2026-12-05 beside `opencode`: spike PL-80 runs on the owner's Mac mini, where T3 Code is already set up; see "T3 Code, ACP and OpenCode side by side" |
-| `opencode` | drive, through `opencode serve` (HTTP and SSE) | chosen by the owner on 2026-12-04 as the first driving adapter, ahead of `t3`; pin a version; see the section below |
-| `acp` | drive, through the Agent Client Protocol over stdio | study PL-110 (2026-12-05): one adapter could cover Claude Code, Codex, OpenCode and others |
+| `t3` | drive, through T3 Code | PRIORITY 1 (owner, 2026-12-05): spike PL-80, then PL-84; T3 Code is already installed and signed in on the owner's Mac mini |
+| `opencode` | drive, through `opencode serve` (HTTP and SSE) | built to completion as the second adapter (PL-88 to PL-95, plan 12); the real-key tasks wait for the owner's key |
+| `acp` | drive, through the Agent Client Protocol over stdio | LATER (owner, 2026-12-05): study PL-110, then PL-45 |
 | `command` | drive, by spawning an official CLI | plan 09, on hold |
 
 ## What T3 Code is, from what I read on 2026-12-03
@@ -191,7 +191,7 @@ Reading of the table, to be tested, not decided:
 - **ACP may be the better single adapter in the long run**, because T3 itself lists "any ACP agent" and OpenCode, Claude Code and Codex all have ACP adapters. It has no user interface, and a client has to answer file and terminal requests and permission asks. PL-110 studies it before anyone builds it.
 - **T3 as a front for OpenCode is possible** (T3 lists OpenCode as a provider). It adds a layer and removes the explicit permission rules the runner would write, so it is not recommended without a result from PL-80.
 
-Order: PL-80 first (cheap, no key, no spend, the machine is ready), PL-110 beside it, PL-87 and PL-89 as already planned, then PL-111 compares the results and the owner picks the adapter set. PL-84 and PL-88 stay as written; neither starts before PL-111.
+Owner decision of 2026-12-05: all three adapters are built in this order: `t3` first (it needs no key and the machine is ready), `opencode` to completion second, `acp` later. The comparison above is kept as the reasoning; no further comparison task is needed. PL-80 decides the authentication route for `t3` before PL-84 starts; PL-110 and PL-45 wait.
 
 ## Things I could not verify
 

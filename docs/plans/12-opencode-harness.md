@@ -128,6 +128,8 @@ The `attach` recipe (PL-95) is documentation only: how to open OpenCode in a ter
 
 ## Order and gates
 
+Priority (owner, 2026-12-05): this adapter is finished after the `t3` adapter (plan 11) and before the `acp` adapter. Its code tasks do not need a key and can be built in parallel with the `t3` work against the fake server; PL-89 and PL-94 wait for the key.
+
 1. PL-83 and PL-85 first; they are shared with every adapter. PL-96 to PL-99 of plan 13 come before PL-90 and PL-105, because the instance model depends on domains.
 2. PL-88 and PL-90 together; PL-89 can run in parallel as soon as a key exists.
 3. PL-91 to PL-93.
