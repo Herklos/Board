@@ -122,6 +122,10 @@ ON HOLD except PL-81 (approved on 2026-12-03). The owner's goal is that nobody r
 | PL-103 | U | M | PL-100 | Plan 13: Domains screens on real data, replacing the sample data | Browser checks on a fixture world with two domains, narrow widths, hostile text |
 | PL-104 | U | S | PL-100 | Plan 13: domain filter on the board, roadmap and Needs you | Filter state in the address; counts match the API |
 | PL-105 | R | S | PL-99, PL-88 | Plan 13: `domains` per instance in `runner.yaml`, sent as `HBOARD_DOMAINS` and checked against the token | A wider request is refused |
+| PL-106 | R | M | PL-96 | Plan 13: kind `papercut` and the MCP tool `report_papercut`, with caps, a daily cap per session, a refusal code for secret-looking text, domains from the item or the session, and the existing approval flow | Tool and flow tests; oversize and secret-pattern refusals; text shown as text; old clients unaffected |
+| PL-107 | R | S | PL-96 | Plan 13: `hboard export evals --domain` as JSON lines of rejected items with their reasons, optional papercuts | Golden-file test; no token or secret in the output; empty domain gives an empty file and a clear message |
+| PL-108 | R | S | PL-101 | Plan 13: optional `skill` name and digest at join, stored per session, usage by skill in the agents API | Old sessions without it unchanged; two digests of one skill are told apart in a real-daemon test |
+| PL-109 | R | M | PL-100, PL-101 | Plan 13: validator metrics per domain and period (verdicts, accepted-then-owner-rejected) in the API and the Usage tab | Counts match a fixture history; the definition is written down in the contract doc |
 
 ## Wave E: later
 

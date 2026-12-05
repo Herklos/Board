@@ -122,6 +122,25 @@ The sidebar and the Domains screens are sketched in the app with fixed sample do
 | PL-103 | U | M | PL-100 | Domains screens on real data, replacing the sample data | Browser checks on a fixture world with two domains; narrow widths; hostile text |
 | PL-104 | U | S | PL-100 | Domain filter on the board, roadmap and Needs you | Filter state in the address; counts match the API |
 | PL-105 | R | S | PL-99, PL-88 | `domains` per instance in `runner.yaml` (plan 12), written to `HBOARD_DOMAINS` and checked against the token | Fake-adapter test; a wider request is refused |
+| PL-106 | R | M | PL-96 | Kind `papercut` and the MCP tool `report_papercut`, with caps, a daily cap per session, a refusal code for secret-looking text, domains from the item or the session, and the existing approval flow | Tool and flow tests; oversize and secret-pattern refusals; text shown as text; old clients unaffected |
+| PL-107 | R | S | PL-96 | `hboard export evals --domain` as JSON lines of rejected items with their reasons, optional papercuts | Golden-file test; no token or secret in the output; empty domain gives an empty file and a clear message |
+| PL-108 | R | S | PL-101 | Optional `skill` name and digest at join, stored per session, usage by skill in the agents API | Old sessions without it unchanged; two digests of one skill are told apart in a real-daemon test |
+| PL-109 | R | M | PL-100, PL-101 | Validator metrics per domain and period (verdicts, accepted-then-owner-rejected) in the API and the Usage tab | Counts match a fixture history; the definition is written down in the contract doc |
+
+## Learning loop (added 2026-12-05)
+
+Prompted by a public account of how another company runs its agent skills (a LinkedIn post, figures not verified): agents report their own failures, rejected work becomes a test set, and each skill is measured. HBoard keeps the data and the approval; the owner runs any evaluation outside it. Nothing here lets a skill, role or domain change itself: an improvement is a proposed item, approved like any other change, with its evaluation result attached.
+
+Four pieces, in order of cost:
+
+1. **Papercut (PL-106).** A kind `papercut` and one MCP tool, `report_papercut`, available to all three roles. A papercut says: which skill or step, what happened, the context in a few sentences, a suggested fix, a severity from a closed list. It carries the domains of the item being worked, or the session's domains when there is none. It goes through the usual flow: filed, triaged by the manager, approved by the owner if it asks for a change, closed. Limits: text capped (about 1,000 characters per field), a daily cap per session, shown as text only, and refused with a code when it looks like a key or token. The skill tells the agent not to paste prompts, tool arguments, file contents or secrets; the daemon cannot prove it, so the rule from the telemetry contract (never store those) is stated again in the tool description and checked by tests on the obvious patterns.
+2. **Evaluation export (PL-107).** `hboard export evals --domain <name> [--since <date>]` writes JSON lines, run by the owner on their machine: for each item the validator rejected, or the owner rejected, the record id, domain, title, criterion, the rejection reason, the role and step, and timestamps. Papercuts can be included with a flag. No tokens, no session secrets. HBoard runs no evaluation; the file feeds whatever the owner uses.
+3. **Skill identity in the session (PL-108).** An optional `skill` (directory name and a content digest) sent at join, stored with the session, and shown in usage by skill. It lets the owner compare calls, tokens and rejections between two versions of a skill, or with and without one. Reported by the harness, so advisory, like the other telemetry.
+4. **Validator metrics (PL-109).** In a domain's Usage tab: verdicts per period, and how often the owner contradicted the validator. The firm definition is "the validator accepted, then the owner rejected the same item". Whether "the validator rejected, then the item was accepted unchanged" counts is open (question 5). Counts only; no ranking of agents.
+
+What this deliberately leaves out: a skill generator, automatic skill edits, an evaluation runner, and a tool gateway to cut MCP tokens. HBoard's own shim exposes a small tool set; the lever that matters here is keeping each domain's `mcp` list short, so only that domain's servers are loaded.
+
+A measurement caveat that argues for per-domain and per-model figures: a cost saving that held for one skill in the source account made another skill, code review, cost more and score lower than the strongest model alone. So the Usage tab reports by role, domain and model, and no default is tuned from one skill's result.
 
 ## Risks
 
@@ -136,3 +155,4 @@ The sidebar and the Domains screens are sketched in the app with fixed sample do
 2. Who may create a domain: only by editing `domains.yaml`, or also from the app through an approved change?
 3. Should memory notes be per domain only, or can a project-level memory exist as a domain of its own (`general`)?
 4. Do goals need measures from outside HBoard (a metric read from somewhere), or are they text with a state?
+5. In the validator metrics, does "validator rejected, then accepted unchanged" count as a validator error, or can a rejection be fixed by new work that makes it right?
