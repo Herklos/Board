@@ -75,6 +75,7 @@ fn cfg_with(workflows: Vec<WorkflowFile>, teams: TeamsFile) -> BoardConfig {
         teams,
         workflows,
         resources: ResourcesFile::default(),
+        domains: Default::default(),
     }
 }
 

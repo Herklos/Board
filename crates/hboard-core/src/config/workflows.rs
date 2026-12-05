@@ -385,6 +385,8 @@ pub struct BoardConfig {
     pub workflows: Vec<WorkflowFile>,
     /// N4: optional resources.yaml.
     pub resources: ResourcesFile,
+    /// Optional domain catalog.
+    pub domains: super::domains::DomainsFile,
 }
 
 impl BoardConfig {
@@ -438,6 +440,7 @@ impl BoardConfig {
                 }
             }
         }
+        cfg.domains = super::domains::DomainsFile::load(dir)?;
         Ok(cfg)
     }
 }
