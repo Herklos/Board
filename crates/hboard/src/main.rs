@@ -562,7 +562,10 @@ async fn start_background(home: &std::path::Path) -> Result<Started, Box<dyn std
             );
             return Ok(Started::Failed(1));
         }
-        if let Some(a) = scan_new_listening(&log_path, log_len) {
+        if let Some(a) = std::fs::read(&log_path)
+            .ok()
+            .and_then(|bytes| scan_new_listening(&bytes, log_len))
+        {
             break a;
         }
         if start.elapsed() > std::time::Duration::from_secs(10) {
@@ -705,8 +708,7 @@ fn lock_pid(home: &std::path::Path) -> Option<u32> {
 }
 
 /// The "listening on <addr>" line beyond byte offset `from`, if present.
-fn scan_new_listening(log: &std::path::Path, from: u64) -> Option<String> {
-    let bytes = std::fs::read(log).ok()?;
+fn scan_new_listening(bytes: &[u8], from: u64) -> Option<String> {
     let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let start = usize::try_from(from.min(len)).unwrap_or(bytes.len());
     let tail = bytes.get(start..).unwrap_or(b"");
@@ -717,6 +719,64 @@ fn scan_new_listening(log: &std::path::Path, from: u64) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::scan_new_listening;
+
+    #[test]
+    fn reads_clean_readiness_line() {
+        assert_eq!(
+            scan_new_listening(b"listening on 127.0.0.1:4000\n", 0).as_deref(),
+            Some("127.0.0.1:4000")
+        );
+    }
+
+    #[test]
+    fn reads_readiness_after_json_without_newline() {
+        let log = br#"{"message":"sweeper finished"}listening on 127.0.0.1:4000"#;
+        assert_eq!(
+            scan_new_listening(log, 0).as_deref(),
+            Some("127.0.0.1:4000")
+        );
+    }
+
+    #[test]
+    fn ignores_markers_inside_json_strings() {
+        let log = br#"{"message":"escaped \" listening on 127.0.0.1:5000 here"}listening on 127.0.0.1:4000"#;
+        assert_eq!(
+            scan_new_listening(log, 0).as_deref(),
+            Some("127.0.0.1:4000")
+        );
+        let log = br#"{"message":"escaped \" listening on 127.0.0.1:5000 here"}"#;
+        assert_eq!(scan_new_listening(log, 0), None);
+    }
+
+    #[test]
+    fn ignores_invalid_addresses() {
+        assert_eq!(scan_new_listening(b"listening on invalid\n", 0), None);
+    }
+
+    #[test]
+    fn ignores_old_log_bytes() {
+        assert_eq!(
+            scan_new_listening(b"listening on 127.0.0.1:4000\n", 200),
+            None
+        );
+    }
+
+    #[test]
+    fn prefers_last_valid_new_address() {
+        let old = "listening on 127.0.0.1:4000\n";
+        let log = format!(
+            "{old}listening on invalid listening on 127.0.0.1:4001\nlistening on [::1]:4002 extra\nlistening on invalid"
+        );
+        assert_eq!(
+            scan_new_listening(log.as_bytes(), old.len() as u64).as_deref(),
+            Some("[::1]:4002")
+        );
+    }
 }
 
 fn tail_file(path: &std::path::Path, n: usize) -> String {
