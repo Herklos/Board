@@ -325,7 +325,10 @@ async fn start_daemon(code_grants_task: bool) -> Daemon {
             })
             .unwrap();
         store
-            .set_agent_domains(id, &["code".into(), "growth".into(), "product".into()])
+            .set_agent_domains(
+                id,
+                &["code", "growth", "product", "security", "ops"].map(str::to_owned),
+            )
             .unwrap();
     }
     let ui_secret = "test-ui-secret".to_string();
@@ -510,7 +513,10 @@ async fn roadmap_file_scenario(
         .to_string();
     let mut first = serde_json::json!({"title": "T1", "criterion": "[test] a"});
     if let Some(domains) = evidence_domains {
-        first["domains"] = serde_json::json!(domains);
+        first
+            .as_object_mut()
+            .unwrap()
+            .insert("domains".into(), serde_json::json!(domains));
     }
     let evidence =
         serde_json::json!({"items": [first, {"title": "T2", "criterion": "[test] b"}]}).to_string();

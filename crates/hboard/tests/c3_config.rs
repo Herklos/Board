@@ -129,7 +129,7 @@ fn planner_session_can_claim_next() {
         })
         .unwrap();
     store
-        .set_agent_domains("planner-laptop", &["code".into()])
+        .set_agent_domains("planner-laptop", &["growth".into()])
         .unwrap();
     store
         .create_record(&Record {
@@ -147,7 +147,7 @@ fn planner_session_can_claim_next() {
             version: 1,
             created_at: "2026-11-30T00:00:00Z".into(),
             updated_at: "2026-11-30T00:00:00Z".into(),
-            domains: vec!["code".into()],
+            domains: vec!["growth".into()],
         })
         .unwrap();
     store
