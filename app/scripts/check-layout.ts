@@ -163,6 +163,8 @@ await withWorld(name, async world => {
     { name: 'new', path: '/app/new' },
     { name: 'devices', path: '/app/settings/devices' },
     { name: 'growth', path: '/app/growth' },
+    { name: 'security', path: '/app/security' },
+    { name: 'ops', path: '/app/ops' },
     { name: 'agents', path: '/app/agents' },
     { name: 'settings-account', path: '/app/settings/account' },
     { name: 'settings-projects', path: '/app/settings/projects' },
