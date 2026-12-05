@@ -71,6 +71,11 @@ For one call by a session on one item:
 4. A session must hold every domain of an item to claim it. Queue scans skip other items. An explicit claim returns `domain_not_held` with the item and session domain names. Legacy sessions with no stored domains hold only the current project default.
 5. The independence rule still applies per item.
 
+A workflow `file` entry gives each child the source item's domains. An empty
+legacy source uses the project default. Automated filing requires every
+inherited domain to grant the child kind. A denial rolls back the workflow
+transition and files no records.
+
 Open visibility decision: should agent sessions see only items that share a domain with the session? Keep current visibility until the owner decides.
 
 What this cannot limit: the harness's own shell, network and credentials. HBoard sees only its MCP tools and record kinds. That is why the session filter below is a real boundary only when paired with a separate harness profile per domain (plan 12, `runner.yaml`).
@@ -119,7 +124,7 @@ The sidebar and the Domains screens are sketched in the app with fixed sample do
 | --- | --- | --- | --- | --- | --- |
 | PL-96 | R | M | none | Done. Optional catalog with coded validation and a membership table backfilled to the project default | Validator, daemon restart, single-statement reads and mirror restore tests |
 | PL-97 | R | M | PL-96 | The three-role trio in the example config, skills chosen by role and domain, migration notes from the PM and product trios, old role names kept working for one release | `hboard validate` passes on the example; each old role's reads and writes are covered by a domain grant |
-| PL-98 | R | M | PL-96 | Effective permission as described, with the claim rule for several domains | Exhaustive role-cap intersection with the union of item domains, plus tests for queue skipping and explicit claim refusal when a domain is missing |
+| PL-98 | R | M | PL-96 | Done. Effective permission, strict multi-domain claims, and inherited workflow filing | Exhaustive permission and claim tests, workflow and product regressions, and [five tagged daemon loops and the verification gate](../OVERNIGHT_REPORT_45.md) |
 | PL-99 | R | S | PL-96 | Done. Token allowed domains (`hboard enroll --domain`, stored with the token) and narrowing at join (`HBOARD_DOMAINS`), refused outside the allowed set; doctor lists both | Tests for refusal, narrowing and one-time assignment of legacy tokens to the configured default |
 | PL-100 | R | M | PL-96 | Done. `GET /v1/domains` (config summary and counts) and a `domain` filter on the list endpoints (records, roadmap, decisions, needs-you) | Contract doc, tests, old clients unaffected |
 | PL-101 | R | S | PL-99 | Usage attributed to the session's domain (calls, tokens, runs per day, 30 days) | Counters per domain match the sum of sessions in a real-daemon test |

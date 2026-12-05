@@ -86,14 +86,24 @@ in another domain; the reference neither expands nor restricts the allowance.
 
 ## Example catalog
 
-The resume adds exactly one line change to the catalog:
+Catalog diff against the branch base:
 
 ```diff
--    grants: {tools: [read, write, shell, test], reads: [spec_row, task, decision], writes: [task, spec_row]}
+ # code
+-    grants: {tools: [read, write, shell, test], reads: [spec_row, task, decision], writes: [task]}
 +    grants: {tools: [read, write, shell, test], reads: [spec_row, task, decision], writes: [task, spec_row, vision, persona, design, experience, decision]}
+ # growth
+-    grants: {tools: [read, write], reads: [idea, epic, task], writes: [idea, task]}
++    grants: {tools: [read, write, test], reads: [idea, epic, task], writes: [roadmap_phase, epic, milestone, risk, idea, task]}
+ # security
+-    grants: {tools: [read, write, test], reads: [risk, spec_row, task], writes: [risk, task]}
++    grants: {tools: [read, write, test], reads: [risk, spec_row, task], writes: [roadmap_phase, epic, milestone, risk, idea, task]}
 ```
 
-The five added kinds cover the documented product draft flow only: the
+Code's `spec_row` keeps `spec-change` writable. Growth's `test` enables
+independent verification in `roadmap-change`. Growth and security add only the
+missing writable kinds declared by `roadmap-change`; both already grant `task`.
+The five kinds added on this resume cover the documented product draft flow: the
 strategist submits `vision`, `persona` and `decision`; the designer submits
 `design` and `experience`. Engine-created drafts with no explicit domains
 start in `code`, the example's default. Yes, a writer with the matching role
@@ -102,8 +112,9 @@ read grants or role caps changed on resume.
 
 ## Tagged real-daemon loops
 
-[Daemon log](/private/tmp/pl98-logs/daemon-loops.log). The daemon used a throwaway
-HOME and a kernel-assigned port. Code used `spec-change`, product used
+[Daemon log](/private/tmp/pl98-logs/daemon-loops-scopes.log). The daemon used a
+throwaway HOME and a kernel-assigned port. The probe checked persisted session
+memberships. Code used `spec-change`, product used
 `product-change`. Growth, security and ops used the shipped grants with a
 fixture-local task workflow (coding steps plus an owner gate), so every loop
 includes an actual agent claim and submit as well as independent verification
@@ -112,15 +123,36 @@ roadmap/release workflows. Every run closed as `done`.
 
 | Domain | Record | Writer/verifier domains | Record/run final state | Forced refusal |
 | --- | --- | --- | --- | --- |
-| code | `example#rec-e63631a2c44fc7ae` | code/code | approved / done | None provoked. |
-| product | `example#rec-61457a8b16bb5ffb` | product/product | approved / done | `domain_not_held`: code-only strategist claimed the product item. |
-| growth | `example#rec-29b783354ca98e14` | growth/growth | done / done | None provoked. |
-| security | `example#rec-508427a322f18301` | security/security | done / done | None provoked. |
-| ops | `example#rec-58c1fac3673f9949` | ops/ops | done / done | `domain_grant_denied`: code-only releaser wrote `example#rec-31340b1e4e84fb80`. |
+| code | `example#rec-9b80b724695d7725` | code/code | approved / done | None provoked. |
+| product | `example#rec-270839ed13d15f79` | product/product | approved / done | `domain_not_held`: code-only strategist tried to claim the product item. |
+| growth | `example#rec-98c39c36565f4487` | growth/growth | done / done | None provoked. |
+| security | `example#rec-0331629d40ef7b22` | security/security | done / done | None provoked. |
+| ops | `example#rec-530477b1e48e8fa9` | ops/ops | done / done | `domain_grant_denied`: code-only releaser tried to write `example#rec-7c6cbaa416767921`. |
 
 ## Verification
 
-Final gate pending. See the run logs in `/private/tmp/pl98-logs/`.
+The code passed the gate below. The same ordered gate is replayed after
+committing this report and the plan updates, with final-commit logs in
+`/private/tmp/pl98-logs/final/`.
+
+| Stage | Output |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo clippy --workspace --all-targets --features failpoints -- -D warnings` | Exit 0 |
+| `cargo test --workspace` | 685 passed; 0 failed; 2 pre-existing ignored |
+| `cargo test -p hboard --features failpoints` | 587 passed; 0 failed; 2 pre-existing ignored |
+| `bash scripts/verify.sh` | `VERIFY OK 1272 tests (default 685 + failpoint 587)` |
+| `cargo test -p hboard --test w13_first_run` ×20 | 16 passed each; 320 total; 0 failed |
+| `cargo test -p hboard --test b1_readme` (last) | 4 passed; 0 failed |
+
+The known sandbox-sensitive macOS test
+`n7_packaging::launchd_restarts_the_daemon_it_started` passed. No environment
+failures were excluded.
+
+The local history is a fast-forward from the recorded base. The remote
+ref check could not authenticate to GitHub in this session. A local pass
+alone is not permission to write `.stop-ok`.
 
 ## Open questions
 
