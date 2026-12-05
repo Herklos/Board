@@ -1,18 +1,3 @@
-## Owner-local runner
-
-Runner diagnostics disclose only the code, never the source YAML, credentials,
-URLs, or parser details.
-
-| Code | Meaning |
-|---|---|
-| E-RUN-001 | Owner home, runner configuration, or stop marker is inaccessible. |
-| E-RUN-002 | Runner YAML does not match the closed configuration schema. |
-| E-RUN-003 | Adapter URL is not a bare HTTP(S) origin. Put no credentials, query, fragment, or path in it. |
-| E-RUN-004 | Secret reference is not an environment variable name. |
-| E-RUN-005 | Mapping has an unknown adapter, invalid identifier, or non-absolute working directory. |
-| E-RUN-006 | A role limit is zero. |
-| E-RUN-007 | The working directory's role declaration is unreadable, malformed, or missing the mapped role. |
-
 # CONFIG ERRORS — stable codes
 
 Every configuration error starts with a stable `E-CFG-nnn` code. The codes in
@@ -112,3 +97,18 @@ Runner queue errors:
   covered by the runner credential.
 - `unknown_model` (400): join cannot infer a model family; pass `model_family`.
 - `bad_token` (401): the token is missing, unrecognized for the project, or revoked.
+
+## Owner-local runner
+
+Runner diagnostics disclose only the code, never the source YAML, credentials,
+URLs, or parser details.
+
+| Code | Meaning |
+|---|---|
+| E-RUN-001 | Owner home, runner configuration, or stop marker is inaccessible. |
+| E-RUN-002 | Runner YAML does not match the closed configuration schema. |
+| E-RUN-003 | Adapter URL is not a bare HTTP(S) origin. Put no credentials, query, fragment, or path in it. |
+| E-RUN-004 | Secret reference is not an environment variable name. |
+| E-RUN-005 | Mapping has an unknown adapter, invalid identifier, or non-absolute working directory. |
+| E-RUN-006 | A role limit is zero. |
+| E-RUN-007 | The working directory's role declaration is unreadable, malformed, or missing the mapped role. |
