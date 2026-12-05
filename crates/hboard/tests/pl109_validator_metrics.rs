@@ -291,11 +291,18 @@ async fn check_api(base: &str, secret: &str) -> Value {
             })),
             "unexpected metrics for {query:?}"
         );
+        let days = body.get("days").and_then(Value::as_array).unwrap();
         assert_eq!(
-            body.get("days").and_then(Value::as_array).unwrap().len(),
+            days.len(),
             30,
             "the report includes every UTC day for {query:?}"
         );
+        for day in days {
+            let counts = day.pointer("/metrics/counts").and_then(Value::as_object);
+            for counter in counts.unwrap().values() {
+                assert!(counter.is_u64(), "invalid daily counter for {query:?}");
+            }
+        }
         if is_product {
             product = body;
         }

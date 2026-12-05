@@ -72,11 +72,13 @@ For one call by a session on one item:
 5. The independence rule still applies per item.
 
 A workflow `file` entry gives each child the source item's domains. An empty
-legacy source uses the project default. Automated filing requires every
-inherited domain to grant the child kind. A denial rolls back the workflow
-transition and files no records.
+legacy source uses the project default. Automated filing requires the union
+of inherited grants to allow the child kind. Evidence item `domains`, if
+supplied, must equal the inherited set or the call returns `invalid_domains`.
+A denial rolls back the workflow transition and files no records.
 
-Open visibility decision: should agent sessions see only items that share a domain with the session? Keep current visibility until the owner decides.
+Visibility is decided (D10, DN-128): retain role-based reads, including
+references, `after` dependencies and aggregate views that span domains.
 
 What this cannot limit: the harness's own shell, network and credentials. HBoard sees only its MCP tools and record kinds. That is why the session filter below is a real boundary only when paired with a separate harness profile per domain (plan 12, `runner.yaml`).
 
@@ -125,6 +127,7 @@ The sidebar and the Domains screens are sketched in the app with fixed sample do
 | PL-96 | R | M | none | Done. Optional catalog with coded validation and a membership table backfilled to the project default | Validator, daemon restart, single-statement reads and mirror restore tests |
 | PL-97 | R | M | PL-96 | The three-role trio in the example config, skills chosen by role and domain, migration notes from the PM and product trios, old role names kept working for one release | `hboard validate` passes on the example; each old role's reads and writes are covered by a domain grant |
 | PL-98 | R | M | PL-96 | Done. Effective permission, strict multi-domain claims, and inherited workflow filing | Exhaustive permission and claim tests, workflow and product regressions, and [five tagged daemon loops and the verification gate](../OVERNIGHT_REPORT_45.md) |
+| PL-98b | R | M | PL-98 | Done. Claims enforce the write or verification grants required by the step (D11c, DN-129) | Claim and planner regression tests |
 | PL-99 | R | S | PL-96 | Done. Token allowed domains (`hboard enroll --domain`, stored with the token) and narrowing at join (`HBOARD_DOMAINS`), refused outside the allowed set; doctor lists both | Tests for refusal, narrowing and one-time assignment of legacy tokens to the configured default |
 | PL-100 | R | M | PL-96 | Done. `GET /v1/domains` (config summary and counts) and a `domain` filter on the list endpoints (records, roadmap, decisions, needs-you) | Contract doc, tests, old clients unaffected |
 | PL-101 | R | S | PL-99 | Done. The domains usage API and `hboard usage` report 30 UTC days of calls and tokens by session role and domain, and runs by item domain | Counters match fixture sessions and items before and after a real-daemon restart |
@@ -166,3 +169,4 @@ A measurement caveat that argues for per-domain and per-model figures: a cost sa
 2. Who may create a domain: only by editing `domains.yaml`, or also from the app through an approved change?
 3. Should memory notes be per domain only, or can a project-level memory exist as a domain of its own (`general`)?
 4. Do goals need measures from outside HBoard (a metric read from somewhere), or are they text with a state?
+5. Decided (D9, DN-127). Report reversals separately per domain: a rejection followed by acceptance with the same evidence digest and commit SHA is neither a productive catch nor a first-pass acceptance. Measurement only.
