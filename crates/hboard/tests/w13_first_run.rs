@@ -1242,9 +1242,9 @@ fn token_create_validates_domains_before_opening_the_direct_database() {
         ["code", "product"]
     );
 
-    let bare = Layout::new("token-default");
-    bare.project_yaml("listen: 127.0.0.1:0\n");
-    let created = bare.run(&[
+    let unconfigured = Layout::new("token-default");
+    unconfigured.project_yaml("listen: 127.0.0.1:0\n");
+    let created = unconfigured.run(&[
         "token",
         "create",
         "--direct",
@@ -1255,7 +1255,8 @@ fn token_create_validates_domains_before_opening_the_direct_database() {
     ]);
     assert!(created.status.success(), "{}", text(&created.stderr));
     let store =
-        hboard_sqlite::SqliteStore::open(bare.project.join("board.db").to_str().unwrap()).unwrap();
+        hboard_sqlite::SqliteStore::open(unconfigured.project.join("board.db").to_str().unwrap())
+            .unwrap();
     assert_eq!(
         hboard_core::store::Store::agent_domains(&store, "builder-bare").unwrap(),
         ["default"]
