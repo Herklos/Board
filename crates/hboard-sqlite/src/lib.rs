@@ -1,6 +1,7 @@
 //! SQLite adapter: the only storage backend in v0.
 
 pub mod content;
+mod domains;
 mod telemetry;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -154,10 +155,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (14, "session presence", telemetry::PRESENCE_MIGRATION),
     (15, "session usage counters", telemetry::USAGE_MIGRATION),
     (16, "session host details", telemetry::HOST_MIGRATION),
+    (17, "record domains", domains::MIGRATION),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
