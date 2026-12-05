@@ -1078,3 +1078,23 @@ on an unchanged legacy commit yield three verdicts, one first-pass acceptance,
 zero reversals and zero productive catches. New fingerprints are stored in
 the existing submission event payload. The database opens as-is, with no
 migration or backfill. Nothing acts on these measurements.
+
+## DN-172 — Goals and memory use product revisions
+
+Goals have a title and free-form body, which can include measures. Memory
+notes use the same shape. Both use the project default when domains are
+omitted and can belong to several domains. A project can explicitly add
+a shared domain for notes. These choices reuse the existing workflow,
+approval and storage without a migration or external metrics service.
+
+## DN-173 — Serve memory from approved revisions within the item's domains
+
+A session must hold all domains of a goal or memory record. Approved memory
+is selected locally when all its domains are also on the task or epic, so
+the same frozen context can serve an executor and a validator. Sections
+use the existing canon budget and stable order, after the product priorities.
+Builder-token previews omit memory because they carry no narrowed session.
+Record and document reads use the approved revision during a pending
+edit. The approval inbox retains the decision hash and workflow metadata
+without serving the draft. The example grants the new kinds at domain level
+and leaves role grants to explicit project configuration.

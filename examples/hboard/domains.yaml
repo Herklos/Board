@@ -18,7 +18,7 @@ domains:
     ready: The problem and intended outcome are clear.
     done: The approved document records the decision and evidence.
     skills: {manager: strategize, executor: design, validator: critique}
-    grants: {tools: [read, write, test], reads: [vision, persona, design, experience, decision], writes: [vision, persona, design, experience, decision]}
+    grants: {tools: [read, write, test], reads: [vision, persona, design, experience, decision, goal, memory], writes: [vision, persona, design, experience, decision, goal, memory]}
     mcp: [hboard]
   growth:
     title: Growth

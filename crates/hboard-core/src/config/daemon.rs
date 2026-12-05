@@ -461,11 +461,11 @@ impl DaemonConfig {
                 } else if rule
                     .kinds
                     .iter()
-                    .any(|kind| !crate::product::is_product_kind(kind))
+                    .any(|kind| kind == "memory" || !crate::product::is_product_kind(kind))
                 {
                     Some((
                         "E-CFG-064",
-                        "kinds must contain only vision, decision, persona, design or experience",
+                        "kinds must contain only vision, decision, persona, design, experience or goal",
                     ))
                 } else if reaches(&projects, &rule.from, &project.name) {
                     Some(("E-CFG-063", "inheritance cycle"))

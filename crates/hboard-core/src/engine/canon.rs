@@ -22,6 +22,7 @@ enum Priority {
     AlwaysOn,
     Persona,
     Decision,
+    Memory,
 }
 
 #[derive(Serialize)]
@@ -152,7 +153,7 @@ pub(super) struct InheritedSource {
 
 impl InheritedSource {
     fn accepts(&self, doc: &Record) -> bool {
-        doc.project == self.rule.from && self.rule.kinds.contains(&doc.kind)
+        doc.kind != "memory" && doc.project == self.rule.from && self.rule.kinds.contains(&doc.kind)
     }
 
     fn read_approved(&self, store: &dyn Store) -> Result<Vec<(Record, Revision)>, StoreError> {
@@ -204,8 +205,9 @@ impl Engine {
         links: &[LinkItem],
     ) -> Result<(), EngineError> {
         for target in targets(links, &["overrides"]) {
-            let valid =
-                crate::product::is_product_kind(kind) && self.inherited_target(target).is_some();
+            let valid = kind != "memory"
+                && crate::product::is_product_kind(kind)
+                && self.inherited_target(target).is_some();
             if !valid {
                 return Err(err("invalid_override", "An overrides link requires a product document in a configured source and kind.", "Use an inherited document id."));
             }
@@ -291,6 +293,14 @@ impl Engine {
         let mut overrides = BTreeSet::new();
         let mut local_overrides = Vec::new();
         for doc in records {
+            if doc.kind == "memory"
+                && !crate::config::domains::session_may_claim(
+                    self.item_domains(item),
+                    self.item_domains(&doc),
+                )
+            {
+                continue;
+            }
             let Some(pointer) = store.document_pointer(&doc.id)? else {
                 continue;
             };
@@ -388,6 +398,9 @@ impl Context<'_> {
     fn priority(&self, doc: &Record, revision: &Revision, always_on: bool) -> Option<Priority> {
         let kind = doc.kind.as_str();
         let fields = &revision.fields;
+        if kind == "memory" {
+            return Some(Priority::Memory);
+        }
         if kind == "decision"
             && crate::product::mapped_decision_status(&doc.status, fields) != "accepted"
         {
@@ -485,6 +498,15 @@ fn body_sections(body: &str) -> impl Iterator<Item = &str> {
         start = end;
         section.filter(|text| !text.trim().is_empty())
     })
+}
+
+/// Remove memory excerpts from a canon selection without a domain-scoped reader.
+pub fn omit_memory(selection: &mut Value) {
+    for key in ["extracts", "dropped"] {
+        if let Some(entries) = selection.get_mut(key).and_then(Value::as_array_mut) {
+            entries.retain(|entry| entry.get("kind").and_then(Value::as_str) != Some("memory"));
+        }
+    }
 }
 
 pub(super) fn frozen_canon(

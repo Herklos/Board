@@ -80,7 +80,7 @@ impl Engine {
             return Err(err(
                 "not_product_kind",
                 &format!("'{kind}' is not a product document."),
-                "Use vision, persona, design, experience, or decision.",
+                "Use vision, persona, design, experience, decision, goal, or memory.",
             ));
         }
         let agent_revision = session_id.is_some() && record_id.is_some();
@@ -177,6 +177,9 @@ impl Engine {
                 continue;
             }
             let view = self.document_view(&rec)?;
+            if rec.kind == "memory" && view.revision_id.is_none() {
+                continue;
+            }
             documents.push(serde_json::json!({
                 "id": rec.id,
                 "kind": rec.kind,
@@ -200,6 +203,13 @@ impl Engine {
     pub fn get_document(&self, id: &str) -> Result<CallResult, EngineError> {
         let rec = self.product_record(id)?;
         let view = self.document_view(&rec)?;
+        if rec.kind == "memory" && view.revision_id.is_none() {
+            return Err(err(
+                "not_found",
+                "No approved memory note.",
+                "Check the document id.",
+            ));
+        }
         let mut out = serde_json::json!({
             "id": rec.id,
             "kind": rec.kind,
@@ -209,7 +219,7 @@ impl Engine {
             "revision_id": view.revision_id,
             "digest": view.digest,
         });
-        if matches!(view.status, "pending" | "drifted") {
+        if rec.kind != "memory" && matches!(view.status, "pending" | "drifted") {
             if let Some(proposed) = self.open_proposal(&rec)? {
                 if let Some(map) = out.as_object_mut() {
                     map.insert("proposed".to_string(), proposed);
@@ -462,6 +472,17 @@ impl Engine {
                 "Supply domains when filing a new document.",
             ));
         }
+        if matches!(draft.kind.as_str(), "goal" | "memory") {
+            if let Some(session_id) = &draft.session_id {
+                let session = self.session(store, session_id)?;
+                let domains = match &existing {
+                    Some(record) => self.item_domains(record).to_vec(),
+                    None => self.record_domains(draft.domains.as_ref())?,
+                };
+                self.require_held_domains(store, session_id, &domains)?;
+                Self::check_submit_grants(&self.config, &domains, &session.role, &draft.kind)?;
+            }
+        }
         if let Some(record) = &existing {
             if draft.session_id.is_some() {
                 self.require_item_grants(record, Some("write"), Some(&draft.kind))?;
@@ -684,13 +705,35 @@ impl Engine {
         Ok(())
     }
 
+    /// Replace raw memory fields and links with their approved counterparts.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error on lookup or integrity failure.
+    pub fn project_memory(
+        store: &dyn Store,
+        record: &mut Record,
+    ) -> Result<Option<String>, StoreError> {
+        record.hold_json = None;
+        record.fields_json = "{}".into();
+        record.links_json = "[]".into();
+        let Some(pointer) = store.document_pointer(&record.id)? else {
+            return Ok(None);
+        };
+        let revision = store.read_approved_revision(&record.id, &pointer.revision_id)?;
+        revision.verify_digest(&pointer.digest)?;
+        record.fields_json = revision.fields.to_string();
+        record.links_json = revision.links.to_string();
+        Ok(Some(revision.body))
+    }
+
     fn product_record(&self, id: &str) -> Result<Record, EngineError> {
         match self.store.get_record(id) {
             Ok(rec) if is_product_kind(&rec.kind) => Ok(rec),
             Ok(_) => Err(err(
                 "not_product_kind",
                 "That record is not a product document.",
-                "Read a vision, persona, design, experience, or decision.",
+                "Read a vision, persona, design, experience, decision, goal, or memory.",
             )),
             Err(StoreError::NotFound(_)) => Err(err(
                 "not_found",
@@ -722,8 +765,18 @@ impl Engine {
             run_state.as_deref(),
         );
         let (body, fields) = if let Some(current) = &pointer {
-            mirrored_parts(self.store.as_ref(), &rec.id, &current.revision_id)?
-                .unwrap_or_else(|| (String::new(), record_fields.clone()))
+            mirrored_parts(self.store.as_ref(), &rec.id, &current.revision_id)?.unwrap_or_else(
+                || {
+                    let fields = if rec.kind == "memory" {
+                        Value::Null
+                    } else {
+                        record_fields.clone()
+                    };
+                    (String::new(), fields)
+                },
+            )
+        } else if rec.kind == "memory" {
+            (String::new(), Value::Null)
         } else {
             let evidence = draft_evidence(self.store.as_ref(), rec)?;
             product::proposal_parts(rec, evidence.as_deref())

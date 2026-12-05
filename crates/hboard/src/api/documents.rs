@@ -199,6 +199,7 @@ pub(super) async fn canon_preview(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let owner_refusal = gate(&state, &headers, peer.ip());
+    let token_preview = owner_refusal.is_some();
     let engine = if let Some(refusal) = owner_refusal {
         if !super::peer_allowed(peer.ip()) {
             return refusal;
@@ -255,7 +256,14 @@ pub(super) async fn canon_preview(
         ).into_response();
     };
     match engine.canon_preview(id) {
-        Ok(value) => Json(value).into_response(),
+        Ok(mut value) => {
+            if token_preview {
+                if let Some(canon) = value.get_mut("canon") {
+                    hboard_core::engine::machine::omit_memory(canon);
+                }
+            }
+            Json(value).into_response()
+        }
         Err(error) => refused(&error),
     }
 }

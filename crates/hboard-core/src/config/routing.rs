@@ -26,7 +26,15 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "product",
-        &["vision", "decision", "persona", "design", "experience"],
+        &[
+            "vision",
+            "decision",
+            "persona",
+            "design",
+            "experience",
+            "goal",
+            "memory",
+        ],
     ),
 ];
 

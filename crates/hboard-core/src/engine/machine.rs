@@ -15,6 +15,7 @@ use crate::store::{
 
 #[path = "canon.rs"]
 mod canon;
+pub use canon::omit_memory;
 #[path = "documents.rs"]
 mod documents;
 
@@ -442,6 +443,27 @@ impl Engine {
         }
     }
 
+    pub(super) fn require_held_domains(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+        item_domains: &[String],
+    ) -> Result<(), EngineError> {
+        let domains = self.effective_session_domains(store, session_id)?;
+        if crate::config::domains::session_may_claim(&domains, item_domains) {
+            return Ok(());
+        }
+        Err(err(
+            "domain_not_held",
+            &format!(
+                "Item domains [{}] are not all held by session domains [{}].",
+                item_domains.join(", "),
+                domains.join(", ")
+            ),
+            "Use a session that holds every item domain.",
+        ))
+    }
+
     pub(super) fn effective_session_domains(
         &self,
         store: &dyn Store,
@@ -517,7 +539,7 @@ impl Engine {
         Self::check_submit_grants(&self.config, self.item_domains(record), role, &record.kind)
     }
 
-    fn check_submit_grants(
+    pub(super) fn check_submit_grants(
         config: &EngineConfig,
         domains: &[String],
         role: &str,
@@ -1694,10 +1716,11 @@ impl Engine {
                         .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
                         .and_then(|v| v.get("evidence").cloned())
                         .unwrap_or(serde_json::Value::Null);
+                    let private = rec.kind == "memory";
                     let summary = serde_json::json!({
                         "record_id": rec.id,
-                        "title": title,
-                        "evidence": evidence,
+                        "title": if private { "" } else { &title },
+                        "evidence": if private { serde_json::Value::Null } else { evidence },
                         "run_id": run.id,
                         "workflow": run.workflow,
                         "gate": g.gate,
@@ -2763,6 +2786,16 @@ impl Engine {
             let mut rec = store
                 .get_record(record_id)
                 .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
+            if matches!(rec.kind.as_str(), "goal" | "memory") {
+                self.require_held_domains(store, session_id, self.item_domains(&rec))?;
+            }
+            if rec.kind == "memory" {
+                let Some(body) = Self::project_memory(store, &mut rec)? else {
+                    return Err(err("no_record", "No approved memory note.", "Check the record id."));
+                };
+                rec.domains.clear();
+                return Ok(serde_json::json!({"record": rec, "body": body, "verdicts": [], "questions": []}));
+            }
             let verdicts = store.list_verdicts_for_record(record_id)?;
             let questions = store.list_questions_for_record(&self.config.project, record_id)?;
             let questions: Vec<Question> = questions
@@ -2773,7 +2806,13 @@ impl Engine {
                             || q.asked_by_role.as_deref() == Some(session.role.as_str()))
                 })
                 .collect();
-            let canon = canon::frozen_canon(store, &rec)?;
+            let mut canon = canon::frozen_canon(store, &rec)?;
+            let domains = self.effective_session_domains(store, session_id)?;
+            if !crate::config::domains::session_may_claim(&domains, self.item_domains(&rec)) {
+                if let Some(selection) = &mut canon {
+                    canon::omit_memory(selection);
+                }
+            }
             // Keep the existing tool payload while owner and export reads expose memberships.
             rec.domains.clear();
             let mut result = serde_json::json!({
@@ -2858,9 +2897,19 @@ impl Engine {
             team: team.map(std::string::ToString::to_string),
             limit,
         };
-        let mut recs = store.list_records(&filter)?;
-        for record in &mut recs {
+        let domains = self.effective_session_domains(store, session_id)?;
+        let mut recs = Vec::new();
+        for mut record in store.list_records(&filter)? {
+            if matches!(record.kind.as_str(), "goal" | "memory")
+                && !crate::config::domains::session_may_claim(&domains, self.item_domains(&record))
+            {
+                continue;
+            }
+            if record.kind == "memory" && Self::project_memory(store, &mut record)?.is_none() {
+                continue;
+            }
             record.domains.clear();
+            recs.push(record);
         }
         Ok(serde_json::json!({ "records": recs }))
     }

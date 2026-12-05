@@ -945,3 +945,230 @@ async fn domain_refusals_use_names_and_absent_grants_lift_the_item_allowance() {
         }
     }
 }
+
+impl Daemon {
+    async fn owner_post(&self, path: &str, body: Value) -> Value {
+        reqwest::Client::new()
+            .post(format!("{}{path}", self.base))
+            .header("Cookie", &self.cookie)
+            .header("Origin", &self.base)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    async fn propose_memory(&self, marker: &str, record: Option<&str>) -> String {
+        self.owner_post(
+            "/v1/documents?project=catalog",
+            json!({
+                "kind": "memory", "body": marker, "fields": {"title": marker},
+                "record_id": record,
+            }),
+        )
+        .await
+        .json_field("result")
+        .json_field("record_id")
+        .as_str()
+        .unwrap()
+        .into()
+    }
+
+    async fn assert_hidden_memory(&self, record: &str, marker: &str, token: &str, session: &str) {
+        for (path, status) in [
+            (format!("/v1/documents/{record}?project=catalog"), 404),
+            (
+                format!("/v1/documents/{record}/revisions?project=catalog"),
+                200,
+            ),
+            (format!("/v1/records/{record}?project=catalog"), 404),
+            ("/v1/documents?project=catalog&kind=memory".into(), 200),
+            ("/v1/board?project=catalog&domain=code".into(), 200),
+            ("/v1/board?project=catalog".into(), 200),
+            ("/v1/needs-you?project=catalog".into(), 200),
+            ("/v1/events?project=catalog".into(), 200),
+        ] {
+            let (actual, text, _) = self.get(&path).await;
+            assert_eq!(actual, status, "{path}: {text}");
+            assert!(
+                !text.contains(marker),
+                "draft content leaked through {path}"
+            );
+        }
+        let direct = self
+            .permission_call(
+                token,
+                "read_item",
+                "hidden-read",
+                json!({
+                    "session_id": session, "record_id": record,
+                }),
+            )
+            .await;
+        assert_eq!(
+            direct.json_field("error").json_field("code"),
+            "no_record",
+            "{direct}"
+        );
+        let list = self
+            .permission_call(
+                token,
+                "list_items",
+                "hidden-list",
+                json!({
+                    "session_id": session, "kind": "memory",
+                }),
+            )
+            .await;
+        assert_eq!(list.json_field("ok"), &json!(true), "{list}");
+        assert!(!list.to_string().contains(marker), "MCP list exposed draft");
+    }
+
+    async fn review_memory(&self, token: &str, session: &str, approved: &str) {
+        let claim = self
+            .permission_call(
+                token,
+                "claim_next",
+                &format!("memory-review-{approved}"),
+                json!({
+                    "session_id": session, "record_id": approved,
+                }),
+            )
+            .await;
+        let step = claim
+            .json_field("result")
+            .json_field("step_id")
+            .as_str()
+            .unwrap();
+        let verify = self
+            .permission_call(
+                token,
+                "verify",
+                &format!("memory-accept-{approved}"),
+                json!({
+                    "session_id": session, "step_id": step, "decision": "accept", "note": "fixture",
+                }),
+            )
+            .await;
+        assert_eq!(verify.json_field("ok"), &json!(true), "{verify}");
+    }
+
+    async fn decide_memory(&self, record: &str, decision: &str) {
+        let (_, _, inbox) = self.get("/v1/needs-you?project=catalog").await;
+        let approval = array(&inbox, "approvals")
+            .iter()
+            .find(|row| row.json_field("record").json_field("id") == record)
+            .unwrap();
+        let approval_id = approval.json_field("id").as_str().unwrap();
+        let decision = self
+            .owner_post(
+                &format!("/v1/approvals/{approval_id}/decide?project=catalog"),
+                json!({
+                    "decision": decision, "summary_hash": approval.json_field("summary_hash"),
+                }),
+            )
+            .await;
+        assert_eq!(decision.json_field("ok"), &json!(true), "{decision}");
+    }
+}
+
+#[tokio::test]
+async fn memory_reads_require_approval_across_daemon_restart() {
+    let fixture = Fixture::new("memory-persistence");
+    let mut daemon = fixture.start().await;
+    let token = permission_token(&fixture, "critic", "memory-critic", "code");
+    let joined = daemon
+        .permission_call(
+            &token,
+            "join",
+            "memory-critic-join",
+            json!({
+                "role": "critic", "team": "design", "harness": "test", "model": "gpt",
+            }),
+        )
+        .await;
+    let session = joined
+        .json_field("result")
+        .json_field("session_id")
+        .as_str()
+        .unwrap();
+    let draft = daemon.propose_memory("unapproved fixture note", None).await;
+    let approved = daemon.propose_memory("approved fixture note", None).await;
+    for (record, marker) in [
+        (&draft, "unapproved fixture note"),
+        (&approved, "approved fixture note"),
+    ] {
+        daemon
+            .assert_hidden_memory(record, marker, &token, session)
+            .await;
+    }
+    daemon.review_memory(&token, session, &approved).await;
+    daemon
+        .assert_hidden_memory(&approved, "approved fixture note", &token, session)
+        .await;
+    daemon.decide_memory(&approved, "approve").await;
+    let rejected = daemon.propose_memory("rejected fixture note", None).await;
+    daemon.review_memory(&token, session, &rejected).await;
+    daemon.decide_memory(&rejected, "decline").await;
+    daemon.child.kill().await.unwrap();
+    let mut daemon = fixture.start().await;
+    daemon
+        .assert_hidden_memory(&draft, "unapproved fixture note", &token, session)
+        .await;
+    daemon
+        .assert_hidden_memory(&rejected, "rejected fixture note", &token, session)
+        .await;
+    let (_, _, document) = daemon
+        .get(&format!("/v1/documents/{approved}?project=catalog"))
+        .await;
+    assert_eq!(
+        document.json_field("body"),
+        "approved fixture note",
+        "{document}"
+    );
+    let direct = daemon
+        .permission_call(
+            &token,
+            "read_item",
+            "approved-read",
+            json!({
+                "session_id": session, "record_id": approved,
+            }),
+        )
+        .await;
+    assert_eq!(
+        direct.json_field("result").json_field("body"),
+        "approved fixture note",
+        "{direct}"
+    );
+    let list = daemon
+        .permission_call(
+            &token,
+            "list_items",
+            "approved-list",
+            json!({
+                "session_id": session, "kind": "memory",
+            }),
+        )
+        .await;
+    assert!(list.to_string().contains("approved fixture note"), "{list}");
+    daemon
+        .propose_memory("pending revision fixture", Some(&approved))
+        .await;
+    daemon.review_memory(&token, session, &approved).await;
+    let (_, text, document) = daemon
+        .get(&format!("/v1/documents/{approved}?project=catalog"))
+        .await;
+    assert_eq!(
+        document.json_field("body"),
+        "approved fixture note",
+        "{document}"
+    );
+    assert!(!text.contains("pending revision fixture"), "{text}");
+    daemon.child.kill().await.unwrap();
+}

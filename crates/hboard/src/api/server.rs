@@ -1614,10 +1614,8 @@ fn slim_record(rec: &Record) -> Value {
     if let Some(w) = &rec.workflow {
         insert_field(&mut v, "workflow", json!(w));
     }
-    if let Ok(fields) = serde_json::from_str::<Value>(&rec.fields_json) {
-        if let Some(t) = fields.get("title").and_then(Value::as_str) {
-            insert_field(&mut v, "title", json!(t));
-        }
+    if let Some(title) = record_title(rec) {
+        insert_field(&mut v, "title", json!(title));
     }
     v
 }
@@ -1734,7 +1732,7 @@ fn project_inbox(
     let mut read = InboxRead::default();
     let DomainInbox {
         mut approvals,
-        needs_check,
+        mut needs_check,
         holds,
         drift,
     } = match domain {
@@ -1764,9 +1762,21 @@ fn project_inbox(
     let step_ids: Vec<String> = approvals.iter().map(|a| a.step_id.clone()).collect();
     let steps = read.section(engine.store.list_steps_by_ids(&step_ids));
     let step_by_id: HashMap<&str, &Step> = steps.iter().map(|s| (s.id.as_str(), s)).collect();
-    let record_ids: Vec<String> = steps.iter().map(|s| s.record_id.clone()).collect();
+    let record_ids: Vec<String> = steps
+        .iter()
+        .chain(&needs_check)
+        .map(|s| s.record_id.clone())
+        .collect();
     let records = read.section(engine.store.list_records_by_ids(&record_ids));
     let record_by_id: HashMap<&str, &Record> = records.iter().map(|r| (r.id.as_str(), r)).collect();
+    for step in &mut needs_check {
+        if record_by_id
+            .get(step.record_id.as_str())
+            .is_none_or(|record| record.kind == "memory")
+        {
+            step.payload_json = None;
+        }
+    }
     let titles: HashMap<&str, String> = records
         .iter()
         .filter_map(|rec| record_title(rec).map(|title| (rec.id.as_str(), title)))
@@ -2114,6 +2124,9 @@ fn order_pending_approvals(rows: &mut Vec<Approval>, now: i64, reminder_secs: i6
 
 /// Title stored in `fields_json`, when that object has a string `title`.
 fn record_title(rec: &Record) -> Option<String> {
+    if rec.kind == "memory" {
+        return None;
+    }
     serde_json::from_str::<Value>(&rec.fields_json)
         .ok()
         .and_then(|fields| {
@@ -2774,11 +2787,11 @@ async fn board(
         Err(response) => return *response,
     };
     if domain.is_none() && !pagination.is_requested() {
-        let records = engine
+        let mut records = engine
             .store
             .list_records(&RecordFilter::default())
             .unwrap_or_default();
-        return board_records(&records, false, None);
+        return board_records(&engine, &mut records, false, None);
     }
 
     let project = &engine.config.project;
@@ -2819,18 +2832,28 @@ async fn board(
             let next_after = pagination.trim(&mut records, |r| {
                 format!("board:{}:{}", hex::encode(project.as_bytes()), r.id)
             });
-            board_records(&records, pagination.is_requested(), next_after)
+            board_records(&engine, &mut records, pagination.is_requested(), next_after)
         }
         Err(_) => page_store_error(),
     }
 }
 
-fn board_records(records: &[Record], paged: bool, next_after: Option<String>) -> Response {
+fn board_records(
+    engine: &Engine,
+    records: &mut [Record],
+    paged: bool,
+    next_after: Option<String>,
+) -> Response {
     #[derive(serde::Serialize)]
     struct BoardRecords<'a> {
         #[serde(flatten)]
         pagination: std::collections::BTreeMap<&'static str, Option<String>>,
         records: Vec<crate::RecordOutput<'a>>,
+    }
+    for record in records.iter_mut().filter(|record| record.kind == "memory") {
+        if Engine::project_memory(engine.store.as_ref(), record).is_err() {
+            return page_store_error();
+        }
     }
     Json(BoardRecords {
         pagination: if paged {
@@ -3083,7 +3106,24 @@ async fn record_detail(
     }
     let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
     match engine.store.get_record(&id) {
-        Ok(rec) => {
+        Ok(mut rec) if rec.kind == "memory" && rec.project == engine.config.project => {
+            match Engine::project_memory(engine.store.as_ref(), &mut rec) {
+                Ok(Some(_)) => Json(RecordDetail {
+                    drifted: false,
+                    inherited_by: Vec::new(),
+                    questions: Vec::new(),
+                    record: crate::RecordOutput(&rec),
+                    steps: json!([]),
+                    verdicts: json!([]),
+                })
+                .into_response(),
+                Ok(None) => {
+                    (StatusCode::NOT_FOUND, Json(json!({"error":"not found"}))).into_response()
+                }
+                Err(_) => page_store_error(),
+            }
+        }
+        Ok(rec) if rec.kind != "memory" => {
             let verdicts = engine
                 .store
                 .list_verdicts_for_record(&id)
@@ -3117,7 +3157,9 @@ async fn record_detail(
             })
             .into_response()
         }
-        Err(_) => (StatusCode::NOT_FOUND, Json(json!({"error":"not found"}))).into_response(),
+        Ok(_) | Err(_) => {
+            (StatusCode::NOT_FOUND, Json(json!({"error":"not found"}))).into_response()
+        }
     }
 }
 

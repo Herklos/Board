@@ -1999,3 +1999,180 @@ fn proposed_present_only_when_pending_or_drifted() {
     );
     assert_eq!(decided.json_field("body"), "Second body.");
 }
+
+fn domain_document_fixture(board_domains: bool) -> F {
+    let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    if board_domains {
+        board.domains.default_domain = "product".into();
+    } else {
+        board.domains = hboard_core::config::domains::DomainsFile::default();
+    }
+    board
+        .roles
+        .roles
+        .get_mut("strategist")
+        .unwrap()
+        .writes
+        .extend(["goal".into(), "memory".into()]);
+    fixture_with_board(
+        "default",
+        Arc::new(SqliteStore::in_memory().unwrap()),
+        board,
+    )
+}
+
+#[test]
+fn goal_and_memory_proposals_obey_domain_scope_and_union() {
+    let f = domain_document_fixture(true);
+    let allowed = vec!["product".into(), "security".into()];
+    f.store
+        .set_session_domains("default", &f.strategist, &allowed)
+        .unwrap();
+    let fields = json!({"title": "Domain document"});
+    for kind in ["goal", "memory"] {
+        let propose = |domains: Value| {
+            f.engine.propose_document_with_domains(
+                Some(&f.strategist),
+                kind,
+                "fixture",
+                &fields,
+                None,
+                false,
+                &format!("{kind}-{domains}"),
+                Some(&domains),
+            )
+        };
+        assert_eq!(
+            tool_code(propose(json!(["security"])).unwrap_err()),
+            "domain_grant_denied",
+            "{kind} needs the domain write grant"
+        );
+        let result = propose(json!(["product", "security"])).unwrap();
+        let id = result.json_field("record_id").as_str().unwrap();
+        assert_eq!(
+            f.store.get_record(id).unwrap().domains,
+            allowed,
+            "{kind} retains both domains"
+        );
+        assert_eq!(
+            tool_code(f.engine.read_item(&f.critic_gpt, id).unwrap_err()),
+            "domain_not_held",
+            "a single-domain session cannot read the shared {kind}"
+        );
+        assert_eq!(
+            tool_code(
+                f.engine
+                    .claim_next(&f.critic_gpt, Some(id), &format!("foreign-{kind}"))
+                    .unwrap_err()
+            ),
+            "domain_not_held",
+            "a single-domain session cannot claim the shared {kind}"
+        );
+    }
+    let goal = draft(&f, "goal", "Measure completed work", &fields, "goal-flow");
+    accept_and_approve(&f, &goal, "goal-flow");
+    assert_eq!(
+        f.engine
+            .get_document(&goal.record_id)
+            .unwrap()
+            .json_field("status"),
+        "approved",
+        "goal completes the product approval workflow"
+    );
+}
+
+#[test]
+fn memory_canon_is_approved_deterministic_and_frozen_for_validation() {
+    let f = domain_document_fixture(false);
+    let fields = json!({"title": "Memory note"});
+    let pending = draft(&f, "memory", "draft marker", &fields, "pending-memory");
+    let approved = draft(
+        &f,
+        "memory",
+        "# Fixture\nApproved marker",
+        &fields,
+        "approved-memory",
+    );
+    accept_and_approve(&f, &approved, "approved-memory");
+    let file = hboard_core::engine::pm::OwnerFile {
+        kind: "task".into(),
+        workflow: "coding-task".into(),
+        title: "Work with memory".into(),
+        criterion: "Finish the fixture".into(),
+        fields: None,
+        links: Some(json!([{"type": "informs", "target": pending.record_id}])),
+        domains: None,
+        key: "memory-task".into(),
+    };
+    let task = f.engine.file_task_with_canon(&file, &[], "").unwrap();
+    let task_id = task.json_field("record_id").as_str().unwrap();
+    let first = f.engine.canon_preview(task_id).unwrap();
+    let second = f.engine.canon_preview(task_id).unwrap();
+    let bytes = serde_json::to_string(&first).unwrap();
+    assert_eq!(
+        bytes,
+        serde_json::to_string(&second).unwrap(),
+        "identical preview bytes"
+    );
+    assert!(bytes.contains("Approved marker"), "{bytes}");
+    assert!(!bytes.contains("draft marker"), "{bytes}");
+    let claim = f
+        .engine
+        .claim_next(&f.builder, Some(task_id), "memory-build")
+        .unwrap();
+    assert_eq!(
+        claim.json_field("canon"),
+        first.json_field("canon"),
+        "executor receives the selected canon"
+    );
+    f.engine
+        .submit(
+            &f.builder,
+            claim.json_field("step_id").as_str().unwrap(),
+            "abc123",
+            r#"{"check":"cargo test","exit_code":0}"#,
+            "memory-submit",
+        )
+        .unwrap();
+    f.store
+        .create_agent(&Agent {
+            id: "memory-reviewer".into(),
+            role: "reviewer".into(),
+            machine: "fixture".into(),
+            token_hash: hash_token("memory-reviewer"),
+            last_seen_at: None,
+            project: String::new(),
+            created_at: None,
+            revoked_at: None,
+            memberships: None,
+        })
+        .unwrap();
+    f.store
+        .set_agent_domains("memory-reviewer", &["default".into()])
+        .unwrap();
+    let session = f
+        .engine
+        .join(
+            "memory-reviewer",
+            "test",
+            "gpt-5",
+            None,
+            "implementation",
+            "reviewer",
+            "memory-review-join",
+        )
+        .unwrap();
+    let review = f
+        .engine
+        .claim_next(
+            session.json_field("session_id").as_str().unwrap(),
+            Some(task_id),
+            "memory-review",
+        )
+        .unwrap();
+    assert_eq!(
+        review.json_field("canon"),
+        claim.json_field("canon"),
+        "validation receives the frozen selection"
+    );
+}

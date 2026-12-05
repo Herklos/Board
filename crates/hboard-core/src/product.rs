@@ -44,7 +44,7 @@ impl ProductError {
 pub fn is_product_kind(kind: &str) -> bool {
     matches!(
         kind,
-        "vision" | "persona" | "design" | "experience" | "decision"
+        "vision" | "persona" | "design" | "experience" | "decision" | "goal" | "memory"
     )
 }
 
@@ -176,6 +176,9 @@ pub fn check_schema(record: Option<&Record>, evidence: Option<&str>) -> Result<(
         return Ok(());
     }
     match record.kind.as_str() {
+        "goal" | "memory" => {
+            require_string(&fields, "title")?;
+        }
         "vision" => {
             require_string(&fields, "statement")?;
             require_strings(&fields, "principles")?;

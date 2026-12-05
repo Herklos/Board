@@ -255,7 +255,23 @@ are not reconstructed from mutable step payloads. There is no schema
 migration. No raw evidence, fingerprints, commit IDs, or credentials are
 returned by this endpoint. Metrics do not drive workflow or permissions.
 
-## What is not here yet
+## Goals and memory (PL-102)
 
-- Domain-based agent read visibility.
-- Goals and memory (PL-102).
+Use `POST /v1/documents` or the existing `propose_document` tool with
+`kind: goal` or `kind: memory`, a body, a string `fields.title`, and
+optional `domains` on new documents. The project default applies when
+domains are omitted. Revisions retain their memberships. Agent proposals
+and submissions require the role and domain write grants. Sessions missing
+a record domain receive `domain_not_held` on explicit reads and are
+filtered out of list results. Existing kinds retain their read behavior.
+
+Memory document and MCP reads serve approved revisions only. An initial
+draft is absent from document and MCP lists. The board may show workflow
+metadata for a draft. Pending updates leave the last approved content
+visible. Approval summaries omit memory content.
+
+Task claims and subsequent validation receive the same frozen memory
+extracts through canon. Eligible memory belongs to the project and has
+all its domains on the task or epic. Sections use the existing deterministic
+canon budget. Owner previews use the same selector. Builder-token previews
+omit memory because they have no session domain scope.

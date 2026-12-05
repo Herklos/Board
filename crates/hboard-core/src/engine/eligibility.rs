@@ -764,6 +764,9 @@ fn flow_of(store: &dyn Store, run_id: &str) -> Option<crate::config::workflows::
 }
 
 fn title_of(record: &Record) -> String {
+    if record.kind == "memory" {
+        return String::new();
+    }
     serde_json::from_str::<Value>(&record.fields_json)
         .ok()
         .and_then(|fields| {
