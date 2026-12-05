@@ -20,12 +20,15 @@ pub struct DomainsFile {
     pub default_domain: String,
     /// Definitions keyed by domain name.
     pub domains: BTreeMap<String, Domain>,
+    #[serde(skip)]
+    order: Vec<String>,
 }
 
 impl Default for DomainsFile {
     fn default() -> Self {
         Self {
             default_domain: DEFAULT_DOMAIN.into(),
+            order: vec![DEFAULT_DOMAIN.into()],
             domains: BTreeMap::from([(
                 DEFAULT_DOMAIN.into(),
                 Domain {
@@ -99,6 +102,13 @@ pub struct DomainGrants {
 }
 
 impl DomainsFile {
+    /// Domain definitions in catalog order.
+    pub fn ordered(&self) -> impl Iterator<Item = (&str, &Domain)> {
+        self.order
+            .iter()
+            .filter_map(|name| self.domains.get(name).map(|domain| (name.as_str(), domain)))
+    }
+
     pub(super) fn load(dir: &Path) -> Result<Self, String> {
         let path = dir.join("domains.yaml");
         let text = match std::fs::read_to_string(&path) {
@@ -117,7 +127,15 @@ impl DomainsFile {
             };
             format!("{code}: {}: {error}", path.display())
         };
-        serde_yaml::from_str::<serde_yaml::Value>(&text).map_err(parse_error)?;
-        serde_yaml::from_str(&text).map_err(parse_error)
+        let value = serde_yaml::from_str::<serde_yaml::Value>(&text).map_err(parse_error)?;
+        let mut catalog: Self = serde_yaml::from_str(&text).map_err(parse_error)?;
+        if let Some(domains) = value.get("domains").and_then(serde_yaml::Value::as_mapping) {
+            catalog.order = domains
+                .keys()
+                .filter_map(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+                .collect();
+        }
+        Ok(catalog)
     }
 }

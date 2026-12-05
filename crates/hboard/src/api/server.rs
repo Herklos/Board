@@ -222,6 +222,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/needs-you", &["GET"]),
     ("/v1/needs-you/all", &["GET"]),
     ("/v1/board", &["GET"]),
+    ("/v1/domains", &["GET"]),
     ("/v1/settings", &["GET", "PATCH"]),
     ("/v1/roles/{name}", &["GET", "PATCH"]),
     ("/v1/about", &["GET"]),
@@ -265,6 +266,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/needs-you", "GET") => get(needs_you),
         ("/v1/needs-you/all", "GET") => get(needs_you_all),
         ("/v1/board", "GET") => get(board),
+        ("/v1/domains", "GET") => get(domain_catalog),
         ("/v1/settings", "GET") => get(owner_info::settings),
         ("/v1/settings", "PATCH") => axum::routing::patch(patch_settings),
         ("/v1/roles/{name}", "GET") => get(roles::get_role),
@@ -2502,6 +2504,47 @@ fn board_cursor_id<'a>(cursor: &'a str, project: &str) -> Result<&'a str, Box<Re
         )));
     }
     Ok(id)
+}
+
+async fn domain_catalog(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = gate(&state, &headers, peer.ip()) {
+        return response;
+    }
+    let engine = state.resolve_query(query.get("project").map(String::as_str));
+    let now = engine.clock.now_epoch();
+    let active_after = format_epoch(now.saturating_sub(engine.config.lease.inactivity_secs.max(1)));
+    let Ok(mut counts) =
+        engine
+            .store
+            .domain_counts(&engine.config.project, &active_after, &format_epoch(now))
+    else {
+        return page_store_error();
+    };
+    let catalog = &engine.config.board.domains;
+    let domains: Vec<_> = catalog.ordered().map(|(name, domain)| {
+        let counts = counts.remove(name).unwrap_or_default();
+        let skills: HashMap<_, _> = [
+            ("manager", &domain.skills.manager),
+            ("executor", &domain.skills.executor),
+            ("validator", &domain.skills.validator),
+        ].into_iter().filter_map(|(role, skill)| skill.as_ref().map(|skill| (role, skill))).collect();
+        json!({
+            "name": name, "title": domain.title, "summary": domain.summary,
+            "icon": domain.icon, "workflows": domain.workflows,
+            "ready": domain.ready, "done": domain.done, "skills": skills,
+            "grants": {"tools": domain.grants.tools, "reads": domain.grants.reads, "writes": domain.grants.writes},
+            "mcp": domain.mcp, "credentials": domain.credentials,
+            "items_open": counts.items_open, "items_total": counts.items_total,
+            "waiting_approvals": counts.waiting_approvals, "sessions_live": counts.sessions_live,
+            "papercuts_open": counts.papercuts_open,
+        })
+    }).collect();
+    Json(json!({"default_domain": catalog.default_domain, "domains": domains})).into_response()
 }
 
 async fn board(

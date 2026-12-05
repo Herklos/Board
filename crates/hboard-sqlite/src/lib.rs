@@ -839,6 +839,17 @@ fn read_document_pointer(
 }
 
 impl Store for SqliteStore {
+    fn domain_counts(
+        &self,
+        project: &str,
+        active_after: &str,
+        now: &str,
+    ) -> Result<std::collections::BTreeMap<String, hboard_core::store::DomainCounts>, StoreError>
+    {
+        let conn = self.lock()?;
+        domains::domain_counts(&conn, project, active_after, now)
+    }
+
     fn schema_version(&self) -> Result<i64, StoreError> {
         SqliteStore::schema_version(self)
     }

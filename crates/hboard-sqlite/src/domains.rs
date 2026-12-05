@@ -261,3 +261,53 @@ mod page_tests {
         assert_eq!(store.get_record("a").unwrap().domains, ["code"]);
     }
 }
+
+const DOMAIN_COUNTS: &str = "
+    WITH members AS (
+        SELECT d.domain, r.id, r.kind,
+               r.status NOT IN ('done','failed','withdrawn','approved','rejected','released','landed') AS open
+        FROM record_domains d JOIN records r ON r.project=d.project AND r.id=d.record_id
+        WHERE d.project=?1
+    ), attention AS (
+        SELECT m.domain, COUNT(*) AS waiting FROM (
+            SELECT s.record_id FROM approvals a JOIN steps s ON s.id=a.step_id
+            WHERE a.state='pending'
+            UNION ALL
+            SELECT target FROM holds
+        ) a JOIN members m ON m.id=a.record_id GROUP BY m.domain
+    ), live AS (
+        SELECT m.domain, COUNT(DISTINCT s.id) AS sessions
+        FROM members m JOIN steps st ON st.record_id=m.id
+        JOIN sessions s ON s.id=st.lease_owner
+        WHERE st.lease_expires_at>?3 AND s.last_call_at>?2
+        GROUP BY m.domain
+    )
+    SELECT m.domain, SUM(m.open), COUNT(*), COALESCE(a.waiting, 0),
+           COALESCE(l.sessions, 0), SUM(m.open AND m.kind='papercut')
+    FROM members m LEFT JOIN attention a ON a.domain=m.domain
+    LEFT JOIN live l ON l.domain=m.domain GROUP BY m.domain
+";
+
+pub(crate) fn domain_counts(
+    conn: &Connection,
+    project: &str,
+    active_after: &str,
+    now: &str,
+) -> Result<std::collections::BTreeMap<String, hboard_core::store::DomainCounts>, StoreError> {
+    let mut statement = conn.prepare(DOMAIN_COUNTS).map_err(sql_err)?;
+    let rows = statement
+        .query_map(params![project, active_after, now], |row| {
+            Ok((
+                row.get(0)?,
+                hboard_core::store::DomainCounts {
+                    items_open: row.get(1)?,
+                    items_total: row.get(2)?,
+                    waiting_approvals: row.get(3)?,
+                    sessions_live: row.get(4)?,
+                    papercuts_open: row.get(5)?,
+                },
+            ))
+        })
+        .map_err(sql_err)?;
+    rows.map(|row| row.map_err(sql_err)).collect()
+}

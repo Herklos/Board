@@ -390,8 +390,36 @@ pub struct RecordFilter {
     pub limit: Option<i64>,
 }
 
+/// Owner dashboard counts for one domain.
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct DomainCounts {
+    /// Records outside terminal states.
+    pub items_open: u64,
+    /// All member records.
+    pub items_total: u64,
+    /// Pending approvals and record holds.
+    pub waiting_approvals: u64,
+    /// Distinct live sessions with a current lease.
+    pub sessions_live: u64,
+    /// Open papercut records.
+    pub papercuts_open: u64,
+}
+
 /// The storage adapter trait. All board data goes through this.
 pub trait Store: Send + Sync {
+    /// Return the grouped dashboard counts for a project.
+    ///
+    /// # Errors
+    /// Returns a store error when the adapter cannot read the counts.
+    fn domain_counts(
+        &self,
+        _project: &str,
+        _active_after: &str,
+        _now: &str,
+    ) -> Result<std::collections::BTreeMap<String, DomainCounts>, StoreError> {
+        Err(StoreError::Backend("domain counts unavailable".into()))
+    }
+
     /// Promote the proposal bound to this gate, if any, within its transaction.
     ///
     /// # Errors
