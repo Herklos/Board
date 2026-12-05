@@ -8,7 +8,7 @@ domains:
     ready: The spec and acceptance criteria are approved.
     done: Tests pass and the validator can reproduce the evidence.
     skills: {manager: plan, executor: build, validator: verify}
-    grants: {tools: [read, write, shell, test], reads: [spec_row, task, decision], writes: [task, spec_row]}
+    grants: {tools: [read, write, shell, test], reads: [spec_row, task, decision], writes: [task, spec_row, vision, persona, design, experience, decision]}
     mcp: [hboard]
   product:
     title: Product

@@ -318,9 +318,9 @@ fn loop_limit_then_human() {
             .unwrap();
         store.set_agent_domains(id, &["code".into()]).unwrap();
     }
-    store
-        .create_record(&task_record(&store, "default#1", &serde_json::json!([])))
-        .unwrap();
+    let mut record = task_record(&store, "default#1", &serde_json::json!([]));
+    record.domains = vec!["code".into()];
+    store.create_record(&record).unwrap();
     let run = engine.start_run("default#1", "coding-task", "sr").unwrap();
     let step_id = run.json_field("step_id").as_str().unwrap().to_string();
     let run_id = run.json_field("run_id").as_str().unwrap().to_string();

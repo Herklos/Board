@@ -32,6 +32,7 @@ struct FailingStore {
     inner: Arc<dyn Store>,
     count: AtomicUsize,
     fail_at: AtomicUsize,
+    legacy_source: Option<&'static str>,
 }
 
 impl FailingStore {
@@ -52,6 +53,7 @@ struct FailingView<'a> {
     inner: &'a dyn Store,
     count: &'a AtomicUsize,
     fail_at: &'a AtomicUsize,
+    legacy_source: Option<&'static str>,
 }
 
 impl FailingView<'_> {
@@ -71,6 +73,7 @@ impl Store for FailingStore {
                 inner: tx,
                 count: &self.count,
                 fail_at: &self.fail_at,
+                legacy_source: self.legacy_source,
             })
         })
     }
@@ -446,7 +449,11 @@ impl Store for FailingView<'_> {
     }
 
     fn get_record(&self, id: &str) -> Result<Record, StoreError> {
-        self.inner.get_record(id)
+        let mut record = self.inner.get_record(id)?;
+        if self.legacy_source == Some(id) {
+            record.domains.clear();
+        }
+        Ok(record)
     }
 
     fn update_record(&self, rec: &Record) -> Result<(), StoreError> {
@@ -814,7 +821,7 @@ fn make_record(id: &str) -> Record {
         version: 1,
         created_at: "2026-11-30T00:00:00Z".into(),
         updated_at: "2026-11-30T00:00:00Z".into(),
-        domains: Vec::new(),
+        domains: vec!["code".into()],
     }
 }
 
@@ -888,12 +895,33 @@ fn git(repo: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+fn configure_case_grants(board: &mut BoardConfig, case: &str) {
+    let grants = board
+        .domains
+        .domains
+        .get_mut("code")
+        .unwrap()
+        .grants
+        .as_mut()
+        .unwrap();
+    match case {
+        "record_learning" => grants.writes.push("learning".into()),
+        "answer_question" | "pass_up" | "answer_question_as_person" => {
+            grants.tools.push("coordinate".into());
+        }
+        "landing_acquire" | "landing_record" => grants.tools.push("land".into()),
+        "legacy-workflow-file" => grants.writes.push("roadmap_phase".into()),
+        _ => {}
+    }
+}
+
 fn ctx(case: &str) -> Ctx {
     let sqlite = Arc::new(SqliteStore::in_memory().unwrap());
     let failing = Arc::new(FailingStore {
         inner: std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&sqlite),
         count: AtomicUsize::new(0),
         fail_at: AtomicUsize::new(usize::MAX),
+        legacy_source: (case == "legacy-workflow-file").then_some("default#legacy-phase"),
     });
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let board = BoardConfig::load(
@@ -906,6 +934,7 @@ fn ctx(case: &str) -> Ctx {
         project: "default".into(),
         ..EngineConfig::default()
     };
+    configure_case_grants(&mut cfg.board, case);
     // A lead can answer and pass questions. Shipped examples still omit coordinate.
     cfg.role_tools.insert(
         "lead".into(),
@@ -990,6 +1019,85 @@ fn snapshot(s: &dyn Store) -> String {
         s.list_sessions(),
         s.list_questions("default"),
     )
+}
+
+#[test]
+fn workflow_file_uses_project_default_for_a_legacy_source() {
+    let c = ctx("legacy-workflow-file");
+    let mut source = make_record("default#legacy-phase");
+    source.kind = "roadmap_phase".into();
+    source.team = Some("product".into());
+    source.run_id = None;
+    source.workflow = None;
+    c.sqlite.create_record(&source).unwrap();
+    c.sqlite
+        .create_agent(&Agent {
+            id: "planner".into(),
+            role: "planner".into(),
+            machine: "test".into(),
+            token_hash: hash_token("planner-token"),
+            last_seen_at: None,
+            project: String::new(),
+            created_at: None,
+            revoked_at: None,
+            memberships: None,
+        })
+        .unwrap();
+    c.sqlite
+        .set_agent_domains("planner", &["code".into()])
+        .unwrap();
+    let joined = c
+        .engine
+        .join(
+            "planner-token",
+            "test",
+            "claude",
+            None,
+            "product",
+            "planner",
+            "join",
+        )
+        .unwrap();
+    let session = joined.json_field("session_id").as_str().unwrap();
+    c.engine
+        .start_run(&source.id, "roadmap-planning", "legacy-run")
+        .unwrap();
+    let claim = c
+        .engine
+        .claim_next(session, Some(&source.id), "draft-claim")
+        .unwrap();
+    c.engine
+        .submit(
+            session,
+            claim.json_field("step_id").as_str().unwrap(),
+            "phase",
+            "phase plan",
+            "draft",
+        )
+        .unwrap();
+    let gates = c.sqlite.list_pending_approvals("default").unwrap();
+    c.engine
+        .decide_approval(&gates.first().unwrap().id, "approve", None, "approve")
+        .unwrap();
+    let claim = c
+        .engine
+        .claim_next(session, Some(&source.id), "decompose-claim")
+        .unwrap();
+    c.engine
+        .submit(
+            session,
+            claim.json_field("step_id").as_str().unwrap(),
+            "decompose",
+            r#"{"items":[{"title":"Legacy child","criterion":"[test] inspect"}]}"#,
+            "decompose",
+        )
+        .unwrap();
+    let children = c.sqlite.list_records(&RecordFilter::default()).unwrap();
+    let child = children
+        .iter()
+        .find(|r| r.kind == "task" && r.id != "default#1")
+        .unwrap();
+    assert_eq!(child.domains, ["code"]);
 }
 
 fn join(e: &Engine, token: &str, model: &str, role: &str) -> String {

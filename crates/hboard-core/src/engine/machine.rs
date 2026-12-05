@@ -468,6 +468,15 @@ impl Engine {
         write: Option<&str>,
     ) -> Result<(), EngineError> {
         let domains = self.item_domains(record);
+        self.require_domain_grants(domains, tool, write)
+    }
+
+    fn require_domain_grants(
+        &self,
+        domains: &[String],
+        tool: Option<&str>,
+        write: Option<&str>,
+    ) -> Result<(), EngineError> {
         let allowance = crate::config::domains::item_allowance(domains, &self.config.board.domains);
         let denied = tool
             .filter(|name| !allowance.tools.allows(name))
@@ -1630,6 +1639,15 @@ impl Engine {
                     return Ok(());
                 }
                 crate::config::workflows::FlowEntry::File(f) => {
+                    let source = store.get_record(&step.record_id)?;
+                    let domains = self.item_domains(&source);
+                    for domain in domains {
+                        self.require_domain_grants(
+                            std::slice::from_ref(domain),
+                            None,
+                            Some(&f.file.kind),
+                        )?;
+                    }
                     // The previous step's evidence must be a JSON object with an
                     // items array (checked at submit as bad_evidence); here, one
                     // record per item plus start_run, all in this transaction.
@@ -1682,7 +1700,7 @@ impl Engine {
                             version: 1,
                             created_at: self.now(),
                             updated_at: self.now(),
-                            domains: self.record_domains(item.get("domains"))?,
+                            domains: domains.to_vec(),
                         };
                         store.create_record(&rec)?;
                         let r = self.start_run_inner(
@@ -1876,12 +1894,11 @@ impl Engine {
         // C7: a step directly followed by a file entry must submit evidence
         // with a valid items array; otherwise bad_evidence, no state change.
         if let Some(flow) = &flow {
-            if let Some(crate::config::workflows::FlowEntry::File(file)) = step
+            if let Some(crate::config::workflows::FlowEntry::File(_)) = step
                 .flow_index
                 .checked_add(1)
                 .and_then(|next| nth(&flow.flow, next))
             {
-                self.require_item_grants(&rec, None, Some(&file.file.kind))?;
                 let ok = serde_json::from_str::<serde_json::Value>(&evidence)
                     .ok()
                     .and_then(|v| v.get("items").and_then(|i| i.as_array()).cloned())

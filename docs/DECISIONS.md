@@ -964,3 +964,26 @@ holds only the project's current default domain. Independence remains per item.
 The owner still needs to decide whether an agent session should see only items
 with at least one shared domain. Keep existing visibility while assessing how
 shared references and cross-domain coordination would work with that filter.
+
+## DN-124 — Keep test catalogs scoped to the behavior under test
+
+Owner decision D7: use the built-in catalog for tests that do not exercise
+domain grants. For domain-specific tests, use test-local grants limited to the
+kinds and operations the test needs, and keep negative coverage with the grant
+absent. Change the shipped example only for documented example flows. Its
+default `code` domain grants writes to the five kinds produced by the example
+product drafting workflow; the existing roles still cap those writes.
+
+Workflow `file` entries (D6) inherit their source's domains and use the project
+default only when the source has none. A file entry requires its child kind to
+be granted in every inherited domain. A refusal rolls back the transition and
+any child writes.
+
+## DN-125 — Should a claim require a write path? (Open)
+
+A session can hold every domain on an item and still be unable to submit it.
+Consider rejecting an explicit claim, and skipping a queued claim, when the
+current workflow action requires a write but the role and effective item
+allowance provide no write path for that kind. Preserve read-only and
+verification leases. Specify how to handle configuration changes after claim
+before adopting the proposal. PL-98 keeps the existing claim rule.

@@ -32,7 +32,17 @@ struct F {
 fn fixture() -> F {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    board
+        .domains
+        .domains
+        .get_mut("code")
+        .unwrap()
+        .grants
+        .as_mut()
+        .unwrap()
+        .writes
+        .push("roadmap_phase".into());
     let cfg = EngineConfig {
         board,
         project: "default".into(),
@@ -93,7 +103,7 @@ fn record(id: &str, kind: &str, status: &str, team: &str, cited: &serde_json::Va
         version: 1,
         created_at: "2026-11-30T00:00:00Z".into(),
         updated_at: "2026-11-30T00:00:00Z".into(),
-        domains: Vec::new(),
+        domains: vec!["code".into()],
     }
 }
 
@@ -267,7 +277,27 @@ async fn start_daemon() -> Daemon {
     use hboard::api::server::{router, ApiState};
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    board
+        .domains
+        .domains
+        .get_mut("code")
+        .unwrap()
+        .grants
+        .as_mut()
+        .unwrap()
+        .writes
+        .push("roadmap_phase".into());
+    board
+        .domains
+        .domains
+        .get_mut("product")
+        .unwrap()
+        .grants
+        .as_mut()
+        .unwrap()
+        .writes
+        .push("roadmap_phase".into());
     let engine = Arc::new(Engine::new(
         std::sync::Arc::<hboard_sqlite::SqliteStore>::clone(&store),
         std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),
@@ -291,7 +321,9 @@ async fn start_daemon() -> Daemon {
                 memberships: None,
             })
             .unwrap();
-        store.set_agent_domains(id, &["code".into()]).unwrap();
+        store
+            .set_agent_domains(id, &["code".into(), "growth".into(), "product".into()])
+            .unwrap();
     }
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -354,25 +386,32 @@ async fn web_decide(d: &Daemon, approval_id: &str, decision: &str) -> serde_json
 }
 
 #[tokio::test]
+async fn roadmap_planning_files_tasks_end_to_end() {
+    roadmap_file_scenario("growth", true).await;
+}
+
+#[tokio::test]
+async fn workflow_file_refuses_kind_missing_from_one_inherited_domain() {
+    roadmap_file_scenario("product", false).await;
+}
+
 #[expect(
     clippy::many_single_char_names,
-    reason = "the scenario uses one-letter record ids"
-)]
-#[expect(
     clippy::too_many_lines,
-    reason = "the planning flow is one scripted sequence"
+    clippy::missing_assert_message,
+    reason = "shared script keeps the planning lifecycle and its wire assertions together"
 )]
-async fn roadmap_planning_files_tasks_end_to_end() {
+async fn roadmap_file_scenario(second_domain: &str, allowed: bool) {
     let d = start_daemon().await;
-    d.store
-        .create_record(&record(
-            "default#phase1",
-            "roadmap_phase",
-            "open",
-            "product",
-            &serde_json::json!([]),
-        ))
-        .unwrap();
+    let mut source = record(
+        "default#phase1",
+        "roadmap_phase",
+        "open",
+        "product",
+        &serde_json::json!([]),
+    );
+    source.domains.push(second_domain.into());
+    d.store.create_record(&source).unwrap();
     let run = d
         .engine
         .start_run("default#phase1", "roadmap-planning", "sr")
@@ -441,7 +480,7 @@ async fn roadmap_planning_files_tasks_end_to_end() {
         .as_str()
         .unwrap()
         .to_string();
-    let evidence = r#"{"items": [{"title": "T1", "criterion": "[test] a"}, {"title": "T2", "criterion": "[test] b"}]}"#;
+    let evidence = r#"{"items": [{"title": "T1", "criterion": "[test] a", "domains": ["ops"]}, {"title": "T2", "criterion": "[test] b"}]}"#;
     let s = call_tool(
         &d,
         "submit",
@@ -449,6 +488,29 @@ async fn roadmap_planning_files_tasks_end_to_end() {
         serde_json::json!({"session_id": p, "step_id": decomp, "commit": "c2", "evidence": evidence}),
     )
     .await;
+    if !allowed {
+        assert_eq!(
+            s.json_field("error").json_field("code"),
+            "domain_grant_denied"
+        );
+        assert_eq!(d.store.get_step(&decomp).unwrap().state, "leased");
+        assert!(d
+            .store
+            .list_queued_steps("default", "builder", "implementation")
+            .unwrap()
+            .is_empty());
+        assert!(d
+            .store
+            .list_records(&hboard_core::store::RecordFilter {
+                kind: Some("task".into()),
+                status: None,
+                team: None,
+                limit: None,
+            })
+            .unwrap()
+            .is_empty());
+        return;
+    }
     assert_eq!(s.json_field("result").json_field("state"), "accepted");
 
     // Two task records exist, each pinned to coding-task with a queued builder step.
@@ -463,6 +525,7 @@ async fn roadmap_planning_files_tasks_end_to_end() {
         .unwrap();
     assert_eq!(tasks.len(), 2);
     for t in &tasks {
+        assert_eq!(t.domains, source.domains);
         assert_eq!(t.workflow.as_deref(), Some("coding-task"));
         let run_id_t = t.run_id.clone().unwrap();
         let r = d.store.get_run(&run_id_t).unwrap();

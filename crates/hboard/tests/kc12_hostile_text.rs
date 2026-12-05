@@ -134,12 +134,28 @@ struct F {
     n: AtomicU64,
 }
 
-fn open_world() -> F {
+fn open_world(papercut_domains: bool) -> F {
     let dir = temp_dir("db");
     let db = dir.join("board.db");
     let store = Arc::new(SqliteStore::open(db.to_str().unwrap()).unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let memberships = if papercut_domains {
+        board
+            .domains
+            .domains
+            .get_mut("code")
+            .unwrap()
+            .grants
+            .as_mut()
+            .unwrap()
+            .writes
+            .push("papercut".into());
+        vec!["code".into(), "ops".into()]
+    } else {
+        board.domains = hboard_core::config::domains::DomainsFile::default();
+        vec!["default".into()]
+    };
     let engine = Engine::new(
         std::sync::Arc::<SqliteStore>::clone(&store),
         std::sync::Arc::<FakeClock>::clone(&clock),
@@ -167,7 +183,7 @@ fn open_world() -> F {
                 memberships: None,
             })
             .unwrap();
-        store.set_agent_domains(id, &["code".into()]).unwrap();
+        store.set_agent_domains(id, &memberships).unwrap();
     }
     let builder = join(&engine, "b-tok", "claude-sonnet", "builder", "jb");
     let reviewer = join(&engine, "r-tok", "gpt-5", "reviewer", "jr");
@@ -1197,7 +1213,7 @@ fn check_backup_and_export(f: &F) {
 
 #[test]
 fn kc12_hostile_text_is_data_and_changes_nothing() {
-    let f = open_world();
+    let f = open_world(false);
     let samples = corpus();
     let n = samples.len();
     for sample in &samples {
@@ -1225,10 +1241,14 @@ struct Http {
     ui_secret: String,
 }
 
-async fn start_http() -> Http {
+async fn start_http(builtin_catalog: bool) -> Http {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
-    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    if builtin_catalog {
+        board.domains = hboard_core::config::domains::DomainsFile::default();
+    }
+    let default_domain = board.domains.default_domain.clone();
     let engine = Arc::new(Engine::new(
         std::sync::Arc::<SqliteStore>::clone(&store),
         std::sync::Arc::<FakeClock>::clone(&clock),
@@ -1261,7 +1281,9 @@ async fn start_http() -> Http {
                 memberships: None,
             })
             .unwrap();
-        store.set_agent_domains(id, &["code".into()]).unwrap();
+        store
+            .set_agent_domains(id, std::slice::from_ref(&default_domain))
+            .unwrap();
     }
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1328,7 +1350,7 @@ async fn kc12_owner_file_route_and_call_surface() {
     let log_dir = temp_dir("log");
     let log_path = log_dir.join("hboard.log");
     set_sink_for_test(log_path.to_str().unwrap(), Level::Debug);
-    let http = start_http().await;
+    let http = start_http(true).await;
     let client_holds_before = http.store.list_holds().unwrap().len();
     for sample in corpus() {
         let (status, body, text) = post_json(
@@ -1797,7 +1819,7 @@ fn papercut() -> serde_json::Value {
 
 #[tokio::test]
 async fn papercut_tool_refuses_bad_text_and_stores_markup_as_text() {
-    let http = start_http().await;
+    let http = start_http(false).await;
     let (_, joined, _) = post_json(
         &http, "/v1/call/join", false, Some("r-tok"),
         serde_json::json!({"harness":"t","model":"gpt-5","team":"implementation","role":"reviewer"}),
@@ -1865,7 +1887,7 @@ async fn papercut_tool_refuses_bad_text_and_stores_markup_as_text() {
     reason = "exercise one papercut from a claimed item through owner approval and quota reset"
 )]
 fn papercut_inherits_domains_and_triages_before_owner_approval() {
-    let f = open_world();
+    let f = open_world(true);
     let mut source = Record {
         id: "default#papercut-source".into(),
         project: "default".into(),
@@ -1920,7 +1942,9 @@ fn papercut_inherits_domains_and_triages_before_owner_approval() {
             memberships: None,
         })
         .unwrap();
-    f.store.set_agent_domains("p", &["code".into()]).unwrap();
+    f.store
+        .set_agent_domains("p", &["code".into(), "ops".into()])
+        .unwrap();
     let planner = f
         .engine
         .join(
@@ -1994,6 +2018,40 @@ fn papercut_inherits_domains_and_triages_before_owner_approval() {
 }
 
 #[test]
+fn linked_learning_and_papercuts_need_the_source_kind_grants() {
+    let f = open_world(true);
+    let filed = f
+        .engine
+        .file_record_with_domains(
+            "task",
+            "coding-task",
+            "Ops fixture",
+            "[test] inspect",
+            &[],
+            "fixture",
+            &[],
+            "ops-fixture",
+            Some(&serde_json::json!(["ops"])),
+        )
+        .unwrap();
+    let id = filed.json_field("record_id").as_str().unwrap();
+    f.engine
+        .claim_next(&f.builder, Some(id), "ops-claim")
+        .unwrap();
+    let before = record_ids(&f.store);
+    let learning =
+        f.engine
+            .record_learning(&f.builder, "Fixture learning", Some(id), "denied-learning");
+    let papercut = f
+        .engine
+        .report_papercut(&f.builder, &papercut(), "denied-papercut");
+    assert_eq!(tool_err(learning.unwrap_err()).0, "domain_grant_denied");
+    assert_eq!(tool_err(papercut.unwrap_err()).0, "domain_grant_denied");
+    assert_eq!(record_ids(&f.store), before);
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+#[test]
 fn papercut_daily_limit_is_configurable_and_validated() {
     use hboard_core::config::{validator::validate_daemon, DaemonConfig};
 
@@ -2008,7 +2066,7 @@ fn papercut_daily_limit_is_configurable_and_validated() {
     assert!(error.contains("limits.max_papercuts_per_session_per_day"));
     let cfg = parse("1").unwrap();
     validate_daemon(&cfg).unwrap();
-    let mut f = open_world();
+    let mut f = open_world(false);
     f.engine.config.limits = cfg.limits;
     f.engine
         .report_papercut(&f.builder, &papercut(), "first")

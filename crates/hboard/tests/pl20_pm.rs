@@ -53,7 +53,8 @@ struct F {
 fn fixture() -> F {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(NOW));
-    let board = BoardConfig::load(&examples()).unwrap();
+    let mut board = BoardConfig::load(&examples()).unwrap();
+    board.domains = hboard_core::config::domains::DomainsFile::default();
     let engine = Engine::new(
         Arc::<SqliteStore>::clone(&store),
         clock,
@@ -83,7 +84,7 @@ fn fixture() -> F {
                 memberships: None,
             })
             .unwrap();
-        store.set_agent_domains(id, &["code".into()]).unwrap();
+        store.set_agent_domains(id, &["default".into()]).unwrap();
     }
     F { engine, store }
 }
@@ -749,7 +750,8 @@ fn dependency_cycles_cover_a_diamond_and_a_10000_node_chain() {
     reason = "roadmapper and releaser each walk draft, check, and a family refusal"
 )]
 fn pm_roles_keep_independence_for_roadmapper_and_releaser() {
-    let board = BoardConfig::load(&examples()).unwrap();
+    let mut board = BoardConfig::load(&examples()).unwrap();
+    board.domains = hboard_core::config::domains::DomainsFile::default();
     let roadmapper = board
         .roles
         .roles

@@ -1,9 +1,6 @@
-# PL-98 verification and owner decision required
+# PL-98 effective permissions — resume 3
 
-The PL-98 branch is based on origin/main at
-`7bde2246bb717adc92ae64958664808050475500`. The workspace triage found
-pre-existing fixtures outside the scope of decision D5. The branch stops at
-that decision gate.
+Branch base: `7bde2246bb717adc92ae64958664808050475500`.
 
 ## Owner decisions recorded
 
@@ -28,141 +25,107 @@ that decision gate.
    the source item's domains and must check allowance to write the child's kind
    on those domains. Filing without a source keeps the project default.
 
+7. **Decided — scoped fixture and example grants.** See DN-124.
+
 **Visibility question.** Should agent sessions see only items that share a
 domain with their scope? Recommend keeping existing visibility until the owner
 has defined how shared references and cross-domain coordination work. DN-123
 records the question.
 
-## Permission paths
+## Fixture triage
 
-| Path | Check |
-| --- | --- |
-| `claim_next_inner`, queued and verifying selection, `peek_work` and `wait_for_work` | Added full-membership gating to the shared eligibility paths, and an explicit refusal for by-ID claims. There is no existing suitable hint field, so the queue response carries no skipped-domain count. |
-| `submit_inner` and `can_write_product` | Submit checks the domain's `write` category and record kind after lease and product-role checks. A directly following workflow file entry also checks the kind it creates. The existing product-role predicate is unchanged. |
-| Workflow `file` executor | Currently uses evidence domains or the catalog default. Source inheritance and the allowance check at execution remain pending under D6. |
-| `verify_inner` | Added the `test` allowance. Workflow role, self-verification and family independence checks still apply. |
-| `request_approval_inner` and `decide_approval_inner` | Added the papercut kind check for triage. Ordinary approval requests remain lease-gated. Owner decisions remain owner-authorized. |
-| `add_fact_inner` | Added the item's kind allowance. The fact subtype and judgement checks remain in force. |
-| Product proposal, owner record-change proposal and record creation | Added the `write` tool and kind checks for an agent revising an existing document after its existing product-role check. Proposal references do not contribute domains to the target check. A new document with no target keeps role authorization at filing. Owner HTTP creation, owner proposals and owner batch filing remain owner-authorized. |
-| Linked learning and papercut creation | Added checks for `learning` and `papercut` on a source item. Unlinked creation keeps existing behavior. |
-| `answer_question`, `pass_up`, `landing_acquire`, `landing_record` | Added item allowances for `coordinate` and `land` while retaining the existing role and workflow checks. |
-| `board_tools_for`, MCP `ToolGate`, role metadata, grants generation and doctor | Inspected and kept the existing role-derived behavior. The item allowances are evaluated inside the engine transactions. |
-| `read_item`, `list_items`, owner detail, join, heartbeat and ask | Existing visibility and call authorization retained. Catalog projection still supplies all three grant arrays. |
-| SQLite `session_domains` and `agent_domains` | Membership storage is unchanged. The engine resolves a legacy session's empty stored scope to the default. |
+The table covers all 23 failures from the prior workspace run. Category a had
+no failures. D7-3 is tested separately by
+`example_default_domain_can_claim_and_submit_engine_created_product_drafts`.
 
-Workflow file entries currently use evidence-supplied domains or fall
-back to the project default. The executor does not check the child's kind
-itself. The check in submit covers a directly following entry. D6 implementation
-and regression tests are pending.
+| Test | Category | Fix applied |
+| --- | --- | --- |
+| `failed_call_leaves_store_unchanged_and_retry_succeeds_once` | c + D7-2 | Set the direct task to code; grant learning, coordinate or land only in the fault-injection case that needs it. |
+| `planner_session_can_claim_next` | c | Set the direct fixture membership to code. |
+| `bad_evidence` | c + D7-2 | Set phase membership and grant roadmap_phase in test-local code. |
+| `roadmap_planning_files_tasks_end_to_end` | c + D7-2 | Set phase membership and grant roadmap_phase in test-local code. Use a code+growth source and assert inherited domains. |
+| `spec_change_approval_unblocks_task` | c | Set the direct task and spec-row memberships to code. |
+| `two_projects_are_isolated` | c | Set the direct fixture membership to code. |
+| `approval_stands_when_the_adapter_is_down_and_publishes_once` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `approved_override_is_local_to_its_consuming_project` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `approving_a_successor_supersedes_the_old_decision` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `canon_is_source_order_independent_and_drops_whole_sections` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `each_kind_round_trips_and_a_gap_is_refused` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `export_is_deterministic_and_a_pending_design_is_not_exported` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `guards_refuse_and_a_bad_submit_does_not_publish` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `inherited_persona_freezes_and_survives_without_its_source` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `product_trio_is_independent_for_strategist_and_designer` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `proposed_reports_drifted_when_the_base_moved` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `task_claim_freezes_approved_canon_for_builder_review_and_reopen` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `loop_limit_then_human` | c | Set the direct fixture membership to code. |
+| `kc12_hostile_text_is_data_and_changes_nothing` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `kc12_owner_file_route_and_call_surface` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `papercut_inherits_domains_and_triages_before_owner_approval` | b + D7-2 | Enroll builder and triage sessions in code and ops; add the papercut write to test-local code. |
+| `pm_roles_keep_independence_for_roadmapper_and_releaser` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
+| `release_prepare_refuses_unfinished_work_and_release_run_files` | D7-1 | Use the built-in catalog; keep the example roles, kinds and workflows. |
 
-An agent revision loads the target document and checks its domains before
-processing proposal links or running product guards. Mere references do not
-enter that allowance check, and a decision's `supersedes` field changes the
-referenced decision only at owner approval.
+Refusal coverage: the real-daemon domain tests retain explicit missing-domain
+and missing-write refusals, including legacy session scope, read visibility,
+and successful union writes. The linked learning and papercut regression checks
+both missing kind grants against an `ops` source and proves no new records.
+The workflow-file and product-revision regressions check missing kind grants
+on their respective authorization paths. No assertions were weakened or removed.
+
+## Workflow filing and product proposals
+
+A workflow file entry uses the source record's domain list even if evidence
+contains a different list. It falls back to the project default only for an
+empty legacy membership. The executor checks the child kind independently in
+each inherited domain before writing children; denial rolls back the workflow
+transition. The workflow entry itself is a configured system action authorized
+by the workflow; this does not add child kinds to any session's direct write cap.
+
+The revision regression checks that the target domain refusal precedes product
+field/reference guards. A permitted target can supersede an approved decision
+in another domain; the reference neither expands nor restricts the allowance.
 
 ## Example catalog
 
-The real-daemon run used the shipped catalog on an ephemeral port. It completed
-a coding task through builder submit and independent reviewer verification. It
-also verified that a releaser can read an item whose domain omits that kind,
-and can add a note to a `code,ops` release while a `code` release rejects the
-same write. A separate daemon regression used an omitted-grants domain and a
-hostile-looking display title to check union widening and name-only JSON
-errors.
-
-| Domain | Resulting ability with the matching role and workflow |
-| --- | --- |
-| `code` | Builder can submit tasks and reviewer can verify. The spec workflow also has the `spec_row` kind it needs. Release writes are denied on code-only items. |
-| `product` | Strategist and designer retain the existing product write caps for vision, decisions, personas, design and experience. Critic keeps verification. |
-| `growth` | Roadmap drafters can write the kinds supported by `roadmap-change` and challenger can verify. |
-| `security` | Supports task build and verification and the kinds used by `roadmap-change`. |
-| `ops` | Supports release writes, challenger verification and task writes for authorized workflow roles. |
-
-| Domain | Dedicated tagged loop result |
-| --- | --- |
-| `code` | Pending. The checkpoint demonstrated builder submit and independent reviewer verification on a coding task. |
-| `product` | Pending. |
-| `growth` | Pending. |
-| `security` | Pending. |
-| `ops` | Pending. |
-
-The example grant changes were:
+The resume adds exactly one line change to the catalog:
 
 ```diff
--code writes: [task]
-+code writes: [task, spec_row]
--growth tools: [read, write]
-+growth tools: [read, write, test]
--growth writes: [idea, task]
-+growth writes: [roadmap_phase, epic, milestone, risk, idea, task]
--security writes: [risk, task]
-+security writes: [roadmap_phase, epic, milestone, risk, idea, task]
+-    grants: {tools: [read, write, shell, test], reads: [spec_row, task, decision], writes: [task, spec_row]}
++    grants: {tools: [read, write, shell, test], reads: [spec_row, task, decision], writes: [task, spec_row, vision, persona, design, experience, decision]}
 ```
 
-The real daemon returned these responses. The successful claim is trimmed to
-its result ID and status.
+The five added kinds cover the documented product draft flow only: the
+strategist submits `vision`, `persona` and `decision`; the designer submits
+`design` and `experience`. Engine-created drafts with no explicit domains
+start in `code`, the example's default. Yes, a writer with the matching role
+and default-domain scope can now claim and submit all five kinds. No tools,
+read grants or role caps changed on resume.
 
-```json
-{"error":{"code":"domain_not_held","next":"Use a session that holds every item domain.","rule":"Item domains [code, ops] are not all held by session domains [code]."},"ok":false}
-{"ok":true,"record_id":"catalog#rec-27e15cb2b7059ae3"}
-{"error":{"code":"domain_grant_denied","next":"Use an item whose domains grant this operation.","rule":"Write kind \"release\" is denied on item domains [code]."},"ok":false}
-```
+## Tagged real-daemon loops
+
+[Daemon log](/private/tmp/pl98-logs/daemon-loops.log). The daemon used a throwaway
+HOME and a kernel-assigned port. Code used `spec-change`, product used
+`product-change`. Growth, security and ops used the shipped grants with a
+fixture-local task workflow (coding steps plus an owner gate), so every loop
+includes an actual agent claim and submit as well as independent verification
+and owner approval. These three probes do not claim to test the example
+roadmap/release workflows. Every run closed as `done`.
+
+| Domain | Record | Writer/verifier domains | Record/run final state | Forced refusal |
+| --- | --- | --- | --- | --- |
+| code | `example#rec-e63631a2c44fc7ae` | code/code | approved / done | None provoked. |
+| product | `example#rec-61457a8b16bb5ffb` | product/product | approved / done | `domain_not_held`: code-only strategist claimed the product item. |
+| growth | `example#rec-29b783354ca98e14` | growth/growth | done / done | None provoked. |
+| security | `example#rec-508427a322f18301` | security/security | done / done | None provoked. |
+| ops | `example#rec-58c1fac3673f9949` | ops/ops | done / done | `domain_grant_denied`: code-only releaser wrote `example#rec-31340b1e4e84fb80`. |
 
 ## Verification
 
-| Gate | Result |
-| --- | --- |
-| `cargo fmt --all -- --check` | Passed |
-| Workspace Clippy and failpoint Clippy with warnings denied | Both passed |
-| `cargo test --workspace --no-fail-fast` on the resumed branch | 657 passed, 23 failed across eight targets, 2 ignored. The config error documentation target passed all 7 tests. The launchd restart test passed. |
-| Domain config, pure permission and claim tests | 7 passed. The permission test enumerates 65³ × 7 × 2 = 3,844,750 cases and checks reversed domain order, including absent and explicitly empty grants. |
-| Real-daemon domain target | 4 passed on the updated code |
-| Existing absent-catalog loop | `m1::two_families_accept_one_task` passed unchanged in the workspace run |
-| Failpoint test sweep, remaining full verification script stages, 20 first-run repeats and final README run | Pending at this checkpoint. The workspace run included and passed the launchd restart test. |
+Final gate pending. See the run logs in `/private/tmp/pl98-logs/`.
 
-## Workspace triage
+## Open questions
 
-The table classifies each test by its first observed failure. Counts are
-0 in a, 1 in b, 7 in c and 15 outside D5. All assertions
-and fixtures are unchanged (the resume commit changes only this report).
-Category c changes listed below address the first failure only. Later calls
-in the roadmap and atomicity tests can encounter separate catalog refusals.
-
-| Test | File | D5 | Failure and fixture change needed |
-| --- | --- | --- | --- |
-| `failed_call_leaves_store_unchanged_and_retry_succeeds_once` | `crates/hboard/tests/c2_atomic.rs` | c | The direct task fixture is stored in `default`. The unfiltered claim skips it and consumes zero keys. Set its membership to `code`. |
-| `planner_session_can_claim_next` | `crates/hboard/tests/c3_config.rs` | c | The planner sees no step from the direct `default` record. Set its membership to `code`. |
-| `bad_evidence` | `crates/hboard/tests/c7_entries.rs` | c | Explicit claim returns `domain_not_held` on a direct phase fixture. Set its membership to `code` to restore the claim. Submitting the phase then needs a grant for `roadmap_phase`. |
-| `roadmap_planning_files_tasks_end_to_end` | `crates/hboard/tests/c7_entries.rs` | c | The queued claim skips the direct `default` phase and returns a null step. Set its membership to `code` to restore the claim. Submitting the phase then needs a grant for `roadmap_phase`. |
-| `spec_change_approval_unblocks_task` | `crates/hboard/tests/c7_entries.rs` | c | Claim skips the direct `default` task before evaluating the spec guard. Set the task and spec-row memberships to `code`. |
-| `two_projects_are_isolated` | `crates/hboard/tests/c8_projects.rs` | c | Claim returns `domain_not_held` for a direct `default` task. Set the direct tasks' memberships to `code`. |
-| `approval_stands_when_the_adapter_is_down_and_publishes_once` | `crates/hboard/tests/d1_product.rs` | None | Submit denies `design` with `domain_grant_denied`. A single-domain engine-created draft uses `code` and the fixture loads the catalog directly. |
-| `approved_override_is_local_to_its_consuming_project` | `crates/hboard/tests/d1_product.rs` | None | Submit denies `persona` with `domain_grant_denied`. A single-domain engine-created draft uses `code` and the fixture loads the catalog directly. |
-| `approving_a_successor_supersedes_the_old_decision` | `crates/hboard/tests/d1_product.rs` | None | Submit denies `decision` with `domain_grant_denied`. A single-domain engine-created draft uses `code` and the fixture loads the catalog directly. |
-| `canon_is_source_order_independent_and_drops_whole_sections` | `crates/hboard/tests/d1_product.rs` | None | Submit denies `vision` with `domain_grant_denied`. A single-domain engine-created draft uses `code` and the fixture loads the catalog directly. |
-| `each_kind_round_trips_and_a_gap_is_refused` | `crates/hboard/tests/d1_product.rs` | None | Submit denies `vision` with `domain_grant_denied`. A single-domain engine-created draft uses `code` and the fixture loads the catalog directly. |
-| `export_is_deterministic_and_a_pending_design_is_not_exported` | `crates/hboard/tests/d1_product.rs` | None | Submit denies `design` with `domain_grant_denied`. A single-domain engine-created draft uses `code` and the fixture loads the catalog directly. |
-| `guards_refuse_and_a_bad_submit_does_not_publish` | `crates/hboard/tests/d1_product.rs` | None | Submit denies `decision` with `domain_grant_denied`. A single-domain engine-created draft uses `code` and the fixture loads the catalog directly. |
-| `inherited_persona_freezes_and_survives_without_its_source` | `crates/hboard/tests/d1_product.rs` | None | Submit denies `persona` with `domain_grant_denied`. A single-domain engine-created draft uses `code` and the fixture loads the catalog directly. |
-| `product_trio_is_independent_for_strategist_and_designer` | `crates/hboard/tests/d1_product.rs` | None | Submit denies `vision` with `domain_grant_denied`. A single-domain engine-created draft uses `code` and the fixture loads the catalog directly. |
-| `proposed_reports_drifted_when_the_base_moved` | `crates/hboard/tests/d1_product.rs` | None | Submit denies `design` with `domain_grant_denied`. A single-domain engine-created draft uses `code` and the fixture loads the catalog directly. |
-| `task_claim_freezes_approved_canon_for_builder_review_and_reopen` | `crates/hboard/tests/d1_product.rs` | None | Submit denies `vision` with `domain_grant_denied`. A single-domain engine-created draft uses `code` and the fixture loads the catalog directly. |
-| `loop_limit_then_human` | `crates/hboard/tests/f2_conformance.rs` | c | The claim skips the direct `default` task and submit returns `not_holder`. Set the task's membership to `code`. |
-| `kc12_hostile_text_is_data_and_changes_nothing` | `crates/hboard/tests/kc12_hostile_text.rs` | None | `domain_grant_denied` for linked learning on a single-domain `code` source. The fixture loads the catalog directly. Membership changes alone cannot supply the learning grant. |
-| `kc12_owner_file_route_and_call_surface` | `crates/hboard/tests/kc12_hostile_text.rs` | None | The linked learning response lacks a result ID. The HTTP fixture loads the catalog directly and files the source via HTTP in `code`. Membership changes alone cannot supply the learning grant. |
-| `papercut_inherits_domains_and_triages_before_owner_approval` | `crates/hboard/tests/kc12_hostile_text.rs` | b | Claim returns `domain_not_held`. Give the builder and triage sessions `code,ops`. The subsequent linked papercut write also needs a grant for `papercut`, which neither domain supplies. |
-| `pm_roles_keep_independence_for_roadmapper_and_releaser` | `crates/hboard/tests/pl20_pm.rs` | None | Submit returns `domain_grant_denied` for an engine-filed `epic` in `code`. The fixture loads the catalog directly. |
-| `release_prepare_refuses_unfinished_work_and_release_run_files` | `crates/hboard/tests/pl20_pm.rs` | None | Submit returns `domain_grant_denied` for an engine-filed `release` in `code`. The fixture loads the catalog directly. |
-
-**Owner decision needed.** Extend category a to let legacy non-domain tests
-load the example roles, kinds and workflows with the built-in unrestricted
-catalog whether they currently copy the directory or load it directly.
-For tests that deliberately exercise domain inheritance, allow a test-local
-catalog containing the required kinds. This would preserve the checks for
-independence, sanitization and proposal behavior while keeping the restricted
-shipped examples and explicit regressions for domain permissions.
-
-No fixture updates were applied at this decision gate. The D6 code and
-regressions, product reference regression, five dedicated daemon loops and
-remaining gates are pending. Main was not advanced and no `.stop-ok` was
-written.
+- DN-123: should session visibility depend on a shared domain? Existing reads
+  and lists remain unchanged.
+- DN-125: should a write-required step refuse claim if the role and item domains
+  cannot authorize submission? Keep read-only and verifier leases independent of
+  this proposed check. No claim behavior was added for this question.

@@ -61,8 +61,14 @@ fn open_fixture(store: Arc<SqliteStore>) -> F {
 }
 
 fn project_fixture(project: &str, store: Arc<SqliteStore>) -> F {
+    let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    board.domains = hboard_core::config::domains::DomainsFile::default();
+    fixture_with_board(project, store, board)
+}
+
+fn fixture_with_board(project: &str, store: Arc<SqliteStore>, board: BoardConfig) -> F {
     let clock = Arc::new(FakeClock::new(NOW));
-    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let default_domain = board.domains.default_domain.clone();
     let engine = Engine::new(
         Arc::<SqliteStore>::clone(&store),
         clock,
@@ -92,7 +98,9 @@ fn project_fixture(project: &str, store: Arc<SqliteStore>) -> F {
                 memberships: None,
             })
             .unwrap();
-        store.set_agent_domains(id, &["code".into()]).unwrap();
+        store
+            .set_agent_domains(id, std::slice::from_ref(&default_domain))
+            .unwrap();
     }
     let join = |token: &str, model: &str, role: &str, team: &str, key: &str| {
         engine
@@ -118,6 +126,72 @@ fn tool_code(error: EngineError) -> String {
     match error {
         EngineError::Tool(tool) => tool.code,
         EngineError::Store(store) => panic!("expected a tool error, got {store}"),
+    }
+}
+
+#[test]
+fn revision_checks_target_domains_before_product_guards() {
+    let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    board.domains.default_domain = "product".into();
+    let f = fixture_with_board(
+        "default",
+        Arc::new(SqliteStore::in_memory().unwrap()),
+        board,
+    );
+    for (id, domain, status) in [
+        ("default#denied", "security", "draft"),
+        ("default#allowed", "product", "draft"),
+        ("default#referenced", "security", "approved"),
+    ] {
+        let mut record = bare(id, "decision", status, &decision_fields("old", None));
+        record.domains = vec![domain.into()];
+        f.store.create_record(&record).unwrap();
+    }
+
+    let refused = f.engine.propose_document(
+        Some(&f.strategist),
+        "decision",
+        "Invalid draft",
+        &serde_json::json!({"supersedes": "default#missing"}),
+        Some("default#denied"),
+        false,
+        "denied-revision",
+    );
+    assert_eq!(tool_code(refused.unwrap_err()), "domain_grant_denied");
+
+    let accepted = f.engine.propose_document(
+        Some(&f.strategist),
+        "decision",
+        "Updated rationale",
+        &decision_fields("Updated rationale", Some("default#referenced")),
+        Some("default#allowed"),
+        false,
+        "cross-domain-reference",
+    );
+    assert_eq!(accepted.unwrap().json_field("record_id"), "default#allowed");
+}
+
+#[test]
+fn example_default_domain_can_claim_and_submit_engine_created_product_drafts() {
+    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let domain = board.domains.default_domain.clone();
+    let f = fixture_with_board(
+        "default",
+        Arc::new(SqliteStore::in_memory().unwrap()),
+        board,
+    );
+    for (kind, fields) in [
+        ("vision", vision_fields()),
+        ("decision", decision_fields("Example decision", None)),
+        ("persona", persona_fields()),
+        ("design", design_fields()),
+        ("experience", experience_fields()),
+    ] {
+        let drafted = draft(&f, kind, "Example product draft", &fields, kind);
+        assert_eq!(
+            f.store.get_record(&drafted.record_id).unwrap().domains,
+            [domain.as_str()]
+        );
     }
 }
 
@@ -923,7 +997,7 @@ fn task_claim_freezes_approved_canon_for_builder_review_and_reopen() {
         })
         .unwrap();
     f.store
-        .set_agent_domains("reviewer", &["code".into()])
+        .set_agent_domains("reviewer", &["default".into()])
         .unwrap();
     let reviewer = f
         .engine
@@ -1357,7 +1431,8 @@ struct Http {
 async fn start_http() -> Http {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(NOW));
-    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    board.domains = hboard_core::config::domains::DomainsFile::default();
     let engine = Arc::new(Engine::new(
         Arc::<SqliteStore>::clone(&store),
         Arc::<FakeClock>::clone(&clock),
@@ -1384,7 +1459,7 @@ async fn start_http() -> Http {
                 memberships: None,
             })
             .unwrap();
-        store.set_agent_domains(id, &["code".into()]).unwrap();
+        store.set_agent_domains(id, &["default".into()]).unwrap();
     }
     serve_http(engine, clock).await
 }

@@ -74,3 +74,10 @@ The former empty-grants error (077) is retired. Omit `grants` to leave the
 role cap unfiltered. An explicit `grants: {}` declares three empty allowlists.
 Unknown tool categories and record kinds still receive the unknown-grant
 error (072). The tool category list includes `land`.
+
+At runtime, `domain_not_held` means an explicit claim needs a session that
+holds every item domain. `domain_grant_denied` means the checked tool category
+or write kind is absent from the item's allowance. For workflow `file` entries,
+the child kind must be allowed by each inherited domain; a refusal leaves no
+child records. Use the source's domains to diagnose this refusal, even if the
+submitted evidence mentions other domains.
