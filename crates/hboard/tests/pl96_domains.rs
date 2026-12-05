@@ -621,8 +621,9 @@ async fn effective_permissions_with_shipped_catalog() {
     );
     let steps = store.list_steps_for_record(restricted_id).unwrap();
     assert_eq!(steps.len(), 1);
-    assert_eq!(steps[0].state, "queued");
-    assert!(steps[0].lease_owner.is_none());
+    let restricted_step = steps.first().unwrap();
+    assert_eq!(restricted_step.state, "queued");
+    assert!(restricted_step.lease_owner.is_none());
     let peek = daemon
         .permission_call(
             &restricted_token,
