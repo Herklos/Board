@@ -26,7 +26,14 @@ impl Default for DomainsFile {
     fn default() -> Self {
         Self {
             default_domain: DEFAULT_DOMAIN.into(),
-            domains: BTreeMap::from([(DEFAULT_DOMAIN.into(), Domain::default())]),
+            domains: BTreeMap::from([(
+                DEFAULT_DOMAIN.into(),
+                Domain {
+                    title: "Default".into(),
+                    icon: "box".into(),
+                    ..Domain::default()
+                },
+            )]),
         }
     }
 }
@@ -110,7 +117,7 @@ impl DomainsFile {
             };
             format!("{code}: {}: {error}", path.display())
         };
-        let document: serde_yaml::Value = serde_yaml::from_str(&text).map_err(parse_error)?;
-        serde_yaml::from_value(document).map_err(parse_error)
+        serde_yaml::from_str::<serde_yaml::Value>(&text).map_err(parse_error)?;
+        serde_yaml::from_str(&text).map_err(parse_error)
     }
 }

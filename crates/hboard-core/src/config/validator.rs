@@ -550,3 +550,156 @@ pub fn validate_daemon(cfg: &super::daemon::DaemonConfig) -> Result<(), String> 
     }
     Ok(())
 }
+
+type DomainProblem = (&'static str, &'static str, &'static str);
+
+pub(super) fn validate_domains(cfg: &BoardConfig, dir: &Path) -> Result<(), String> {
+    let domains = &cfg.domains;
+    let file = dir.join("domains.yaml");
+    let error = |domain: &str, (code, key, why): DomainProblem| {
+        format!(
+            "E-CFG-{code}: {}: domain {domain:?}, {key}: {why}",
+            file.display()
+        )
+    };
+    if !domains.domains.contains_key(&domains.default_domain) {
+        return Err(error(
+            &domains.default_domain,
+            ("068", "default_domain", "must name a domain"),
+        ));
+    }
+    for (name, domain) in &domains.domains {
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return Err(error(
+                name,
+                (
+                    "069",
+                    "domains",
+                    "use lowercase ASCII letters, digits and hyphens (1–64 bytes)",
+                ),
+            ));
+        }
+        validate_domain(domain, dir, cfg).map_err(|problem| error(name, problem))?;
+    }
+    Ok(())
+}
+
+fn validate_domain(
+    domain: &super::domains::Domain,
+    dir: &Path,
+    cfg: &BoardConfig,
+) -> Result<(), DomainProblem> {
+    for (key, text) in [
+        ("title", &domain.title),
+        ("summary", &domain.summary),
+        ("ready", &domain.ready),
+        ("done", &domain.done),
+    ] {
+        if text.chars().count() > 400
+            || text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n'))
+        {
+            return Err(("074", key, "use plain text of at most 400 characters"));
+        }
+    }
+    if !super::domains::DOMAIN_ICONS.contains(&domain.icon.as_str()) {
+        return Err(("073", "icon", "unknown glyph"));
+    }
+    if domain
+        .workflows
+        .iter()
+        .any(|name| !cfg.workflows.iter().any(|workflow| &workflow.name == name))
+    {
+        return Err(("070", "workflows", "unknown workflow"));
+    }
+    for (key, skill) in [
+        ("skills.manager", &domain.skills.manager),
+        ("skills.executor", &domain.skills.executor),
+        ("skills.validator", &domain.skills.validator),
+    ] {
+        if skill
+            .as_deref()
+            .is_some_and(|skill| !valid_domain_skill(dir, skill))
+        {
+            return Err(("071", key, "unknown skill directory under skills/"));
+        }
+    }
+    validate_domain_grants(&domain.grants)?;
+    if domain
+        .credentials
+        .iter()
+        .any(|entry| !credential_name(entry))
+    {
+        return Err((
+            "075",
+            "credentials",
+            "use credential names of at most 64 ASCII characters",
+        ));
+    }
+    Ok(())
+}
+
+fn valid_domain_skill(dir: &Path, skill: &str) -> bool {
+    let path = Path::new(skill);
+    if path.as_os_str().is_empty()
+        || !path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return false;
+    }
+    let root = dir.join("skills");
+    dir.canonicalize()
+        .ok()
+        .zip(root.canonicalize().ok())
+        .zip(root.join(path).canonicalize().ok())
+        .is_some_and(|((dir, root), path)| {
+            root.starts_with(dir) && path.starts_with(root) && path.is_dir()
+        })
+}
+
+fn credential_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let lower = name.to_ascii_lowercase();
+    name.len() <= 64
+        && bytes
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && !(name.len() >= 16
+            && ["akia", "asia", "aiza", "xox", "ghp_", "github_pat_", "sk_"]
+                .iter()
+                .any(|prefix| lower.starts_with(prefix)))
+}
+
+fn validate_domain_grants(grants: &super::domains::DomainGrants) -> Result<(), DomainProblem> {
+    const TOOLS: &[&str] = &["read", "write", "shell", "test", "spec", "coordinate"];
+    if grants
+        .tools
+        .iter()
+        .any(|tool| !TOOLS.contains(&tool.as_str()))
+    {
+        return Err(("072", "grants.tools", "unknown role tool"));
+    }
+    for (key, kinds) in [
+        ("grants.reads", &grants.reads),
+        ("grants.writes", &grants.writes),
+    ] {
+        if kinds.iter().any(|kind| !known_domain_kind(kind)) {
+            return Err(("072", key, "unknown record kind"));
+        }
+    }
+    Ok(())
+}
+
+fn known_domain_kind(kind: &str) -> bool {
+    matches!(kind, "task" | "spec_row" | "roadmap_phase")
+        || crate::engine::pm::NEW_KINDS.contains(&kind)
+        || crate::product::is_product_kind(kind)
+}

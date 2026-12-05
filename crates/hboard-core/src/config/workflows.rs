@@ -441,6 +441,7 @@ impl BoardConfig {
             }
         }
         cfg.domains = super::domains::DomainsFile::load(dir)?;
+        super::validator::validate_domains(&cfg, dir)?;
         Ok(cfg)
     }
 }
