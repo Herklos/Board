@@ -216,9 +216,10 @@ mod tests {
         )
         .unwrap();
         let plan = validate(&mapping(&root, "fake", 1)).unwrap();
-        let (adapter, role) = &plan.roles[0];
+        assert_eq!(plan.roles.len(), 1);
+        let (adapter, role) = plan.roles.first().unwrap();
         assert_eq!(adapter, "fake");
-        assert_eq!(plan.adapters[adapter].url, "http://localhost");
+        assert_eq!(plan.adapters.get(adapter).unwrap().url, "http://localhost");
         assert_eq!(
             role.initial_text,
             "Join as r and work the queue via HBoard MCP."

@@ -214,7 +214,10 @@ fn count_only_queue_and_redacted_journal() {
 fn owner_lock_blocks_overlapping_runners() {
     let f = Fixture::new();
     let owner = OwnerRun::acquire(f.dir.clone()).unwrap();
-    assert!(OwnerRun::acquire(f.dir.clone()).is_err());
+    assert_eq!(
+        OwnerRun::acquire(f.dir.clone()).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     drop(owner);
-    assert!(OwnerRun::acquire(f.dir.clone()).is_ok());
+    let _next_owner = OwnerRun::acquire(f.dir.clone()).unwrap();
 }
