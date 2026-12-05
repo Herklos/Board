@@ -17,7 +17,7 @@ use hboard_core::engine::clock::{format_epoch, parse_epoch, SharedClock};
 use hboard_core::engine::machine::{Engine, EngineError};
 use hboard_core::engine::pm::{self, LinkItem};
 use hboard_core::engine::telemetry::HostReport;
-use hboard_core::store::{Approval, Record, RecordFilter, Step, Store, StoreError};
+use hboard_core::store::{Approval, DomainInbox, Record, RecordFilter, Step, Store, StoreError};
 
 use crate::hlog;
 
@@ -1643,13 +1643,18 @@ async fn needs_you(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if let Some(r) = gate(&state, &headers, peer.ip()) {
         return r;
     }
     let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
-    match project_inbox(&state, &engine) {
+    let domain = match domain_filter(&uri, &q, &engine) {
+        Ok(domain) => domain,
+        Err(response) => return *response,
+    };
+    match project_inbox(&state, &engine, domain) {
         Ok((bytes, _)) => json_bytes(bytes),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -1669,26 +1674,39 @@ impl InboxRead {
     }
 }
 
-fn project_inbox(state: &ApiState, engine: &Engine) -> serde_json::Result<(Vec<u8>, bool)> {
-    let project = engine.config.project.clone();
+fn project_inbox(
+    state: &ApiState,
+    engine: &Engine,
+    domain: Option<&str>,
+) -> Result<(Vec<u8>, bool), StoreError> {
+    let project = &engine.config.project;
+    let store = engine.store.as_ref();
     let mut read = InboxRead::default();
-    let mut approvals = read.section(engine.store.list_pending_approvals(&project));
-    let needs_check = read.section(engine.store.list_steps_by_state(&project, "needs_check"));
-    let holds = hold_items(engine.store.as_ref(), &project, &mut read);
-    // Spec rows waiting for approval (not yet approved).
+    let DomainInbox {
+        mut approvals,
+        needs_check,
+        holds,
+        drift,
+    } = match domain {
+        Some(domain) => store.domain_inbox(project, domain)?,
+        None => DomainInbox {
+            approvals: read.section(store.list_pending_approvals(project)),
+            needs_check: read.section(store.list_steps_by_state(project, "needs_check")),
+            holds: read.section(store.list_holds()),
+            drift: read.section(store.list_open_drift()),
+        },
+    };
+    let holds = hold_items(store, project, &mut read, holds);
     let waiting_spec = read
-        .section(
-            engine
-                .store
-                .list_records(&hboard_core::store::RecordFilter {
-                    kind: Some("spec_row".into()),
-                    status: None,
-                    team: None,
-                    limit: None,
-                }),
-        )
+        .section(match domain {
+            Some(domain) => store.list_domain_records(project, domain, None, None),
+            None => store.list_records(&RecordFilter {
+                kind: Some("spec_row".into()),
+                ..RecordFilter::default()
+            }),
+        })
         .into_iter()
-        .filter(|r| r.status != "approved")
+        .filter(|r| r.kind == "spec_row" && r.status != "approved")
         .collect::<Vec<_>>();
     // W8-1: expand steps and records with one batched query each, not one
     // get_step + get_record per pending approval. Missing associations leave
@@ -1714,12 +1732,9 @@ fn project_inbox(state: &ApiState, engine: &Engine) -> serde_json::Result<(Vec<u
     let mut approval_rows: Vec<NeedsYouApproval<'_>> = approvals
         .iter()
         .map(|approval| {
-            let mut view =
-                project_approval(approval, &project, &step_by_id, &record_by_id, &titles);
+            let mut view = project_approval(approval, project, &step_by_id, &record_by_id, &titles);
             if let Some(record) = &view.record {
-                view.inherited_by = state
-                    .daemon_config
-                    .inherited_by(&project, Some(record.kind));
+                view.inherited_by = state.daemon_config.inherited_by(project, Some(record.kind));
             }
             view
         })
@@ -1730,9 +1745,9 @@ fn project_inbox(state: &ApiState, engine: &Engine) -> serde_json::Result<(Vec<u
         };
         row.pm_diff = planning_pm_diff(engine.store.as_ref(), row.id, doc_id, kind);
     }
-    let drift = read.section(drift_items(engine.store.as_ref()));
-    let questions = read.section(passed_question_items(engine));
-    let stuck_sessions = stuck_session_items(engine).ok();
+    let drift = drift_items(drift);
+    let questions = read.section(passed_question_items(engine, domain));
+    let stuck_sessions = stuck_session_items(engine, domain).ok();
     let bytes = write_needs_you_body(
         &approval_rows,
         &needs_check,
@@ -1741,7 +1756,8 @@ fn project_inbox(state: &ApiState, engine: &Engine) -> serde_json::Result<(Vec<u
         &drift,
         &questions,
         stuck_sessions.as_deref(),
-    )?;
+    )
+    .map_err(StoreError::Json)?;
     Ok((bytes, read.failed))
 }
 
@@ -1759,9 +1775,26 @@ async fn needs_you_all(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
 ) -> Response {
     if let Some(response) = gate(&state, &headers, peer.ip()) {
         return response;
+    }
+    let query = match Query::<HashMap<String, String>>::try_from_uri(&uri) {
+        Ok(Query(query)) => query,
+        Err(error) => return error.into_response(),
+    };
+    let domain = match requested_domain(&uri, &query) {
+        Ok(domain) => domain,
+        Err(response) => return *response,
+    };
+    if domain.is_some_and(|name| {
+        !state
+            .engines
+            .iter()
+            .any(|engine| domain_defined(engine, name))
+    }) {
+        return *unknown_domain();
     }
     let names = if state.daemon_config.projects.is_empty() {
         state
@@ -1785,7 +1818,12 @@ async fn needs_you_all(
                 .engines
                 .iter()
                 .find(|engine| engine.config.project == name);
-            match engine.and_then(|engine| project_inbox(&state, engine).ok()) {
+            if domain.is_some_and(|name| engine.is_some_and(|engine| !domain_defined(engine, name)))
+            {
+                return json!({"project": name, "approvals": [], "needs_check": [], "holds": [],
+                    "waiting_spec_rows": [], "drift": [], "questions": [], "stuck_sessions": []});
+            }
+            match engine.and_then(|engine| project_inbox(&state, engine, domain).ok()) {
                 Some((bytes, false)) => {
                     match serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes) {
                         Ok(mut inbox) => {
@@ -1819,13 +1857,13 @@ async fn needs_you_all(
 /// ID in target; team holds and unresolved targets omit "record" and keep
 /// the original target for hold actions.
 fn hold_items(
-    store: &dyn hboard_core::store::Store,
+    store: &dyn Store,
     project: &str,
     read: &mut InboxRead,
+    holds: Vec<hboard_core::store::Hold>,
 ) -> Vec<Value> {
     let prefix = format!("{project}#");
-    let holds_all = read
-        .section(store.list_holds())
+    let holds_all = holds
         .into_iter()
         .filter(|hold| hold.target.starts_with(&prefix) || hold.target.starts_with("team:"))
         .collect::<Vec<_>>();
@@ -1855,9 +1893,8 @@ fn hold_items(
         .collect()
 }
 
-fn drift_items(store: &dyn hboard_core::store::Store) -> Result<Vec<Value>, StoreError> {
-    Ok(store
-        .list_open_drift()?
+fn drift_items(drift: Vec<hboard_core::store::ContentDrift>) -> Vec<Value> {
+    drift
         .into_iter()
         .map(|item| {
             json!({
@@ -1867,7 +1904,7 @@ fn drift_items(store: &dyn hboard_core::store::Store) -> Result<Vec<Value>, Stor
                 "choices": ["adopt", "overwrite"],
             })
         })
-        .collect())
+        .collect()
 }
 
 /// `application/json` body. Same header `Json` would set.
@@ -1881,7 +1918,7 @@ fn json_bytes(bytes: Vec<u8>) -> Response {
     }
 }
 
-fn stuck_session_items(engine: &Engine) -> Result<Vec<Value>, StoreError> {
+fn stuck_session_items(engine: &Engine, domain: Option<&str>) -> Result<Vec<Value>, StoreError> {
     let project = &engine.config.project;
     let active_after = engine
         .clock
@@ -1892,7 +1929,12 @@ fn stuck_session_items(engine: &Engine) -> Result<Vec<Value>, StoreError> {
             "injected stuck-session read failure".into(),
         ));
     }
-    let rows = engine.store.list_stuck_sessions(project, &active_after)?;
+    let rows = match domain {
+        Some(domain) => engine
+            .store
+            .domain_stuck_sessions(project, domain, &active_after)?,
+        None => engine.store.list_stuck_sessions(project, &active_after)?,
+    };
     Ok(rows
         .into_iter()
         .map(|row| {
@@ -1930,9 +1972,12 @@ fn stuck_session_items(engine: &Engine) -> Result<Vec<Value>, StoreError> {
 
 /// Passed questions for the inbox, oldest `created_at` then id.
 /// One questions query, then at most one steps batch and one records batch.
-fn passed_question_items(engine: &Engine) -> Result<Vec<Value>, StoreError> {
+fn passed_question_items(engine: &Engine, domain: Option<&str>) -> Result<Vec<Value>, StoreError> {
     let project = engine.config.project.clone();
-    let questions = engine.store.list_questions_by_state(&project, "passed")?;
+    let questions = match domain {
+        Some(domain) => engine.store.domain_questions(&project, domain)?,
+        None => engine.store.list_questions_by_state(&project, "passed")?,
+    };
     let step_ids: Vec<String> = questions.iter().map(|q| q.step_id.clone()).collect();
     let steps = engine.store.list_steps_by_ids(&step_ids)?;
     let step_by_id: HashMap<&str, &Step> = steps.iter().map(|s| (s.id.as_str(), s)).collect();
@@ -2506,6 +2551,54 @@ fn board_cursor_id<'a>(cursor: &'a str, project: &str) -> Result<&'a str, Box<Re
     Ok(id)
 }
 
+fn requested_domain<'a>(
+    uri: &Uri,
+    query: &'a HashMap<String, String>,
+) -> Result<Option<&'a str>, Box<Response>> {
+    let Some(domain) = query.get("domain") else {
+        return Ok(None);
+    };
+    let pairs = Query::<Vec<(String, String)>>::try_from_uri(uri)
+        .map_err(|error| Box::new(error.into_response()))?;
+    if pairs
+        .iter()
+        .filter(|(key, _)| key == "domain")
+        .nth(1)
+        .is_some()
+        || domain.contains(',')
+    {
+        return Err(Box::new(pagination_error(
+            "invalid_domain_filter",
+            "Supply exactly one domain name.",
+            "Use one domain parameter.",
+        )));
+    }
+    Ok(Some(domain))
+}
+
+fn domain_defined(engine: &Engine, domain: &str) -> bool {
+    engine.config.board.domains.domains.contains_key(domain)
+}
+
+fn unknown_domain() -> Box<Response> {
+    Box::new((StatusCode::NOT_FOUND, Json(json!({
+        "ok": false,
+        "error": {"code": "unknown_domain", "rule": "Unknown domain. Edit .hboard/domains.yaml to define it."}
+    }))).into_response())
+}
+
+fn domain_filter<'a>(
+    uri: &Uri,
+    query: &'a HashMap<String, String>,
+    engine: &Engine,
+) -> Result<Option<&'a str>, Box<Response>> {
+    let domain = requested_domain(uri, query)?;
+    if domain.is_some_and(|name| !domain_defined(engine, name)) {
+        return Err(unknown_domain());
+    }
+    Ok(domain)
+}
+
 async fn domain_catalog(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
@@ -2551,6 +2644,7 @@ async fn board(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if let Some(r) = gate(&state, &headers, peer.ip()) {
@@ -2561,7 +2655,11 @@ async fn board(
         Err(r) => return *r,
     };
     let engine = state.resolve_query(q.get("project").map(String::as_str));
-    if !pagination.is_requested() {
+    let domain = match domain_filter(&uri, &q, &engine) {
+        Ok(domain) => domain,
+        Err(response) => return *response,
+    };
+    if domain.is_none() && !pagination.is_requested() {
         let records = engine
             .store
             .list_records(&RecordFilter::default())
@@ -2576,7 +2674,13 @@ async fn board(
             Err(r) => return *r,
         };
         match engine.store.get_record(id) {
-            Ok(record) if &record.project == project => Some(record),
+            Ok(record)
+                if &record.project == project
+                    && domain
+                        .is_none_or(|name| record.domains.iter().any(|member| member == name)) =>
+            {
+                Some(record)
+            }
             Ok(_) | Err(StoreError::NotFound(_)) => return bad_cursor("board"),
             Err(_) => return page_store_error(),
         }
@@ -2586,15 +2690,22 @@ async fn board(
     let after = anchor
         .as_ref()
         .map(|r| (r.created_at.as_str(), r.id.as_str()));
-    match engine
-        .store
-        .list_records_page(project, after, pagination.fetch_limit())
-    {
+    let records = match domain {
+        Some(domain) => {
+            engine
+                .store
+                .list_domain_records(project, domain, after, pagination.fetch_limit())
+        }
+        None => engine
+            .store
+            .list_records_page(project, after, pagination.fetch_limit()),
+    };
+    match records {
         Ok(mut records) => {
             let next_after = pagination.trim(&mut records, |r| {
                 format!("board:{}:{}", hex::encode(project.as_bytes()), r.id)
             });
-            board_records(&records, true, next_after)
+            board_records(&records, pagination.is_requested(), next_after)
         }
         Err(_) => page_store_error(),
     }
@@ -3032,6 +3143,16 @@ fn parsed_fields(rec: &Record) -> Value {
     serde_json::from_str(&rec.fields_json).unwrap_or(Value::Null)
 }
 
+fn owner_list_records(engine: &Engine, domain: Option<&str>) -> Result<Vec<Record>, StoreError> {
+    let project = &engine.config.project;
+    match domain {
+        Some(domain) => engine
+            .store
+            .list_domain_records(project, domain, None, None),
+        None => Ok(project_records(engine.store.as_ref(), project)),
+    }
+}
+
 fn project_records(store: &dyn Store, project: &str) -> Vec<Record> {
     store
         .list_records(&RecordFilter::default())
@@ -3278,6 +3399,7 @@ async fn roadmap(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if let Some(r) = gate(&state, &headers, peer.ip()) {
@@ -3288,8 +3410,14 @@ async fn roadmap(
         Err(r) => return *r,
     };
     let engine = state.resolve_query(q.get("project").map(String::as_str));
+    let domain = match domain_filter(&uri, &q, &engine) {
+        Ok(domain) => domain,
+        Err(response) => return *response,
+    };
     let project = engine.config.project.clone();
-    let records = project_records(engine.store.as_ref(), &project);
+    let Ok(records) = owner_list_records(&engine, domain) else {
+        return page_store_error();
+    };
     let phases: Vec<Record> = records
         .iter()
         .filter(|rec| rec.kind == pm::PHASE_KIND)
@@ -3369,6 +3497,7 @@ async fn releases(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if let Some(r) = gate(&state, &headers, peer.ip()) {
@@ -3379,8 +3508,14 @@ async fn releases(
         Err(r) => return *r,
     };
     let engine = state.resolve_query(q.get("project").map(String::as_str));
+    let domain = match domain_filter(&uri, &q, &engine) {
+        Ok(domain) => domain,
+        Err(response) => return *response,
+    };
     let project = engine.config.project.clone();
-    let records = project_records(engine.store.as_ref(), &project);
+    let Ok(records) = owner_list_records(&engine, domain) else {
+        return page_store_error();
+    };
     let rows: Vec<Record> = records
         .iter()
         .filter(|rec| rec.kind == "release")
@@ -3557,13 +3692,18 @@ async fn owner_list_questions(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if let Some(r) = owner_gate(&state, &headers, peer.ip(), false) {
         return r;
     }
     let engine = state.resolve_query(q.get("project").map(String::as_str));
-    match passed_question_items(&engine) {
+    let domain = match domain_filter(&uri, &q, &engine) {
+        Ok(domain) => domain,
+        Err(response) => return *response,
+    };
+    match passed_question_items(&engine, domain) {
         Ok(questions) => Json(json!({"ok": true, "questions": questions})).into_response(),
         Err(_) => question_store_error(),
     }

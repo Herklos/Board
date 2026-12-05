@@ -2,7 +2,7 @@
 
 use axum::{
     extract::{ConnectInfo, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     Json,
 };
@@ -93,13 +93,19 @@ pub(super) async fn list_documents(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     if let Some(refused) = gate(&state, &headers, peer.ip()) {
         return refused;
     }
     let kind = query.get("kind").map(String::as_str);
-    match project_engine(&state, &query).list_documents(kind) {
+    let engine = project_engine(&state, &query);
+    let domain = match super::domain_filter(&uri, &query, &engine) {
+        Ok(domain) => domain,
+        Err(response) => return *response,
+    };
+    match engine.list_domain_documents(kind, domain) {
         Ok(value) => Json(value).into_response(),
         Err(error) => refused(&error),
     }

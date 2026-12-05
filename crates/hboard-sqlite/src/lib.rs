@@ -839,6 +839,30 @@ fn read_document_pointer(
 }
 
 impl Store for SqliteStore {
+    fn domain_inbox(
+        &self,
+        project: &str,
+        domain: &str,
+    ) -> Result<hboard_core::store::DomainInbox, StoreError> {
+        let conn = self.lock()?;
+        domains::domain_inbox(&conn, project, domain)
+    }
+
+    fn domain_questions(&self, project: &str, domain: &str) -> Result<Vec<Question>, StoreError> {
+        let conn = self.lock()?;
+        domains::domain_questions(&conn, project, domain)
+    }
+
+    fn domain_stuck_sessions(
+        &self,
+        project: &str,
+        domain: &str,
+        active_after: &str,
+    ) -> Result<Vec<StuckSession>, StoreError> {
+        let conn = self.lock()?;
+        list_stuck_sessions(&conn, project, active_after, Some(domain))
+    }
+
     fn domain_counts(
         &self,
         project: &str,
@@ -938,6 +962,34 @@ impl Store for SqliteStore {
     ) -> Result<Vec<Record>, StoreError> {
         let c = self.lock()?;
         list_records_page(&c, project, after, limit)
+    }
+
+    fn list_domain_records(
+        &self,
+        project: &str,
+        domain: &str,
+        after: Option<(&str, &str)>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Record>, StoreError> {
+        let conn = self.lock()?;
+        let (created_at, id) = after.map_or((None, None), |(created_at, id)| {
+            (Some(created_at), Some(id))
+        });
+        let sql = record_rows(
+            "SELECT r.* FROM record_domains d
+             JOIN records r ON r.project=d.project AND r.id=d.record_id
+             WHERE d.project=?1 AND d.domain=?2 AND (?3 IS NULL OR (r.created_at, r.id) > (?3, ?4))
+             ORDER BY r.created_at, r.id LIMIT ?5",
+            "ORDER BY page.created_at, page.id",
+        );
+        let mut statement = conn.prepare(&sql).map_err(sql_err)?;
+        let rows = statement
+            .query_map(
+                params![project, domain, created_at, id, limit.unwrap_or(-1)],
+                row_to_record,
+            )
+            .map_err(sql_err)?;
+        rows.map(|row| row.map_err(sql_err)).collect()
     }
 
     fn list_records_by_ids(&self, ids: &[String]) -> Result<Vec<Record>, StoreError> {
@@ -1354,7 +1406,7 @@ impl Store for SqliteStore {
         active_after: &str,
     ) -> Result<Vec<StuckSession>, StoreError> {
         let c = self.lock()?;
-        list_stuck_sessions(&c, project, active_after)
+        list_stuck_sessions(&c, project, active_after, None)
     }
 
     fn get_session_loop(&self, session_id: &str) -> Result<Option<SessionLoop>, StoreError> {
@@ -2487,6 +2539,7 @@ fn list_stuck_sessions(
     c: &Connection,
     project: &str,
     active_after: &str,
+    domain: Option<&str>,
 ) -> Result<Vec<StuckSession>, StoreError> {
     // Keep an ordinary inbox poll off the event log entirely.
     let may_have_stops: bool = c
@@ -2518,6 +2571,8 @@ fn list_stuck_sessions(
          LEFT JOIN steps st ON st.id=e.step_id
          WHERE l.state='stopped' AND l.reason='no_progress' AND e.project=?1
            AND s.last_call_at>?2
+           AND (?3 IS NULL OR EXISTS (SELECT 1 FROM record_domains d
+               WHERE d.project=?1 AND d.domain=?3 AND d.record_id=e.record_id))
            AND (e.step_id IS NULL OR st.lease_owner=s.id)
            AND NOT EXISTS (
                SELECT 1 FROM events progress
@@ -2528,7 +2583,7 @@ fn list_stuck_sessions(
          ORDER BY e.at, s.id"
     ).map_err(sql_err)?;
     let rows = statement
-        .query_map(params![project, active_after], |row| {
+        .query_map(params![project, active_after, domain], |row| {
             Ok(StuckSession {
                 id: row.get(0)?,
                 identity: row.get(1)?,
@@ -3064,7 +3119,7 @@ impl Store for TxView<'_> {
         project: &str,
         active_after: &str,
     ) -> Result<Vec<StuckSession>, StoreError> {
-        list_stuck_sessions(self.0, project, active_after)
+        list_stuck_sessions(self.0, project, active_after, None)
     }
 
     fn get_session_loop(&self, session_id: &str) -> Result<Option<SessionLoop>, StoreError> {

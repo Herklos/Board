@@ -311,3 +311,68 @@ pub(crate) fn domain_counts(
         .map_err(sql_err)?;
     rows.map(|row| row.map_err(sql_err)).collect()
 }
+
+fn domain_rows<T>(
+    conn: &Connection,
+    project: &str,
+    domain: &str,
+    sql: &str,
+    row: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, StoreError> {
+    let mut statement = conn.prepare(sql).map_err(sql_err)?;
+    let rows = statement
+        .query_map(params![project, domain], row)
+        .map_err(sql_err)?;
+    rows.map(|row| row.map_err(sql_err)).collect()
+}
+
+pub(crate) fn domain_inbox(
+    conn: &Connection,
+    project: &str,
+    domain: &str,
+) -> Result<hboard_core::store::DomainInbox, StoreError> {
+    use hboard_core::store::{ContentDrift, DomainInbox, Hold};
+
+    Ok(DomainInbox {
+        approvals: domain_rows(conn, project, domain, &format!(
+            "SELECT {} FROM approvals WHERE state='pending' AND step_id IN (
+             SELECT st.id FROM steps st JOIN record_domains d ON d.record_id=st.record_id
+             WHERE d.project=?1 AND d.domain=?2) ORDER BY id", crate::APPROVAL_COLS
+        ), crate::row_to_approval)?,
+        needs_check: domain_rows(conn, project, domain,
+            "SELECT st.* FROM steps st JOIN record_domains d ON d.record_id=st.record_id
+             WHERE d.project=?1 AND d.domain=?2 AND st.state='needs_check' ORDER BY st.rowid",
+            crate::row_to_step,
+        )?,
+        holds: domain_rows(conn, project, domain,
+            "SELECT target, reason, who, since FROM holds
+             JOIN record_domains d ON d.record_id=target WHERE d.project=?1 AND d.domain=?2 ORDER BY target",
+            |row| Ok(Hold { target: row.get(0)?, reason: row.get(1)?, who: row.get(2)?, since: row.get(3)? }),
+        )?,
+        drift: domain_rows(conn, project, domain,
+            "SELECT doc_id, external_digest, detected_at FROM content_drift
+             JOIN record_domains d ON d.record_id=doc_id
+             WHERE d.project=?1 AND d.domain=?2 AND choice IS NULL ORDER BY detected_at, doc_id",
+            |row| Ok(ContentDrift { doc_id: row.get(0)?, external_digest: row.get(1)?, detected_at: row.get(2)? }),
+        )?,
+    })
+}
+
+pub(crate) fn domain_questions(
+    conn: &Connection,
+    project: &str,
+    domain: &str,
+) -> Result<Vec<hboard_core::store::Question>, StoreError> {
+    domain_rows(
+        conn,
+        project,
+        domain,
+        &format!(
+            "SELECT {} FROM questions WHERE project=?1 AND state='passed'
+         AND record_id IN (SELECT record_id FROM record_domains WHERE project=?1 AND domain=?2)
+         ORDER BY created_at, id",
+            crate::QUESTION_COLS
+        ),
+        crate::row_to_question,
+    )
+}

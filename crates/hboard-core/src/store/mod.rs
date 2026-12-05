@@ -405,6 +405,19 @@ pub struct DomainCounts {
     pub papercuts_open: u64,
 }
 
+/// Domain-scoped inbox sections backed by record associations.
+#[derive(Debug)]
+pub struct DomainInbox {
+    /// Pending approvals for member records.
+    pub approvals: Vec<Approval>,
+    /// Steps that need a check.
+    pub needs_check: Vec<Step>,
+    /// Holds targeting member records.
+    pub holds: Vec<Hold>,
+    /// Unresolved drift on member documents.
+    pub drift: Vec<ContentDrift>,
+}
+
 /// The storage adapter trait. All board data goes through this.
 pub trait Store: Send + Sync {
     /// Return the grouped dashboard counts for a project.
@@ -418,6 +431,37 @@ pub trait Store: Send + Sync {
         _now: &str,
     ) -> Result<std::collections::BTreeMap<String, DomainCounts>, StoreError> {
         Err(StoreError::Backend("domain counts unavailable".into()))
+    }
+
+    /// Read the record-associated sections of a domain inbox.
+    ///
+    /// # Errors
+    /// Returns an error when the adapter cannot read the sections.
+    fn domain_inbox(&self, _project: &str, _domain: &str) -> Result<DomainInbox, StoreError> {
+        Err(StoreError::Backend("domain inbox unavailable".into()))
+    }
+
+    /// Read passed questions attached to records in one domain.
+    ///
+    /// # Errors
+    /// Returns an error when the adapter cannot read the questions.
+    fn domain_questions(&self, _project: &str, _domain: &str) -> Result<Vec<Question>, StoreError> {
+        Err(StoreError::Backend("domain questions unavailable".into()))
+    }
+
+    /// Read stuck sessions associated with records in one domain.
+    ///
+    /// # Errors
+    /// Returns an error when the adapter cannot read the sessions.
+    fn domain_stuck_sessions(
+        &self,
+        _project: &str,
+        _domain: &str,
+        _active_after: &str,
+    ) -> Result<Vec<StuckSession>, StoreError> {
+        Err(StoreError::Backend(
+            "domain stuck sessions unavailable".into(),
+        ))
     }
 
     /// Promote the proposal bound to this gate, if any, within its transaction.
@@ -547,6 +591,19 @@ pub trait Store: Send + Sync {
         after: Option<(&str, &str)>,
         limit: Option<i64>,
     ) -> Result<Vec<Record>, StoreError>;
+    /// List a page restricted to one domain membership in the project.
+    ///
+    /// # Errors
+    /// Returns a store error when the adapter cannot read the page.
+    fn list_domain_records(
+        &self,
+        _project: &str,
+        _domain: &str,
+        _after: Option<(&str, &str)>,
+        _limit: Option<i64>,
+    ) -> Result<Vec<Record>, StoreError> {
+        Err(StoreError::Backend("domain reads unavailable".into()))
+    }
     /// W8-1: batch form of [`Store::get_record`] — one lookup for many ids
     /// instead of one query per id (the needs-you inbox). Adapters without a
     /// batched query fall back to one `get_record` per id; missing ids are

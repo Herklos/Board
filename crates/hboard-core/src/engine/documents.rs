@@ -133,12 +133,30 @@ impl Engine {
     ///
     /// Returns [`EngineError::Store`] when the store read fails.
     pub fn list_documents(&self, kind: Option<&str>) -> Result<CallResult, EngineError> {
+        self.list_domain_documents(kind, None)
+    }
+
+    /// List documents restricted to a domain when provided.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot read the documents.
+    pub fn list_domain_documents(
+        &self,
+        kind: Option<&str>,
+        domain: Option<&str>,
+    ) -> Result<CallResult, EngineError> {
         if kind.is_some_and(|name| !name.is_empty() && !is_product_kind(name)) {
             return Ok(serde_json::json!({ "documents": [] }));
         }
-        let records = self
-            .store
-            .list_records_page(&self.config.project, None, None)?;
+        let records = match domain {
+            Some(domain) => {
+                self.store
+                    .list_domain_records(&self.config.project, domain, None, None)?
+            }
+            None => self
+                .store
+                .list_records_page(&self.config.project, None, None)?,
+        };
         let mut documents = Vec::new();
         for rec in records {
             if !is_product_kind(&rec.kind) {
