@@ -15,7 +15,10 @@ struct Fixture {
 impl Fixture {
     fn new(mut case: Value) -> Self {
         let token = format!("canary-{}", hex::encode(rand::random::<[u8; 32]>()));
-        case["digest"] = json!(hex::encode(Sha256::digest(token.as_bytes())));
+        case.as_object_mut().unwrap().insert(
+            "digest".into(),
+            json!(hex::encode(Sha256::digest(token.as_bytes()))),
+        );
         let root = std::env::temp_dir().join(format!(
             "hboard-pl88-{}",
             hex::encode(rand::random::<[u8; 16]>())
