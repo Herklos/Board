@@ -26,5 +26,5 @@ Base : `117f044` (`origin/main` après `git fetch origin`). Client et processus 
 - Pour l’arrêt, qualifier la route MCP OAuth ; ne pas substituer le bearer généré par `auth session issue`.
 - Ne pas publier de mapping d’états au-delà de l’observation historique `completed`, ni déduire une approbation du seul code 2.
 - Épingler le build testé pour les probes ; ne pas le présenter comme la version du protocole.
-- Paul doit autoriser une connexion Cursor ou Codex dédiée sur un serveur jetable, avec source de facturation explicite, et l’approbation OAuth limitée à cet environnement si requise.
-- Rejouer alors le vrai `enroll`/`join`, la comparaison exacte hors affichage, les scopes, Supervisé, l’arrêt et la reprise avant de déclarer PL-84 prêt. Aucun redémarrage du serveur de Paul n’est nécessaire.
+- Le propriétaire doit autoriser une connexion Cursor ou Codex dédiée sur un serveur jetable, avec source de facturation explicite, et l’approbation OAuth limitée à cet environnement si requise.
+- Rejouer alors le vrai `enroll`/`join`, la comparaison exacte hors affichage, les scopes, Supervisé, l’arrêt et la reprise avant de déclarer PL-84 prêt. Aucun redémarrage du serveur du propriétaire n’est nécessaire.
