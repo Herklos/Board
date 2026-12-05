@@ -104,6 +104,7 @@ fn owner_file(f: &F, kind: &str, workflow: &str, title: &str) -> String {
             criterion: "Accepted".into(),
             fields: None,
             links: None,
+            domains: None,
             key: key("file"),
         })
         .unwrap()
@@ -123,6 +124,7 @@ fn owner_release(f: &F, workflow: &str, title: &str) -> String {
             criterion: "2026-12-20".into(),
             fields: None,
             links: None,
+            domains: None,
             key: key("file"),
         })
         .unwrap()

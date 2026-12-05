@@ -118,6 +118,7 @@ fn owner_file(
         criterion: criterion.into(),
         fields: None,
         links: None,
+        domains: None,
         key: key("file"),
     })
 }
@@ -138,6 +139,7 @@ fn owner_file_full(
         criterion: criterion.into(),
         fields,
         links,
+        domains: None,
         key: key("file"),
     })
 }
@@ -257,6 +259,7 @@ fn rec(id: &str, kind: &str, status: &str, fields: Value, links: Value) -> Recor
         version: 1,
         created_at: "t".into(),
         updated_at: "t".into(),
+        domains: Vec::new(),
     }
 }
 

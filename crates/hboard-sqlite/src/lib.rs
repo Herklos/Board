@@ -522,6 +522,7 @@ fn row_to_record(r: &rusqlite::Row) -> rusqlite::Result<Record> {
         version: r.get(11)?,
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
+        domains: Vec::new(),
     })
 }
 
@@ -885,8 +886,10 @@ impl Store for SqliteStore {
     }
 
     fn create_record(&self, rec: &Record) -> Result<(), StoreError> {
-        let c = self.lock()?;
-        create_record(&c, rec)
+        let mut c = self.lock()?;
+        let tx = c.transaction().map_err(sql_err)?;
+        create_record(&tx, rec)?;
+        tx.commit().map_err(sql_err)
     }
 
     fn get_record(&self, id: &str) -> Result<Record, StoreError> {
@@ -1405,6 +1408,9 @@ pub(crate) fn create_record(c: &Connection, rec: &Record) -> Result<(), StoreErr
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             params![rec.id, rec.project, rec.kind, rec.status, rec.fields_json, rec.links_json, rec.team, rec.workflow, rec.run_id, rec.frozen_digest, rec.hold_json, rec.version, rec.created_at, rec.updated_at],
         ).map_err(sql_err)?;
+    if !rec.domains.is_empty() {
+        domains::replace_memberships(c, &rec.project, &rec.id, &rec.domains)?;
+    }
     Ok(())
 }
 

@@ -76,7 +76,16 @@ pub(super) fn propose_from_call(
         .get("record_id")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty());
-    engine.propose_document(Some(session_id), kind, text, &fields, record_id, false, key)
+    engine.propose_document_with_domains(
+        Some(session_id),
+        kind,
+        text,
+        &fields,
+        record_id,
+        false,
+        key,
+        body.get("domains"),
+    )
 }
 
 /// `GET /v1/documents` lists product documents for the selected project.
@@ -157,9 +166,16 @@ pub(super) async fn post_document(
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty());
     let key = idempotency_key(&headers);
-    match project_engine(&state, &query)
-        .propose_document(None, kind, text, &fields, record_id, true, &key)
-    {
+    match project_engine(&state, &query).propose_document_with_domains(
+        None,
+        kind,
+        text,
+        &fields,
+        record_id,
+        true,
+        &key,
+        body.json.get("domains"),
+    ) {
         Ok(result) => (
             StatusCode::OK,
             Json(json!({ "ok": true, "result": result })),

@@ -96,6 +96,7 @@ fn rec(id: &str, kind: &str, team: &str) -> Record {
         version: 1,
         created_at: "2026-11-30T00:00:00Z".into(),
         updated_at: "2026-11-30T00:00:00Z".into(),
+        domains: Vec::new(),
     }
 }
 

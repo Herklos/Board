@@ -78,6 +78,7 @@ fn seed(db_path: &Path, pending: usize) {
                     version: 1,
                     created_at: "2026-06-01T00:00:00Z".into(),
                     updated_at: "2026-06-01T00:00:00Z".into(),
+                    domains: Vec::new(),
                 };
                 tx.create_record(&rec)
                     .map_err(|e| json!(format!("{e:?}")))?;

@@ -23,6 +23,7 @@ struct Draft {
     enter_review: bool,
     key: String,
     evidence: String,
+    domains: Option<Value>,
 }
 
 impl Engine {
@@ -50,6 +51,30 @@ impl Engine {
         record_id: Option<&str>,
         skip_draft: bool,
         key: &str,
+    ) -> Result<CallResult, EngineError> {
+        self.propose_document_with_domains(
+            session_id, kind, body, fields, record_id, skip_draft, key, None,
+        )
+    }
+
+    /// File a product document with optional domains when creating a record.
+    ///
+    /// # Errors
+    /// Returns an error when the document, its domains, or a store operation is refused.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "extends the proposal call with optional domains"
+    )]
+    pub fn propose_document_with_domains(
+        &self,
+        session_id: Option<&str>,
+        kind: &str,
+        body: &str,
+        fields: &Value,
+        record_id: Option<&str>,
+        skip_draft: bool,
+        key: &str,
+        domains: Option<&Value>,
     ) -> Result<CallResult, EngineError> {
         if !is_product_kind(kind) {
             return Err(err(
@@ -95,6 +120,7 @@ impl Engine {
             enter_review: skip_draft,
             key: key.to_string(),
             evidence,
+            domains: domains.cloned(),
         };
         self.run_tx(|store| self.propose_inner(store, &draft))
     }
@@ -399,6 +425,13 @@ impl Engine {
             return Ok(stored);
         }
         let existing = Self::load_target(store, draft)?;
+        if existing.is_some() && draft.domains.is_some() {
+            return Err(err(
+                "invalid_domains",
+                "A document revision cannot change domain memberships.",
+                "Supply domains when filing a new document.",
+            ));
+        }
         let guard_record = existing.clone().unwrap_or_else(|| {
             open_record(
                 &self.config.project,
@@ -520,6 +553,7 @@ impl Engine {
                 &draft.fields,
                 &self.now(),
             );
+            rec.domains = self.record_domains(draft.domains.as_ref())?;
             if let Some(links) = links {
                 rec.links_json = links.to_string();
             }
@@ -690,6 +724,7 @@ fn open_record(project: &str, id: &str, kind: &str, fields: &Value, now: &str) -
         version: 1,
         created_at: now.to_string(),
         updated_at: now.to_string(),
+        domains: Vec::new(),
     }
 }
 

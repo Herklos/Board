@@ -699,7 +699,7 @@ fn validate_domain_grants(grants: &super::domains::DomainGrants) -> Result<(), D
 }
 
 fn known_domain_kind(kind: &str) -> bool {
-    matches!(kind, "task" | "spec_row" | "roadmap_phase")
+    matches!(kind, "task" | "spec_row" | "roadmap_phase" | "learning")
         || crate::engine::pm::NEW_KINDS.contains(&kind)
         || crate::product::is_product_kind(kind)
 }

@@ -777,6 +777,8 @@ pub struct OwnerFile {
     pub fields: Option<Value>,
     /// Typed links. Absent means no links.
     pub links: Option<Value>,
+    /// Optional JSON array of domain names for the new record.
+    pub domains: Option<Value>,
     /// Idempotency key.
     pub key: String,
 }

@@ -2,14 +2,16 @@
 
 use crate::{sql_err, SqliteStore};
 use hboard_core::{config::domains::DEFAULT_DOMAIN, store::StoreError};
-use rusqlite::{params, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 pub(crate) const MIGRATION: &str = "
+    CREATE UNIQUE INDEX records_project_id ON records(project, id);
     CREATE TABLE record_domains (
         project TEXT NOT NULL,
-        record_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+        record_id TEXT NOT NULL,
         domain TEXT NOT NULL CHECK (domain <> ''),
-        PRIMARY KEY(project, record_id, domain)
+        PRIMARY KEY(project, record_id, domain),
+        FOREIGN KEY(project, record_id) REFERENCES records(project, id) ON UPDATE CASCADE ON DELETE CASCADE
     );
     CREATE INDEX record_domains_project_domain ON record_domains(project, domain);
     CREATE TABLE legacy_record_domains (
@@ -17,9 +19,74 @@ pub(crate) const MIGRATION: &str = "
     );
     INSERT INTO record_domains SELECT project, id, 'default' FROM records;
     INSERT INTO legacy_record_domains SELECT id FROM records;
+    CREATE TRIGGER record_domains_on_create
+    AFTER INSERT ON records BEGIN
+        INSERT INTO record_domains VALUES (NEW.project, NEW.id, 'default');
+    END;
+    CREATE TRIGGER record_domains_keep_one
+    BEFORE DELETE ON record_domains
+    WHEN EXISTS (SELECT 1 FROM records WHERE id = OLD.record_id)
+         AND NOT EXISTS (
+             SELECT 1 FROM record_domains
+             WHERE project = OLD.project AND record_id = OLD.record_id AND domain <> OLD.domain
+         )
+    BEGIN
+        SELECT RAISE(ABORT, 'last_domain');
+    END;
 ";
 
+pub(crate) fn replace_memberships(
+    conn: &Connection,
+    project: &str,
+    id: &str,
+    domains: &[String],
+) -> Result<(), StoreError> {
+    if domains.is_empty() {
+        return Err(StoreError::Conflict("last_domain".into()));
+    }
+    let members = serde_json::to_string(domains).map_err(StoreError::Json)?;
+    conn.execute(
+        "INSERT INTO record_domains (project, record_id, domain)
+         SELECT ?1, ?2, value FROM json_each(?3) WHERE true ON CONFLICT DO NOTHING",
+        params![project, id, members],
+    )
+    .map_err(sql_err)?;
+    conn.execute(
+        "DELETE FROM record_domains WHERE project = ?1 AND record_id = ?2
+         AND domain NOT IN (SELECT value FROM json_each(?3))",
+        params![project, id, members],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
 impl SqliteStore {
+    /// Replace the record's domain memberships and finalize any legacy assignment.
+    ///
+    /// # Errors
+    /// An empty list returns the conflict code `last_domain`. A missing
+    /// record or a database failure also returns a store error.
+    pub fn replace_record_domains(&self, id: &str, domains: &[String]) -> Result<(), StoreError> {
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let project: String = tx
+            .query_row("SELECT project FROM records WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(sql_err)?
+            .ok_or_else(|| StoreError::NotFound(format!("record {id}")))?;
+        replace_memberships(&tx, &project, id, domains)?;
+        tx.execute(
+            "DELETE FROM legacy_record_domains WHERE record_id = ?1",
+            [id],
+        )
+        .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)
+    }
+
     /// Assign migrated records to the configured default exactly once.
     ///
     /// # Errors
@@ -61,7 +128,6 @@ impl SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::Connection;
 
     #[test]
     fn old_records_get_the_configured_default_once_without_column_changes() {

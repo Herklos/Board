@@ -249,6 +249,7 @@ fn bare(id: &str, kind: &str, status: &str, fields: &Value) -> Record {
         version: 1,
         created_at: "t".into(),
         updated_at: "t".into(),
+        domains: Vec::new(),
     }
 }
 
@@ -793,6 +794,7 @@ fn task_claim_freezes_approved_canon_for_builder_review_and_reopen() {
             {"type": "informs", "target": persona.record_id},
             {"type": "part_of", "target": "epic"}
         ])),
+        domains: None,
         key: "canon-task".into(),
     };
     let task = f.engine.file_task_with_canon(&file, &[], "").unwrap();
@@ -1585,6 +1587,7 @@ fn inheritance_task(fixture: &F, key: &str) -> String {
                 criterion: "Reopen a saved draft offline".into(),
                 fields: Some(json!({"personas": ["Ada"]})),
                 links: None,
+                domains: None,
                 key: key.into(),
             },
             &[],

@@ -782,6 +782,7 @@ fn make_record(id: &str) -> Record {
         version: 1,
         created_at: "2026-11-30T00:00:00Z".into(),
         updated_at: "2026-11-30T00:00:00Z".into(),
+        domains: Vec::new(),
     }
 }
 
@@ -1333,6 +1334,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
                     criterion: "Reopen offline".into(),
                     fields: Some(serde_json::json!({"tags": ["offline"]})),
                     links: None,
+                    domains: None,
                     key: "k".into(),
                 },
                 &[],
@@ -1352,6 +1354,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
                     criterion: "The notes list every epic.".into(),
                     fields: None,
                     links: None,
+                    domains: None,
                     key: "k".into(),
                 })
         }),
@@ -1383,6 +1386,7 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
                     version: 1,
                     created_at: "2026-11-30T00:00:00Z".into(),
                     updated_at: "2026-11-30T00:00:00Z".into(),
+                    domains: Vec::new(),
                 })
                 .unwrap();
         }),

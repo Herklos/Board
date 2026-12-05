@@ -1508,6 +1508,7 @@ impl Engine {
                             version: 1,
                             created_at: self.now(),
                             updated_at: self.now(),
+                            domains: self.record_domains(item.get("domains"))?,
                         };
                         store.create_record(&rec)?;
                         let r = self.start_run_inner(
@@ -2419,6 +2420,7 @@ impl Engine {
             version: 1,
             created_at: now.clone(),
             updated_at: now,
+            domains: self.record_domains(None)?,
         };
         store.create_record(&rec)?;
         let result = serde_json::json!({ "learning_id": id });
@@ -3054,6 +3056,7 @@ impl Engine {
             version: 1,
             created_at: now.clone(),
             updated_at: now,
+            domains: self.record_domains(file.domains.as_ref())?,
         };
         store.create_record(&rec)?;
         let started =
@@ -3480,6 +3483,7 @@ impl Engine {
                 &key,
                 None,
                 &[],
+                item.get("domains"),
             )?;
             let Some(task_id) = filed.get("record_id").and_then(serde_json::Value::as_str) else {
                 continue;
@@ -3494,6 +3498,49 @@ impl Engine {
             store.update_record(&task)?;
         }
         Ok(())
+    }
+
+    pub(super) fn record_domains(
+        &self,
+        requested: Option<&serde_json::Value>,
+    ) -> Result<Vec<String>, EngineError> {
+        let catalog = &self.config.board.domains;
+        let Some(requested) = requested else {
+            return Ok(vec![catalog.default_domain.clone()]);
+        };
+        let names = requested.as_array().ok_or_else(|| {
+            err(
+                "invalid_domains",
+                "Domains must be an array of names.",
+                "Use an array of configured domain names.",
+            )
+        })?;
+        if names.is_empty() {
+            return Err(err(
+                "last_domain",
+                "A record must have a domain.",
+                "Choose one or more domains.",
+            ));
+        }
+        let mut domains = std::collections::BTreeSet::new();
+        for entry in names {
+            let name = entry.as_str().ok_or_else(|| {
+                err(
+                    "invalid_domains",
+                    "Domain names must be strings.",
+                    "Use configured domain names.",
+                )
+            })?;
+            let (name, _) = catalog.domains.get_key_value(name).ok_or_else(|| {
+                err(
+                    "unknown_domain",
+                    "The project has no domain with that name.",
+                    "Use a name from domains.yaml.",
+                )
+            })?;
+            domains.insert(name.clone());
+        }
+        Ok(domains.into_iter().collect())
     }
 
     /// file: create a record of `kind` governed by workflow `into`, enqueue its first step.
@@ -3542,6 +3589,39 @@ impl Engine {
         after: &[String],
         key: &str,
     ) -> Result<CallResult, EngineError> {
+        self.file_record_with_domains(
+            kind,
+            into,
+            title,
+            criterion,
+            cited,
+            source_record,
+            after,
+            key,
+            None,
+        )
+    }
+
+    /// File a record with an optional domain list.
+    ///
+    /// # Errors
+    /// Returns an error when the requested domains or record are invalid.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "extends the existing file call with optional domains"
+    )]
+    pub fn file_record_with_domains(
+        &self,
+        kind: &str,
+        into: &str,
+        title: &str,
+        criterion: &str,
+        cited: &[String],
+        source_record: &str,
+        after: &[String],
+        key: &str,
+        domains: Option<&serde_json::Value>,
+    ) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
             self.file_record_inner(
                 store,
@@ -3555,6 +3635,7 @@ impl Engine {
                 key,
                 None,
                 &[],
+                domains,
             )
         })
     }
@@ -3586,6 +3667,7 @@ impl Engine {
                 &file.key,
                 None,
                 &[],
+                file.domains.as_ref(),
             )?;
             let id = result
                 .get("record_id")
@@ -3712,6 +3794,7 @@ impl Engine {
                     &item_key,
                     Some(pre_id.clone()),
                     &batch,
+                    item.get("domains"),
                 )?;
                 filed.push(
                     r.get("record_id")
@@ -3853,6 +3936,7 @@ impl Engine {
         key: &str,
         pre_id: Option<String>,
         batch: &[(String, Vec<String>)],
+        domains: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
         if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
@@ -3887,6 +3971,7 @@ impl Engine {
             version: 1,
             created_at: now.clone(),
             updated_at: now,
+            domains: self.record_domains(domains)?,
         };
         store.create_record(&rec)?;
         crate::failpoint!("file_mid");
@@ -4726,6 +4811,7 @@ impl Engine {
             version: 1,
             created_at: now.clone(),
             updated_at: now,
+            domains: self.record_domains(None)?,
         };
         store.create_record(&rec)?;
         let result = serde_json::json!({ "record_id": id, "attached": false });

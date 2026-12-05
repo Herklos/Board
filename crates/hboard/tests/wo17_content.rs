@@ -42,6 +42,7 @@ fn stage(store: &SqliteStore) -> Revision {
             version: 1,
             created_at: "t".into(),
             updated_at: "t".into(),
+            domains: Vec::new(),
         })
         .unwrap();
     store

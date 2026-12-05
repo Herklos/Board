@@ -47,6 +47,7 @@ fn record(project: &str, suffix: &str, kind: &str, now: &str) -> Record {
         version: 1,
         created_at: now.into(),
         updated_at: now.into(),
+        domains: Vec::new(),
     }
 }
 

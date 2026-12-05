@@ -2712,6 +2712,7 @@ async fn create_record(
         criterion,
         fields: body.json.get("fields").cloned(),
         links: body.json.get("links").cloned(),
+        domains: body.json.get("domains").cloned(),
         key,
     };
     let filed = file_owner_record(&engine, &file, &cited, &get("source"));
@@ -2750,14 +2751,16 @@ fn file_owner_record(
     } else if file.kind == "task" && (file.fields.is_some() || file.links.is_some()) {
         engine.file_task_with_canon(file, cited, source)
     } else {
-        engine.file_record(
+        engine.file_record_with_domains(
             &file.kind,
             &file.workflow,
             &file.title,
             &file.criterion,
             cited,
             source,
+            &[],
             &file.key,
+            file.domains.as_ref(),
         )
     }
 }
@@ -4452,6 +4455,7 @@ mod needs_you_order {
             version: 1,
             created_at: "2026-06-01T00:00:00Z".to_string(),
             updated_at: "2026-06-01T00:00:00Z".to_string(),
+            domains: Vec::new(),
         }
     }
 

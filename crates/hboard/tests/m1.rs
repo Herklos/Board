@@ -82,6 +82,7 @@ fn fixture() -> Fixture {
         version: 1,
         created_at: "2026-11-30T00:00:00Z".into(),
         updated_at: "2026-11-30T00:00:00Z".into(),
+        domains: Vec::new(),
     };
     store.create_record(&rec).unwrap();
     store

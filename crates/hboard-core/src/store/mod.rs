@@ -38,6 +38,9 @@ pub struct Record {
     pub created_at: String,
     /// When the record was last written, RFC 3339 UTC from the daemon clock.
     pub updated_at: String,
+    /// Domain memberships, in lexical order when read from the store.
+    #[serde(default)]
+    pub domains: Vec<String>,
 }
 
 /// A workflow run on a record.

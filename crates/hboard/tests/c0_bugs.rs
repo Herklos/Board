@@ -47,6 +47,7 @@ fn make_record(id: &str, title: &str, cited: &serde_json::Value) -> Record {
         version: 1,
         created_at: "2026-11-30T00:00:00Z".into(),
         updated_at: "2026-11-30T00:00:00Z".into(),
+        domains: Vec::new(),
     }
 }
 

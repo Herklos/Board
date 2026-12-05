@@ -48,6 +48,7 @@ fn record(id: &str, kind: &str, status: &str, title: &str) -> Record {
         version: 1,
         created_at: "2026-11-30T00:00:00Z".into(),
         updated_at: "2026-11-30T00:00:00Z".into(),
+        domains: Vec::new(),
     }
 }
 
