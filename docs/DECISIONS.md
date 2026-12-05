@@ -891,3 +891,11 @@ credential redaction is a fallback only. An unknown domain exits non-zero. A
 domain defined by several projects exports each project's rows in project-name
 order. `--since` is inclusive at midnight UTC.
 
+## DN-120 — Validate the socket address in background daemon readiness logs
+
+`hboard up` appends daemon stdout and stderr to the same log. A stderr
+write can leave a JSON record on the same line as the stdout readiness
+marker, so requiring a line prefix can time out and kill a daemon that
+has already bound its socket. Scan for new markers outside quoted strings
+and parse the next token as a socket address. The last valid match wins.
+The daemon still prints the same readiness line.
