@@ -3826,7 +3826,9 @@ fn question_store_error() -> Response {
 fn token_err(e: &crate::tokens::TokenError) -> Response {
     let status = match e.code() {
         "exists" => StatusCode::CONFLICT,
-        "unknown_role" | "project_required" => StatusCode::BAD_REQUEST,
+        "unknown_role" | "project_required" | "unknown_domain" | "invalid_domains" => {
+            StatusCode::BAD_REQUEST
+        }
         "unknown_project" => StatusCode::NOT_FOUND,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -3869,6 +3871,16 @@ fn owner_now(state: &ApiState) -> String {
     format_epoch(state.clock.now_epoch())
 }
 
+fn token_domains_request(body: &Value) -> Result<Option<Vec<String>>, crate::tokens::TokenError> {
+    body.get("domains")
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|_error| crate::tokens::TokenError::InvalidDomains)
+        })
+        .transpose()
+        .map(Option::flatten)
+}
+
 /// S3: POST /v1/owner/tokens {role, machine, project?} -> {token, role,
 /// machine, project}. The token appears in this response only.
 async fn owner_create_token(
@@ -3882,8 +3894,12 @@ async fn owner_create_token(
     }
     let role = body.get("role").and_then(Value::as_str).unwrap_or("");
     let machine = body.get("machine").and_then(Value::as_str).unwrap_or("");
+    let requested = match token_domains_request(&body) {
+        Ok(requested) => requested,
+        Err(e) => return token_err(&e),
+    };
     if let Some(value) = body.get("memberships") {
-        return owner_create_identity(&state, machine, value);
+        return owner_create_identity(&state, machine, value, requested.as_deref());
     }
     if role.is_empty() || machine.is_empty() {
         return (
@@ -3899,12 +3915,18 @@ async fn owner_create_token(
     if !engine.config.board.roles.roles.contains_key(role) {
         return token_err(&crate::tokens::TokenError::UnknownRole(role.to_string()));
     }
+    let domains =
+        match crate::tokens::resolve_domains(&engine.config.board.domains, requested.as_deref()) {
+            Ok(domains) => domains,
+            Err(e) => return token_err(&e),
+        };
     match crate::tokens::create_token(
         &*engine.store,
         role,
         machine,
         &engine.config.project,
         &owner_now(&state),
+        &domains,
     ) {
         Ok((token, a)) => (
             StatusCode::OK,
@@ -3915,14 +3937,20 @@ async fn owner_create_token(
     }
 }
 
-fn owner_create_identity(state: &ApiState, name: &str, value: &Value) -> Response {
-    use crate::tokens::{create_identity, Memberships, TokenError};
+fn owner_create_identity(
+    state: &ApiState,
+    name: &str,
+    value: &Value,
+    requested: Option<&[String]>,
+) -> Response {
+    use crate::tokens::{create_scoped_identity, resolve_domains, Memberships, TokenError};
     let Ok(memberships) = serde_json::from_value::<Memberships>(value.clone()) else {
         return token_err(&TokenError::ProjectRequired);
     };
     if name.trim().is_empty() || memberships.is_empty() {
         return token_err(&TokenError::ProjectRequired);
     }
+    let mut scopes = std::collections::BTreeMap::new();
     for (project, role) in &memberships {
         let engine = match owner_token_engine(state, Some(project)) {
             Ok(engine) => engine,
@@ -3931,12 +3959,18 @@ fn owner_create_identity(state: &ApiState, name: &str, value: &Value) -> Respons
         if !engine.config.board.roles.roles.contains_key(role) {
             return token_err(&TokenError::UnknownRole(role.clone()));
         }
+        match resolve_domains(&engine.config.board.domains, requested) {
+            Ok(scope) => {
+                scopes.insert(project.clone(), scope);
+            }
+            Err(e) => return token_err(&e),
+        }
     }
     let _guard = match owner_identity_lock(state) {
         Ok(guard) => guard,
         Err(e) => return token_err(&e),
     };
-    match create_identity(&identity_stores(&state.engines), name, &memberships, &owner_now(state)) {
+    match create_scoped_identity(&identity_stores(&state.engines), name, &memberships, &owner_now(state), &scopes) {
         Ok(token) => Json(json!({ "ok": true, "result": { "token": token, "machine": name, "memberships": memberships } })).into_response(),
         Err(e) => token_err(&e),
     }
@@ -4074,12 +4108,25 @@ async fn owner_rotate_token(
     if !engine.config.board.roles.roles.contains_key(role) {
         return token_err(&crate::tokens::TokenError::UnknownRole(role.to_string()));
     }
+    let catalog = &engine.config.board.domains;
+    let domains = match token_domains_request(&body).and_then(|requested| {
+        if requested.is_some() || body.get("domains").is_some() {
+            crate::tokens::resolve_domains(catalog, requested.as_deref()).map(Some)
+        } else {
+            Ok(None)
+        }
+    }) {
+        Ok(domains) => domains,
+        Err(e) => return token_err(&e),
+    };
     match crate::tokens::rotate_token(
         &*engine.store,
         role,
         machine,
         &engine.config.project,
         &owner_now(&state),
+        domains.as_deref(),
+        &catalog.default_domain,
     ) {
         Ok(token) => (
             StatusCode::OK,

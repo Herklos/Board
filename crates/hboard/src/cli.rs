@@ -124,6 +124,9 @@ pub enum Commands {
         /// Project to enroll in. Repeat to assign one identity to several projects.
         #[arg(long)]
         project: Vec<String>,
+        /// Allowed domains. Repeat or use a comma-separated list.
+        #[arg(long)]
+        domain: Vec<String>,
         /// Harness files to write: claude-code, codex, or none.
         #[arg(long, default_value = "none")]
         harness: String,
@@ -367,6 +370,9 @@ pub enum TokenAction {
         /// configures several projects.
         #[arg(long)]
         project: Vec<String>,
+        /// Allowed domains. Repeat or use a comma-separated list.
+        #[arg(long)]
+        domain: Vec<String>,
         /// S3: force the direct database path even when a daemon answers
         /// (prints a stderr warning and one {"`event":"direct_db`"} line).
         #[arg(long)]

@@ -96,6 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             all,
             machine,
             project,
+            domain,
             harness,
             dir,
             rotate,
@@ -109,6 +110,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 all,
                 machine,
                 project,
+                domain,
                 harness,
                 dir,
                 rotate,
@@ -950,10 +952,12 @@ enum TokenOp {
         role: String,
         machine: String,
         project: Option<String>,
+        domains: Option<Vec<String>>,
     },
     CreateIdentity {
         name: String,
         memberships: hboard::tokens::Memberships,
+        domains: Option<Vec<String>>,
     },
     Revoke {
         role: String,
@@ -980,8 +984,9 @@ async fn cmd_token(action: TokenAction) -> Result<i32, Box<dyn std::error::Error
             role,
             machine,
             project,
+            domain,
             direct,
-        } => (direct, token_create_op(role, machine, project)?),
+        } => (direct, token_create_op(role, machine, project, domain)?),
         TokenAction::Revoke {
             role,
             machine,
@@ -1027,7 +1032,9 @@ fn token_create_op(
     role: Option<String>,
     machine: String,
     projects: Vec<String>,
+    domain: Vec<String>,
 ) -> Result<TokenOp, Box<dyn std::error::Error>> {
+    let domains = (!domain.is_empty()).then_some(domain);
     if let Some(role) = role {
         if projects.len() > 1 {
             return Err("use --project name:role for each membership, without --role".into());
@@ -1036,6 +1043,7 @@ fn token_create_op(
             role,
             machine,
             project: projects.into_iter().next(),
+            domains,
         });
     }
     if machine.trim().is_empty() || projects.is_empty() {
@@ -1057,6 +1065,7 @@ fn token_create_op(
     Ok(TokenOp::CreateIdentity {
         name: machine,
         memberships,
+        domains,
     })
 }
 
@@ -1083,8 +1092,9 @@ async fn cmd_token_client(
             role,
             machine,
             project,
+            domains,
         } => {
-            let body = serde_json::json!({"role": role, "machine": machine, "project": project});
+            let body = serde_json::json!({"role": role, "machine": machine, "project": project, "domains": domains});
             let Ok(resp) = owner_post(&client, url, &cookie, "/v1/owner/tokens", &body).await
             else {
                 return Ok(None);
@@ -1118,8 +1128,12 @@ async fn cmd_token_client(
                 Ok(Some(1))
             }
         }
-        TokenOp::CreateIdentity { name, memberships } => {
-            let body = serde_json::json!({"machine": name, "memberships": memberships});
+        TokenOp::CreateIdentity {
+            name,
+            memberships,
+            domains,
+        } => {
+            let body = serde_json::json!({"machine": name, "memberships": memberships, "domains": domains});
             let Ok(resp) = owner_post(&client, url, &cookie, "/v1/owner/tokens", &body).await
             else {
                 return Ok(None);
@@ -1255,6 +1269,7 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
             role,
             machine,
             project,
+            domains,
         } => {
             let p = match project {
                 Some(name) => projects
@@ -1273,16 +1288,26 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
                     )
                 }
             };
+            let board =
+                hboard::build_engine_config_with_library(&p, cfg.roles_library.as_deref())?.board;
+            let domains = hboard::tokens::resolve_domains(&board.domains, domains.as_deref())
+                .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
             if let Some(parent) = std::path::Path::new(&p.db_path).parent() {
                 std::fs::create_dir_all(parent)?;
             }
             let store = SqliteStore::open(&p.db_path)?;
-            let (token, _) = hboard::tokens::create_token(&store, role, machine, &p.name, &now)
-                .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
+            let (token, _) =
+                hboard::tokens::create_token(&store, role, machine, &p.name, &now, &domains)
+                    .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
             stdout_println(format_args!("token: {token}"));
             stdout_println(format_args!("project: {}", p.name));
         }
-        TokenOp::CreateIdentity { name, memberships } => {
+        TokenOp::CreateIdentity {
+            name,
+            memberships,
+            domains,
+        } => {
+            let mut scopes = std::collections::BTreeMap::new();
             for (project, role) in memberships {
                 let p = projects
                     .iter()
@@ -1294,12 +1319,20 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
                 if !board.roles.roles.contains_key(role) {
                     return Err(format!("unknown_role '{role}' in project '{project}'").into());
                 }
+                let scope = hboard::tokens::resolve_domains(&board.domains, domains.as_deref())
+                    .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
+                scopes.insert(project.clone(), scope);
             }
             let _guard = identity_lock(&projects)?;
             let stores = open_identity_stores(&projects)?;
-            let token =
-                hboard::tokens::create_identity(&store_refs(&stores), name, memberships, &now)
-                    .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
+            let token = hboard::tokens::create_scoped_identity(
+                &store_refs(&stores),
+                name,
+                memberships,
+                &now,
+                &scopes,
+            )
+            .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
             print_identity_token(&token, memberships);
         }
         TokenOp::Revoke { role, machine } => {
@@ -1382,8 +1415,19 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
                 std::fs::create_dir_all(parent)?;
             }
             let store = SqliteStore::open(&p.db_path)?;
-            let new_token = hboard::tokens::rotate_token(&store, role, machine, &p.name, &now)
-                .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
+            let board =
+                hboard::build_engine_config_with_library(&p, cfg.roles_library.as_deref())?.board;
+            store.assign_legacy_domains(&p.name, &board.domains.default_domain)?;
+            let new_token = hboard::tokens::rotate_token(
+                &store,
+                role,
+                machine,
+                &p.name,
+                &now,
+                None,
+                &board.domains.default_domain,
+            )
+            .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
             // Printed exactly once, after the commit.
             stdout_println(format_args!("token: {new_token}"));
             stdout_println(format_args!(

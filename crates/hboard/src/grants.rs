@@ -55,10 +55,15 @@ fn claude_settings(role: &Role, servers: &[String]) -> serde_json::Value {
 /// `Bash(check)` allow-list, so the role check command is not enforced here.
 #[must_use]
 pub fn grants_codex(role: &Role, role_name: &str) -> String {
-    codex_project_config(role, role_name, &[])
+    codex_project_config(role, role_name, &[], None)
 }
 
-pub(crate) fn codex_project_config(role: &Role, role_name: &str, projects: &[String]) -> String {
+pub(crate) fn codex_project_config(
+    role: &Role,
+    role_name: &str,
+    projects: &[String],
+    domains: Option<&str>,
+) -> String {
     use std::fmt::Write as _;
     let tools = board_tools_for(role);
     let tools_list = tools
@@ -84,13 +89,19 @@ pub(crate) fn codex_project_config(role: &Role, role_name: &str, projects: &[Str
     let command = "command = \"hboard\"\nargs = [\"mcp\"]";
     if projects.len() < 2 {
         let _ = writeln!(config, "\n[mcp_servers.hboard]\n{command}\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\", \"HBOARD_PROJECT\"]\nenabled_tools = [{tools_list}]");
+        if let Some(domains) = domains {
+            let _ = writeln!(config, "env = {{ HBOARD_DOMAINS = {domains:?} }}");
+        }
         return config;
     }
     for project in projects {
         let name = server_name(project);
         // JSON string escaping is valid TOML for printable ASCII project names.
         let project = serde_json::Value::String(project.clone());
-        let _ = writeln!(config, "\n[mcp_servers.{name}]\n{command}\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\"]\nenabled_tools = [{tools_list}]\nenv = {{ HBOARD_PROJECT = {project} }}");
+        let scope = domains.map_or_else(String::new, |domains| {
+            format!(", HBOARD_DOMAINS = {domains:?}")
+        });
+        let _ = writeln!(config, "\n[mcp_servers.{name}]\n{command}\nenv_vars = [\"HBOARD_TOKEN\", \"HBOARD_URL\"]\nenabled_tools = [{tools_list}]\nenv = {{ HBOARD_PROJECT = {project}{scope} }}");
     }
     config
 }
@@ -105,7 +116,7 @@ pub fn mcp_json_claude_code() -> serde_json::Value {
                 "args": ["mcp"],
                 "env": {
                     "HBOARD_TOKEN": "${HBOARD_TOKEN}",
-                    "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}",
+                  "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}",
                     "HBOARD_PROJECT": "${HBOARD_PROJECT:-default}"
                 }
             }
@@ -190,7 +201,7 @@ pub(crate) fn claude_project_files(
                 "args": ["mcp"],
                 "env": {
                     "HBOARD_TOKEN": "${HBOARD_TOKEN}",
-                    "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}",
+                  "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}",
                     "HBOARD_PROJECT": project
                 }
             }),
@@ -344,6 +355,7 @@ impl HarnessFiles {
         harness: &str,
         dir: &Path,
         projects: &[String],
+        domains: Option<&str>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut projects = projects.to_vec();
         projects.sort();
@@ -351,18 +363,23 @@ impl HarnessFiles {
         let files = match harness {
             "claude-code" => {
                 let (mcp, settings) = claude_project_files(role, &projects);
+                let mut mcp = serde_json::to_string_pretty(&mcp)?;
+                if let Some(domains) = domains {
+                    // HBOARD_URL is the last existing key in every server's env.
+                    // Append the scope after it while preserving the original order.
+                    let url = r#"        "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}""#;
+                    let scope = serde_json::to_string(domains)?;
+                    mcp = mcp.replace(url, &format!("{url},\n        \"HBOARD_DOMAINS\": {scope}"));
+                }
                 hook_file = Some((
                     dir.join(format!("{role_name}.settings.json")),
                     settings.to_string(),
                 ));
-                vec![(
-                    dir.join(".mcp.json"),
-                    format!("{}\n", serde_json::to_string_pretty(&mcp)?),
-                )]
+                vec![(dir.join(".mcp.json"), format!("{mcp}\n"))]
             }
             "codex" => vec![(
                 dir.join(format!("{role_name}.toml")),
-                codex_project_config(role, role_name, &projects),
+                codex_project_config(role, role_name, &projects, domains),
             )],
             "none" => vec![],
             other => return Err(format!("unsupported harness '{other}'").into()),
@@ -375,7 +392,8 @@ impl HarnessFiles {
         if harness == "codex" {
             if let Some((path, generated)) = plan.files.first() {
                 let profile = codex_profile_path(role_name);
-                let body = if !plan.multi && path.exists() && !profile.exists() {
+                let body = if domains.is_none() && !plan.multi && path.exists() && !profile.exists()
+                {
                     std::fs::read_to_string(path)?
                 } else {
                     generated.clone()
@@ -443,7 +461,7 @@ pub fn write_harness_files(
     harness: &str,
     dir: &Path,
 ) -> Result<PlacedFiles, Box<dyn std::error::Error>> {
-    HarnessFiles::prepare(role_name, role, harness, dir, &[])?.write()
+    HarnessFiles::prepare(role_name, role, harness, dir, &[], None)?.write()
 }
 
 /// The argv of the harness, without the token.

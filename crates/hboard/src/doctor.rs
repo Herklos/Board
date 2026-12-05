@@ -745,8 +745,9 @@ fn harness_file_checks(name: &str, hb: &Path, library: Option<&Path>, out: &mut 
             out.push(codex_hooks_check(name, &codex_hooks));
         }
         if toml_path.is_file() {
-            let projects = codex_config_projects(&toml_path);
-            let expected = crate::grants::codex_project_config(role, role_name, &projects);
+            let (projects, domains) = codex_config_binding(&toml_path);
+            let expected =
+                crate::grants::codex_project_config(role, role_name, &projects, domains.as_deref());
             compare_harness(out, name, &toml_path, &expected);
         }
     }
@@ -847,22 +848,40 @@ fn claude_config_projects(path: &Path) -> Vec<String> {
     projects
 }
 
-fn codex_config_projects(path: &Path) -> Vec<String> {
+fn codex_config_binding(path: &Path) -> (Vec<String>, Option<String>) {
     let Ok(config) = std::fs::read_to_string(path) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    // Read only the project binding emitted by the generator. The full
-    // comparison below still detects any other change to the profile.
-    let mut projects: Vec<_> = config
-        .lines()
-        .filter_map(|line| {
-            line.strip_prefix("env = { HBOARD_PROJECT = ")?
-                .strip_suffix(" }")
-        })
-        .filter_map(|value| serde_json::from_str(value).ok())
-        .collect();
+    // Read the optional project and domain bindings. The full comparison
+    // still detects any other change to the profile.
+    let mut projects = Vec::new();
+    let mut domains = None;
+    for line in config.lines() {
+        let Some(binding) = line
+            .strip_prefix("env = { ")
+            .and_then(|line| line.strip_suffix(" }"))
+        else {
+            continue;
+        };
+        let (project, scope) = if let Some(scope) = binding.strip_prefix("HBOARD_DOMAINS = ") {
+            (None, Some(scope))
+        } else if let Some(project) = binding.strip_prefix("HBOARD_PROJECT = ") {
+            match project.rsplit_once(", HBOARD_DOMAINS = ") {
+                Some((project, scope)) => (Some(project), Some(scope)),
+                None => (Some(project), None),
+            }
+        } else {
+            continue;
+        };
+        if let Some(project) = project.and_then(|value| serde_json::from_str(value).ok()) {
+            projects.push(project);
+        }
+        if let Some(scope) = scope {
+            domains = serde_json::from_str(scope).ok();
+        }
+    }
     projects.sort();
-    projects
+    (projects, domains)
 }
 
 fn compare_harness(out: &mut Vec<Check>, name: &str, path: &Path, expected: &str) {

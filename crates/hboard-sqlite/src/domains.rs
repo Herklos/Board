@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn legacy_token_scopes_are_assigned_once() {
         let conn = Connection::open_in_memory().unwrap();
-        let old_migrations = &crate::MIGRATIONS[..18];
+        let old_migrations = crate::MIGRATIONS.get(..18).unwrap();
         crate::run_migrations(&conn, None, old_migrations, 18).unwrap();
         conn.execute_batch(
             "INSERT INTO agents (id, role, machine, token_hash, project)
@@ -231,7 +231,7 @@ mod tests {
         )
         .unwrap();
         crate::run_migrations(&conn, None, crate::MIGRATIONS, crate::SCHEMA_VERSION).unwrap();
-        assert!(agent_domains(&conn, "first").unwrap().is_empty());
+        assert_eq!(agent_domains(&conn, "first").unwrap(), Vec::<String>::new());
         let store = SqliteStore {
             conn: std::sync::Arc::new(std::sync::Mutex::new(conn)),
             in_tx: std::sync::atomic::AtomicBool::new(false),

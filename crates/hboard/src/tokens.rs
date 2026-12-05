@@ -15,6 +15,10 @@ pub enum TokenError {
     Exists,
     /// The role is not listed in `roles.yaml`. The string is the role name.
     UnknownRole(String),
+    /// Domains missing from the project's catalog.
+    UnknownDomain(String),
+    /// The domain request has the wrong shape or contains no names.
+    InvalidDomains,
     /// no project given and several projects are configured
     ProjectRequired,
     /// The project is not listed in `daemon.yaml`. The string is the project name.
@@ -30,6 +34,8 @@ impl TokenError {
         match self {
             TokenError::Exists => "exists",
             TokenError::UnknownRole(_) => "unknown_role",
+            TokenError::UnknownDomain(_) => "unknown_domain",
+            TokenError::InvalidDomains => "invalid_domains",
             TokenError::ProjectRequired => "project_required",
             TokenError::UnknownProject(_) => "unknown_project",
             TokenError::Store(_) => "store",
@@ -40,6 +46,8 @@ impl TokenError {
     pub fn message(&self) -> String {
         match self {
             TokenError::Exists => "a token already exists for this role/machine".into(),
+            TokenError::UnknownDomain(names) => format!("unknown domains: {names}"),
+            TokenError::InvalidDomains => "domains must contain at least one name".into(),
             TokenError::UnknownRole(r) => format!("unknown_role '{r}': not in roles.yaml"),
             TokenError::ProjectRequired => {
                 "project_required: pass --project <name> (daemon.yaml lists several)".into()
@@ -56,6 +64,46 @@ impl From<StoreError> for TokenError {
     fn from(e: StoreError) -> Self {
         TokenError::Store(e.to_string())
     }
+}
+
+/// Split repeated and comma-separated domain arguments into a normalized set.
+#[must_use]
+pub fn domain_names(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Resolve a token's authority against its project catalog.
+///
+/// # Errors
+/// Returns an error when the requested set is empty or names unknown domains.
+pub fn resolve_domains(
+    catalog: &hboard_core::config::domains::DomainsFile,
+    requested: Option<&[String]>,
+) -> Result<Vec<String>, TokenError> {
+    let Some(requested) = requested else {
+        return Ok(vec![catalog.default_domain.clone()]);
+    };
+    let domains = domain_names(requested);
+    if domains.is_empty() {
+        return Err(TokenError::InvalidDomains);
+    }
+    let unknown: Vec<_> = domains
+        .iter()
+        .filter(|name| !catalog.domains.contains_key(*name))
+        .cloned()
+        .collect();
+    if !unknown.is_empty() {
+        return Err(TokenError::UnknownDomain(unknown.join(", ")));
+    }
+    Ok(domains)
 }
 
 /// Returns the SHA-256 hex digest stored for `token`. The plaintext is not stored.
@@ -110,6 +158,7 @@ pub fn create_token(
     machine: &str,
     project: &str,
     created_at: &str,
+    domains: &[String],
 ) -> Result<(String, Agent), TokenError> {
     if store
         .list_agents()?
@@ -137,6 +186,8 @@ pub fn create_token(
             &created_at,
         ))
         .map_err(err)?;
+        tx.set_agent_domains(&agent_id(&role, &machine), domains)
+            .map_err(err)?;
         Ok(serde_json::json!({"ok": true}))
     })?;
     Ok((
@@ -171,6 +222,8 @@ pub fn rotate_token(
     machine: &str,
     project: &str,
     created_at: &str,
+    domains: Option<&[String]>,
+    default_domain: &str,
 ) -> Result<String, TokenError> {
     let new = new_token(role);
     let hash = hash_token(&new);
@@ -180,6 +233,13 @@ pub fn rotate_token(
     let created_at = created_at.to_string();
     store.transact(&mut |tx| {
         let err = |e: StoreError| serde_json::json!({"code": "store", "message": e.to_string()});
+        let mut scope = match domains {
+            Some(domains) => domains.to_vec(),
+            None => tx.agent_domains(&agent_id(&role, &machine)).map_err(err)?,
+        };
+        if scope.is_empty() {
+            scope.push(default_domain.to_owned());
+        }
         tx.delete_agent(&role, &machine).map_err(err)?;
         tx.create_agent(&make_agent(
             &role,
@@ -189,6 +249,8 @@ pub fn rotate_token(
             &created_at,
         ))
         .map_err(err)?;
+        tx.set_agent_domains(&agent_id(&role, &machine), &scope)
+            .map_err(err)?;
         Ok(serde_json::json!({"ok": true}))
     })?;
     Ok(new)
@@ -243,6 +305,26 @@ pub fn create_identity(
     memberships: &Memberships,
     at: &str,
 ) -> Result<String, TokenError> {
+    create_scoped_identity(
+        stores,
+        name,
+        memberships,
+        at,
+        &std::collections::BTreeMap::new(),
+    )
+}
+
+/// Create an identity with validated scope for each project.
+///
+/// # Errors
+/// Returns an error for duplicate names, unknown projects, or a store failure.
+pub fn create_scoped_identity(
+    stores: &[(&str, &dyn Store)],
+    name: &str,
+    memberships: &Memberships,
+    at: &str,
+    scopes: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Result<String, TokenError> {
     if name.trim().is_empty() || memberships.is_empty() {
         return Err(TokenError::ProjectRequired);
     }
@@ -271,7 +353,17 @@ pub fn create_identity(
         let mut agent = make_agent(role, name, project, hash.clone(), at);
         agent.id.clone_from(&id);
         agent.memberships = Some(memberships.clone());
-        if let Err(error) = store.create_agent(&agent) {
+        let insert = if let Some(scope) = scopes.get(*project) {
+            store.transact(&mut |tx| {
+                let err = |e: StoreError| serde_json::json!({"code": "store", "message": e.to_string()});
+                tx.create_agent(&agent).map_err(err)?;
+                tx.set_agent_domains(&agent.id, scope).map_err(err)?;
+                Ok(serde_json::Value::Null)
+            }).map(|_| ())
+        } else {
+            store.create_agent(&agent)
+        };
+        if let Err(error) = insert {
             let mut failures = vec![format!("project {project}: {error}")];
             for (project, _, store) in targets.iter().take(index) {
                 if let Err(error) = store.revoke_agent_hash(&hash, at) {

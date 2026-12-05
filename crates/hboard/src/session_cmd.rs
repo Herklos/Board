@@ -11,6 +11,7 @@ pub(crate) struct EnrollArgs {
     pub all: bool,
     pub machine: String,
     pub project: Vec<String>,
+    pub domain: Vec<String>,
     pub harness: String,
     pub dir: Option<String>,
     pub rotate: bool,
@@ -38,6 +39,8 @@ struct EnrollCtx<'a> {
     cookie: &'a str,
     machine: &'a str,
     projects: &'a [String],
+    domains: Option<&'a [String]>,
+    shim_domains: Option<&'a str>,
     harness: &'a str,
     dir: &'a str,
     rotate: bool,
@@ -111,12 +114,16 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
     let client = reqwest::Client::new();
     let cookie = format!("hboard_ui={secret}");
     let dir = a.dir.clone().unwrap_or_else(|| "./.hboard/harness".into());
+    let normalized = hboard::tokens::domain_names(&a.domain);
+    let joined = (normalized.len() > 1).then(|| normalized.join(","));
     let ctx = EnrollCtx {
         client: &client,
         url: &url,
         cookie: &cookie,
         machine: &a.machine,
         projects: &a.project,
+        domains: (!a.domain.is_empty()).then_some(&a.domain),
+        shim_domains: joined.as_deref(),
         harness: &a.harness,
         dir: &dir,
         rotate: a.rotate,
@@ -180,6 +187,7 @@ async fn enroll_one(
         ctx.harness,
         Path::new(ctx.dir),
         ctx.projects,
+        ctx.shim_domains,
     )?;
     let multi = ctx.projects.len() > 1;
     let body = if multi {
@@ -188,9 +196,9 @@ async fn enroll_one(
             .iter()
             .map(|project| (project.clone(), role_name.to_string()))
             .collect();
-        serde_json::json!({"machine": format!("{role_name}/{}", ctx.machine), "memberships": memberships})
+        serde_json::json!({"machine": format!("{role_name}/{}", ctx.machine), "memberships": memberships, "domains": ctx.domains})
     } else {
-        serde_json::json!({"role": role_name, "machine": ctx.machine, "project": ctx.projects.first()})
+        serde_json::json!({"role": role_name, "machine": ctx.machine, "project": ctx.projects.first(), "domains": ctx.domains})
     };
     let resp =
         match super::owner_post(ctx.client, ctx.url, ctx.cookie, "/v1/owner/tokens", &body).await {
