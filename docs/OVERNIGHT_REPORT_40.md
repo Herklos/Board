@@ -35,3 +35,24 @@ The same run verified that refused writes created no records, duplicate
 names collapse, and a page used one SQLite statement. The SQLite mirror
 round trip preserved both memberships and the NDJSON export appended the
 new field after the original keys.
+
+## Rust gate
+
+The full gate ran on macOS as a normal user with Fish installed.
+`cargo fmt --all -- --check` passed.
+
+```text
+== build + cargo test --workspace
+   tests: 658 passed, 0 failed
+== H1 failpoint pass: cargo test -p hboard --features failpoints
+   failpoint pass: 566 passed, 0 failed
+== cargo fmt --check
+== cargo clippy --workspace --all-targets -- -D warnings
+== cargo clippy -p hboard --all-targets --features failpoints -- -D warnings
+== dependency rules
+== daemon --check on the shipped example configuration
+== probe-shim.sh against a throwaway daemon (temp HOME, port 0)
+== no leftover hboard daemon from this run
+== no leftover s2_up binary copies
+VERIFY OK 1224 tests (default 658 + failpoint 566)
+```
