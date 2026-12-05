@@ -183,8 +183,9 @@ the same run.
 {"ok":true,"questions":[{"asked_by_session":"fixture-session","created_at":"2026-12-05T15:54:13Z","id":"question-both","kind":"question","project":"catalog","question":"Can this ship?","record":{"id":"catalog#rec-dbb1e708f89c14a6","kind":"task","status":"open","title":"Both","workflow":"coding-task","domains":["code","product"]},"record_id":"catalog#rec-dbb1e708f89c14a6","state":"passed","step_id":"fixture-step"}]}
 ```
 
+PL-101 will attribute usage per domain.
+
 ## What is not here yet
 
-- Session domain scope (PL-99).
-- Usage per domain (PL-101).
+- Claim enforcement of session domain scope (PL-98).
 - Goals and memory (PL-102).

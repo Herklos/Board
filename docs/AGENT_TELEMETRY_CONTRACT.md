@@ -4,7 +4,7 @@ Daemon contract for the Agents page. Every key below is a pure addition to
 `GET /v1/agents` and `GET /v1/agents/all`; no existing key was renamed,
 removed or retyped. A reader that ignores the new keys keeps working.
 
-All of it is advisory. Presence and call counts come from the daemon's own
+Presence, usage and host telemetry are advisory. Presence and call counts come from the daemon's own
 clock and the calls it received. Token totals, `os`, `arch` and
 `harness_version` are reported by the harness and can be wrong or invented.
 The daemon never stores a prompt, a tool argument, file contents or an IP
@@ -88,6 +88,22 @@ can be absent when only the other was reported. The whole object is absent,
 never zero-filled, when nothing was reported. A session's total is the last
 value its harness sent; it replaces the previous one.
 
+## Per project membership
+
+Each `projects[]` entry appends `allowed_domains`, a sorted array of domain
+names. This is the token's authoritative scope in that project. A named
+identity with several projects has one scope per project. A deleted catalog
+entry stays visible here so owners can identify stale token authority.
+
+A join may request a nonempty `domains` array. The shim uses a nonempty
+`HBOARD_DOMAINS` comma list as that request, trimming spaces, collapsing
+duplicates and preserving case. Without a request, the daemon uses the
+whole allowed set. It refuses names absent from the catalog with
+`unknown_domain`, and configured names outside the allowed set with
+`domain_not_allowed`. The latter error lists the denied and allowed names.
+The daemon records a successful join's effective set. PL-98 will apply it to
+claims and item permissions.
+
 ## Per session
 
 Each element of `projects[].sessions` gains these keys after the original
@@ -100,6 +116,7 @@ ones:
 | `os` | string | Reported at join. Absent when not reported. |
 | `arch` | string | Reported at join. Absent when not reported. |
 | `harness_version` | string | Reported at join. Absent when not reported. |
+| `domains` | array of strings | Sorted effective scope recorded by the daemon at join. Sessions created before migration 19 have an empty array. |
 
 ## Per machine
 

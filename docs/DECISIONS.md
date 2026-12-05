@@ -913,7 +913,31 @@ SQLite statement for all five counts. Grouping avoids issuing a statement
 for every domain and count, and gives those counts a shared read snapshot.
 The filtered record reads select memberships in SQL before pagination.
 
-Until PL-99 introduces session domain scope, a live session serves a domain
-when it has an unexpired lease on a member record. Count each live session
+For this count, a live session serves a domain when it has an unexpired
+lease on a member record. Count each live session
 once per domain, using the existing inactivity interval and excluding
 revoked identities.
+
+
+## DN-122 — A role token grants domains and each join may narrow them
+
+Migration 19 stores the daemon-held token authority in
+`agent_domains(project, agent_id, domain)`. Enrollment and token creation
+validate the requested names against the catalog and use the project default
+when the owner supplies no names. During the first startup with a validated
+catalog, the DN-117 assignment transaction gives each legacy token without
+memberships exactly the configured default. A later catalog addition or
+default change leaves that token's authority intact. Owners widen a token
+explicitly by replacing it with one whose domain list they select.
+
+At join, an omitted list takes the entire allowed set. An explicit list may
+only narrow it. The daemon refuses unknown names and configured names outside
+the token's authority with distinct codes. A catalog removal leaves the stored
+authority visible to doctor, which warns about vanished names.
+
+The daemon stores each successful join's effective set in
+`session_domains(project, session_id, domain)`. One row per membership matches
+the record and token schema and retains the scope of each join independently of
+later token changes. Pre-migration sessions have no recorded scope. The agents
+views show the stored sets. Claim and item permissions continue to follow the
+existing rules until PL-98 applies the session scope.
