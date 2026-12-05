@@ -390,7 +390,15 @@ async fn web_decide(d: &Daemon, approval_id: &str, decision: &str) -> serde_json
 
 #[tokio::test]
 async fn roadmap_planning_files_tasks_end_to_end() {
-    roadmap_file_scenario("growth", true, Some(&["growth", "code"]), None).await;
+    for domain in ["code", "product", "growth", "security", "ops"] {
+        let evidence_domains = [domain, "code"];
+        let domains = if domain == "code" {
+            &["code"][..]
+        } else {
+            &evidence_domains[..]
+        };
+        roadmap_file_scenario(domain, true, Some(domains), None).await;
+    }
 }
 
 #[tokio::test]
@@ -428,7 +436,9 @@ async fn roadmap_file_scenario(
         "product",
         &serde_json::json!([]),
     );
-    source.domains.push(second_domain.into());
+    if second_domain != "code" {
+        source.domains.push(second_domain.into());
+    }
     d.store.create_record(&source).unwrap();
     let run = d
         .engine

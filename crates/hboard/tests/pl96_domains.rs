@@ -565,6 +565,100 @@ impl Daemon {
 }
 
 #[tokio::test]
+async fn verifying_without_item_test_grant_is_skipped_not_held() {
+    let fixture = Fixture::new("verify-grant-denial");
+    let path = fixture.0.join("catalog/.hboard/domains.yaml");
+    let catalog = std::fs::read_to_string(&path).unwrap();
+    let without_test = catalog.replacen("[read, write, shell, test]", "[read, write, shell]", 1);
+    assert_ne!(
+        catalog, without_test,
+        "fixture must remove the code test grant"
+    );
+    std::fs::write(path, without_test).unwrap();
+    let daemon = fixture.start().await;
+    let builder_token = permission_token(&fixture, "builder", "build", "code");
+    let verifier_token = permission_token(&fixture, "reviewer", "review", "code");
+    let builder = daemon
+        .permission_join(&builder_token, "builder", "claude", "join-build")
+        .await;
+    let verifier = daemon
+        .permission_join(&verifier_token, "reviewer", "gpt", "join-review")
+        .await;
+    let record = daemon
+        .file("catalog", "Verify denial", Some(json!(["code"])))
+        .await;
+    let record_id = id(&record);
+    let claim = daemon
+        .permission_call(
+            &builder_token,
+            "claim_next",
+            "claim",
+            json!({
+                "session_id": builder, "record_id": record_id,
+            }),
+        )
+        .await;
+    let step = claim
+        .json_field("result")
+        .json_field("step_id")
+        .as_str()
+        .unwrap();
+    let submit = daemon
+        .permission_call(
+            &builder_token,
+            "submit",
+            "submit",
+            json!({
+                "session_id": builder, "step_id": step, "commit": "abc123",
+                "evidence": json!({"check": "cargo test", "exit_code": 0}).to_string(),
+            }),
+        )
+        .await;
+    assert_eq!(submit.json_field("ok"), &json!(true), "{submit}");
+    for (tool, expected) in [
+        (
+            "peek_work",
+            json!({"leased": [], "claimable": 0, "held_back": 0}),
+        ),
+        ("claim_next", json!({"step_id": null})),
+    ] {
+        let response = daemon
+            .permission_call(
+                &verifier_token,
+                tool,
+                tool,
+                json!({
+                    "session_id": verifier,
+                }),
+            )
+            .await;
+        assert_eq!(
+            response.json_field("result"),
+            &expected,
+            "{tool}: {response}"
+        );
+    }
+    let explicit = daemon
+        .permission_call(
+            &verifier_token,
+            "claim_next",
+            "explicit",
+            json!({
+                "session_id": verifier, "record_id": record_id,
+            }),
+        )
+        .await;
+    assert_eq!(
+        explicit.json_field("error").json_field("code"),
+        "domain_grant_denied"
+    );
+    assert_eq!(
+        fixture.store("catalog").get_step(step).unwrap().state,
+        "verifying"
+    );
+}
+
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "the real daemon flow follows one item through its lifecycle"

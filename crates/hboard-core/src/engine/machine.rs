@@ -6004,7 +6004,13 @@ mod grant_tests {
 
     #[test]
     fn claim_and_action_grants_match_the_previous_inline_checks() {
-        let domains = ["matrix".to_string()];
+        for domain in ["code", "product", "growth", "security", "ops"] {
+            check_grant_matrix(domain);
+        }
+    }
+
+    fn check_grant_matrix(domain: &str) {
+        let domains = [domain.to_string()];
         let mut config = EngineConfig::default();
         for kind in ["task", "vision"] {
             for mask in 0_u8..32 {
@@ -6021,7 +6027,7 @@ mod grant_tests {
                 .unwrap();
                 config.board.roles.roles.insert("matrix".into(), role);
                 config.board.domains.domains.insert(
-                    "matrix".into(),
+                    domain.into(),
                     Domain {
                         grants: Some(DomainGrants {
                             tools: [("write", item_write), ("test", item_test)]
@@ -6048,7 +6054,7 @@ mod grant_tests {
                             kind == "vision",
                             [role_kind, item_kind, item_write, item_test],
                         ),
-                        "kind={kind} mask={mask} verify={verify}",
+                        "domain={domain} kind={kind} mask={mask} verify={verify}",
                     );
                 }
             }
