@@ -57,6 +57,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(2);
     };
     match command {
+        Commands::Runner { action } => {
+            let mut runner = std::process::Command::new(
+                std::env::current_exe()?
+                    .with_file_name(format!("hboard-runner{}", std::env::consts::EXE_SUFFIX)),
+            );
+            if action.is_some() {
+                runner.arg("stop");
+            }
+            std::process::exit(runner.status()?.code().unwrap_or(1));
+        }
         Commands::Daemon { check } => {
             hboard::first_run::ensure_project_cwd();
             run_daemon(check, None).await?;

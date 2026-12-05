@@ -1,0 +1,192 @@
+use super::{Limits, QueueKey, RoleRunner};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    adapters: BTreeMap<String, Instance>,
+    projects: BTreeMap<String, BTreeMap<String, Mapping>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Instance {
+    url: String,
+    secret_env: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mapping {
+    adapter: String,
+    harness: String,
+    cwd: PathBuf,
+    team: String,
+    #[serde(default)]
+    domains: Vec<String>,
+    model_family: String,
+    #[serde(default)]
+    limits: Limits,
+}
+
+fn identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn env_name(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn validate(text: &str) -> Result<Vec<RoleRunner>, &'static str> {
+    let config: Config = serde_yaml::from_str(text).map_err(|_redacted| "E-RUN-002")?;
+    for instance in config.adapters.values() {
+        let url = reqwest::Url::parse(&instance.url).map_err(|_redacted| "E-RUN-003")?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !matches!(url.path(), "" | "/")
+        {
+            return Err("E-RUN-003");
+        }
+        if instance
+            .secret_env
+            .as_deref()
+            .is_some_and(|name| !env_name(name))
+        {
+            return Err("E-RUN-004");
+        }
+    }
+    let mut roles = Vec::new();
+    for (project, mappings) in config.projects {
+        for (role, mapping) in mappings {
+            if !identifier(&project)
+                || !identifier(&role)
+                || !identifier(&mapping.harness)
+                || !identifier(&mapping.team)
+                || !identifier(&mapping.model_family)
+                || !mapping.cwd.is_absolute()
+                || !config.adapters.contains_key(&mapping.adapter)
+            {
+                return Err("E-RUN-005");
+            }
+            if mapping.limits.daily_starts == 0
+                || mapping.limits.cooldown_seconds == 0
+                || mapping.limits.consecutive_failures == 0
+            {
+                return Err("E-RUN-006");
+            }
+            let source = std::fs::read_to_string(mapping.cwd.join(".hboard/roles.yaml"))
+                .map_err(|_redacted| "E-RUN-007")?;
+            let declared: hboard_core::config::workflows::RolesFile =
+                serde_yaml::from_str(&source).map_err(|_redacted| "E-RUN-007")?;
+            let (declared_role, _) = declared.roles.get_key_value(&role).ok_or("E-RUN-007")?;
+            let prompt = format!("Join as {declared_role} and work the queue via HBoard MCP.");
+            roles.push(RoleRunner::new(
+                QueueKey {
+                    project: project.clone(),
+                    role,
+                    team: mapping.team,
+                    domains: mapping.domains,
+                    harness: mapping.harness,
+                    model_family: mapping.model_family,
+                },
+                mapping.cwd,
+                prompt,
+                mapping.limits,
+            ));
+        }
+    }
+    Ok(roles)
+}
+
+/// Read only owner configuration; never include raw YAML or parse errors in diagnostics.
+///
+/// # Errors
+/// Returns a sanitized code if the input cannot be read or validated.
+pub fn load(path: &Path) -> io::Result<Vec<RoleRunner>> {
+    let text = std::fs::read_to_string(path).map_err(|_redacted| io::Error::other("E-RUN-001"))?;
+    validate(&text).map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn code(yaml: &str) -> Option<&'static str> {
+        validate(yaml).err()
+    }
+
+    fn mapping(cwd: &Path, adapter: &str, cap: u64) -> String {
+        format!(
+            "adapters: {{fake: {{url: 'http://localhost'}}}}\n\
+             projects:\n  p:\n    r: {{adapter: {adapter}, harness: fake, cwd: '{}', \
+             team: t, model_family: local, limits: {{daily_starts: {cap}}}}}",
+            cwd.display()
+        )
+    }
+
+    #[test]
+    fn e_run_001_unreadable() {
+        let missing = std::env::temp_dir().join(format!("missing-{}", rand::random::<u64>()));
+        assert_eq!(load(&missing).err().unwrap().to_string(), "E-RUN-001");
+    }
+
+    #[test]
+    fn e_run_002_closed_schema() {
+        assert_eq!(
+            code("adapters: {fake: {url: 'http://localhost', secret: CANARY_VALUE}}\nprojects: {}"),
+            Some("E-RUN-002")
+        );
+    }
+
+    #[test]
+    fn e_run_003_url_has_credentials() {
+        assert_eq!(
+            code("adapters: {fake: {url: 'http://user:CANARY_VALUE@localhost'}}\nprojects: {}"),
+            Some("E-RUN-003")
+        );
+    }
+
+    #[test]
+    fn e_run_004_not_an_env_name() {
+        assert_eq!(
+            code("adapters: {fake: {url: 'http://localhost', secret_env: 'KEY=CANARY_VALUE'}}\nprojects: {}"),
+            Some("E-RUN-004")
+        );
+    }
+
+    #[test]
+    fn e_run_005_unknown_adapter() {
+        assert_eq!(
+            code(&mapping(&std::env::temp_dir(), "unknown", 1)),
+            Some("E-RUN-005")
+        );
+    }
+
+    #[test]
+    fn e_run_006_zero_limit() {
+        assert_eq!(
+            code(&mapping(&std::env::temp_dir(), "fake", 0)),
+            Some("E-RUN-006")
+        );
+    }
+
+    #[test]
+    fn e_run_007_missing_roles() {
+        let missing = std::env::temp_dir().join(format!("missing-{}", rand::random::<u64>()));
+        assert_eq!(code(&mapping(&missing, "fake", 1)), Some("E-RUN-007"));
+    }
+}

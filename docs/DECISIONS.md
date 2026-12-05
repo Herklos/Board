@@ -1,3 +1,23 @@
+## DN-185 to DN-189: PL-83 runner skeleton
+
+- **DN-185 — Link boundary.** A sibling executable in the same crate owns the
+  runner module. The daemon executable only knows the subcommand dispatch;
+  a symbol test checks for the runner module in the sibling and its absence
+  in the daemon executable.
+- **DN-186 — Count-only queue.** Inject counts with a long-poll duration. The
+  HTTP client is PL-114; the runner never claims, submits, approves, or writes
+  content on the board.
+- **DN-187 — Owner configuration.** Keep configuration and stop marker under
+  the owner home; accept credential references by environment name only.
+  Bootstrap text is a fixed template populated from the declared role key.
+- **DN-188 — Per-role guardrails.** Serialize start and observation, retain the
+  live session until terminal status, count attempts by UTC day, and use an
+  injected clock for cooldown and the failure breaker. The owner lock prevents
+  overlapping runner processes; restart reconciliation is not part of this skeleton.
+- **DN-189 — Journal.** Journal only sanitized lifecycle reasons locally.
+  Sending lifecycle events to the daemon is a possible PL-86 follow-up and
+  would require a separately designed surface.
+
 # DECISIONS
 
 Choices made where the spec was silent:

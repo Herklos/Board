@@ -88,6 +88,30 @@ Hard parts, none solved yet:
 
 ## The runner
 
+The PL-83 skeleton is built with `cargo build -p hboard --bins`. Keep the
+`hboard-runner` executable next to `hboard`; `hboard runner` dispatches to it
+without linking the driving module into the daemon. Until PL-114 and a real
+adapter land, the command validates the owner configuration and exits without
+starting a session. The standalone stop command already works.
+
+The owner config maps `adapters.<name>` to `url` and optional `secret_env`.
+`projects.<project>.<role>` supplies `adapter`, `harness`, absolute `cwd`,
+`team`, `model_family`, optional `domains`, and optional `limits` with
+`daily_starts`, `cooldown_seconds`, and `consecutive_failures` (20, 300, and 3
+by default). Startup text is a fixed sentence using the matching role key in
+the working directory's role declaration. Counts and daemon payloads cannot
+supply prompt text.
+
+`hboard runner stop` creates the same owner-local marker as a manual stop
+file, `~/.hboard/runner.stop`. Remove it to permit starts again. A stop
+request is not evidence that a session ended. In PL-83, attempt counters and
+live references are in-memory; recovery across runner restarts requires an
+adapter reconciliation design before real driving is enabled.
+
+The runner cannot claim, submit, approve, or write board content. Its only
+queue interface is a count with a long-poll timeout. The started agent does
+its own work through MCP. Lifecycle output is local to the runner journal.
+
 `hboard runner` (a subcommand, owner-started, foreground or under the owner's own service manager):
 
 1. Reads `~/.hboard/runner.yaml` (owner level, never in a repository): adapter instances with a URL and the **name** of an environment variable for any secret, and a map from `project/role` to adapter, harness program, working directory and limits.

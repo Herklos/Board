@@ -1,0 +1,366 @@
+//! Driving code belongs exclusively to the runner executable.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Owner-local configuration loader.
+pub mod config;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+/// Adapter billing mode.
+#[derive(Debug)]
+pub enum Billing {
+    /// Usage charged to a provider API key.
+    ApiKey,
+    /// Usage charged to a subscription.
+    Subscription,
+    /// Local execution.
+    Local,
+}
+
+/// Operations and harness programs advertised by an adapter.
+#[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "operations are independent capability flags"
+)]
+pub struct Capabilities {
+    /// Can create sessions.
+    pub start: bool,
+    /// Can observe sessions.
+    pub status: bool,
+    /// Can interrupt sessions.
+    pub interrupt: bool,
+    /// Can stop sessions.
+    pub stop: bool,
+    /// Billing mode.
+    pub billing: Billing,
+    /// Supported harness programs.
+    pub harnesses: &'static [&'static str],
+}
+
+/// Opaque adapter-scoped session identity; never journaled.
+#[derive(Debug)]
+pub struct SessionRef(pub String);
+
+/// Fixed startup inputs, without credentials or daemon-provided text.
+#[derive(Debug)]
+pub struct StartSpec<'a> {
+    /// Declared project role.
+    pub role: &'a str,
+    /// Owning project.
+    pub project: &'a str,
+    /// Local working directory.
+    pub cwd: &'a Path,
+    /// Selected harness program.
+    pub harness: &'a str,
+    /// Fixed role bootstrap text.
+    pub initial_text: &'a str,
+}
+
+#[derive(Clone, Copy)]
+/// Sanitized failure reasons, independent of provider messages.
+#[derive(Debug)]
+pub enum Failure {
+    /// Adapter transport unavailable.
+    Unavailable,
+    /// Adapter refused the operation.
+    Rejected,
+    /// Session reported terminal failure.
+    SessionFailed,
+}
+
+/// Current session lifecycle state.
+#[derive(Debug)]
+pub enum Status {
+    /// Session is active.
+    Working,
+    /// Session remains alive but needs a person.
+    WaitingForHuman,
+    /// Session finished successfully.
+    Done,
+    /// Session ended unsuccessfully.
+    Failed(Failure),
+}
+
+/// Session lifecycle only; no `HBoard` write authority.
+pub trait Adapter {
+    /// Stable instance identifier.
+    fn id(&self) -> &str;
+    /// Supported operations and billing mode.
+    fn capabilities(&self) -> Capabilities;
+    /// Start a session using the owner-approved fixed input.
+    ///
+    /// # Errors
+    /// Returns a sanitized failure if the operation cannot complete.
+    fn start(&mut self, spec: StartSpec<'_>) -> Result<SessionRef, Failure>;
+    /// Observe the session, without assuming errors mean termination.
+    ///
+    /// # Errors
+    /// Returns a sanitized failure if the operation cannot complete.
+    fn status(&mut self, session: &SessionRef) -> Result<Status, Failure>;
+    /// Request interruption.
+    ///
+    /// # Errors
+    /// Returns a sanitized failure if the operation cannot complete.
+    fn interrupt(&mut self, session: &SessionRef) -> Result<(), Failure>;
+    /// Request stop; acknowledgement does not prove termination.
+    ///
+    /// # Errors
+    /// Returns a sanitized failure if the operation cannot complete.
+    fn stop(&mut self, session: &SessionRef) -> Result<(), Failure>;
+}
+
+/// Read-only eligibility filter.
+#[derive(Debug)]
+pub struct QueueKey {
+    /// Project scope.
+    pub project: String,
+    /// Role scope.
+    pub role: String,
+    /// Team scope.
+    pub team: String,
+    /// Domain scope.
+    pub domains: Vec<String>,
+    /// Harness program.
+    pub harness: String,
+    /// Model family.
+    pub model_family: String,
+}
+
+/// Read-only count source; no item or mutation API.
+pub trait QueueSource {
+    /// Poll until work is eligible or the wait expires.
+    ///
+    /// # Errors
+    /// Returns a sanitized failure if the operation cannot complete.
+    fn claimable(&mut self, key: &QueueKey, wait: Duration) -> Result<u64, Failure>;
+}
+
+/// Time input for daily windows and cooldowns.
+pub trait Clock {
+    /// Current Unix timestamp.
+    fn unix_seconds(&self) -> u64;
+}
+
+/// Per-role bounds.
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[derive(Debug)]
+pub struct Limits {
+    /// Maximum attempts in a UTC day.
+    pub daily_starts: u64,
+    /// Time before retry after a failure.
+    pub cooldown_seconds: u64,
+    /// Consecutive failures before tripping the breaker.
+    pub consecutive_failures: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            daily_starts: 20,
+            cooldown_seconds: 300,
+            consecutive_failures: 3,
+        }
+    }
+}
+
+/// One state machine per role. Mutable access serializes start and reconciliation.
+#[derive(Debug)]
+pub struct RoleRunner {
+    key: QueueKey,
+    cwd: PathBuf,
+    initial_text: String,
+    limits: Limits,
+    live: Option<SessionRef>,
+    day: u64,
+    starts: u64,
+    failures: u64,
+    retry_at: u64,
+}
+
+/// Exclusive owner-local runtime directory and journal.
+#[derive(Debug)]
+pub struct OwnerRun {
+    root: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl OwnerRun {
+    /// Acquire the process-wide owner lock before running any role.
+    ///
+    /// # Errors
+    /// Opening the runtime directory or acquiring the lock can fail.
+    pub fn acquire(root: PathBuf) -> std::io::Result<Self> {
+        std::fs::create_dir_all(&root)?;
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join("runner.lock"))?;
+        lock.try_lock().map_err(std::io::Error::from)?;
+        Ok(Self { root, _lock: lock })
+    }
+
+    /// Run one role cycle and append its sanitized lifecycle event.
+    ///
+    /// # Errors
+    /// Reading the marker or appending the journal can fail.
+    pub fn cycle(
+        &mut self,
+        role: &mut RoleRunner,
+        adapter: &mut impl Adapter,
+        queue: &mut impl QueueSource,
+        clock: &impl Clock,
+        wait: Duration,
+    ) -> std::io::Result<()> {
+        if let Some(event) =
+            role.tick(adapter, queue, clock, &self.root.join("runner.stop"), wait)?
+        {
+            journal(&self.root.join("runner.log"), clock.unix_seconds(), event)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+/// Sanitized journal event.
+#[derive(Debug)]
+pub enum Event {
+    /// Adapter accepted a start.
+    Started,
+    /// Session ended successfully.
+    Done,
+    /// A start or session failed.
+    Failed(Failure),
+    /// Stop requested but not yet confirmed.
+    StopRequested,
+}
+
+impl RoleRunner {
+    /// Construct a role from owner-local configuration.
+    #[must_use]
+    pub fn new(key: QueueKey, cwd: PathBuf, initial_text: String, limits: Limits) -> Self {
+        Self {
+            key,
+            cwd,
+            initial_text,
+            limits,
+            live: None,
+            day: 0,
+            starts: 0,
+            failures: 0,
+            retry_at: 0,
+        }
+    }
+
+    fn failed(&mut self, now: u64, reason: Failure) -> Event {
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at = now.saturating_add(self.limits.cooldown_seconds);
+        Event::Failed(reason)
+    }
+
+    /// Reconcile one session or attempt at most one start.
+    ///
+    /// # Errors
+    /// Checking the stop marker can fail.
+    pub fn tick(
+        &mut self,
+        adapter: &mut impl Adapter,
+        queue: &mut impl QueueSource,
+        clock: &impl Clock,
+        stop_file: &Path,
+        wait: Duration,
+    ) -> std::io::Result<Option<Event>> {
+        let stopping = stop_file.try_exists()?;
+        if let Some(session) = &self.live {
+            let event = match adapter.status(session) {
+                Ok(Status::Done) => {
+                    self.failures = 0;
+                    Event::Done
+                }
+                Ok(Status::Failed(reason)) => self.failed(clock.unix_seconds(), reason),
+                // A failed observation is not evidence that the session ended.
+                Err(_) | Ok(Status::Working | Status::WaitingForHuman) => {
+                    if stopping {
+                        let _ = adapter.stop(session);
+                        return Ok(Some(Event::StopRequested));
+                    }
+                    return Ok(None);
+                }
+            };
+            self.live = None;
+            return Ok(Some(event));
+        }
+        if stopping
+            || !self.can_start(clock.unix_seconds())
+            || !matches!(queue.claimable(&self.key, wait), Ok(1..))
+            || stop_file.try_exists()?
+        {
+            return Ok(None);
+        }
+        let now = clock.unix_seconds();
+        if !self.can_start(now) {
+            return Ok(None);
+        }
+        let caps = adapter.capabilities();
+        if !caps.start
+            || !caps.status
+            || !caps.stop
+            || !caps.harnesses.contains(&self.key.harness.as_str())
+        {
+            return Ok(Some(self.failed(now, Failure::Rejected)));
+        }
+        self.starts = self.starts.saturating_add(1);
+        Ok(Some(
+            match adapter.start(StartSpec {
+                role: &self.key.role,
+                project: &self.key.project,
+                cwd: &self.cwd,
+                harness: &self.key.harness,
+                initial_text: &self.initial_text,
+            }) {
+                Ok(session) => {
+                    self.live = Some(session);
+                    Event::Started
+                }
+                Err(reason) => self.failed(clock.unix_seconds(), reason),
+            },
+        ))
+    }
+
+    fn can_start(&mut self, now: u64) -> bool {
+        let day = now / 86_400;
+        if day > self.day {
+            self.day = day;
+            self.starts = 0;
+        }
+        self.starts < self.limits.daily_starts
+            && self.failures < self.limits.consecutive_failures
+            && now >= self.retry_at
+    }
+}
+
+/// Journal only fixed labels, never adapter payloads, identifiers, or prompts.
+///
+/// # Errors
+/// Opening or appending the journal can fail.
+pub fn journal(path: &Path, now: u64, event: Event) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let label = match event {
+        Event::Started => "started",
+        Event::Done => "ended done",
+        Event::Failed(Failure::Unavailable) => "failed unavailable",
+        Event::Failed(Failure::Rejected) => "failed rejected",
+        Event::Failed(Failure::SessionFailed) => "ended session_failed",
+        Event::StopRequested => "stop requested",
+    };
+    let mut output = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(output, "{now} {label}")
+}

@@ -64,6 +64,12 @@ pub struct Cli {
 /// Subcommands of `hboard`.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Validate or stop the owner-local session runner.
+    Runner {
+        /// With no action, validate the owner configuration.
+        #[command(subcommand)]
+        action: Option<RunnerAction>,
+    },
     /// Read the last 30 UTC days of usage for one domain as JSON.
     Usage {
         /// Domain name; defaults to the project's default domain.
@@ -335,6 +341,13 @@ pub enum Commands {
         #[arg(long, global = true)]
         url: Option<String>,
     },
+}
+
+/// Owner-local runner commands.
+#[derive(Debug, clap::Subcommand)]
+pub enum RunnerAction {
+    /// Create the persistent runner stop marker.
+    Stop,
 }
 
 /// `mirror` subcommands.
