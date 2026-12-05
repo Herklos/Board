@@ -1,5 +1,6 @@
 import type { Answer, Sources } from './app.contract.d.ts';
 import { presentAgents, roleRefusal } from './agents';
+import { presentDomains } from './domains';
 import { collectPages, createApi, requiresSignIn, type ApiError, type BoardEvent, type BoardRecord } from './api';
 import { presentBoard, presentRecord } from './board';
 import { presentPairing } from './devices';
@@ -313,6 +314,8 @@ const sources: Sources = {
     return { ok: false, ...(ownerErrorCopy(reply.error) ?? roleRefusal(reply.error)), key: reply.error.key ?? '',
       unauthorized: requiresSignIn(reply.error) };
   },
+  // Sample data for the Domains sketch (plan 13). The flag only keeps the request from running on other screens.
+  domainsView: async ([flag]) => flag === '' ? { ok: true, cards: [], details: [] } : presentDomains(),
   agentsView: async ([project]) => {
     if (!project) return { ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
       quietLine: '', projectOnly: false, roles: [], identities: [],

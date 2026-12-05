@@ -502,6 +502,48 @@ shape AgentRole
   titleSource: string
   descriptionSource: string
 
+shape DomainStat
+  key: string
+  label: string
+  value: string
+
+shape DomainItem
+  key: string
+  title: string
+  meta: string
+
+shape DomainCard
+  id: string
+  title: string
+  icon: string
+  summary: string
+  open: string
+  approvals: string
+  agents: string
+  usage: string
+  href: string
+
+shape DomainDetail
+  id: string
+  title: string
+  summary: string
+  ready: string
+  done: string
+  stats: DomainStat[]
+  tasks: DomainItem[]
+  roadmap: DomainItem[]
+  decisions: DomainItem[]
+  goals: DomainItem[]
+  memory: DomainItem[]
+  usageRows: DomainStat[]
+  configRows: DomainStat[]
+  hasDocuments: bool
+
+shape DomainsView
+  ok: bool
+  cards: DomainCard[]
+  details: DomainDetail[]
+
 shape AgentMachine
   key: string
   name: string
@@ -812,9 +854,9 @@ routes nav
     productPage "/product/document/:id"
     productEdit "/product/change/:id"
     theme "/product/theme/:id"
-    growth "/growth"
-    security "/security"
-    ops "/ops"
+    domains "/domains"
+    domainPage "/domains/:id"
+    domainTab "/domains/:id/:tab"
     agents "/agents"
     agentRole "/agents/role/:name"
     agentPage "/agents/:id"
@@ -846,6 +888,7 @@ component Ui
   derive pathOnly = match current.url.split("?").at(0) { case some(value) => value, case none => "/" }
   derive querySuffix = match current.url.split("?").at(1) { case some(value) => "?" + value, case none => "" }
   derive returnPath = searchParam(current, "next")
+  derive domainsRoute = current.name == "domains" or current.name == "domainPage" or current.name == "domainTab"
   derive agentsRoute = current.name == "agents" or current.name == "agentPage" or current.name == "agentRole"
   derive settingsRoute = current.name == "settings" or current.name == "settingsAccount" or current.name == "settingsDevices" or current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsTiming" or current.name == "settingsAbout"
   derive showCreated = current.name == "board" and searchParam(current, "created") == "1"
@@ -855,7 +898,7 @@ component Ui
   resource viewport = exactViewport() as shape Viewport
   derive wide = viewport.width >= 1024
   derive inboxRoute = current.name == "home" or current.name == "needsItem"
-  derive navPage = (inboxRoute ? "needs" : settingsRoute ? "settings" : current.name == "record" or current.name == "newItem" or current.name == "board" or current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "pmNew" or current.name == "pmEdit" ? "project" : current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" ? "product" : agentsRoute ? "agents" : current.name)
+  derive navPage = (inboxRoute ? "needs" : settingsRoute ? "settings" : domainsRoute or current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" or current.name == "product" ? "domains" : current.name == "record" or current.name == "newItem" or current.name == "board" or current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "pmNew" or current.name == "pmEdit" ? "project" : current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" ? "product" : agentsRoute ? "agents" : current.name)
   derive planningPoll = current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "product" or current.name == "productPage"
   derive allProjects = current.name == "home" and session.projects.length > 1 and searchParam(current, "inbox") == "all"
   derive watchEvents = (inboxRoute and not allProjects) or planningPoll
@@ -879,6 +922,7 @@ component Ui
   state boardLimit = 200
   resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit) as shape Board
   resource settingsData = settingsView((session.signedIn and settingsRoute ? "load" : "")) as shape SettingsView
+  resource domainsData = domainsView((session.signedIn and domainsRoute ? "sample" : "")) as shape DomainsView
   resource agentsData = agentsView((session.signedIn and agentsRoute ? session.project : "")) as shape AgentsView
   resource recordData = record((session.signedIn and current.name == "record" ? session.project : ""), current.params.id) as shape RecordDetails
   derive selected = (current.name == "needsItem" ? current.params.id : "")
@@ -1013,7 +1057,7 @@ component Ui
   action returnToApp
     if session.signedIn and current.name == "signin"
       let moved = (returnPath.startsWith("/devices") ? "/settings/devices" + returnPath.slice(8) : returnPath)
-      let safe = moved == "/" or moved.startsWith("/?") or moved.startsWith("/needs/") or moved.startsWith("/board") or moved.startsWith("/new") or moved.startsWith("/settings") or moved.startsWith("/agents") or moved.startsWith("/roadmap") or moved.startsWith("/releases") or moved.startsWith("/product") or moved.startsWith("/growth") or moved.startsWith("/security") or moved.startsWith("/ops")
+      let safe = moved == "/" or moved.startsWith("/?") or moved.startsWith("/needs/") or moved.startsWith("/board") or moved.startsWith("/new") or moved.startsWith("/settings") or moved.startsWith("/agents") or moved.startsWith("/roadmap") or moved.startsWith("/releases") or moved.startsWith("/product") or moved.startsWith("/domains")
       nav = replace(nav, (safe ? moved : "/"))
   action toSettingsDevices
     if current.name == "devices"
@@ -1173,15 +1217,8 @@ component Ui
                 ReadMessage(loading=loadingDraft, rule=(missingDraft ? "This item could not be found." : productForm and documentData.ok ? "This document cannot be edited in its current state." : productForm ? documentData.rule : planningDraft.rule), next=(productForm ? documentData.next : planningDraft.next), retry=retryPlanning)
               else
                 ProposalForm(scope=(session.project + current.url), project=session.project, projectQuery=projectQuery, product=productForm, editing=editing, replacement=productForm and documentData.immutable, id=(editing ? current.params.id : ""), initialKind=(productForm ? (editing ? documentData.kind : "vision") : editing ? planningDraft.kind : releaseForm ? "release" : "phase"), initialTitle=planningDraft.title, initialBody=documentData.body, initialFields=(editing ? (productForm ? documentData.fields : planningDraft.fields) : "{}"), initialLinks=planningDraft.links, initialWorkflow=(editing ? planningDraft.workflow : ""), epochAtZero=time.epochAtZero, lostSession=retry)
-            else if current.name == "growth"
-              PlanningHeading(title="Growth", subtitle="Actions and agents that help the project reach more people.", href="", actionLabel="")
-              GrowthScreen(wide=wide, agentsHref=path("agents") + projectQuery)
-            else if current.name == "security"
-              PlanningHeading(title="Security", subtitle="Legal, cyber and compliance work for the project.", href="", actionLabel="")
-              SecurityScreen(wide=wide, agentsHref=path("agents") + projectQuery)
-            else if current.name == "ops"
-              PlanningHeading(title="Ops", subtitle="Deploy, publish, maintain and supervise.", href="", actionLabel="")
-              OpsScreen(wide=wide, agentsHref=path("agents") + projectQuery)
+            else if domainsRoute
+              DomainsScreen(data=domainsData, projectQuery=projectQuery, wide=wide, mode=current.name, id=(current.name == "domains" ? "" : current.params.id), tab=(current.name == "domainTab" ? current.params.tab : "overview"))
             else if agentsRoute
               if current.name != "agents"
                 link class=NavLink href=(path("agents") + projectQuery) align-self="start"
@@ -1229,9 +1266,9 @@ component Navigation
     current: string
     count: number
     countKnown: bool
-  derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="project", label="Project", href=path("board") + projectQuery), NavEntry(id="product", label="Product", href=path("product") + projectQuery), NavEntry(id="growth", label="Growth", href=path("growth") + projectQuery), NavEntry(id="security", label="Security", href=path("security") + projectQuery), NavEntry(id="ops", label="Ops", href=path("ops") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
-  derive tabs = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="project", label="Project", href=path("board") + projectQuery), NavEntry(id="product", label="Product", href=path("product") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery)].filter(entry => entry.id != "agents" or agents)
-  derive moreCurrent = current == "settings" or current == "growth" or current == "security" or current == "ops"
+  derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="project", label="Project", href=path("board") + projectQuery), NavEntry(id="domains", label="Domains", href=path("domains") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
+  derive tabs = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="project", label="Project", href=path("board") + projectQuery), NavEntry(id="domains", label="Domains", href=path("domains") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery)].filter(entry => entry.id != "agents" or agents)
+  derive moreCurrent = current == "settings"
   state more = false
   action toggleMore
     more = not more
@@ -1240,7 +1277,7 @@ component Navigation
       column role="navigation" background-color="surface" gap=4 min-width=0 flex=1
         for entry in entries.filter(entry => entry.id != "settings" and entry.id != "agents") key=entry.id
           link class=NavLink href=entry.href min-width=0 aria-current=(entry.id == current ? "page" : "false") background-color=(entry.id == current ? "accent-wash" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2") font-weight=(entry.id == current ? 600 : 500) gap=12
-            text (entry.id == "needs" ? "◇" : entry.id == "project" ? "⚑" : entry.id == "product" ? "◫" : entry.id == "growth" ? "↗" : entry.id == "security" ? "◈" : entry.id == "ops" ? "⟳" : entry.id == "agents" ? "♙" : "⚙") font-size=20 width=20 aria-hidden="true"
+            text (entry.id == "needs" ? "◇" : entry.id == "project" ? "⚑" : entry.id == "domains" ? "▦" : entry.id == "agents" ? "♙" : "⚙") font-size=20 width=20 aria-hidden="true"
             text entry.label overflow-wrap="anywhere" flex=1
             if entry.id == "needs" and countKnown
               text `${count}` background-color="accent" color="surface" font-family="ui-monospace" font-size=12 border-radius=999 padding-left=8 padding-right=8 testId="needs-count"
@@ -1253,13 +1290,13 @@ component Navigation
       column role="navigation" background-color="surface" position="sticky" bottom=0 z-index=1 min-width=0 padding-bottom="env(safe-area-inset-bottom)"
         if more
           column
-            for entry in entries.filter(entry => entry.id == "settings" or entry.id == "growth" or entry.id == "security" or entry.id == "ops") key=entry.id
+            for entry in entries.filter(entry => entry.id == "settings") key=entry.id
               link class=NavLink href=entry.href aria-current=(entry.id == current ? "page" : "false")
                 text entry.label
         row testId="mobile-tabs" border-top-width=1 border-top-style="solid" border-top-color="border"
           for entry in tabs key=entry.id
             link class=MobileTab href=entry.href aria-current=(entry.id == current ? "page" : "false") border-top-color=(entry.id == current ? "accent" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2")
-              text (entry.id == "needs" ? "◇" : entry.id == "project" ? "⚑" : entry.id == "product" ? "◫" : "♙") font-size=24 aria-hidden="true"
+              text (entry.id == "needs" ? "◇" : entry.id == "project" ? "⚑" : entry.id == "domains" ? "▦" : "♙") font-size=24 aria-hidden="true"
               text entry.label overflow-wrap="anywhere"
               if entry.id == "needs" and countKnown
                 text `${count}` background-color="accent" color="surface" font-family="ui-monospace" border-radius=999 padding-left=4 padding-right=4 testId="needs-count"
@@ -2711,73 +2748,125 @@ component ReleaseScreen
         else
           Dependencies(links=data.dependencies, projectQuery=projectQuery)
 
-component GrowthPlaceholder
+component DomainDraftNote
+  view
+    row gap=12 align-items="center" flex-wrap="wrap" background-color="amber-wash" border-radius=12 padding=12
+      text "Draft" font-size=13 font-weight=600 color="amber-ink" background-color="surface" border-radius=999 padding-left=10 padding-right=10 padding-top=4 padding-bottom=4
+      text "This screen is a sketch with sample data. Nothing here is connected yet and nothing is saved." color="amber-ink" font-size=14 overflow-wrap="anywhere" flex=1 min-width=0
+
+component DomainCardView
+  props
+    card: DomainCard
+    projectQuery: string
+  view
+    link href=(path("domainPage", card.id) + projectQuery) class=Card padding=20 min-width=0 flex="1 1 280px" testId=`domain-card-${card.id}`
+      column gap=12 min-width=0
+        row gap=12 align-items="center" min-width=0
+          text card.icon font-size=22 width=28 aria-hidden="true"
+          text card.title role="heading" aria-level=2 font-size=18 font-weight=600 min-width=0 overflow-wrap="anywhere"
+        text card.summary color="ink-3" font-size=14 overflow-wrap="anywhere"
+        row gap=16 flex-wrap="wrap" min-width=0
+          AgentStat(label="Open", value=card.open, mono=false)
+          AgentStat(label="Waiting for you", value=card.approvals, mono=false)
+          AgentStat(label="Sessions", value=card.agents, mono=false)
+
+component DomainList
   props
     title: string
     note: string
-    items: string[]
+    items: DomainItem[]
+    empty: string
   view
-    column class=Card padding=20 gap=0 min-width=0 flex=1
-      text title role="heading" aria-level=2 font-size=16 font-weight=600 padding-bottom=10
-      text note color="ink-3" font-size=14 overflow-wrap="anywhere" padding-bottom=10
-      for item in items key=item
-        row gap=10 align-items="center" padding-top=10 padding-bottom=10 border-top-width=1 border-top-style="dashed" border-top-color="border" min-width=0
-          text "○" color="muted" font-size=14 aria-hidden="true"
-          text item overflow-wrap="anywhere" min-width=0 flex=1
+    column class=Card padding=20 gap=0 min-width=0
+      text title role="heading" aria-level=2 font-size=16 font-weight=600 padding-bottom=6
+      text note color="ink-3" font-size=14 overflow-wrap="anywhere" padding-bottom=6
+      if items.length == 0
+        text empty color="muted" role="status" padding-top=8
+      for item in items key=item.key
+        row gap=12 align-items="center" justify-content="space-between" padding-top=10 padding-bottom=10 border-top-width=1 border-top-style="dashed" border-top-color="border" min-width=0 flex-wrap="wrap"
+          text item.title overflow-wrap="anywhere" min-width=0 flex="1 1 200px"
+          text item.meta color="ink-2" font-size=13 font-weight=600 background-color="ground" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3
 
-component GrowthScreen
+component DomainDashboard
   props
-    wide: bool
-    agentsHref: string
+    detail: DomainDetail
+    tab: string
+    projectQuery: string
+  derive tabs = [NavEntry(id="overview", label="Overview", href=path("domainPage", detail.id) + projectQuery), NavEntry(id="tasks", label="Tasks", href=path("domainTab", detail.id, "tasks") + projectQuery), NavEntry(id="roadmap", label="Roadmap", href=path("domainTab", detail.id, "roadmap") + projectQuery), NavEntry(id="decisions", label="Decisions", href=path("domainTab", detail.id, "decisions") + projectQuery), NavEntry(id="goals", label="Goals", href=path("domainTab", detail.id, "goals") + projectQuery), NavEntry(id="memory", label="Memory", href=path("domainTab", detail.id, "memory") + projectQuery), NavEntry(id="usage", label="Usage", href=path("domainTab", detail.id, "usage") + projectQuery), NavEntry(id="config", label="Config", href=path("domainTab", detail.id, "config") + projectQuery)]
   view
-    column gap=16 min-width=0 testId="growth-screen"
-      row gap=12 align-items="center" flex-wrap="wrap" background-color="amber-wash" border-radius=12 padding=12
-        text "Draft" font-size=13 font-weight=600 color="amber-ink" background-color="surface" border-radius=999 padding-left=10 padding-right=10 padding-top=4 padding-bottom=4
-        text "This screen is a sketch. Nothing here is connected yet and no growth work runs." color="amber-ink" font-size=14 overflow-wrap="anywhere" flex=1 min-width=0
-      row flex-direction=(wide ? "row" : "column") gap=16 align-items=(wide ? "stretch" : "stretch") min-width=0
-        GrowthPlaceholder(title="Actions", note="Planned growth work, each one waiting for your approval before it goes out.", items=["Announce a release", "Write a post or an article", "Reach out to a community", "Answer questions in public"])
-        GrowthPlaceholder(title="Agents", note="Agents that carry out those actions within the limits you set.", items=["No growth agent yet"])
-      GrowthPlaceholder(title="Results", note="What each action brought in will show here once actions have run.", items=["No results yet"])
-      link class=NavLink href=agentsHref align-self="start"
-        text "See all agents"
+    column gap=16 min-width=0 testId="domain-dashboard"
+      row gap=6 flex-wrap="wrap" role="navigation" aria-label="Domain sections" min-width=0
+        for entry in tabs key=entry.id
+          link class=NavLink href=entry.href aria-current=(entry.id == tab ? "page" : "false") background-color=(entry.id == tab ? "accent-wash" : "surface") color=(entry.id == tab ? "accent-ink" : "ink-2") font-weight=(entry.id == tab ? 600 : 500) padding-left=14 padding-right=14 testId=`domain-tab-${entry.id}`
+            text entry.label
+      if tab == "tasks"
+        DomainList(title="Tasks", note="Items of this domain on the board, by state.", items=detail.tasks, empty="No tasks in this domain yet.")
+      else if tab == "roadmap"
+        DomainList(title="Roadmap", note="Phases, epics and releases of this domain.", items=detail.roadmap, empty="No roadmap items in this domain yet.")
+      else if tab == "decisions"
+        DomainList(title="Decisions", note="Decisions that apply to this domain.", items=detail.decisions, empty="No decisions for this domain yet.")
+      else if tab == "goals"
+        DomainList(title="Goals", note="What this domain is meant to achieve, and how it is going.", items=detail.goals, empty="No goals for this domain yet.")
+      else if tab == "memory"
+        DomainList(title="Memory", note="Notes this domain keeps for its agents. Only approved notes are given to them.", items=detail.memory, empty="No memory notes for this domain yet.")
+      else if tab == "usage"
+        column class=Card padding=20 gap=14 min-width=0 testId="domain-usage"
+          text "Usage" role="heading" aria-level=2 font-size=16 font-weight=600
+          row gap=16 flex-wrap="wrap" min-width=0
+            for row in detail.usageRows key=row.key
+              AgentStat(label=row.label, value=row.value, mono=false)
+          text "Usage is counted for the sessions that served this domain." color="ink-3" font-size=14 overflow-wrap="anywhere"
+      else if tab == "config"
+        column class=Card padding=20 gap=12 min-width=0 testId="domain-config"
+          text "Configuration" role="heading" aria-level=2 font-size=16 font-weight=600
+          for row in detail.configRows key=row.key
+            column gap=2 min-width=0 padding-top=8 border-top-width=1 border-top-style="dashed" border-top-color="border"
+              text row.label font-size=12 font-weight=600 color="ink-3"
+              text row.value font-family="ui-monospace" font-size=14 overflow-wrap="anywhere"
+          text "Credential names are shown here. Their values are never stored by HBoard." color="ink-3" font-size=14 overflow-wrap="anywhere"
+          text "Read only for now. Change the domain in .hboard/domains.yaml." color="ink-3" font-size=14 overflow-wrap="anywhere"
+      else
+        row gap=16 flex-wrap="wrap" min-width=0 class=Card padding=20 testId="domain-overview"
+          for stat in detail.stats key=stat.key
+            AgentStat(label=stat.label, value=stat.value, mono=false)
+        column class=Card padding=20 gap=8 min-width=0
+          text "When is an item ready, and when is it done?" role="heading" aria-level=2 font-size=16 font-weight=600
+          text `Ready: ${detail.ready}` overflow-wrap="anywhere"
+          text `Done: ${detail.done}` overflow-wrap="anywhere"
+        DomainList(title="Goals", note="", items=detail.goals, empty="No goals for this domain yet.")
+        DomainList(title="Latest decisions", note="", items=detail.decisions, empty="No decisions for this domain yet.")
+        if detail.hasDocuments
+          link class=NavLink href=(path("product") + projectQuery) align-self="start" testId="domain-documents"
+            text "Open product documents and theme"
 
-component SecurityScreen
+component DomainsScreen
   props
+    data: DomainsView
+    projectQuery: string
     wide: bool
-    agentsHref: string
+    mode: string
+    id: string
+    tab: string
   view
-    column gap=16 min-width=0 testId="security-screen"
-      row gap=12 align-items="center" flex-wrap="wrap" background-color="amber-wash" border-radius=12 padding=12
-        text "Draft" font-size=13 font-weight=600 color="amber-ink" background-color="surface" border-radius=999 padding-left=10 padding-right=10 padding-top=4 padding-bottom=4
-        text "This screen is a sketch. Nothing here is connected yet and no security work runs." color="amber-ink" font-size=14 overflow-wrap="anywhere" flex=1 min-width=0
-      row flex-direction=(wide ? "row" : "column") gap=16 align-items="stretch" min-width=0
-        GrowthPlaceholder(title="Legal", note="Licences, terms, privacy notices and contracts, each change waiting for your approval.", items=["Check dependency licences", "Draft or update terms and privacy text", "Review a contract or an agreement"])
-        GrowthPlaceholder(title="Cyber", note="Findings about the code and the running setup, with what to fix first.", items=["Scan dependencies for known issues", "Review a change for security risks", "Check secrets and access"])
-      row flex-direction=(wide ? "row" : "column") gap=16 align-items="stretch" min-width=0
-        GrowthPlaceholder(title="Compliance", note="Obligations that apply to the project and the evidence that they are met.", items=["List the rules that apply", "Keep evidence for each rule", "Prepare for an audit"])
-        GrowthPlaceholder(title="Agents", note="Agents that do this work within the limits you set.", items=["No security agent yet"])
-      GrowthPlaceholder(title="Findings", note="Open findings, their severity and who owns them will show here.", items=["No findings yet"])
-      link class=NavLink href=agentsHref align-self="start"
-        text "See all agents"
-
-component OpsScreen
-  props
-    wide: bool
-    agentsHref: string
-  view
-    column gap=16 min-width=0 testId="ops-screen"
-      row gap=12 align-items="center" flex-wrap="wrap" background-color="amber-wash" border-radius=12 padding=12
-        text "Draft" font-size=13 font-weight=600 color="amber-ink" background-color="surface" border-radius=999 padding-left=10 padding-right=10 padding-top=4 padding-bottom=4
-        text "This screen is a sketch. Nothing here is connected yet and no operations work runs." color="amber-ink" font-size=14 overflow-wrap="anywhere" flex=1 min-width=0
-      row flex-direction=(wide ? "row" : "column") gap=16 align-items="stretch" min-width=0
-        GrowthPlaceholder(title="Deploy", note="Releases going to an environment, each one waiting for your approval.", items=["Deploy a release to staging", "Promote staging to production", "Roll back a deploy"])
-        GrowthPlaceholder(title="Publish", note="Packages, images and announcements that leave the project.", items=["Publish a package", "Publish a container image", "Tag and publish release notes"])
-      row flex-direction=(wide ? "row" : "column") gap=16 align-items="stretch" min-width=0
-        GrowthPlaceholder(title="Maintain", note="Routine upkeep that keeps the project healthy.", items=["Update dependencies", "Rotate keys and certificates", "Clean up old branches and artifacts"])
-        GrowthPlaceholder(title="Supervise", note="Watching what runs, and acting when it drifts.", items=["Watch services and jobs", "Follow errors and alerts", "Check backups restore"])
-      GrowthPlaceholder(title="Agents", note="Agents that do this work within the limits you set.", items=["No ops agent yet"])
-      link class=NavLink href=agentsHref align-self="start"
-        text "See all agents"
+    column gap=16 min-width=0 width="100%" testId="domains-screen"
+      DomainDraftNote()
+      if mode == "domains"
+        PlanningHeading(title="Domains", subtitle="Areas of the project, each with its own work, memory, goals and rules.", href="", actionLabel="")
+        row gap=16 flex-wrap="wrap" min-width=0
+          for card in data.cards key=card.id
+            DomainCardView(card=card, projectQuery=projectQuery)
+      else
+        match data.details.filter(item => item.id == id).at(0)
+          case some(detail)
+            link class=NavLink href=(path("domains") + projectQuery) align-self="start"
+              text "All domains"
+            PlanningHeading(title=detail.title, subtitle=detail.summary, href="", actionLabel="")
+            DomainDashboard(detail=detail, tab=tab, projectQuery=projectQuery)
+          case none
+            column class=Card padding=20 gap=8
+              text "This domain could not be found." role="status" overflow-wrap="anywhere"
+              link class=NavLink href=(path("domains") + projectQuery) align-self="start"
+                text "All domains"
 
 component ProductStatus
   props

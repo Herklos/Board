@@ -96,6 +96,12 @@ await withWorld('empty', async world => {
       await page.goto(world.url + '/app/' + path + '?project=default');
     }
     const navLink = (name: string) => nav.getByRole('link', { name, exact: true });
+    // Product documents are reached from the Product domain.
+    const openProduct = async () => {
+      await navLink('Domains').click();
+      await page.getByTestId('domain-card-product').click();
+      await page.getByTestId('domain-documents').click();
+    };
     // Roadmap and Releases are tabs of the Project page now, not sidebar items.
     const projectTab = {
       click: async (tab: string) => {
@@ -128,7 +134,7 @@ await withWorld('empty', async world => {
     await fits(page);
     await projectTab.click('Releases');
     await page.getByText('No releases yet.').waitFor();
-    await navLink('Product').click();
+    await openProduct();
     await page.getByText('No product documents yet.').waitFor();
 
     const longName = 'Plan' + 'LongName'.repeat(12);
@@ -245,7 +251,7 @@ await withWorld('empty', async world => {
     await fits(page);
     await approve(initialId);
 
-    await navLink('Product').click();
+    await openProduct();
     await page.getByRole('link', { name: 'Propose a document' }).click();
     await page.getByLabel('Document type').selectOption('design');
     await page.getByLabel('Document text').fill('Initial design.');
@@ -263,7 +269,7 @@ await withWorld('empty', async world => {
 
     await review(critic, designId);
     await approve(designId);
-    await navLink('Product').click();
+    await openProduct();
     const designLink = page.getByRole('link', { name: /ThemeLongName/ });
     await designLink.waitFor();
     await capture(page, 'product');
