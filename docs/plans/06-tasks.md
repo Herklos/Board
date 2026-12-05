@@ -125,7 +125,7 @@ ON HOLD except PL-81 (approved on 2026-12-03). The owner's goal is that nobody r
 | PL-106 | R | M | PL-96 | Done. Plan 13: kind `papercut` and the MCP tool `report_papercut`, with caps, a daily cap per session, a refusal code for secret-looking text, domains from the item or the session, and the existing approval flow | Tool and flow tests; oversize and secret-pattern refusals; text shown as text; old clients unaffected |
 | PL-107 | R | S | PL-96 | Done. Plan 13: `hboard export evals --domain` as JSON lines of rejected items with their reasons, optional papercuts | Golden-file test; no token or secret in the output; empty domain gives an empty file and a clear message |
 | PL-108 | R | S | PL-101 | Done. Plan 13: optional `skill` name and digest at join, stored per session, usage by skill in the agents API | Old sessions without it unchanged; two digests of one skill are told apart in a real-daemon test |
-| PL-109 | R | M | PL-100, PL-101 | Plan 13: read-only validator metrics per domain and period (verdicts, accepted-then-owner-rejected, and D9 reversals) in the API and CLI | Counts match a fixture history; the definition is written down in the contract doc |
+| PL-109 | R | M | PL-100, PL-101 | Done. Plan 13: read-only validator metrics per domain and period (verdicts, accepted-then-owner-rejected, and D9 reversals) in the API and CLI | Counts match a fixture history; the definition is written down in the contract doc |
 | PL-109-UI | R | M | PL-109 | Plan 13: validator metrics in the Usage tab; reviewer owns this after PL-109 merges | Usage tab displays the read-only API metrics |
 
 ## Wave E: later
