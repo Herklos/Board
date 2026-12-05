@@ -2679,7 +2679,11 @@ async fn domain_catalog(
             "name": name, "title": domain.title, "summary": domain.summary,
             "icon": domain.icon, "workflows": domain.workflows,
             "ready": domain.ready, "done": domain.done, "skills": skills,
-            "grants": {"tools": domain.grants.tools, "reads": domain.grants.reads, "writes": domain.grants.writes},
+            "grants": {
+                "tools": domain.grants.as_ref().map_or(&[][..], |grants| grants.tools.as_slice()),
+                "reads": domain.grants.as_ref().map_or(&[][..], |grants| grants.reads.as_slice()),
+                "writes": domain.grants.as_ref().map_or(&[][..], |grants| grants.writes.as_slice()),
+            },
             "mcp": domain.mcp, "credentials": domain.credentials,
             "items_open": counts.items_open, "items_total": counts.items_total,
             "waiting_approvals": counts.waiting_approvals, "sessions_live": counts.sessions_live,

@@ -1,7 +1,10 @@
 //! Optional project domain definitions.
 
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 /// The built-in domain used when the catalog is absent.
 pub const DEFAULT_DOMAIN: &str = "default";
@@ -65,7 +68,7 @@ pub struct Domain {
     pub skills: DomainSkills,
     /// Domain-level grants.
     #[serde(default)]
-    pub grants: DomainGrants,
+    pub grants: Option<DomainGrants>,
     /// MCP server names.
     #[serde(default)]
     pub mcp: Vec<String>,
@@ -93,7 +96,7 @@ pub struct DomainGrants {
     /// Tool categories.
     #[serde(default)]
     pub tools: Vec<String>,
-    /// Readable kinds.
+    /// Documented readable kinds. Visibility uses the role.
     #[serde(default)]
     pub reads: Vec<String>,
     /// Writable kinds.
@@ -138,4 +141,92 @@ impl DomainsFile {
         }
         Ok(catalog)
     }
+}
+
+/// Domain allowance for one dimension of a role's grants.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Grant<'a> {
+    /// An item domain leaves the role cap unfiltered.
+    Unrestricted,
+    /// Explicitly permitted names.
+    Names(BTreeSet<&'a str>),
+}
+
+impl Grant<'_> {
+    /// Whether this grant contains the given name.
+    #[must_use]
+    pub fn allows(&self, name: &str) -> bool {
+        match self {
+            Self::Unrestricted => true,
+            Self::Names(names) => names.contains(name),
+        }
+    }
+
+    fn intersect<'a>(&self, cap: &'a [String]) -> Grant<'a> {
+        Grant::Names(
+            cap.iter()
+                .map(String::as_str)
+                .filter(|name| self.allows(name))
+                .collect(),
+        )
+    }
+}
+
+/// Tool categories and record kinds granted for a single item.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EffectiveGrant<'a> {
+    /// Callable tool categories.
+    pub tools: Grant<'a>,
+    /// Writable record kinds.
+    pub writes: Grant<'a>,
+}
+
+/// Compute the item allowance before applying role and action-specific checks.
+#[must_use]
+pub fn item_allowance<'a>(item_domains: &[String], catalog: &'a DomainsFile) -> EffectiveGrant<'a> {
+    let domains = if item_domains.is_empty() {
+        std::slice::from_ref(&catalog.default_domain)
+    } else {
+        item_domains
+    };
+    let mut tools = BTreeSet::new();
+    let mut writes = BTreeSet::new();
+    for name in domains {
+        if let Some(domain) = catalog.domains.get(name) {
+            let Some(grants) = &domain.grants else {
+                return EffectiveGrant {
+                    tools: Grant::Unrestricted,
+                    writes: Grant::Unrestricted,
+                };
+            };
+            tools.extend(grants.tools.iter().map(String::as_str));
+            writes.extend(grants.writes.iter().map(String::as_str));
+        }
+    }
+    EffectiveGrant {
+        tools: Grant::Names(tools),
+        writes: Grant::Names(writes),
+    }
+}
+
+/// Intersect the role cap with the union of the item's domain grants.
+#[must_use]
+pub fn effective_grant<'a>(
+    role: &'a super::workflows::Role,
+    item_domains: &[String],
+    catalog: &DomainsFile,
+) -> EffectiveGrant<'a> {
+    let allowance = item_allowance(item_domains, catalog);
+    EffectiveGrant {
+        tools: allowance.tools.intersect(&role.tools),
+        writes: allowance.writes.intersect(&role.writes),
+    }
+}
+
+/// Whether the session holds every domain assigned to the item.
+#[must_use]
+pub fn session_may_claim(session_domains: &[String], item_domains: &[String]) -> bool {
+    item_domains
+        .iter()
+        .all(|domain| session_domains.contains(domain))
 }

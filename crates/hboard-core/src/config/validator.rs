@@ -571,7 +571,6 @@ pub(super) fn validate_domains(cfg: &BoardConfig, dir: &Path) -> Result<(), Stri
             ("068", "default_domain", "must name a domain"),
         ));
     }
-    let explicit = file.is_file();
     for (name, domain) in &domains.domains {
         if name.is_empty()
             || name.len() > 64
@@ -589,17 +588,6 @@ pub(super) fn validate_domains(cfg: &BoardConfig, dir: &Path) -> Result<(), Stri
             ));
         }
         validate_domain(domain, dir, cfg).map_err(|problem| error(name, problem))?;
-        let grants = &domain.grants;
-        if explicit
-            && grants.tools.is_empty()
-            && grants.reads.is_empty()
-            && grants.writes.is_empty()
-        {
-            return Err(error(
-                name,
-                ("077", "grants", "declare at least one tool or record kind"),
-            ));
-        }
     }
     Ok(())
 }
@@ -641,7 +629,9 @@ fn validate_domain(
             return Err(("071", key, "unknown skill directory under skills/"));
         }
     }
-    validate_domain_grants(&domain.grants)?;
+    if let Some(grants) = &domain.grants {
+        validate_domain_grants(grants)?;
+    }
     if domain
         .credentials
         .iter()
@@ -704,7 +694,15 @@ fn credential_name(name: &str) -> bool {
 }
 
 fn validate_domain_grants(grants: &super::domains::DomainGrants) -> Result<(), DomainProblem> {
-    const TOOLS: &[&str] = &["read", "write", "shell", "test", "spec", "coordinate"];
+    const TOOLS: &[&str] = &[
+        "read",
+        "write",
+        "shell",
+        "test",
+        "spec",
+        "coordinate",
+        "land",
+    ];
     if grants
         .tools
         .iter()

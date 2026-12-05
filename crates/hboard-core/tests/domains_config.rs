@@ -104,7 +104,6 @@ fn domain_errors_name_the_setting_and_use_stable_codes() {
             "076",
             "code",
         ),
-        (valid.to_string(), "077", "grants"),
         (
             format!("{valid}    unexpected: true\n"),
             "002",
@@ -152,4 +151,27 @@ fn shipped_catalog_loads_all_five_domains() {
     assert_eq!(config.domains.default_domain, "code");
     let names: Vec<_> = config.domains.domains.keys().map(String::as_str).collect();
     assert_eq!(names, ["code", "growth", "ops", "product", "security"]);
+}
+
+#[test]
+fn absent_and_empty_grants_are_distinct_and_land_is_known() {
+    let dir = Fixture::new();
+    let base = "default_domain: code\ndomains:\n  code: {title: Code, summary: Build, icon: code";
+    for (suffix, expected) in [
+        ("", None),
+        (", grants: {}", Some(Vec::new())),
+        (", grants: {tools: [land]}", Some(vec!["land".into()])),
+    ] {
+        std::fs::write(dir.0.join("domains.yaml"), format!("{base}{suffix}}}\n")).unwrap();
+        let config = BoardConfig::load(&dir.0).unwrap();
+        assert_eq!(
+            config
+                .domains
+                .domains
+                .get("code")
+                .and_then(|domain| domain.grants.as_ref())
+                .map(|grants| grants.tools.clone()),
+            expected
+        );
+    }
 }
