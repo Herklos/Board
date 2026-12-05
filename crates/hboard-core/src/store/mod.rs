@@ -1256,6 +1256,36 @@ pub trait Store: Send + Sync {
         Ok(())
     }
 
+    /// Replace the reported totals and attribute their change to the given UTC report time.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the adapter cannot write.
+    fn set_session_tokens_at(
+        &self,
+        session_id: &str,
+        input: Option<i64>,
+        output: Option<i64>,
+        _at: &str,
+    ) -> Result<(), StoreError> {
+        self.set_session_tokens(session_id, input, output)
+    }
+
+    /// Read daily session usage by role for one domain, including the legacy default fallback.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the adapter cannot read the rollup.
+    fn list_domain_usage_days(
+        &self,
+        _project: &str,
+        _domain: &str,
+        _default_domain: &str,
+        _since: &str,
+    ) -> Result<Vec<telemetry::DomainUsageDay>, StoreError> {
+        Err(StoreError::Backend("domain usage unavailable".into()))
+    }
+
     /// Delete presence rows older than `presence_before` (epoch seconds), keeping the
     /// newest row of each session, and usage hours before `usage_before_hour`.
     ///

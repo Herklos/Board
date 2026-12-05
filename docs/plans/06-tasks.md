@@ -117,7 +117,7 @@ ON HOLD except PL-81 (approved on 2026-12-03). The owner's goal is that nobody r
 | PL-98 | R | M | PL-96 | Done. Plan 13: effective permission (role cap, union of the item's domains), strict multi-domain claims, and inherited workflow filing | Exhaustive permissions, explicit refusals, workflow and product regressions, and [real-daemon and gate evidence](../OVERNIGHT_REPORT_45.md) |
 | PL-99 | R | S | PL-96 | Done. Plan 13: token allowed domains (`hboard enroll --domain`) and narrowing at join (`HBOARD_DOMAINS`) | Tests for refusal, narrowing and one-time assignment of legacy tokens to the configured default |
 | PL-100 | R | M | PL-96 | Done. Plan 13: `GET /v1/domains` and a `domain` filter on the list endpoints | Contract doc and tests; old clients unaffected |
-| PL-101 | R | S | PL-99 | Plan 13: usage attributed to the session's domain | Per-domain counters equal the sum of sessions in a real-daemon test |
+| PL-101 | R | S | PL-99 | Done. Plan 13: 30 UTC days of usage by domain through the read-only API and CLI | Per-domain counters match fixture sessions and items before and after a real-daemon restart |
 | PL-102 | R | M | PL-96 | Plan 13: kinds `goal` and `memory` with the approval flow and deterministic extracts | A memory note is not served before approval |
 | PL-103 | U | M | PL-100 | Plan 13: Domains screens on real data, replacing the sample data | Browser checks on a fixture world with two domains, narrow widths, hostile text |
 | PL-104 | U | S | PL-100 | Plan 13: domain filter on the board, roadmap and Needs you | Filter state in the address; counts match the API |

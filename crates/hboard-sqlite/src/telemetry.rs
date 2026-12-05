@@ -141,6 +141,11 @@ pub(crate) fn prune_telemetry(
         params![usage_before_hour],
     )
     .map_err(sql_err)?;
+    c.execute(
+        "DELETE FROM session_usage_daily WHERE day < substr(?1, 1, 10)",
+        params![usage_before_hour],
+    )
+    .map_err(sql_err)?;
     Ok(())
 }
 
@@ -196,7 +201,7 @@ fn add_one(c: &Connection, delta: &UsageDelta) -> Result<(), StoreError> {
         params![delta.hour, agent_id, delta.tool, delta.calls],
     )
     .map_err(sql_err)?;
-    Ok(())
+    crate::domain_usage::add_calls(c, &delta.hour, &delta.session_id, delta.calls)
 }
 
 pub(crate) fn list_usage_hours(
@@ -246,14 +251,29 @@ pub(crate) fn set_session_tokens(
     session_id: &str,
     input: Option<i64>,
     output: Option<i64>,
+    at: Option<&str>,
 ) -> Result<(), StoreError> {
-    c.execute(
-        "UPDATE sessions SET tokens_input = COALESCE(?2, tokens_input),
+    if input.is_none() && output.is_none() {
+        return Ok(());
+    }
+    c.execute_batch("SAVEPOINT report_tokens")
+        .map_err(sql_err)?;
+    let result =
+        crate::domain_usage::report_tokens(c, at, session_id, input, output).and_then(|()| {
+            c.execute(
+                "UPDATE sessions SET tokens_input = COALESCE(?2, tokens_input),
          tokens_output = COALESCE(?3, tokens_output) WHERE id=?1",
-        params![session_id, input, output],
-    )
-    .map_err(sql_err)?;
-    Ok(())
+                params![session_id, input, output],
+            )
+            .map_err(sql_err)
+        });
+    match result {
+        Ok(_) => c.execute_batch("RELEASE report_tokens").map_err(sql_err),
+        Err(error) => {
+            let _ = c.execute_batch("ROLLBACK TO report_tokens; RELEASE report_tokens");
+            Err(error)
+        }
+    }
 }
 
 /// Migration 16: host details a harness reports at join. No network addresses.

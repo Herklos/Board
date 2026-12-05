@@ -1,13 +1,16 @@
 //! SQLite adapter: the only storage backend in v0.
 
 pub mod content;
+mod domain_usage;
 mod domains;
 mod telemetry;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
-use hboard_core::store::telemetry::{PresenceEvent, SessionTelemetry, UsageDelta, UsageHour};
+use hboard_core::store::telemetry::{
+    DomainUsageDay, PresenceEvent, SessionTelemetry, UsageDelta, UsageHour,
+};
 use hboard_core::store::{
     Agent, Approval, ContentDrift, DocumentPointer, Event, Fact, Hold, LandingLease, Question,
     Record, RecordFilter, ResourceLease, Run, Schedule, Session, SessionLoop, Step, Store,
@@ -159,10 +162,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (18, "papercut quota index", "CREATE INDEX events_papercut_quota
         ON events(project, session_id, at) WHERE kind = 'report_papercut';"),
     (19, "token and session domains", domains::SCOPE_MIGRATION),
+    (20, "daily domain usage", domain_usage::MIGRATION),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -1314,7 +1318,29 @@ impl Store for SqliteStore {
         output: Option<i64>,
     ) -> Result<(), StoreError> {
         let c = self.lock()?;
-        telemetry::set_session_tokens(&c, session_id, input, output)
+        telemetry::set_session_tokens(&c, session_id, input, output, None)
+    }
+
+    fn set_session_tokens_at(
+        &self,
+        session_id: &str,
+        input: Option<i64>,
+        output: Option<i64>,
+        at: &str,
+    ) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        telemetry::set_session_tokens(&c, session_id, input, output, Some(at))
+    }
+
+    fn list_domain_usage_days(
+        &self,
+        project: &str,
+        domain: &str,
+        default_domain: &str,
+        since: &str,
+    ) -> Result<Vec<DomainUsageDay>, StoreError> {
+        let c = self.lock()?;
+        domain_usage::read(&c, project, domain, default_domain, since)
     }
 
     fn set_session_host(
@@ -3068,7 +3094,27 @@ impl Store for TxView<'_> {
         input: Option<i64>,
         output: Option<i64>,
     ) -> Result<(), StoreError> {
-        telemetry::set_session_tokens(self.0, session_id, input, output)
+        telemetry::set_session_tokens(self.0, session_id, input, output, None)
+    }
+
+    fn set_session_tokens_at(
+        &self,
+        session_id: &str,
+        input: Option<i64>,
+        output: Option<i64>,
+        at: &str,
+    ) -> Result<(), StoreError> {
+        telemetry::set_session_tokens(self.0, session_id, input, output, Some(at))
+    }
+
+    fn list_domain_usage_days(
+        &self,
+        project: &str,
+        domain: &str,
+        default_domain: &str,
+        since: &str,
+    ) -> Result<Vec<DomainUsageDay>, StoreError> {
+        domain_usage::read(self.0, project, domain, default_domain, since)
     }
 
     fn set_session_host(

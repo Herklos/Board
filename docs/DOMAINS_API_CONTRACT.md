@@ -187,7 +187,23 @@ the same run.
 {"ok":true,"questions":[{"asked_by_session":"fixture-session","created_at":"2026-12-05T15:54:13Z","id":"question-both","kind":"question","project":"catalog","question":"Can this ship?","record":{"id":"catalog#rec-dbb1e708f89c14a6","kind":"task","status":"open","title":"Both","workflow":"coding-task","domains":["code","product"]},"record_id":"catalog#rec-dbb1e708f89c14a6","state":"passed","step_id":"fixture-step"}]}
 ```
 
-PL-101 will attribute usage per domain.
+`GET /v1/domains/usage?project=<project>&domain=<name>` returns the selected
+`domain` and `days`, keyed by UTC date for today and the previous 29 days.
+Omitting `domain` selects the project's default. Each day has `runs` and a
+`roles` map containing `calls`, `tokens_input`, and `tokens_output` for roles
+with session telemetry. This is a read-only endpoint.
+
+Calls count on the UTC day when made. Token counters are differences between
+cumulative harness reports, counted on the UTC report day; a downward
+correction can yield a negative daily change. Migration 20 places older
+session totals on their UTC join date because their daily split is unknown.
+Runs are grouped by their creation date and follow their item's stored domains. Each member
+of a multi-domain set gets full credit, so summing across domains can
+double-count. An empty stored session domain set counts under the project
+default. No session or record identifiers are returned.
+
+The local CLI exposes the same projection as
+`hboard usage [--domain <name>] [--project <name>] [--url <url>]`.
 
 ## What is not here yet
 

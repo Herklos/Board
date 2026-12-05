@@ -64,6 +64,18 @@ pub struct Cli {
 /// Subcommands of `hboard`.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Read the last 30 UTC days of usage for one domain as JSON.
+    Usage {
+        /// Domain name; defaults to the project's default domain.
+        #[arg(long)]
+        domain: Option<String>,
+        /// Project name when the daemon serves multiple projects.
+        #[arg(long)]
+        project: Option<String>,
+        /// Daemon URL.
+        #[arg(long)]
+        url: Option<String>,
+    },
     /// Run the owner daemon.
     Daemon {
         /// Validate config, build the engine, print ok and exit 0.

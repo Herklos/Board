@@ -987,3 +987,12 @@ current workflow action requires a write but the role and effective item
 allowance provide no write path for that kind. Preserve read-only and
 verification leases. Specify how to handle configuration changes after claim
 before adopting the proposal. PL-98 keeps the existing claim rule.
+
+## DN-130 — Domain usage buckets
+
+Migration 20 assigns existing session totals to the UTC join date because
+their per-session daily split cannot be recovered. New calls count on the UTC
+call date and token snapshot differences on the UTC report date. A downward
+revision is a signed correction. Workflow runs count on the creation date
+against the item's stored domains; a run has no single role. Each matching
+domain receives full credit.

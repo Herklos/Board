@@ -602,8 +602,12 @@ impl Engine {
             report.arch.as_deref(),
             report.harness_version.as_deref(),
         )?;
-        self.store
-            .set_session_tokens(session_id, report.tokens_input, report.tokens_output)
+        self.store.set_session_tokens_at(
+            session_id,
+            report.tokens_input,
+            report.tokens_output,
+            &format_epoch(self.clock.now_epoch()),
+        )
     }
 }
 

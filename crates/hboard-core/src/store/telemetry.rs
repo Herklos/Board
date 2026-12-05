@@ -48,6 +48,21 @@ pub struct UsageHour {
     pub calls: i64,
 }
 
+/// A UTC day's session usage, summed for one role in one domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainUsageDay {
+    /// UTC date, `YYYY-MM-DD`.
+    pub day: String,
+    /// Role reported when joining.
+    pub role: String,
+    /// Calls in this day.
+    pub calls: i64,
+    /// Change in reported input tokens.
+    pub tokens_input: i64,
+    /// Change in reported output tokens.
+    pub tokens_output: i64,
+}
+
 /// Host details and harness-reported counters for one session. Absent values stay `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionTelemetry {

@@ -154,6 +154,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         }
         Commands::Status { json, url } => cmd_status(json, url.as_deref()).await?,
+        Commands::Usage {
+            domain,
+            project,
+            url,
+        } => cmd_usage(domain.as_deref(), project.as_deref(), url.as_deref()).await?,
         Commands::Doctor { project, json } => {
             hboard::first_run::ensure_project_cwd();
             let home = home_dir();
@@ -886,6 +891,35 @@ fn cmd_mirror(action: &MirrorAction) -> Result<(), Box<dyn std::error::Error>> {
         MirrorAction::Run => hboard::mirror::run_mirror(&request)?,
         MirrorAction::Verify => hboard::mirror::verify_mirror(&data_dir)?,
     }
+    Ok(())
+}
+
+async fn cmd_usage(
+    domain: Option<&str>,
+    project: Option<&str>,
+    url: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let url = hboard::up::resolve_url(url);
+    let secret = std::fs::read_to_string(home_dir().join(".hboard/ui-secret"))?;
+    let query: Vec<_> = [("domain", domain), ("project", project)]
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|value| (key, value)))
+        .collect();
+    let response = reqwest::Client::new()
+        .get(format!("{url}/v1/domains/usage"))
+        .query(&query)
+        .header(
+            reqwest::header::COOKIE,
+            format!("hboard_ui={}", secret.trim()),
+        )
+        .send()
+        .await?;
+    let status = response.status();
+    let body: serde_json::Value = response.json().await?;
+    if !status.is_success() {
+        return Err(format!("domain usage: {status}: {body}").into());
+    }
+    stdout_println(format_args!("{}", serde_json::to_string_pretty(&body)?));
     Ok(())
 }
 
