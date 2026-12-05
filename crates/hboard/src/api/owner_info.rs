@@ -534,6 +534,7 @@ struct AgentProject {
     role: String,
     sessions: Vec<AgentSession>,
     unknown_role: bool,
+    allowed_domains: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -560,6 +561,7 @@ struct AgentSession {
     arch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     harness_version: Option<String>,
+    domains: Vec<String>,
 }
 
 fn agent_directory<'a>(
@@ -605,13 +607,14 @@ fn agent_directory<'a>(
             .into_iter()
             .filter(|session| agent.revoked_at.is_none() && session.role == agent.role)
             .map(|session| {
+                let domains = engine.store.session_domains(&session.id)?;
                 let reported = telemetry.get(&session.id).cloned().unwrap_or_default();
                 token_totals.add(reported.tokens_input, reported.tokens_output);
                 let session_tokens = TokenTotals {
                     input: reported.tokens_input,
                     output: reported.tokens_output,
                 };
-                AgentSession {
+                Ok(AgentSession {
                     calls: reported.calls,
                     tokens: session_tokens.to_json(),
                     os: reported.os,
@@ -627,9 +630,10 @@ fn agent_directory<'a>(
                     model: session.model,
                     model_family: session.model_family,
                     started_at: session.joined_at,
-                }
+                    domains,
+                })
             })
-            .collect();
+            .collect::<Result<_, StoreError>>()?;
         let count = sessions.len();
         *session_counts.entry(agent.role.clone()).or_insert(0) += count;
         let revoked = agent
@@ -640,6 +644,7 @@ fn agent_directory<'a>(
         let intervals = agent_intervals(&presence, &agent.id, now, revoked);
         let usage_summary = UsageSummary::from_rows(&usage_rows, &agent.id, now);
         let machine = machine_view(&agent, host);
+        let allowed_domains = engine.store.agent_domains(&agent.id)?;
         identities.push(AgentIdentity {
             uptime: Uptime::from_intervals(&intervals, now).to_json(),
             intervals,
@@ -653,6 +658,7 @@ fn agent_directory<'a>(
             projects: [AgentProject {
                 project: project.clone(),
                 unknown_role: !board.roles.roles.contains_key(&agent.role),
+                allowed_domains,
                 role: agent.role,
                 sessions,
             }],
