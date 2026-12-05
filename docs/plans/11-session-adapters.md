@@ -53,9 +53,9 @@ Adapters, in the order I would build them:
 | Adapter | Kind | Status in this plan |
 | --- | --- | --- |
 | `attach` | passive: the harness connects to the daemon | exists today; only renamed and made explicit |
-| `t3` | drive, through T3 Code | first candidate, after a spike (PL-80) |
+| `t3` | drive, through T3 Code | reopened on 2026-12-05 beside `opencode`: spike PL-80 runs on the owner's Mac mini, where T3 Code is already set up; see "T3 Code, ACP and OpenCode side by side" |
 | `opencode` | drive, through `opencode serve` (HTTP and SSE) | chosen by the owner on 2026-12-04 as the first driving adapter, ahead of `t3`; pin a version; see the section below |
-| `acp` | drive, through the Agent Client Protocol over stdio | later; one adapter would cover every ACP agent |
+| `acp` | drive, through the Agent Client Protocol over stdio | study PL-110 (2026-12-05): one adapter could cover Claude Code, Codex, OpenCode and others |
 | `command` | drive, by spawning an official CLI | plan 09, on hold |
 
 ## What T3 Code is, from what I read on 2026-12-03
@@ -168,6 +168,30 @@ The owner prefers `opencode serve` to a CLI-and-plugin setup and accepts that it
 **Not tried:** a real provider; the real `hboard mcp` handshake and tool calls under `hboard_*` allow rules; what a pending permission does to a session over HTTP; behaviour after a server crash or an OpenCode update; memory use of one server per role; the `/api/...` surface beyond its path list.
 
 The work plan for this adapter, with phases, tasks PL-88 to PL-95 and the PL-87 results, is in [12-opencode-harness.md](12-opencode-harness.md).
+
+## T3 Code, ACP and OpenCode side by side (read on 2026-12-05)
+
+The owner asked whether T3 Code should be supported beside `opencode serve`, and whether something fits better. Desk reading only; nothing below was run. Sources: the T3 Code repository page and its `docs/user/outside-agents.md` and `docs/user/remote-access.md` (stored copies dated 2026-11-24 to 2026-11-28), and the ACP site and registry pages.
+
+| | `opencode serve` | T3 Code | ACP (stdio) |
+| --- | --- | --- | --- |
+| What it is | one agent program that talks to many model providers | a control plane that starts the official agent CLIs on the host (Claude Code, Codex, Cursor, OpenCode, Grok, others, any ACP agent) | an open protocol between a client and an agent program; registry of about 50 agents |
+| What the runner talks to | documented HTTP and SSE, already tried (PL-87) | official: remote MCP with OAuth, and on the host a `t3 thread` command line without OAuth; richer HTTP and WebSocket surfaces exist but are internal | stdio JSON-RPC to one agent program per session |
+| Claude billing | API key (a plan sign-in is not usable by a third party) | the official CLI signed in on the host, so the terms grey zone of plans 09 and 10 stays | adapters wrap the official CLI or SDK, same grey zone as T3 |
+| Permissions | the runner writes explicit allow and deny rules, a pending ask is denied | modes Read only, Supervised, Full; what Supervised asks is unknown | the agent sends permission requests to the client, which can answer deny |
+| Where the owner sees it | HBoard Agents view only | the T3 desktop, web and phone apps, per-thread worktrees | nowhere unless HBoard shows it |
+| Memory | about 0.5 to 1.2 GiB per server | one shared server, one agent program per thread | one agent program per session |
+| Stability | version pinned to 1.19.6 | young, no versioning policy found, internal protocol may change | open spec, several adapters still young |
+| Setup on the owner's Mac mini | needs a provider key and a spend cap | already installed and signed in | nothing installed for HBoard |
+
+Reading of the table, to be tested, not decided:
+
+- **They answer different needs, so both can make sense.** OpenCode is the unattended, multi-model, deterministic route and needs a key. T3 is the visible route on agents the owner already pays for and watches: a driven run appears in the app the owner uses today, which is also how agent threads are started by hand now. The adapter contract is the same four calls, so a second adapter is small if the host command line is enough.
+- **The host command line may remove the hardest part.** Hard part 2 above assumed an OAuth step every 30 days. The remote-access page lists `t3 thread` (start, send, show, list), `t3 status --json` and scoped sessions for the host, which a runner on the same machine can call. PL-80 must show whether that is true and whether a thread started this way gets the token and the MCP entry without a prompt.
+- **ACP may be the better single adapter in the long run**, because T3 itself lists "any ACP agent" and OpenCode, Claude Code and Codex all have ACP adapters. It has no user interface, and a client has to answer file and terminal requests and permission asks. PL-110 studies it before anyone builds it.
+- **T3 as a front for OpenCode is possible** (T3 lists OpenCode as a provider). It adds a layer and removes the explicit permission rules the runner would write, so it is not recommended without a result from PL-80.
+
+Order: PL-80 first (cheap, no key, no spend, the machine is ready), PL-110 beside it, PL-87 and PL-89 as already planned, then PL-111 compares the results and the owner picks the adapter set. PL-84 and PL-88 stay as written; neither starts before PL-111.
 
 ## Things I could not verify
 
