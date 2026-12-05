@@ -707,18 +707,44 @@ fn lock_pid(home: &std::path::Path) -> Option<u32> {
         .ok()
 }
 
-/// The "listening on <addr>" line beyond byte offset `from`, if present.
+/// The last valid readiness address whose marker starts at or after `from`.
 fn scan_new_listening(bytes: &[u8], from: u64) -> Option<String> {
-    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    let start = usize::try_from(from.min(len)).unwrap_or(bytes.len());
-    let tail = bytes.get(start..).unwrap_or(b"");
-    let text = String::from_utf8_lossy(tail);
-    for line in text.lines() {
-        if let Some(a) = line.strip_prefix("listening on ") {
-            return Some(a.trim().to_string());
+    let start = usize::try_from(from).ok()?;
+    // The offset can fall inside a line. Keep its earlier bytes as quote
+    // context, while considering only new markers.
+    let prefix = bytes.get(..start)?;
+    let line_start = prefix
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut last = None;
+
+    for (index, &byte) in bytes.iter().enumerate().skip(line_start) {
+        match byte {
+            b'\n' => {
+                quoted = false;
+                escaped = false;
+            }
+            _ if escaped => escaped = false,
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            b'l' if !quoted && index >= start => {
+                if let Some(after_marker) = bytes[index..].strip_prefix(b"listening on ") {
+                    let text = String::from_utf8_lossy(after_marker);
+                    if let Some(token) = text.split(char::is_whitespace).next() {
+                        if token.parse::<std::net::SocketAddr>().is_ok() {
+                            last = Some(token.to_owned());
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    None
+
+    last
 }
 
 #[cfg(test)]
@@ -751,6 +777,8 @@ mod readiness_tests {
         );
         let log = br#"{"message":"escaped \" listening on 127.0.0.1:5000 here"}"#;
         assert_eq!(scan_new_listening(log, 0), None);
+        let prefix = br#"{"message":""#;
+        assert_eq!(scan_new_listening(log, prefix.len() as u64), None);
     }
 
     #[test]
