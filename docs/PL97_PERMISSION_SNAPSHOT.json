@@ -1,0 +1,637 @@
+{
+  ".hboard": {
+    "builder": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask",
+        "submit"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "Edit(.hboard/worktrees/builder/**)",
+          "Bash(cargo test --workspace)",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask",
+          "mcp__hboard__submit"
+        ],
+        "deny": []
+      },
+      "independent_of": null,
+      "reads": [
+        "spec_row",
+        "task",
+        "vision",
+        "decision",
+        "persona",
+        "design",
+        "experience"
+      ],
+      "skill": "build",
+      "tools": [
+        "read",
+        "write",
+        "shell"
+      ],
+      "worktree": true,
+      "writes": [
+        "task"
+      ]
+    },
+    "planner": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "Bash(hboard validate)",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask"
+        ],
+        "deny": [
+          "Edit"
+        ]
+      },
+      "independent_of": null,
+      "reads": [
+        "spec_row",
+        "roadmap_phase",
+        "task",
+        "decision"
+      ],
+      "skill": "plan",
+      "tools": [
+        "read",
+        "spec"
+      ],
+      "worktree": false,
+      "writes": [
+        "spec_row",
+        "roadmap_phase",
+        "decision"
+      ]
+    },
+    "reviewer": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask",
+        "verify"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "Bash(cargo test --workspace)",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask",
+          "mcp__hboard__verify"
+        ],
+        "deny": [
+          "Edit"
+        ]
+      },
+      "independent_of": "builder",
+      "reads": [
+        "spec_row",
+        "task",
+        "vision",
+        "decision",
+        "persona",
+        "design",
+        "experience"
+      ],
+      "skill": "verify",
+      "tools": [
+        "read",
+        "test"
+      ],
+      "worktree": false,
+      "writes": []
+    }
+  },
+  "examples/hboard": {
+    "builder": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask",
+        "submit"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "Edit(.hboard/worktrees/builder/**)",
+          "Bash(cargo test)",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask",
+          "mcp__hboard__submit"
+        ],
+        "deny": []
+      },
+      "independent_of": null,
+      "reads": [
+        "spec_row",
+        "task",
+        "vision",
+        "decision",
+        "persona",
+        "design",
+        "experience"
+      ],
+      "skill": "build",
+      "tools": [
+        "read",
+        "write",
+        "shell"
+      ],
+      "worktree": true,
+      "writes": [
+        "task"
+      ]
+    },
+    "challenger": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask",
+        "verify"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "Bash(hboard validate)",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask",
+          "mcp__hboard__verify"
+        ],
+        "deny": [
+          "Edit"
+        ]
+      },
+      "independent_of": "roadmapper",
+      "reads": [
+        "roadmap_phase",
+        "epic",
+        "release",
+        "milestone",
+        "risk",
+        "idea",
+        "decision",
+        "task"
+      ],
+      "skill": "verify",
+      "tools": [
+        "read",
+        "test"
+      ],
+      "worktree": false,
+      "writes": []
+    },
+    "critic": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask",
+        "verify"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask",
+          "mcp__hboard__verify"
+        ],
+        "deny": [
+          "Edit"
+        ]
+      },
+      "independent_of": "strategist",
+      "reads": [
+        "vision",
+        "decision",
+        "persona",
+        "design",
+        "experience"
+      ],
+      "skill": "critique",
+      "tools": [
+        "read",
+        "test"
+      ],
+      "worktree": false,
+      "writes": []
+    },
+    "designer": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask",
+        "submit",
+        "propose_document"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "Edit(.hboard/worktrees/**)",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask",
+          "mcp__hboard__submit",
+          "mcp__hboard__propose_document"
+        ],
+        "deny": []
+      },
+      "independent_of": null,
+      "reads": [
+        "vision",
+        "decision",
+        "persona",
+        "design",
+        "experience"
+      ],
+      "skill": "design",
+      "tools": [
+        "read",
+        "write"
+      ],
+      "worktree": false,
+      "writes": [
+        "design",
+        "experience"
+      ]
+    },
+    "planner": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "Bash(hboard validate)",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask"
+        ],
+        "deny": [
+          "Edit"
+        ]
+      },
+      "independent_of": null,
+      "reads": [
+        "spec_row",
+        "roadmap_phase",
+        "task",
+        "decision"
+      ],
+      "skill": "plan",
+      "tools": [
+        "read",
+        "spec"
+      ],
+      "worktree": false,
+      "writes": [
+        "spec_row",
+        "roadmap_phase",
+        "decision"
+      ]
+    },
+    "releaser": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "Bash(hboard validate)",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask"
+        ],
+        "deny": [
+          "Edit"
+        ]
+      },
+      "independent_of": null,
+      "reads": [
+        "roadmap_phase",
+        "epic",
+        "release",
+        "milestone",
+        "task",
+        "decision"
+      ],
+      "skill": "plan",
+      "tools": [
+        "read",
+        "spec"
+      ],
+      "worktree": false,
+      "writes": [
+        "release"
+      ]
+    },
+    "reviewer": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask",
+        "verify"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "Bash(cargo test)",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask",
+          "mcp__hboard__verify"
+        ],
+        "deny": [
+          "Edit"
+        ]
+      },
+      "independent_of": "builder",
+      "reads": [
+        "spec_row",
+        "task",
+        "vision",
+        "decision",
+        "persona",
+        "design",
+        "experience"
+      ],
+      "skill": "verify",
+      "tools": [
+        "read",
+        "test"
+      ],
+      "worktree": false,
+      "writes": []
+    },
+    "roadmapper": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "Bash(hboard validate)",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask"
+        ],
+        "deny": [
+          "Edit"
+        ]
+      },
+      "independent_of": null,
+      "reads": [
+        "roadmap_phase",
+        "epic",
+        "release",
+        "milestone",
+        "risk",
+        "idea",
+        "decision",
+        "task"
+      ],
+      "skill": "plan",
+      "tools": [
+        "read",
+        "spec"
+      ],
+      "worktree": false,
+      "writes": [
+        "roadmap_phase",
+        "epic",
+        "milestone",
+        "risk",
+        "idea"
+      ]
+    },
+    "strategist": {
+      "board_tools": [
+        "join",
+        "claim_next",
+        "heartbeat",
+        "request_approval",
+        "record_learning",
+        "report_papercut",
+        "read_item",
+        "list_items",
+        "add_fact",
+        "ask",
+        "submit",
+        "propose_document"
+      ],
+      "harness_permissions": {
+        "allow": [
+          "Read",
+          "Edit(.hboard/worktrees/**)",
+          "mcp__hboard__join",
+          "mcp__hboard__claim_next",
+          "mcp__hboard__heartbeat",
+          "mcp__hboard__request_approval",
+          "mcp__hboard__record_learning",
+          "mcp__hboard__report_papercut",
+          "mcp__hboard__read_item",
+          "mcp__hboard__list_items",
+          "mcp__hboard__add_fact",
+          "mcp__hboard__ask",
+          "mcp__hboard__submit",
+          "mcp__hboard__propose_document"
+        ],
+        "deny": []
+      },
+      "independent_of": null,
+      "reads": [
+        "vision",
+        "decision",
+        "persona",
+        "design",
+        "experience"
+      ],
+      "skill": "strategize",
+      "tools": [
+        "read",
+        "write"
+      ],
+      "worktree": false,
+      "writes": [
+        "vision",
+        "decision",
+        "persona"
+      ]
+    }
+  }
+}
