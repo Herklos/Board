@@ -2429,7 +2429,16 @@ impl<'a> Pagination<'a> {
         mut rows: Vec<T>,
         cursor: impl FnOnce(&T) -> String,
     ) -> Response {
-        let next_after = if let Some(limit) = self.limit.and_then(|n| usize::try_from(n).ok()) {
+        let next_after = self.trim(&mut rows, cursor);
+        let mut body = json!({ key: rows });
+        if self.is_requested() {
+            insert_field(&mut body, "next_after", json!(next_after));
+        }
+        Json(body).into_response()
+    }
+
+    fn trim<T>(&self, rows: &mut Vec<T>, cursor: impl FnOnce(&T) -> String) -> Option<String> {
+        if let Some(limit) = self.limit.and_then(|n| usize::try_from(n).ok()) {
             if rows.len() > limit {
                 rows.truncate(limit);
                 rows.last().map(cursor)
@@ -2438,12 +2447,7 @@ impl<'a> Pagination<'a> {
             }
         } else {
             None
-        };
-        let mut body = json!({ key: rows });
-        if self.is_requested() {
-            insert_field(&mut body, "next_after", json!(next_after));
         }
-        Json(body).into_response()
     }
 }
 
@@ -2518,7 +2522,7 @@ async fn board(
             .store
             .list_records(&RecordFilter::default())
             .unwrap_or_default();
-        return Json(json!({ "records": records })).into_response();
+        return board_records(&records, false, None);
     }
 
     let project = &engine.config.project;
@@ -2542,11 +2546,32 @@ async fn board(
         .store
         .list_records_page(project, after, pagination.fetch_limit())
     {
-        Ok(records) => pagination.response("records", records, |r| {
-            format!("board:{}:{}", hex::encode(project.as_bytes()), r.id)
-        }),
+        Ok(mut records) => {
+            let next_after = pagination.trim(&mut records, |r| {
+                format!("board:{}:{}", hex::encode(project.as_bytes()), r.id)
+            });
+            board_records(&records, true, next_after)
+        }
         Err(_) => page_store_error(),
     }
+}
+
+fn board_records(records: &[Record], paged: bool, next_after: Option<String>) -> Response {
+    #[derive(serde::Serialize)]
+    struct BoardRecords<'a> {
+        #[serde(flatten)]
+        pagination: std::collections::BTreeMap<&'static str, Option<String>>,
+        records: Vec<crate::RecordOutput<'a>>,
+    }
+    Json(BoardRecords {
+        pagination: if paged {
+            std::collections::BTreeMap::from([("next_after", next_after)])
+        } else {
+            std::collections::BTreeMap::new()
+        },
+        records: records.iter().map(crate::RecordOutput).collect(),
+    })
+    .into_response()
 }
 
 /// C12: shared body extractor for the UI endpoints. Accepts JSON (the CLI and
@@ -2765,6 +2790,18 @@ fn file_owner_record(
     }
 }
 
+#[derive(serde::Serialize)]
+struct RecordDetail<'a> {
+    drifted: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inherited_by: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    questions: Vec<Value>,
+    record: crate::RecordOutput<'a>,
+    steps: Value,
+    verdicts: Value,
+}
+
 async fn record_detail(
     State(state): State<Arc<ApiState>>,
     headers: HeaderMap,
@@ -2792,21 +2829,24 @@ async fn record_detail(
             let inherited_by = state
                 .daemon_config
                 .inherited_by(&rec.project, Some(&rec.kind));
-            let mut view =
-                json!({ "record": rec, "verdicts": verdicts, "steps": steps, "drifted": drifted });
-            if let Some(object) = view.as_object_mut().filter(|_| !inherited_by.is_empty()) {
-                object.insert("inherited_by".into(), json!(inherited_by));
-            }
             let Ok(questions) = engine
                 .store
                 .list_questions_for_record(&engine.config.project, &id)
             else {
                 return question_store_error();
             };
-            if !questions.is_empty() {
-                insert_field(&mut view, "questions", json!(questions));
-            }
-            Json(view).into_response()
+            Json(RecordDetail {
+                drifted,
+                inherited_by,
+                questions: questions
+                    .into_iter()
+                    .map(|question| json!(question))
+                    .collect(),
+                record: crate::RecordOutput(&rec),
+                steps: json!(steps),
+                verdicts: json!(verdicts),
+            })
+            .into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, Json(json!({"error":"not found"}))).into_response(),
     }

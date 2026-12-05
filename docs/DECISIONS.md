@@ -844,3 +844,24 @@ older binary still opens the database. The request key table is shared with
 timing writes. Display text needs no restart, so the response says
 `restart_required: false`. The agents view keeps `title` and `description` as
 the effective text and adds `sources`.
+
+## DN-117 — Store record domains as memberships
+
+Migration 17 adds `record_domains(project, record_id, domain)` and the
+project/domain index. One row per membership lets a record belong to several
+domains without changing the existing records table or using its team field.
+SQLite enforces at least one membership. Board reads aggregate the memberships
+after selecting the page.
+
+The catalog has a single project-wide default. Projects without
+`domains.yaml` use the built-in `default`. The migration writes `default`
+and marks the migrated records for one-time assignment. On the first daemon
+startup with a validated project configuration, those records get that
+project's default and the markers are consumed atomically. Later edits to
+the default affect new records. They preserve previous assignments.
+
+The closed glyph list is `code`, `cycle`, `box`, `chart`, `shield`,
+`server`, `globe`, `flag`, `book`, `spark`, `layers` and `tool`.
+Titles, summaries and ready and done text have a 400-character cap and
+exclude control characters. Credential entries are names. This step
+records metadata and leaves runtime grants and token scope to later tasks.

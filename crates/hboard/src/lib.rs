@@ -48,6 +48,28 @@ impl JsonField for serde_json::Value {
     }
 }
 
+// Keep the existing alphabetical JSON fields and append memberships.
+pub(crate) struct RecordOutput<'a>(pub(crate) &'a hboard_core::store::Record);
+
+impl serde::Serialize for RecordOutput<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap as _;
+
+        let value = serde_json::to_value(self.0).map_err(serde::ser::Error::custom)?;
+        let fields = value
+            .as_object()
+            .ok_or_else(|| serde::ser::Error::custom("expected a record object"))?;
+        let mut map = serializer.serialize_map(Some(fields.len()))?;
+        for (key, value) in fields {
+            if key != "domains" {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.serialize_entry("domains", &self.0.domains)?;
+        map.end()
+    }
+}
+
 use hboard_core::config::daemon::ProjectConfig;
 use hboard_core::config::validator::{validate, Problem};
 use hboard_core::config::workflows::BoardConfig;

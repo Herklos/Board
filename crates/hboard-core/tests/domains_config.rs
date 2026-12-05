@@ -104,6 +104,7 @@ fn domain_errors_name_the_setting_and_use_stable_codes() {
             "076",
             "code",
         ),
+        (valid.to_string(), "077", "grants"),
         (
             format!("{valid}    unexpected: true\n"),
             "002",
@@ -135,10 +136,20 @@ domains:
     summary: Build
     icon: code
     skills: { manager: plan, executor: build, validator: verify }
+    grants: { tools: [read] }
 ",
     )
     .unwrap();
     let config = BoardConfig::load(&dir.0).unwrap();
     assert!(config.roles.roles.is_empty());
     assert_eq!(config.domains.domains.len(), 1);
+}
+
+#[test]
+fn shipped_catalog_loads_all_five_domains() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hboard");
+    let config = BoardConfig::load(&path).unwrap();
+    assert_eq!(config.domains.default_domain, "code");
+    let names: Vec<_> = config.domains.domains.keys().map(String::as_str).collect();
+    assert_eq!(names, ["code", "growth", "ops", "product", "security"]);
 }

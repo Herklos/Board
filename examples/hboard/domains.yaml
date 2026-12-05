@@ -1,0 +1,52 @@
+default_domain: code
+domains:
+  code:
+    title: Code
+    summary: Build and maintain the product.
+    icon: code
+    workflows: [coding-task, spec-change]
+    ready: The spec and acceptance criteria are approved.
+    done: Tests pass and the validator can reproduce the evidence.
+    skills: {manager: plan, executor: build, validator: verify}
+    grants: {tools: [read, write, shell, test], reads: [spec_row, task, decision], writes: [task]}
+    mcp: [hboard]
+  product:
+    title: Product
+    summary: Define and review the product experience.
+    icon: layers
+    workflows: [product-change]
+    ready: The problem and intended outcome are clear.
+    done: The approved document records the decision and evidence.
+    skills: {manager: strategize, executor: design, validator: critique}
+    grants: {tools: [read, write, test], reads: [vision, persona, design, experience, decision], writes: [vision, persona, design, experience, decision]}
+    mcp: [hboard]
+  growth:
+    title: Growth
+    summary: Plan experiments and track their outcomes.
+    icon: chart
+    workflows: [roadmap-change]
+    ready: The experiment has a hypothesis and a success criterion.
+    done: The results and follow-up are recorded.
+    skills: {manager: plan, executor: build, validator: verify}
+    grants: {tools: [read, write], reads: [idea, epic, task], writes: [idea, task]}
+    mcp: [hboard]
+  security:
+    title: Security
+    summary: Track risks and verify safeguards.
+    icon: shield
+    workflows: [coding-task, roadmap-change]
+    ready: The risk and the scope of the safeguard are recorded.
+    done: The safeguard has reproducible verification evidence.
+    skills: {manager: plan, executor: build, validator: verify}
+    grants: {tools: [read, write, test], reads: [risk, spec_row, task], writes: [risk, task]}
+    mcp: [hboard]
+  ops:
+    title: Ops
+    summary: Prepare and supervise releases and maintenance.
+    icon: cycle
+    workflows: [release-prepare, release-run]
+    ready: The release and rollback plan are approved.
+    done: The release is verified in the target environment.
+    skills: {manager: plan, executor: build, validator: verify}
+    grants: {tools: [read, write, shell, test], reads: [release, task], writes: [release, task]}
+    mcp: [hboard]

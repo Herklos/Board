@@ -568,6 +568,7 @@ pub(super) fn validate_domains(cfg: &BoardConfig, dir: &Path) -> Result<(), Stri
             ("068", "default_domain", "must name a domain"),
         ));
     }
+    let explicit = file.is_file();
     for (name, domain) in &domains.domains {
         if name.is_empty()
             || name.len() > 64
@@ -585,6 +586,17 @@ pub(super) fn validate_domains(cfg: &BoardConfig, dir: &Path) -> Result<(), Stri
             ));
         }
         validate_domain(domain, dir, cfg).map_err(|problem| error(name, problem))?;
+        let grants = &domain.grants;
+        if explicit
+            && grants.tools.is_empty()
+            && grants.reads.is_empty()
+            && grants.writes.is_empty()
+        {
+            return Err(error(
+                name,
+                ("077", "grants", "declare at least one tool or record kind"),
+            ));
+        }
     }
     Ok(())
 }
@@ -600,11 +612,7 @@ fn validate_domain(
         ("ready", &domain.ready),
         ("done", &domain.done),
     ] {
-        if text.chars().count() > 400
-            || text
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\t' | '\n'))
-        {
+        if text.chars().count() > 400 || text.chars().any(char::is_control) {
             return Err(("074", key, "use plain text of at most 400 characters"));
         }
     }

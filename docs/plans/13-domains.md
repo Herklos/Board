@@ -1,6 +1,8 @@
 # 13. Domains: three generic roles, work organised by domain
 
-Status: planning only, except the UI sketch of the Domains screens (mock data, see "What exists"). Written on 2026-12-05 from the owner's architecture direction: few agents, many domains, everything attached to at least one domain. Task numbers are proposals until an agent lands them; take the next free number at the time.
+Status: PL-96 configuration and record storage implemented. The Domains screens
+still use mock data. Interaction, permissions and token scope remain in the
+follow-up tasks. Written on 2026-12-05 from the owner's domain architecture.
 
 Plans 04 and 05 added a project-management trio and a product trio next to the dev trio, and the sidebar grew one entry per area (Product, Growth, Security, Ops). This plan replaces that growth with one idea: **a domain is configuration, not a new set of agents.**
 
@@ -25,7 +27,7 @@ What does not change: the project is the unit of storage; a session belongs to o
 
 Open: where the domain filter of a session is set. Compared below, with a recommendation.
 
-## The domain definition (`.hboard/domains.yaml`, proposed)
+## The domain definition (`.hboard/domains.yaml`)
 
 ```yaml
 default_domain: code
@@ -100,6 +102,9 @@ The sidebar entry **Domains** opens a list: one card per domain with its title, 
 Rules for the screens: text from the daemon is shown as text; credential names are shown, values never exist; a change to grants, tools or MCP entries goes through the same approval flow as any content change (decision 8 of the plans README), and until that flow exists the Config tab is read-only and says the file to edit.
 
 ## What exists
+
+PL-96 validates the optional catalog and stores at least one domain per record.
+See [DN-117](../DECISIONS.md#dn-117--store-record-domains-as-memberships).
 
 The sidebar and the Domains screens are sketched in the app with fixed sample domains (code, product, growth, security, ops) and no daemon data. Each screen carries a Draft banner. Nothing is connected. The existing Product screens (documents, theme) and the Project screens (board, roadmap, releases) are unchanged and reachable from the sketch.
 

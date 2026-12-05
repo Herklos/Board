@@ -6,9 +6,9 @@
 //! file. Token hashes and secrets are never exported (the agents table is
 //! not exported at all). --since limits events only.
 
+use crate::RecordOutput;
 use hboard_core::engine::clock::{format_epoch, Clock};
 use hboard_core::store::{Record, Store};
-use serde::ser::SerializeMap as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -44,25 +44,6 @@ fn write_ndjson<T: serde::Serialize>(path: &Path, rows: &[T]) -> Result<(usize, 
 
 fn row<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
-}
-
-struct ExportRecord<'a>(&'a Record);
-
-impl serde::Serialize for ExportRecord<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let value = serde_json::to_value(self.0).map_err(serde::ser::Error::custom)?;
-        let fields = value
-            .as_object()
-            .ok_or_else(|| serde::ser::Error::custom("expected a record object"))?;
-        let mut map = serializer.serialize_map(Some(fields.len()))?;
-        for (key, value) in fields {
-            if key != "domains" {
-                map.serialize_entry(key, value)?;
-            }
-        }
-        map.serialize_entry("domains", &self.0.domains)?;
-        map.end()
-    }
 }
 
 /// Export one project. `since` filters events only (seq > since).
@@ -203,7 +184,7 @@ pub fn export_project(
         from += 1;
     }
 
-    let record_rows: Vec<_> = records.iter().map(ExportRecord).collect();
+    let record_rows: Vec<_> = records.iter().map(RecordOutput).collect();
     let (count, digest) = write_ndjson(&out_dir.join("records.ndjson"), &record_rows)?;
     let mut files = vec![("records.ndjson".into(), count, digest)];
     let mut write = |name: &str, rows: &[Value]| -> Result<(), String> {
