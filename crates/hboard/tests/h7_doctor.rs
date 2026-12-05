@@ -237,6 +237,19 @@ fn doctor_bad_daemon_yaml_fails() {
 }
 
 #[test]
+fn doctor_warns_about_unclassified_roles() {
+    let (home, project) = make_home("unclassified", "127.0.0.1:0");
+    let roles = project.join(".hboard/roles.yaml");
+    let contents = std::fs::read_to_string(&roles).unwrap();
+    std::fs::write(&roles, contents.replacen("class: manager, ", "", 1)).unwrap();
+
+    let checks = run_doctor(&home, None);
+    assert!(has(&checks, &Level::Ok, ".hboard validates"));
+    assert!(has(&checks, &Level::Warn, "role planner has no class"));
+    assert!(!has(&checks, &Level::Warn, "role builder has no class"));
+}
+
+#[test]
 fn doctor_non_loopback_listen_warns() {
     // S4: 0.0.0.0 without listen_all_interfaces is now a hard refusal
     // (E-CFG-043 listen_not_private), so doctor fails on it — stricter than

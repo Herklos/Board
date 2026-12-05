@@ -1120,3 +1120,10 @@ decisions used to plan work. Releaser is a manager: its only write kind is
 not confer independent verification. Roadmapper and strategist remain
 managers even though they author planning and strategy records. Roles with
 independence requirements remain validators.
+
+## DN-174 — Role classification is optional (D13)
+
+A role without `class` is valid and unclassified. An unknown class is rejected
+with E-CFG-078. Doctor reports unclassified roles through its existing warning
+channel. The guard test requires every role in both shipped configurations to
+have a class.

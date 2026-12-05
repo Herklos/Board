@@ -3,7 +3,10 @@
 //! array. Works offline: it opens the project databases directly.
 
 use hboard_core::config::daemon::DaemonConfig;
-use hboard_core::config::{validator::validate, workflows::BoardConfig};
+use hboard_core::config::{
+    validator::validate,
+    workflows::{role_class, BoardConfig},
+};
 use hboard_core::engine::clock::{format_epoch, parse_epoch};
 use hboard_core::store::devices::DeviceStore;
 use hboard_core::store::Store;
@@ -169,6 +172,20 @@ fn check_board_roles(project: &str, dir: &Path, board: &BoardConfig, out: &mut V
         out.push(Check::warn(
             format!("project {project}: role {role} has no description"),
             "add a plain-text description in roles.yaml",
+        ));
+    }
+    let mut unclassified: Vec<_> = board
+        .roles
+        .roles
+        .iter()
+        .filter(|(_, role)| role_class(role).is_none())
+        .map(|(name, _)| name)
+        .collect();
+    unclassified.sort_unstable();
+    for role in unclassified {
+        out.push(Check::warn(
+            format!("project {project}: role {role} has no class"),
+            "set class to manager, executor, or validator to classify this role",
         ));
     }
     let mut undrafted = std::collections::BTreeSet::new();

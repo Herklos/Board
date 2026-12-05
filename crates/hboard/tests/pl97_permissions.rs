@@ -41,6 +41,20 @@ fn role_class_is_optional_and_invalid_values_have_a_config_error() {
 }
 
 #[test]
+fn every_shipped_role_has_a_class() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for dir in [".hboard", "examples/hboard"] {
+        let board = BoardConfig::load(&root.join(dir)).unwrap();
+        for (name, role) in &board.roles.roles {
+            assert!(
+                role_class(role).is_some(),
+                "{dir}: role {name} has no class"
+            );
+        }
+    }
+}
+
+#[test]
 fn shipped_permissions_match_snapshot() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut snapshot = serde_json::Map::new();
