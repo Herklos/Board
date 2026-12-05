@@ -118,3 +118,27 @@ fn domain_errors_name_the_setting_and_use_stable_codes() {
         dir.assert_error(&yaml, &format!("E-CFG-{code}"), key);
     }
 }
+
+#[test]
+fn domain_skills_do_not_require_the_future_roles() {
+    let dir = Fixture::new();
+    for skill in ["plan", "build", "verify"] {
+        std::fs::create_dir_all(dir.0.join("skills").join(skill)).unwrap();
+    }
+    std::fs::write(
+        dir.0.join("domains.yaml"),
+        "
+default_domain: code
+domains:
+  code:
+    title: Code
+    summary: Build
+    icon: code
+    skills: { manager: plan, executor: build, validator: verify }
+",
+    )
+    .unwrap();
+    let config = BoardConfig::load(&dir.0).unwrap();
+    assert!(config.roles.roles.is_empty());
+    assert_eq!(config.domains.domains.len(), 1);
+}
