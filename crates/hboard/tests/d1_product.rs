@@ -2170,6 +2170,10 @@ fn memory_canon_is_approved_deterministic_and_frozen_for_validation() {
             "memory-submit",
         )
         .unwrap();
+    assert_frozen_memory_for_reviewer(&f, task_id, claim.json_field("canon"));
+}
+
+fn assert_frozen_memory_for_reviewer(f: &F, task_id: &str, canon: &Value) {
     f.store
         .create_agent(&Agent {
             id: "memory-reviewer".into(),
@@ -2208,7 +2212,7 @@ fn memory_canon_is_approved_deterministic_and_frozen_for_validation() {
         .unwrap();
     assert_eq!(
         review.json_field("canon"),
-        claim.json_field("canon"),
+        canon,
         "validation receives the frozen selection"
     );
 }
