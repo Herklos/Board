@@ -731,13 +731,18 @@ fn scan_new_listening(bytes: &[u8], from: u64) -> Option<String> {
             b'\\' if quoted => escaped = true,
             b'"' => quoted = !quoted,
             b'l' if !quoted && index >= start => {
-                if let Some(after_marker) = bytes[index..].strip_prefix(b"listening on ") {
-                    let text = String::from_utf8_lossy(after_marker);
-                    if let Some(token) = text.split(char::is_whitespace).next() {
-                        if token.parse::<std::net::SocketAddr>().is_ok() {
-                            last = Some(token.to_owned());
-                        }
-                    }
+                let Some(after_marker) = bytes
+                    .get(index..)
+                    .and_then(|tail| tail.strip_prefix(b"listening on "))
+                else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(after_marker);
+                let Some(token) = text.split(char::is_whitespace).next() else {
+                    continue;
+                };
+                if token.parse::<std::net::SocketAddr>().is_ok() {
+                    last = Some(token.to_owned());
                 }
             }
             _ => {}
@@ -778,7 +783,10 @@ mod readiness_tests {
         let log = br#"{"message":"escaped \" listening on 127.0.0.1:5000 here"}"#;
         assert_eq!(scan_new_listening(log, 0), None);
         let prefix = br#"{"message":""#;
-        assert_eq!(scan_new_listening(log, prefix.len() as u64), None);
+        assert_eq!(
+            scan_new_listening(log, u64::try_from(prefix.len()).unwrap()),
+            None
+        );
     }
 
     #[test]
@@ -801,7 +809,7 @@ mod readiness_tests {
             "{old}listening on invalid listening on 127.0.0.1:4001\nlistening on [::1]:4002 extra\nlistening on invalid"
         );
         assert_eq!(
-            scan_new_listening(log.as_bytes(), old.len() as u64).as_deref(),
+            scan_new_listening(log.as_bytes(), u64::try_from(old.len()).unwrap()).as_deref(),
             Some("[::1]:4002")
         );
     }
