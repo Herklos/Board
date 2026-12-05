@@ -106,7 +106,7 @@ pub(super) async fn list_documents(
         Err(response) => return *response,
     };
     match engine.list_domain_documents(kind, domain) {
-        Ok(value) => Json(value).into_response(),
+        Ok(value) => Json(super::DomainsLast(&value)).into_response(),
         Err(error) => refused(&error),
     }
 }

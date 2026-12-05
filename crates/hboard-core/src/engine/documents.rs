@@ -173,6 +173,7 @@ impl Engine {
                 "revision_id": view.revision_id,
                 "digest": view.digest,
                 "title": view.title,
+                "domains": rec.domains,
             }));
         }
         Ok(serde_json::json!({ "documents": documents }))

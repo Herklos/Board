@@ -265,7 +265,7 @@ mod page_tests {
 const DOMAIN_COUNTS: &str = "
     WITH members AS (
         SELECT d.domain, r.id, r.kind,
-               r.status NOT IN ('done','failed','withdrawn','approved','rejected','released','landed') AS open
+               r.status NOT IN ('done','failed','withdrawn','approved','rejected','released','landed','superseded') AS open
         FROM record_domains d JOIN records r ON r.project=d.project AND r.id=d.record_id
         WHERE d.project=?1
     ), attention AS (
@@ -279,6 +279,7 @@ const DOMAIN_COUNTS: &str = "
         SELECT m.domain, COUNT(DISTINCT s.id) AS sessions
         FROM members m JOIN steps st ON st.record_id=m.id
         JOIN sessions s ON s.id=st.lease_owner
+        JOIN agents a ON a.id=s.agent_id AND a.revoked_at IS NULL AND a.role=s.role
         WHERE st.lease_expires_at>?3 AND s.last_call_at>?2
         GROUP BY m.domain
     )

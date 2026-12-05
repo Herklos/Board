@@ -1560,9 +1560,41 @@ fn slim_step(step: &Step) -> Value {
     })
 }
 
+/// Keep the existing order of JSON object keys and put the added field last.
+struct DomainsLast<'a>(&'a Value);
+
+impl serde::Serialize for DomainsLast<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{SerializeMap as _, SerializeSeq as _};
+        match self.0 {
+            Value::Object(fields) => {
+                let mut map = serializer.serialize_map(Some(fields.len()))?;
+                for (key, value) in fields.iter().filter(|(key, _)| key.as_str() != "domains") {
+                    map.serialize_entry(key, &Self(value))?;
+                }
+                if let Some(domains) = fields.get("domains") {
+                    map.serialize_entry("domains", domains)?;
+                }
+                map.end()
+            }
+            Value::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(&Self(item))?;
+                }
+                seq.end()
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                self.0.serialize(serializer)
+            }
+        }
+    }
+}
+
 /// Record context for the inbox. Omit title and workflow when unavailable.
 fn slim_record(rec: &Record) -> Value {
-    let mut v = json!({ "id": rec.id, "kind": rec.kind, "status": rec.status });
+    let mut v =
+        json!({ "id": rec.id, "kind": rec.kind, "status": rec.status, "domains": rec.domains });
     if let Some(w) = &rec.workflow {
         insert_field(&mut v, "workflow", json!(w));
     }
@@ -1623,6 +1655,8 @@ struct NeedsYouRecord<'a> {
     title: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workflow: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    domains: &'a [String],
 }
 
 /// Slim step nested on an approval. Keys stay in sorted order.
@@ -1849,7 +1883,10 @@ async fn needs_you_all(
             }
         })
         .collect();
-    Json(json!({"projects": projects, "totals": totals})).into_response()
+    Json(DomainsLast(
+        &json!({"projects": projects, "totals": totals}),
+    ))
+    .into_response()
 }
 
 /// C9: holds of this project (record ids carry the project prefix).
@@ -2124,6 +2161,7 @@ fn project_approval<'a>(
             status: rec.status.as_str(),
             title: titles.get(rec.id.as_str()).map(String::as_str),
             workflow: rec.workflow.as_deref(),
+            domains: &rec.domains,
         }),
         state: approval.state.as_str(),
         step: step.map(|step| NeedsYouStep {
@@ -2179,7 +2217,7 @@ fn push_key(out: &mut Vec<u8>, first: &mut bool, key: &[u8]) {
     out.extend_from_slice(key);
 }
 
-fn write_record(out: &mut Vec<u8>, rec: &NeedsYouRecord<'_>) {
+fn write_record(out: &mut Vec<u8>, rec: &NeedsYouRecord<'_>) -> serde_json::Result<()> {
     out.push(b'{');
     let mut first = true;
     push_key(out, &mut first, br#""id":"#);
@@ -2196,7 +2234,12 @@ fn write_record(out: &mut Vec<u8>, rec: &NeedsYouRecord<'_>) {
         push_key(out, &mut first, br#""workflow":"#);
         push_json_str(out, workflow);
     }
+    if !rec.domains.is_empty() {
+        push_key(out, &mut first, br#""domains":"#);
+        serde_json::to_writer(&mut *out, rec.domains)?;
+    }
     out.push(b'}');
+    Ok(())
 }
 
 fn write_step(out: &mut Vec<u8>, step: &NeedsYouStep<'_>) {
@@ -2246,7 +2289,7 @@ fn write_approval(out: &mut Vec<u8>, row: &NeedsYouApproval<'_>) -> Result<(), s
     }
     if let Some(record) = &row.record {
         push_key(out, &mut first, br#""record":"#);
-        write_record(out, record);
+        write_record(out, record)?;
     }
     push_key(out, &mut first, br#""state":"#);
     push_json_str(out, row.state);
@@ -2289,13 +2332,16 @@ fn write_needs_you_body(
     out.extend_from_slice(br#"],"needs_check":"#);
     serde_json::to_writer(&mut out, needs_check)?;
     out.extend_from_slice(br#","holds":"#);
-    serde_json::to_writer(&mut out, holds)?;
+    serde_json::to_writer(&mut out, &holds.iter().map(DomainsLast).collect::<Vec<_>>())?;
     out.extend_from_slice(br#","waiting_spec_rows":"#);
     serde_json::to_writer(&mut out, waiting_spec_rows)?;
     out.extend_from_slice(br#","drift":"#);
     serde_json::to_writer(&mut out, drift)?;
     out.extend_from_slice(br#","questions":"#);
-    serde_json::to_writer(&mut out, questions)?;
+    serde_json::to_writer(
+        &mut out,
+        &questions.iter().map(DomainsLast).collect::<Vec<_>>(),
+    )?;
     out.extend_from_slice(br#","stuck_sessions":"#);
     serde_json::to_writer(&mut out, &stuck_sessions)?;
     out.push(b'}');
@@ -3254,6 +3300,7 @@ fn epic_json(
         "done": finished,
         "progress": { "done": done, "total": total },
         "blockers": epic_blockers(store, epic, by_id),
+        "domains": epic.domains,
     })
 }
 
@@ -3281,6 +3328,7 @@ fn phase_json(
         "horizon": field_text(&fields, "horizon"),
         "order": fields.get("order").cloned().unwrap_or_else(|| json!(0)),
         "epics": epics,
+        "domains": phase.domains,
     })
 }
 
@@ -3436,7 +3484,7 @@ async fn roadmap(
     if pagination.is_requested() {
         insert_field(&mut body, "next_after", json!(next_after));
     }
-    Json(body).into_response()
+    Json(DomainsLast(&body)).into_response()
 }
 
 fn checklist_progress(store: &dyn Store, fields: &Value) -> (i64, i64) {
@@ -3704,7 +3752,9 @@ async fn owner_list_questions(
         Err(response) => return *response,
     };
     match passed_question_items(&engine, domain) {
-        Ok(questions) => Json(json!({"ok": true, "questions": questions})).into_response(),
+        Ok(questions) => {
+            Json(DomainsLast(&json!({"ok": true, "questions": questions}))).into_response()
+        }
         Err(_) => question_store_error(),
     }
 }
