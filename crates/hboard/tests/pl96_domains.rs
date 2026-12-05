@@ -500,3 +500,294 @@ fn log_projection(label: &str, body: &str) {
     use std::io::Write as _;
     writeln!(std::io::stdout().lock(), "{label} {body}").unwrap();
 }
+
+fn permission_token(fixture: &Fixture, role: &str, machine: &str, domains: &str) -> String {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args([
+            "token",
+            "create",
+            "--project",
+            "catalog",
+            "--role",
+            role,
+            "--machine",
+            machine,
+            "--domain",
+            domains,
+        ])
+        .env("HOME", &fixture.0)
+        .current_dir(fixture.0.join("catalog"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "token creation failed");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("token: "))
+        .unwrap()
+        .into()
+}
+
+impl Daemon {
+    async fn permission_call(&self, token: &str, tool: &str, key: &str, body: Value) -> Value {
+        reqwest::Client::new()
+            .post(format!("{}/v1/call/{tool}", self.base))
+            .header("X-HBoard-Project", "catalog")
+            .bearer_auth(token)
+            .header("Idempotency-Key", key)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    async fn permission_join(&self, token: &str, role: &str, model: &str, key: &str) -> String {
+        let response = self
+            .permission_call(
+                token,
+                "join",
+                key,
+                json!({
+                    "harness": "test", "model": model, "role": role, "team": "implementation",
+                }),
+            )
+            .await;
+        assert_eq!(response.json_field("ok"), &json!(true), "{response}");
+        response
+            .json_field("result")
+            .json_field("session_id")
+            .as_str()
+            .unwrap()
+            .into()
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the real daemon flow follows one item through its lifecycle"
+)]
+#[expect(
+    clippy::print_stdout,
+    reason = "nocapture provides redacted wire evidence for the report"
+)]
+async fn effective_permissions_with_shipped_catalog() {
+    let fixture = Fixture::new("effective-permissions");
+    let daemon = fixture.start().await;
+    let narrow_token = permission_token(&fixture, "builder", "narrow", "code");
+    let wide_token = permission_token(&fixture, "builder", "wide", "code,ops");
+    let verifier_token = permission_token(&fixture, "reviewer", "verifier", "code,ops");
+    let releaser_token = permission_token(&fixture, "releaser", "releaser", "code,ops");
+    let narrow = daemon
+        .permission_join(&narrow_token, "builder", "claude", "join-narrow")
+        .await;
+    let wide = daemon
+        .permission_join(&wide_token, "builder", "claude", "join-wide")
+        .await;
+    let verifier = daemon
+        .permission_join(&verifier_token, "reviewer", "gpt", "join-verifier")
+        .await;
+    let releaser = daemon
+        .permission_join(&releaser_token, "releaser", "claude", "join-releaser")
+        .await;
+    let both = daemon
+        .file("catalog", "Both", Some(json!(["code", "ops"])))
+        .await;
+    let single = daemon
+        .file("catalog", "Single", Some(json!(["code"])))
+        .await;
+    let store = fixture.store("catalog");
+    let mut legacy = store.get_session(&wide).unwrap();
+    legacy.id = "legacy-session".into();
+    store.create_session(&legacy).unwrap();
+    assert_eq!(
+        store.session_domains(&legacy.id).unwrap(),
+        Vec::<String>::new()
+    );
+    let denied = daemon
+        .permission_call(
+            &narrow_token,
+            "claim_next",
+            "deny-claim",
+            json!({
+                "session_id": narrow, "record_id": id(&both)
+            }),
+        )
+        .await;
+    assert_eq!(
+        denied.json_field("error").json_field("code"),
+        &json!("domain_not_held")
+    );
+    assert_eq!(
+        denied.json_field("error").json_field("rule"),
+        &json!("Item domains [code, ops] are not all held by session domains [code].")
+    );
+    let legacy_denied = daemon
+        .permission_call(
+            &wide_token,
+            "claim_next",
+            "deny-legacy-claim",
+            json!({
+                "session_id": legacy.id, "record_id": id(&both)
+            }),
+        )
+        .await;
+    assert_eq!(legacy_denied, denied);
+    let next = daemon
+        .permission_call(
+            &narrow_token,
+            "claim_next",
+            "next",
+            json!({
+                "session_id": narrow
+            }),
+        )
+        .await;
+    assert_eq!(
+        next.json_field("result").json_field("record_id"),
+        id(&single)
+    );
+    let claim = daemon
+        .permission_call(
+            &wide_token,
+            "claim_next",
+            "wide-claim",
+            json!({
+                "session_id": wide, "record_id": id(&both)
+            }),
+        )
+        .await;
+    assert_eq!(
+        claim.json_field("result").json_field("record_id"),
+        id(&both)
+    );
+    let step = claim.json_field("result").json_field("step_id");
+    let submit = daemon
+        .permission_call(
+            &wide_token,
+            "submit",
+            "submit",
+            json!({
+                "session_id": wide, "step_id": step, "commit": "abc123", "evidence": json!({"check": "cargo test", "exit_code": 0}).to_string(),
+            }),
+        )
+        .await;
+    assert_eq!(submit.json_field("ok"), &json!(true), "{submit}");
+    let self_verify = daemon
+        .permission_call(
+            &wide_token,
+            "verify",
+            "self-verify",
+            json!({
+                "session_id": wide, "step_id": step, "decision": "accept",
+            }),
+        )
+        .await;
+    assert_eq!(
+        self_verify.json_field("error").json_field("code"),
+        &json!("self_verify")
+    );
+    let finish = daemon
+        .permission_call(
+            &verifier_token,
+            "verify",
+            "verify",
+            json!({
+                "session_id": verifier, "step_id": step, "decision": "accept",
+            }),
+        )
+        .await;
+    assert_eq!(finish.json_field("ok"), &json!(true), "{finish}");
+
+    let mut release = store.get_record(id(&single)).unwrap();
+    release.kind = "release".into();
+    release.run_id = None;
+    release.id = "catalog#release-code".into();
+    store.create_record(&release).unwrap();
+    let read = daemon
+        .permission_call(
+            &releaser_token,
+            "read_item",
+            "read-release",
+            json!({
+                "session_id": releaser, "record_id": release.id,
+            }),
+        )
+        .await;
+    assert_eq!(
+        read.json_field("result")
+            .json_field("record")
+            .json_field("kind"),
+        "release"
+    );
+    let denied_write = daemon.permission_call(&releaser_token, "add_fact", "deny-release", json!({
+        "session_id": releaser, "record_id": release.id, "kind": "note", "text": "Release evidence",
+    })).await;
+    assert_eq!(
+        denied_write.json_field("error").json_field("code"),
+        &json!("domain_grant_denied")
+    );
+    release.id = "catalog#release-code-ops".into();
+    release.domains.push("ops".into());
+    store.create_record(&release).unwrap();
+    let union_write = daemon.permission_call(&releaser_token, "add_fact", "allow-release", json!({
+        "session_id": releaser, "record_id": release.id, "kind": "note", "text": "Release evidence",
+    })).await;
+    assert_eq!(union_write.json_field("ok"), &json!(true), "{union_write}");
+    println!("explicit claim refusal: {denied}");
+    println!(
+        "wide claim: {}",
+        json!({"ok": claim.json_field("ok"), "record_id": id(&both)})
+    );
+    println!("write refusal: {denied_write}");
+}
+
+#[tokio::test]
+async fn domain_refusals_use_names_and_absent_grants_lift_the_item_allowance() {
+    let fixture = Fixture::new("effective-unrestricted");
+    let catalog = fixture.0.join("catalog/.hboard/domains.yaml");
+    let yaml = std::fs::read_to_string(&catalog).unwrap();
+    let yaml = yaml.replace("title: Code", r#"title: '<script>alert("title")</script>'"#);
+    std::fs::write(
+        catalog,
+        format!("{yaml}  open: {{title: Open, summary: Unrestricted, icon: box}}\n"),
+    )
+    .unwrap();
+    let daemon = fixture.start().await;
+    let token = permission_token(&fixture, "releaser", "release-fixture", "code,open");
+    let session = daemon
+        .permission_join(&token, "releaser", "claude", "join")
+        .await;
+    let task = daemon
+        .file("catalog", "Source", Some(json!(["code"])))
+        .await;
+    let store = fixture.store("catalog");
+    let mut record = store.get_record(id(&task)).unwrap();
+    record.kind = "release".into();
+    record.run_id = None;
+
+    for (name, domains, expected) in [
+        ("restricted", vec!["code".into()], false),
+        ("mixed", vec!["code".into(), "open".into()], true),
+    ] {
+        record.id = format!("catalog#{name}");
+        record.domains = domains;
+        store.create_record(&record).unwrap();
+        let reply = daemon.permission_call(&token, "add_fact", name, json!({
+            "session_id": session, "record_id": record.id, "kind": "note", "text": "Release evidence",
+        })).await;
+        assert_eq!(reply.json_field("ok"), &json!(expected));
+        if !expected {
+            assert_eq!(
+                reply.json_field("error").json_field("code"),
+                "domain_grant_denied"
+            );
+            assert_eq!(
+                reply.json_field("error").json_field("rule"),
+                "Write kind \"release\" is denied on item domains [code]."
+            );
+        }
+    }
+}

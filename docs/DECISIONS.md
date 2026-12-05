@@ -941,3 +941,26 @@ the record and token schema and retains the scope of each join independently of
 later token changes. Pre-migration sessions have no recorded scope. The agents
 views show the stored sets. Claim and item permissions continue to follow the
 existing rules until PL-98 applies the session scope.
+
+## DN-123 — Item domain grants combine by union and claims require every domain
+
+The item's allowance is the union of its domains' grants. An omitted
+`grants` block leaves the role cap unfiltered for the item, including when
+the only domain is the built-in `default`. An explicit grants block has empty
+allowlists for its missing lists. E-CFG-077 is retired. E-CFG-072 still rejects
+unknown tool categories and accepts `land`.
+
+A session's existing role authorization caps the allowance for item tool
+categories and write kinds. Refusals return `domain_grant_denied` with the
+denied category or kind and the item domain names. Reads retain existing
+visibility. The domain `reads` list remains catalog documentation. Tool
+discovery retains the role's list, with item checks at call time.
+
+Claim eligibility requires every item domain in the session's effective set.
+Queue scans skip unmatched work. An explicit refusal returns `domain_not_held`
+with the item and session domain names. A legacy session with no stored set
+holds only the project's current default domain. Independence remains per item.
+
+The owner still needs to decide whether an agent session should see only items
+with at least one shared domain. Keep existing visibility while assessing how
+shared references and cross-domain coordination would work with that filter.

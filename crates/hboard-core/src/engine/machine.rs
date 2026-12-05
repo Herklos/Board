@@ -63,6 +63,14 @@ impl From<ToolError> for EngineError {
 /// Result of a successful tool call.
 pub type CallResult = serde_json::Value;
 
+fn optional_record(store: &dyn Store, id: &str) -> Result<Option<Record>, EngineError> {
+    match store.get_record(id) {
+        Ok(record) => Ok(Some(record)),
+        Err(StoreError::NotFound(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn err(code: &str, rule: &str, next: &str) -> EngineError {
     EngineError::Tool(ToolError {
         code: code.to_string(),
@@ -431,6 +439,55 @@ impl Engine {
             note: None,
             created_at: Some(self.now()),
         }
+    }
+
+    pub(super) fn effective_session_domains(
+        &self,
+        store: &dyn Store,
+        session_id: &str,
+    ) -> Result<Vec<String>, EngineError> {
+        let mut domains = store.session_domains(session_id)?;
+        if domains.is_empty() {
+            domains.push(self.config.board.domains.default_domain.clone());
+        }
+        Ok(domains)
+    }
+
+    pub(super) fn item_domains<'a>(&'a self, record: &'a Record) -> &'a [String] {
+        if record.domains.is_empty() {
+            std::slice::from_ref(&self.config.board.domains.default_domain)
+        } else {
+            &record.domains
+        }
+    }
+
+    pub(super) fn require_item_grants(
+        &self,
+        record: &Record,
+        tool: Option<&str>,
+        write: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let domains = self.item_domains(record);
+        let allowance = crate::config::domains::item_allowance(domains, &self.config.board.domains);
+        let denied = tool
+            .filter(|name| !allowance.tools.allows(name))
+            .map(|name| ("Tool category", name))
+            .or_else(|| {
+                write
+                    .filter(|name| !allowance.writes.allows(name))
+                    .map(|name| ("Write kind", name))
+            });
+        if let Some((dimension, name)) = denied {
+            return Err(err(
+                "domain_grant_denied",
+                &format!(
+                    "{dimension} {name:?} is denied on item domains [{}].",
+                    domains.join(", ")
+                ),
+                "Use an item whose domains grant this operation.",
+            ));
+        }
+        Ok(())
     }
 
     fn can_write_product(&self, role: &str, kind: &str) -> bool {
@@ -1009,6 +1066,23 @@ impl Engine {
             return Ok(r);
         }
         let sess = self.session(store, session_id)?;
+        let domains = self.effective_session_domains(store, session_id)?;
+        if let Some(id) = record_id {
+            if let Some(record) = optional_record(store, id)? {
+                let item_domains = self.item_domains(&record);
+                if !crate::config::domains::session_may_claim(&domains, item_domains) {
+                    return Err(err(
+                        "domain_not_held",
+                        &format!(
+                            "Item domains [{}] are not all held by session domains [{}].",
+                            item_domains.join(", "),
+                            domains.join(", "),
+                        ),
+                        "Use a session that holds every item domain.",
+                    ));
+                }
+            }
+        }
         self.renew_leases(store, session_id)?;
 
         // Per-harness cap.
@@ -1037,7 +1111,7 @@ impl Engine {
         for mut step in queued {
             // Read-only filters shared with peek_work. Resource acquisition
             // stays the next step, including the DN-92 older-waiter check.
-            match super::eligibility::select_queued(self, store, &step, record_id)? {
+            match super::eligibility::select_queued(self, store, &step, record_id, &domains)? {
                 super::eligibility::QueuedSelect::Open => {}
                 super::eligibility::QueuedSelect::PassOver => continue,
                 super::eligibility::QueuedSelect::Blocked(block) => {
@@ -1111,7 +1185,7 @@ impl Engine {
         let verifying = store.list_steps_by_state(&self.config.project, "verifying")?;
         for mut step in verifying {
             match super::eligibility::select_verifying(
-                self, store, &step, &sess.role, &sess.team, record_id,
+                self, store, &step, &sess.role, &sess.team, record_id, &domains,
             )? {
                 super::eligibility::VerifyingSelect::Open => {}
                 super::eligibility::VerifyingSelect::PassOver
@@ -1774,6 +1848,7 @@ impl Engine {
                 "Use a role whose writes list includes this kind.",
             ));
         }
+        self.require_item_grants(&rec, Some("write"), Some(&rec.kind))?;
         if let Some(d) = &rec.frozen_digest {
             let canon = canon::frozen_canon(store, &rec)?;
             let current = canon::bar_digest(&rec, canon.as_ref());
@@ -1801,12 +1876,12 @@ impl Engine {
         // C7: a step directly followed by a file entry must submit evidence
         // with a valid items array; otherwise bad_evidence, no state change.
         if let Some(flow) = &flow {
-            if matches!(
-                step.flow_index
-                    .checked_add(1)
-                    .and_then(|next| nth(&flow.flow, next)),
-                Some(crate::config::workflows::FlowEntry::File(_))
-            ) {
+            if let Some(crate::config::workflows::FlowEntry::File(file)) = step
+                .flow_index
+                .checked_add(1)
+                .and_then(|next| nth(&flow.flow, next))
+            {
+                self.require_item_grants(&rec, None, Some(&file.file.kind))?;
                 let ok = serde_json::from_str::<serde_json::Value>(&evidence)
                     .ok()
                     .and_then(|v| v.get("items").and_then(|i| i.as_array()).cloned())
@@ -2006,6 +2081,7 @@ impl Engine {
             ));
         }
         let rec = store.get_record(&step.record_id)?;
+        self.require_item_grants(&rec, Some("test"), None)?;
         let commit = step.commit_sha.clone().unwrap_or_default();
         let digest = rec.frozen_digest.unwrap_or_default();
 
@@ -2270,7 +2346,11 @@ impl Engine {
                 "Claim the step first.",
             ));
         }
-        if step.name.ends_with(".triage") && store.get_record(&step.record_id)?.kind == "papercut" {
+        let record = store.get_record(&step.record_id)?;
+        if record.kind == "papercut" {
+            self.require_item_grants(&record, None, Some("papercut"))?;
+        }
+        if step.name.ends_with(".triage") && record.kind == "papercut" {
             return self.triage_papercut(store, &mut step, session_id, &summary, key);
         }
         self.check_approval_limit(store)?;
@@ -2513,6 +2593,11 @@ impl Engine {
         )?;
         let text = sanitize_text(text);
         let _sess = self.session(store, session_id)?;
+        if let Some(id) = record_id {
+            if let Some(record) = optional_record(store, id)? {
+                self.require_item_grants(&record, None, Some("learning"))?;
+            }
+        }
         let now = self.now();
         let id = format!("{}#L{}", self.config.project, self.uid(""));
         let rec = Record {
@@ -4381,6 +4466,9 @@ impl Engine {
             return Ok(r);
         }
         let _sess = self.session(store, session_id)?;
+        if let Some(record) = optional_record(store, record_id)? {
+            self.require_item_grants(&record, Some("land"), None)?;
+        }
         let now_ep = self.clock.now_epoch();
         let existing = store.get_landing_lease(&self.config.project, trunk)?;
         if let Some(l) = existing {
@@ -4567,6 +4655,8 @@ impl Engine {
                 "Use the role named by the land entry.",
             ));
         }
+        let record = store.get_record(&step.record_id)?;
+        self.require_item_grants(&record, Some("land"), None)?;
         let later = store
             .list_steps_for_record(&step.record_id)?
             .iter()
@@ -4829,6 +4919,8 @@ impl Engine {
                 ));
             }
         }
+        let record = store.get_record(record_id)?;
+        self.require_item_grants(&record, None, Some(&record.kind))?;
         let fact = crate::store::Fact {
             id: self.uid("fact"),
             record_id: record_id.to_string(),
@@ -5271,6 +5363,11 @@ impl Engine {
         if !self.role_coordinates(&sess.role) {
             return Err(Self::not_coordinator());
         }
+        let question = store
+            .get_question(question_id)
+            .map_err(|_err| Self::no_question())?;
+        let record = store.get_record(&question.record_id)?;
+        self.require_item_grants(&record, Some("coordinate"), None)?;
         self.renew_leases(store, session_id)?;
         self.finish_answer(
             store,
@@ -5398,6 +5495,8 @@ impl Engine {
         let mut q = store
             .get_question(question_id)
             .map_err(|_err| Self::no_question())?;
+        let record = store.get_record(&q.record_id)?;
+        self.require_item_grants(&record, Some("coordinate"), None)?;
         if q.state == "passed" {
             return Ok(serde_json::json!({
                 "question_id": q.id,

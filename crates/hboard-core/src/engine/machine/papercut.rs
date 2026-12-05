@@ -166,7 +166,10 @@ impl Engine {
         }
         let source = self.papercut_source(store, &session, body)?;
         let domains = match &source {
-            Some(record) => record.domains.clone(),
+            Some(record) => {
+                self.require_item_grants(record, None, Some("papercut"))?;
+                record.domains.clone()
+            }
             None => self.record_domains(None)?,
         };
         let (role, team) = self.papercut_triage(&session.team);

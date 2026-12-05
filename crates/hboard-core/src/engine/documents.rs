@@ -451,6 +451,11 @@ impl Engine {
                 "Supply domains when filing a new document.",
             ));
         }
+        if let Some(record) = &existing {
+            if draft.session_id.is_some() {
+                self.require_item_grants(record, Some("write"), Some(&draft.kind))?;
+            }
+        }
         let guard_record = existing.clone().unwrap_or_else(|| {
             open_record(
                 &self.config.project,

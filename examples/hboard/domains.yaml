@@ -8,7 +8,7 @@ domains:
     ready: The spec and acceptance criteria are approved.
     done: Tests pass and the validator can reproduce the evidence.
     skills: {manager: plan, executor: build, validator: verify}
-    grants: {tools: [read, write, shell, test], reads: [spec_row, task, decision], writes: [task]}
+    grants: {tools: [read, write, shell, test], reads: [spec_row, task, decision], writes: [task, spec_row]}
     mcp: [hboard]
   product:
     title: Product
@@ -28,7 +28,7 @@ domains:
     ready: The experiment has a hypothesis and a success criterion.
     done: The results and follow-up are recorded.
     skills: {manager: plan, executor: build, validator: verify}
-    grants: {tools: [read, write], reads: [idea, epic, task], writes: [idea, task]}
+    grants: {tools: [read, write, test], reads: [idea, epic, task], writes: [roadmap_phase, epic, milestone, risk, idea, task]}
     mcp: [hboard]
   security:
     title: Security
@@ -38,7 +38,7 @@ domains:
     ready: The risk and the scope of the safeguard are recorded.
     done: The safeguard has reproducible verification evidence.
     skills: {manager: plan, executor: build, validator: verify}
-    grants: {tools: [read, write, test], reads: [risk, spec_row, task], writes: [risk, task]}
+    grants: {tools: [read, write, test], reads: [risk, spec_row, task], writes: [roadmap_phase, epic, milestone, risk, idea, task]}
     mcp: [hboard]
   ops:
     title: Ops

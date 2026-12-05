@@ -17,7 +17,10 @@ Each entry has `name`, `title`, `summary`, `icon`, `workflows`, `ready`,
 Render `title`, `summary`, `ready` and `done` as text. The catalog validator
 caps each at 400 characters and rejects control characters. `icon` names a glyph
 from the validator's closed list. `skills` maps each configured role to a skill
-directory. `grants` has the arrays `tools`, `reads` and `writes`. `workflows`,
+directory. `grants` has the arrays `tools`, `reads` and `writes`. The catalog
+always returns the three arrays. In project configuration, an omitted
+`grants` leaves the role cap unfiltered, and omitted lists inside a declared
+`grants` block are empty. The `reads` array is documentation only. `workflows`,
 `mcp` and `credentials` are arrays of names. Credentials come from the validated
 catalog name list, with no lookup into the environment or harness.
 
@@ -102,7 +105,8 @@ Catalog response excerpt with the first domain retained.
           "test"
         ],
         "writes": [
-          "task"
+          "task",
+          "spec_row"
         ]
       },
       "icon": "code",
@@ -187,5 +191,5 @@ PL-101 will attribute usage per domain.
 
 ## What is not here yet
 
-- Claim enforcement of session domain scope (PL-98).
+- Domain-based agent read visibility.
 - Goals and memory (PL-102).

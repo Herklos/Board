@@ -196,7 +196,8 @@ pub fn build_engine(
 /// `pass_up`, product write -> `propose_document`, neither -> neither (planner);
 /// every role gets the `All` tools, including experimental `ask`. Landing tools
 /// require an explicit `land` capability. Loop tools stay out of generated grants (DN-84).
-/// The shipped examples do not list `coordinate`.
+/// The shipped examples do not list `coordinate`. Item domain grants are
+/// enforced at call time and do not filter the role listing.
 #[must_use]
 pub fn board_tools_for(role: &hboard_core::config::workflows::Role) -> Vec<String> {
     use hboard_mcp::tools::{ToolGate, TOOLS};

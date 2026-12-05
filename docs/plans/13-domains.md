@@ -65,11 +65,13 @@ domains:
 
 For one call by a session on one item:
 
-1. The session's role gives the cap: its `tools`, `reads` and `writes`.
-2. The item's domains give the allowance: the union of the `grants` of each of its domains.
-3. The effective grant is the intersection of the cap and the allowance.
-4. A session may claim an item only if the item's domains are all in the session's domain set. A session limited to `code` cannot claim a `code`+`ops` item; tagging an item with a second domain therefore never gives a narrower session more power.
-5. The independence rule is unchanged and is checked per item.
+1. The role supplies the existing tool, read and write caps.
+2. Take the union of the item's domain grants. An omitted `grants` leaves the role cap unfiltered for the whole item. Within a declared `grants` block, omitted lists are empty. A project without a catalog has the built-in unrestricted `default` domain.
+3. Intersect the allowance with the existing role authorization for the tool category and write kind. Item calls can return `domain_grant_denied` at call time. Item reads, lists and the shim's `tools/list` retain their existing visibility and role behavior. The catalog's `grants.reads` is documentation only. Calls without an item keep their existing authorization.
+4. A session must hold every domain of an item to claim it. Queue scans skip other items. An explicit claim returns `domain_not_held` with the item and session domain names. Legacy sessions with no stored domains hold only the current project default.
+5. The independence rule still applies per item.
+
+Open visibility decision: should agent sessions see only items that share a domain with the session? Keep current visibility until the owner decides.
 
 What this cannot limit: the harness's own shell, network and credentials. HBoard sees only its MCP tools and record kinds. That is why the session filter below is a real boundary only when paired with a separate harness profile per domain (plan 12, `runner.yaml`).
 
@@ -84,7 +86,7 @@ What this cannot limit: the harness's own shell, network and credentials. HBoard
 
 **Recommendation: D.** The filter is a security boundary, so the authority must be where the agent cannot edit it: the token, set by the owner with `hboard enroll`. The convenient choice per instance, which domain this session serves today, is a narrowing of that set at join, and the runner or the enrolled harness files write it. A token with no domains is refused (every token names at least one), and `hboard doctor` lists, per token, the allowed set and the sessions narrowing it. This reuses the existing path where a token's role is validated at join (plan 08) and records the effective set in the daemon. Legacy tokens receive only the validated project's default at their first daemon start after migration. Later catalog additions and default changes preserve that assignment.
 
-PL-99 validates, stores and reports these scopes. PL-98 will enforce the session scope on claims and apply the effective item permissions described above.
+PL-99 validates, stores and reports these scopes. PL-98 enforces the session scope on claims and applies the effective item permissions described above.
 
 ## The Domains screens
 
@@ -117,7 +119,7 @@ The sidebar and the Domains screens are sketched in the app with fixed sample do
 | --- | --- | --- | --- | --- | --- |
 | PL-96 | R | M | none | Done. Optional catalog with coded validation and a membership table backfilled to the project default | Validator, daemon restart, single-statement reads and mirror restore tests |
 | PL-97 | R | M | PL-96 | The three-role trio in the example config, skills chosen by role and domain, migration notes from the PM and product trios, old role names kept working for one release | `hboard validate` passes on the example; each old role's reads and writes are covered by a domain grant |
-| PL-98 | R | M | PL-96 | Effective permission as described, with the claim rule for several domains | Property test: a session never gains a grant it would not have on every domain of the item; claim refused with a code when a domain is missing |
+| PL-98 | R | M | PL-96 | Effective permission as described, with the claim rule for several domains | Exhaustive role-cap intersection with the union of item domains, plus tests for queue skipping and explicit claim refusal when a domain is missing |
 | PL-99 | R | S | PL-96 | Done. Token allowed domains (`hboard enroll --domain`, stored with the token) and narrowing at join (`HBOARD_DOMAINS`), refused outside the allowed set; doctor lists both | Tests for refusal, narrowing and one-time assignment of legacy tokens to the configured default |
 | PL-100 | R | M | PL-96 | Done. `GET /v1/domains` (config summary and counts) and a `domain` filter on the list endpoints (records, roadmap, decisions, needs-you) | Contract doc, tests, old clients unaffected |
 | PL-101 | R | S | PL-99 | Usage attributed to the session's domain (calls, tokens, runs per day, 30 days) | Counters per domain match the sum of sessions in a real-daemon test |

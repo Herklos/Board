@@ -67,15 +67,10 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-065 | An inheritance rule has an empty kinds list | List at least one product kind |
 | E-CFG-066 | A project lists a source more than once | Combine the kinds under one source rule |
 | E-CFG-067 | An inheritance rule contains an unknown key | Use the keys `from` and `kinds` |
-| E-CFG-068 | The default domain is absent from the catalog | Name a declared domain in `default_domain` |
-| E-CFG-069 | A domain name is invalid | Use lowercase ASCII letters, digits and hyphens |
-| E-CFG-070 | A domain references an unknown workflow | Name a configured workflow |
-| E-CFG-071 | A domain references an unknown skill directory | Use a directory under `skills/` |
-| E-CFG-072 | A domain grant references an unknown tool category or record kind | Use known names. Tool categories include `read`, `write`, `shell`, `test`, `spec`, `coordinate` and `land` |
-| E-CFG-073 | A domain references an unknown icon | Use a glyph from the domain icon list |
-| E-CFG-074 | Domain text is too long or contains control characters | Use plain text within 400 characters |
-| E-CFG-075 | A credential name is invalid | List credential names within 64 characters |
-| E-CFG-076 | A domain file has a duplicate YAML key | Remove the duplicate key |
 
-E-CFG-077 is retired. Omit `grants` to leave the role cap unfiltered.
-An explicit `grants: {}` declares three empty allowlists.
+### Domain grants
+
+The former empty-grants error (077) is retired. Omit `grants` to leave the
+role cap unfiltered. An explicit `grants: {}` declares three empty allowlists.
+Unknown tool categories and record kinds still receive the unknown-grant
+error (072). The tool category list includes `land`.

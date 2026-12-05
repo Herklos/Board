@@ -180,6 +180,7 @@ fn scan(engine: &Engine, store: &dyn Store, session_id: &str) -> Result<Peek, En
             next: "Call join first and keep the session id.".into(),
         })
     })?;
+    let domains = engine.effective_session_domains(store, session_id)?;
     let project = engine.config.project.as_str();
     let now = engine.clock.now_string();
     let independent = engine
@@ -229,6 +230,7 @@ fn scan(engine: &Engine, store: &dyn Store, session_id: &str) -> Result<Peek, En
             independent,
             &now,
             &queued,
+            &domains,
             &mut extra,
             &mut claimable,
             &mut held_back,
@@ -240,6 +242,7 @@ fn scan(engine: &Engine, store: &dyn Store, session_id: &str) -> Result<Peek, En
                 store,
                 &session.role,
                 &session.team,
+                &domains,
                 &now,
                 &mut extra,
                 &mut claimable,
@@ -269,17 +272,28 @@ fn classify_queued(
     independent: bool,
     now: &str,
     queued: &[Step],
+    domains: &[String],
     extra: &mut std::collections::HashMap<String, i64>,
     claimable: &mut u32,
     held_back: &mut u32,
     stopped: &mut bool,
 ) -> Result<(), EngineError> {
     for step in queued {
-        match queued_candidate(engine, store, model_family, independent, now, step, extra)? {
+        match queued_candidate(
+            engine,
+            store,
+            model_family,
+            independent,
+            now,
+            step,
+            extra,
+            domains,
+        )? {
             Candidate::Claim => {
                 *claimable = claimable.saturating_add(1);
                 note_uses(store, step, extra);
             }
+            Candidate::Skip => {}
             Candidate::Held => *held_back = held_back.saturating_add(1),
             Candidate::Fatal => {
                 *stopped = true;
@@ -299,6 +313,7 @@ fn classify_verifying(
     store: &dyn Store,
     role: &str,
     team: &str,
+    domains: &[String],
     now: &str,
     extra: &mut std::collections::HashMap<String, i64>,
     claimable: &mut u32,
@@ -306,7 +321,7 @@ fn classify_verifying(
 ) -> Result<(), EngineError> {
     let verifying = store.list_steps_by_state(&engine.config.project, "verifying")?;
     for step in verifying {
-        match select_verifying(engine, store, &step, role, team, None)? {
+        match select_verifying(engine, store, &step, role, team, None, domains)? {
             VerifyingSelect::PassOver => continue,
             VerifyingSelect::Held => {
                 *held_back = held_back.saturating_add(1);
@@ -356,18 +371,22 @@ pub(crate) fn select_queued(
     store: &dyn Store,
     step: &Step,
     record_id: Option<&str>,
+    domains: &[String],
 ) -> Result<QueuedSelect, EngineError> {
     if let Some(wanted) = record_id {
         if step.record_id != wanted {
             return Ok(QueuedSelect::PassOver);
         }
     }
+    let record = store.get_record(&step.record_id)?;
+    if !crate::config::domains::session_may_claim(domains, engine.item_domains(&record)) {
+        return Ok(QueuedSelect::PassOver);
+    }
     if store.get_hold(&step.record_id)?.is_some()
         || store.get_hold(&format!("team:{}", step.team))?.is_some()
     {
         return Ok(QueuedSelect::Blocked(None));
     }
-    let record = store.get_record(&step.record_id)?;
     if after_pending(store, &record) {
         return Ok(QueuedSelect::Blocked(Some(tool_err(
             "after_pending",
@@ -401,6 +420,7 @@ pub(crate) fn select_verifying(
     role: &str,
     team: &str,
     record_id: Option<&str>,
+    domains: &[String],
 ) -> Result<VerifyingSelect, EngineError> {
     if step.team != team {
         return Ok(VerifyingSelect::PassOver);
@@ -410,16 +430,15 @@ pub(crate) fn select_verifying(
             return Ok(VerifyingSelect::PassOver);
         }
     }
-    let matches = verification_role(engine, store, step).as_deref() == Some(role);
-    if store.get_hold(&step.record_id)?.is_some() {
-        return Ok(if matches {
-            VerifyingSelect::Held
-        } else {
-            VerifyingSelect::PassOver
-        });
-    }
-    if !matches {
+    if verification_role(engine, store, step).as_deref() != Some(role) {
         return Ok(VerifyingSelect::PassOver);
+    }
+    let record = store.get_record(&step.record_id)?;
+    if !crate::config::domains::session_may_claim(domains, engine.item_domains(&record)) {
+        return Ok(VerifyingSelect::PassOver);
+    }
+    if store.get_hold(&step.record_id)?.is_some() {
+        return Ok(VerifyingSelect::Held);
     }
     Ok(VerifyingSelect::Open)
 }
@@ -434,6 +453,7 @@ fn tool_err(code: &str, rule: &str, next: &str) -> EngineError {
 
 enum Candidate {
     Claim,
+    Skip,
     Held,
     Fatal,
 }
@@ -444,6 +464,10 @@ enum Resource {
     Fatal,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "queued selection uses the same inputs as the claim"
+)]
 fn queued_candidate(
     engine: &Engine,
     store: &dyn Store,
@@ -452,10 +476,12 @@ fn queued_candidate(
     now: &str,
     step: &Step,
     extra: &std::collections::HashMap<String, i64>,
+    domains: &[String],
 ) -> Result<Candidate, EngineError> {
     let record = store.get_record(&step.record_id)?;
-    match select_queued(engine, store, step, None)? {
-        QueuedSelect::Blocked(_) | QueuedSelect::PassOver => return Ok(Candidate::Held),
+    match select_queued(engine, store, step, None, domains)? {
+        QueuedSelect::Blocked(_) => return Ok(Candidate::Held),
+        QueuedSelect::PassOver => return Ok(Candidate::Skip),
         QueuedSelect::Open => {}
     }
     match resources_of(engine, store, step, now, extra)? {
