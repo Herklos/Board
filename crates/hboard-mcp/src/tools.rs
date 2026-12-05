@@ -213,6 +213,7 @@ pub fn board_tool_definitions(include_experimental: bool) -> Vec<Value> {
             "join" => props(&json!({
                 "harness": {"type":"string"}, "model": {"type":"string"}, "model_family": {"type":"string"},
                 "team": {"type":"string"}, "role": {"type":"string"},
+                "domains": {"type":"array", "items":{"type":"string"}, "minItems":1},
                 "os": {"type":"string"}, "arch": {"type":"string"}, "harness_version": {"type":"string"},
                 "tokens_input": {"type":"integer"}, "tokens_output": {"type":"integer"}
             })),

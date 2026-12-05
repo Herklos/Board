@@ -568,8 +568,40 @@ impl Engine {
         role: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
+        self.join_with_domains(token, harness, model, model_family, team, role, key, None)
+    }
+
+    /// Join with an optional domain narrowing.
+    ///
+    /// # Errors
+    /// Refuses unknown or unauthorized domain names and propagates store errors.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
+    pub fn join_with_domains(
+        &self,
+        token: &str,
+        harness: &str,
+        model: &str,
+        model_family: Option<&str>,
+        team: &str,
+        role: &str,
+        key: &str,
+        domains: Option<&serde_json::Value>,
+    ) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
-            self.join_inner(store, token, harness, model, model_family, team, role, key)
+            self.join_inner(
+                store,
+                token,
+                harness,
+                model,
+                model_family,
+                team,
+                role,
+                key,
+                domains,
+            )
         })
     }
 
@@ -587,6 +619,7 @@ impl Engine {
         team: &str,
         role: &str,
         key: &str,
+        domains: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
         if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
@@ -635,6 +668,7 @@ impl Engine {
                 )
             })?,
         };
+        let scope = self.join_domains(store, &agent.id, domains)?;
         let now = self.now();
         let session = Session {
             id: self.uid("sess"),
@@ -649,6 +683,7 @@ impl Engine {
             last_call_at: now.clone(),
         };
         store.create_session(&session)?;
+        store.set_session_domains(&self.config.project, &session.id, &scope)?;
         self.record_joined(store, &session)?;
         store.update_agent_seen(&agent.id, &now)?;
         let tools = self
@@ -677,6 +712,69 @@ impl Engine {
             Some(&result.to_string()),
         )?;
         Ok(result)
+    }
+
+    fn join_domains(
+        &self,
+        store: &dyn Store,
+        agent_id: &str,
+        requested: Option<&serde_json::Value>,
+    ) -> Result<Vec<String>, EngineError> {
+        let allowed = store.agent_domains(agent_id)?;
+        let effective = if let Some(requested) = requested {
+            let invalid = || {
+                err(
+                    "invalid_domains",
+                    "A session must request a nonempty array of domain names.",
+                    "Choose one or more domains allowed by the token.",
+                )
+            };
+            let names = requested.as_array().ok_or_else(invalid)?;
+            let mut effective = std::collections::BTreeSet::new();
+            for entry in names {
+                effective.insert(entry.as_str().ok_or_else(invalid)?.trim().to_owned());
+            }
+            if effective.is_empty() {
+                return Err(invalid());
+            }
+            effective.into_iter().collect()
+        } else {
+            allowed.clone()
+        };
+        if effective
+            .iter()
+            .any(|name| !self.config.board.domains.domains.contains_key(name))
+        {
+            return Err(err(
+                "unknown_domain",
+                "The session scope includes a name absent from the project domain catalog.",
+                "Use domain names from domains.yaml.",
+            ));
+        }
+        let denied: Vec<_> = effective
+            .iter()
+            .filter(|name| !allowed.contains(name))
+            .map(String::as_str)
+            .collect();
+        if !denied.is_empty() {
+            return Err(err(
+                "domain_not_allowed",
+                &format!(
+                    "Requested domains outside the token scope: {}. Allowed domains: {}.",
+                    denied.join(", "),
+                    allowed.join(", ")
+                ),
+                "Choose one or more domains allowed by the token.",
+            ));
+        }
+        if effective.is_empty() {
+            return Err(err(
+                "invalid_domains",
+                "This token has no stored domain authority.",
+                "Start the daemon with a valid project configuration.",
+            ));
+        }
+        Ok(effective)
     }
 
     /// Get a session and renew its activity.

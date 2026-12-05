@@ -250,6 +250,32 @@ async fn maybe_autostart(url: &str) -> Option<String> {
     None
 }
 
+fn env_domains(value: &str) -> Vec<&str> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn tool_arguments(req: &Value, name: &str) -> Value {
+    let mut args = req
+        .pointer("/params/arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if name == "join" {
+        if let (Ok(value), Some(args)) = (std::env::var("HBOARD_DOMAINS"), args.as_object_mut()) {
+            let domains = env_domains(&value);
+            if !domains.is_empty() {
+                args.insert("domains".into(), json!(domains));
+            }
+        }
+    }
+    args
+}
+
 /// Run the shim loop on stdin/stdout.
 ///
 /// # Errors
@@ -412,10 +438,7 @@ async fn handle_inner(
                 .pointer("/params/name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let args = req
-                .pointer("/params/arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let args = tool_arguments(req, name);
             let key = uuid_v4();
             let resp = call_daemon(url, name, &args, token, project, &key).await;
             match resp {
@@ -528,4 +551,16 @@ async fn call_daemon(
 
 fn uuid_v4() -> String {
     format!("{:032x}", rand::random::<u128>())
+}
+
+#[cfg(test)]
+mod domain_tests {
+    use super::env_domains;
+
+    #[test]
+    fn environment_domains_are_trimmed_and_deduplicated() {
+        assert_eq!(env_domains(" product, code, code, "), ["code", "product"]);
+        assert_eq!(env_domains("code,Code"), ["Code", "code"]);
+        assert_eq!(env_domains(""), Vec::<&str>::new());
+    }
 }
