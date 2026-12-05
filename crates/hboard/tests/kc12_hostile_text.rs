@@ -1108,8 +1108,22 @@ fn assert_ndjson_lines(path: &Path) {
         path.display()
     );
     for line in text.lines() {
-        let v: serde_json::Value = serde_json::from_str(line).unwrap();
-        let again = serde_json::to_string(&v).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let again = if path
+            .file_name()
+            .is_some_and(|name| name == "records.ndjson")
+        {
+            let domains = v.as_object_mut().unwrap().remove("domains").unwrap();
+            assert!(
+                domains.as_array().is_some_and(|names| !names.is_empty()),
+                "{line}"
+            );
+            let core = serde_json::to_string(&v).unwrap();
+            let prefix = core.strip_suffix('}').unwrap();
+            format!(r#"{prefix},"domains":{domains}}}"#)
+        } else {
+            serde_json::to_string(&v).unwrap()
+        };
         assert_eq!(
             again,
             line,

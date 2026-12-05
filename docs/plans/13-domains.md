@@ -112,7 +112,7 @@ The sidebar and the Domains screens are sketched in the app with fixed sample do
 
 | Id | Owner | Size | After | What | Done when |
 | --- | --- | --- | --- | --- | --- |
-| PL-96 | R | M | none | `domains.yaml` schema and validator with codes (unknown role, unknown workflow, empty grants, icon outside the closed list, credential value instead of a name); `domain` field on records with a migration that gives every existing record the default domain | Validator tests per code; an existing project loads unchanged; no record is left without a domain |
+| PL-96 | R | M | none | Done. Optional catalog with coded validation and a membership table backfilled to the project default | Validator, daemon restart, single-statement reads and mirror restore tests |
 | PL-97 | R | M | PL-96 | The three-role trio in the example config, skills chosen by role and domain, migration notes from the PM and product trios, old role names kept working for one release | `hboard validate` passes on the example; each old role's reads and writes are covered by a domain grant |
 | PL-98 | R | M | PL-96 | Effective permission as described, with the claim rule for several domains | Property test: a session never gains a grant it would not have on every domain of the item; claim refused with a code when a domain is missing |
 | PL-99 | R | S | PL-96 | Token allowed domains (`hboard enroll --domain`, stored with the token) and narrowing at join (`HBOARD_DOMAINS`), refused outside the allowed set; doctor lists both | Tests for refusal, narrowing and old tokens (migrated to the default domain) |

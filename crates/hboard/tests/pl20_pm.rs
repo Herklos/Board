@@ -1315,6 +1315,7 @@ fn doctor_warns_when_pm_kinds_have_no_drafter() {
 
     let bare = root.join("bare");
     copy_dir(&examples(), &bare.join(".hboard"));
+    std::fs::remove_file(bare.join(".hboard/domains.yaml")).unwrap();
     for name in [
         "roadmap-change.yaml",
         "release-prepare.yaml",

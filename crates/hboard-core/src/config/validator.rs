@@ -674,16 +674,30 @@ fn valid_domain_skill(dir: &Path, skill: &str) -> bool {
 
 fn credential_name(name: &str) -> bool {
     let mut bytes = name.bytes();
-    let lower = name.to_ascii_lowercase();
-    name.len() <= 64
-        && bytes
+    if name.len() > 64
+        || !bytes
             .next()
             .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        && !(name.len() >= 16
-            && ["akia", "asia", "aiza", "xox", "ghp_", "github_pat_", "sk_"]
-                .iter()
-                .any(|prefix| lower.starts_with(prefix)))
+        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    let key_prefixes = [
+        "akia",
+        "asia",
+        "aiza",
+        "xox",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "sk_",
+    ];
+    !(name.len() >= 16 && key_prefixes.iter().any(|prefix| lower.starts_with(prefix))
+        || name.len() >= 24 && name.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 fn validate_domain_grants(grants: &super::domains::DomainGrants) -> Result<(), DomainProblem> {

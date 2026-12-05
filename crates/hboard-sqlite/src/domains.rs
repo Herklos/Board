@@ -139,7 +139,12 @@ mod tests {
              VALUES ('legacy','board','task','open','{}','[]','team','flow','run','digest','{}',12,'created','updated')",
             [],
         ).unwrap();
-        crate::run_migrations(&conn, None, crate::MIGRATIONS.split_last().unwrap().1, 16).unwrap();
+        let old_migrations: Vec<_> = crate::MIGRATIONS
+            .iter()
+            .copied()
+            .filter(|(version, _, _)| *version <= 16)
+            .collect();
+        crate::run_migrations(&conn, None, &old_migrations, 16).unwrap();
         let columns = || -> Vec<rusqlite::types::Value> {
             conn.query_row("SELECT * FROM records WHERE id = 'legacy'", [], |row| {
                 (0..row.as_ref().column_count())

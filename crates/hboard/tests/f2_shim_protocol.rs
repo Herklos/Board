@@ -243,17 +243,16 @@ fn codex_comment_names_role() {
     // The codex TOML comment must name the role, not the skill.
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
-    let tmp =
-        std::env::temp_dir().join(format!("hboard-codex-{}", N.fetch_add(1, Ordering::SeqCst)));
+    let tmp = std::env::temp_dir().join(format!(
+        "hboard-codex-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst),
+    ));
     let dst = tmp.join(".hboard");
-    let _ = std::fs::create_dir_all(&dst);
-    let src =
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join("examples/hboard");
-    let _ = std::fs::create_dir_all(&dst);
-    for entry in std::fs::read_dir(&src).unwrap() {
-        let e = entry.unwrap();
-        let _ = std::fs::copy(e.path(), dst.join(e.file_name()));
-    }
+    std::fs::create_dir_all(&dst).unwrap();
+    let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("examples/hboard/roles.yaml");
+    std::fs::copy(src, dst.join("roles.yaml")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_hboard"))
         .args(["grants", "reviewer", "--harness", "codex"])
         .current_dir(&tmp)

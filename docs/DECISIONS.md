@@ -854,7 +854,7 @@ SQLite enforces at least one membership. Board reads aggregate the memberships
 after selecting the page.
 
 The catalog has a single project-wide default. Projects without
-`domains.yaml` use the built-in `default`. The migration writes `default`
+a domain catalog use the built-in `default`. The migration writes `default`
 and marks the migrated records for one-time assignment. On the first daemon
 startup with a validated project configuration, those records get that
 project's default and the markers are consumed atomically. Later edits to

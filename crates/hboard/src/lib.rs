@@ -59,7 +59,7 @@ impl serde::Serialize for RecordOutput<'_> {
         let fields = value
             .as_object()
             .ok_or_else(|| serde::ser::Error::custom("expected a record object"))?;
-        let mut map = serializer.serialize_map(Some(fields.len()))?;
+        let mut map = serializer.serialize_map(None)?;
         for (key, value) in fields {
             if key != "domains" {
                 map.serialize_entry(key, value)?;

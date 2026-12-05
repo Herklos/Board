@@ -39,7 +39,7 @@ pub struct Record {
     /// When the record was last written, RFC 3339 UTC from the daemon clock.
     pub updated_at: String,
     /// Domain memberships, in lexical order when read from the store.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub domains: Vec<String>,
 }
 

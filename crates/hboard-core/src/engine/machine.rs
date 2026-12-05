@@ -2448,7 +2448,7 @@ impl Engine {
         let session = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         self.run_tx(|store| {
-            let rec = store
+            let mut rec = store
                 .get_record(record_id)
                 .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
             let verdicts = store.list_verdicts_for_record(record_id)?;
@@ -2462,6 +2462,8 @@ impl Engine {
                 })
                 .collect();
             let canon = canon::frozen_canon(store, &rec)?;
+            // Keep the existing tool payload while owner and export reads expose memberships.
+            rec.domains.clear();
             let mut result = serde_json::json!({
                 "record": rec,
                 "verdicts": verdicts,
@@ -2544,7 +2546,10 @@ impl Engine {
             team: team.map(std::string::ToString::to_string),
             limit,
         };
-        let recs = store.list_records(&filter)?;
+        let mut recs = store.list_records(&filter)?;
+        for record in &mut recs {
+            record.domains.clear();
+        }
         Ok(serde_json::json!({ "records": recs }))
     }
 

@@ -34,33 +34,24 @@ fn fixture() -> Fixture {
         Arc::<FakeClock>::clone(&clock),
         EngineConfig::default(),
     );
-    // Register two agents (builder + reviewer tokens).
-    store
-        .create_agent(&Agent {
-            id: "builder-laptop".into(),
-            role: "builder".into(),
-            machine: "laptop".into(),
-            token_hash: hash_token("builder-token"),
-            last_seen_at: None,
-            project: String::new(),
-            created_at: None,
-            revoked_at: None,
-            memberships: None,
-        })
-        .unwrap();
-    store
-        .create_agent(&Agent {
-            id: "reviewer-laptop".into(),
-            role: "reviewer".into(),
-            machine: "laptop".into(),
-            token_hash: hash_token("reviewer-token"),
-            last_seen_at: None,
-            project: String::new(),
-            created_at: None,
-            revoked_at: None,
-            memberships: None,
-        })
-        .unwrap();
+    for (role, id, token) in [
+        ("builder", "builder-laptop", "builder-token"),
+        ("reviewer", "reviewer-laptop", "reviewer-token"),
+    ] {
+        store
+            .create_agent(&Agent {
+                id: id.into(),
+                role: role.into(),
+                machine: "laptop".into(),
+                token_hash: hash_token(token),
+                last_seen_at: None,
+                project: String::new(),
+                created_at: None,
+                revoked_at: None,
+                memberships: None,
+            })
+            .unwrap();
+    }
     // One task record with a queued builder step and a queued reviewer step.
     let rec = Record {
         id: "default#1".into(),
