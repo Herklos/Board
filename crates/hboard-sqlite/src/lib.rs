@@ -158,10 +158,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (17, "record domains", domains::MIGRATION),
     (18, "papercut quota index", "CREATE INDEX events_papercut_quota
         ON events(project, session_id, at) WHERE kind = 'report_papercut';"),
+    (19, "token and session domains", domains::SCOPE_MIGRATION),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -1145,6 +1146,31 @@ impl Store for SqliteStore {
     fn list_runs(&self) -> Result<Vec<Run>, StoreError> {
         let c = self.lock()?;
         list_runs(&c)
+    }
+
+    fn agent_domains(&self, agent_id: &str) -> Result<Vec<String>, StoreError> {
+        let c = self.lock()?;
+        domains::agent_domains(&c, agent_id)
+    }
+
+    fn set_agent_domains(&self, agent_id: &str, scope: &[String]) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        domains::set_agent_domains(&c, agent_id, scope)
+    }
+
+    fn session_domains(&self, session_id: &str) -> Result<Vec<String>, StoreError> {
+        let c = self.lock()?;
+        domains::session_domains(&c, session_id)
+    }
+
+    fn set_session_domains(
+        &self,
+        project: &str,
+        session_id: &str,
+        scope: &[String],
+    ) -> Result<(), StoreError> {
+        let c = self.lock()?;
+        domains::set_session_domains(&c, project, session_id, scope)
     }
 
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
@@ -2913,6 +2939,27 @@ impl Store for TxView<'_> {
 
     fn list_runs(&self) -> Result<Vec<Run>, StoreError> {
         list_runs(self.0)
+    }
+
+    fn agent_domains(&self, agent_id: &str) -> Result<Vec<String>, StoreError> {
+        domains::agent_domains(self.0, agent_id)
+    }
+
+    fn set_agent_domains(&self, agent_id: &str, scope: &[String]) -> Result<(), StoreError> {
+        domains::set_agent_domains(self.0, agent_id, scope)
+    }
+
+    fn session_domains(&self, session_id: &str) -> Result<Vec<String>, StoreError> {
+        domains::session_domains(self.0, session_id)
+    }
+
+    fn set_session_domains(
+        &self,
+        project: &str,
+        session_id: &str,
+        scope: &[String],
+    ) -> Result<(), StoreError> {
+        domains::set_session_domains(self.0, project, session_id, scope)
     }
 
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {

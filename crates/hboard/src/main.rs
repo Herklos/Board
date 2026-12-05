@@ -2140,7 +2140,7 @@ async fn run_daemon(
             cfg.roles_library.as_deref(),
         ) {
             Ok(mut config) => {
-                store.assign_legacy_record_domains(
+                store.assign_legacy_domains(
                     &project_cfg.name,
                     &config.board.domains.default_domain,
                 )?;

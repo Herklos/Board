@@ -35,6 +35,92 @@ pub(crate) const MIGRATION: &str = "
     END;
 ";
 
+pub(crate) const SCOPE_MIGRATION: &str = "
+    CREATE TABLE agent_domains (
+        project TEXT NOT NULL,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        domain TEXT NOT NULL CHECK (domain <> ''),
+        PRIMARY KEY(project, agent_id, domain)
+    );
+    CREATE TABLE session_domains (
+        project TEXT NOT NULL,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        domain TEXT NOT NULL CHECK (domain <> ''),
+        PRIMARY KEY(project, session_id, domain)
+    );
+    CREATE TRIGGER agent_domains_on_create
+    AFTER INSERT ON agents BEGIN
+        INSERT INTO agent_domains VALUES (NEW.project, NEW.id, 'default');
+    END;
+";
+
+fn read_scope(conn: &Connection, sql: &str, id: &str) -> Result<Vec<String>, StoreError> {
+    let mut statement = conn.prepare(sql).map_err(sql_err)?;
+    let rows = statement
+        .query_map([id], |row| row.get(0))
+        .map_err(sql_err)?;
+    rows.collect::<Result<_, _>>().map_err(sql_err)
+}
+
+pub(crate) fn agent_domains(conn: &Connection, id: &str) -> Result<Vec<String>, StoreError> {
+    read_scope(
+        conn,
+        "SELECT domain FROM agent_domains WHERE agent_id = ?1 ORDER BY domain",
+        id,
+    )
+}
+
+pub(crate) fn session_domains(conn: &Connection, id: &str) -> Result<Vec<String>, StoreError> {
+    read_scope(
+        conn,
+        "SELECT domain FROM session_domains WHERE session_id = ?1 ORDER BY domain",
+        id,
+    )
+}
+
+fn scope_json(scope: &[String]) -> Result<String, StoreError> {
+    if scope.is_empty() {
+        return Err(StoreError::Conflict("last_domain".into()));
+    }
+    Ok(serde_json::to_string(scope)?)
+}
+
+pub(crate) fn set_agent_domains(
+    conn: &Connection,
+    id: &str,
+    scope: &[String],
+) -> Result<(), StoreError> {
+    let scope = scope_json(scope)?;
+    conn.execute(
+        "INSERT INTO agent_domains
+         SELECT agents.project, agents.id, value FROM agents, json_each(?2)
+         WHERE agents.id = ?1 ON CONFLICT DO NOTHING",
+        params![id, scope],
+    )
+    .map_err(sql_err)?;
+    conn.execute(
+        "DELETE FROM agent_domains WHERE agent_id = ?1
+         AND domain NOT IN (SELECT value FROM json_each(?2))",
+        params![id, scope],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
+pub(crate) fn set_session_domains(
+    conn: &Connection,
+    project: &str,
+    id: &str,
+    scope: &[String],
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO session_domains SELECT ?1, ?2, value FROM json_each(?3)",
+        params![project, id, scope_json(scope)?],
+    )
+    .map_err(sql_err)?;
+    Ok(())
+}
+
 pub(crate) fn replace_memberships(
     conn: &Connection,
     project: &str,
@@ -91,11 +177,7 @@ impl SqliteStore {
     ///
     /// # Errors
     /// Returns a store error if the assignment cannot be committed.
-    pub fn assign_legacy_record_domains(
-        &self,
-        project: &str,
-        domain: &str,
-    ) -> Result<(), StoreError> {
+    pub fn assign_legacy_domains(&self, project: &str, domain: &str) -> Result<(), StoreError> {
         let mut conn = self.lock()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -121,6 +203,14 @@ impl SqliteStore {
             [project],
         )
         .map_err(sql_err)?;
+        tx.execute(
+            "INSERT INTO agent_domains
+             SELECT project, id, ?2 FROM agents
+             WHERE (project = ?1 OR project = '')
+             AND NOT EXISTS (SELECT 1 FROM agent_domains WHERE agent_id = agents.id)",
+            params![project, domain],
+        )
+        .map_err(sql_err)?;
         tx.commit().map_err(sql_err)
     }
 }
@@ -128,6 +218,33 @@ impl SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_token_scopes_are_assigned_once() {
+        let conn = Connection::open_in_memory().unwrap();
+        let old_migrations = &crate::MIGRATIONS[..18];
+        crate::run_migrations(&conn, None, old_migrations, 18).unwrap();
+        conn.execute_batch(
+            "INSERT INTO agents (id, role, machine, token_hash, project)
+             VALUES ('first','builder','one','first-fixture','board'),
+                    ('second','builder','two','second-fixture','board');",
+        )
+        .unwrap();
+        crate::run_migrations(&conn, None, crate::MIGRATIONS, crate::SCHEMA_VERSION).unwrap();
+        assert!(agent_domains(&conn, "first").unwrap().is_empty());
+        let store = SqliteStore {
+            conn: std::sync::Arc::new(std::sync::Mutex::new(conn)),
+            in_tx: std::sync::atomic::AtomicBool::new(false),
+            pre_migration_backup: None,
+        };
+        for default in ["code", "code", "product"] {
+            store.assign_legacy_domains("board", default).unwrap();
+            let conn = store.lock().unwrap();
+            for id in ["first", "second"] {
+                assert_eq!(agent_domains(&conn, id).unwrap(), ["code"]);
+            }
+        }
+    }
 
     #[test]
     fn old_records_get_the_configured_default_once_without_column_changes() {
@@ -164,8 +281,8 @@ mod tests {
             in_tx: std::sync::atomic::AtomicBool::new(false),
             pre_migration_backup: None,
         };
-        store.assign_legacy_record_domains("board", "code").unwrap();
-        store.assign_legacy_record_domains("board", "ops").unwrap();
+        store.assign_legacy_domains("board", "code").unwrap();
+        store.assign_legacy_domains("board", "ops").unwrap();
         let conn = store.lock().unwrap();
         let after: Vec<rusqlite::types::Value> = conn
             .query_row("SELECT * FROM records WHERE id = 'legacy'", [], |row| {

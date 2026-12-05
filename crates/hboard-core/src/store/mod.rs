@@ -863,6 +863,45 @@ pub trait Store: Send + Sync {
     /// Returns `StoreError::Backend` when the adapter cannot read.
     fn list_runs(&self) -> Result<Vec<Run>, StoreError>;
 
+    /// Read the stored authority in deterministic order.
+    ///
+    /// # Errors
+    /// Returns a store error on read failure.
+    fn agent_domains(&self, _agent_id: &str) -> Result<Vec<String>, StoreError> {
+        Ok(vec![crate::config::domains::DEFAULT_DOMAIN.into()])
+    }
+
+    /// Set a newly created token's authority within its creation transaction.
+    ///
+    /// # Errors
+    /// Returns a store error on write failure.
+    fn set_agent_domains(&self, _agent_id: &str, _domains: &[String]) -> Result<(), StoreError> {
+        Err(StoreError::Backend(
+            "token domain storage is unsupported".into(),
+        ))
+    }
+
+    /// Read the effective scope of a session.
+    ///
+    /// # Errors
+    /// Returns a store error on read failure.
+    fn session_domains(&self, _session_id: &str) -> Result<Vec<String>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    /// Persist the effective scope within the join transaction.
+    ///
+    /// # Errors
+    /// Returns a store error on write failure.
+    fn set_session_domains(
+        &self,
+        _project: &str,
+        _session_id: &str,
+        _domains: &[String],
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     // Agents (role tokens)
     /// Insert a role-token row.
     ///
