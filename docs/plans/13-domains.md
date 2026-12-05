@@ -1,0 +1,133 @@
+# 13. Domains: three generic roles, work organised by domain
+
+Status: planning only, except the UI sketch of the Domains screens (mock data, see "What exists"). Written on 2026-12-05 from the owner's architecture direction: few agents, many domains, everything attached to at least one domain. Task numbers are proposals until an agent lands them; take the next free number at the time.
+
+Plans 04 and 05 added a project-management trio and a product trio next to the dev trio, and the sidebar grew one entry per area (Product, Growth, Security, Ops). This plan replaces that growth with one idea: **a domain is configuration, not a new set of agents.**
+
+## The model in one page
+
+- **Three roles, the same in every domain.**
+  - `manager`: finds subjects, prepares and maintains the board for the domain (items, roadmap, goals), decides what is ready. Today's `planner`, `roadmapper`, `releaser` and `strategist` become skills of this role.
+  - `executor`: does the work (code, writing, publishing, deploying, actions). Today's `builder` and `designer`.
+  - `validator`: checks that an item is really ready to start and really done and valid. Independent of the executor (`independent_of: executor`, the rule that exists today). Today's `reviewer`, `challenger` and `critic`.
+- **A domain** is a named area of the project: `code`, `product`, `growth`, `security`, `ops`, and any the owner defines. It has its own rules for what "ready" and "done" mean, its own workflows and approvals, its own grants, tools, MCP servers and credential names, its own memory, decisions, goals, roadmap and usage.
+- **Every item belongs to one domain or more.** Tasks, phases, epics, releases, decisions, goals, memory notes. An item with no domain gets the project's `default_domain`, so nothing is unscoped.
+- **Dashboards are filters.** A domain dashboard is the project's data filtered by domain. The same filter is available on the board and on Needs you.
+
+What does not change: the project is the unit of storage; a session belongs to one project; approvals and the independence rule work as today; the daemon never starts agents; HBoard never holds a provider credential.
+
+## Decisions taken with the owner (2026-12-05)
+
+1. Three generic roles: manager, executor, validator.
+2. One session works in one domain (or a declared set, see decision 3). Contexts are not mixed inside a session.
+3. An item may have several domains. That **extends** what the executor may do on it: the item's grants are the union of its domains' grants, capped by the role. A session may claim such an item only if it is allowed every one of the item's domains (see "Effective permission").
+4. The sidebar becomes: Needs you (pending approvals), Project (the board, roadmap, releases), Domains, Agents, Settings. Product, Growth, Security and Ops leave the sidebar and become domains.
+
+Open: where the domain filter of a session is set. Compared below, with a recommendation.
+
+## The domain definition (`.hboard/domains.yaml`, proposed)
+
+```yaml
+default_domain: code
+domains:
+  code:
+    title: Code
+    icon: code            # from a closed list of glyphs, never free text
+    summary: "Build and maintain the product."
+    workflows: [coding-task]
+    ready: "The spec row is approved and has acceptance criteria."
+    done: "Tests pass and the validator reproduced the evidence."
+    skills: { manager: plan, executor: build, validator: verify }
+    grants:
+      tools: [read, write, shell, test]
+      reads: [spec_row, task, decision, persona, design]
+      writes: [task]
+    mcp: [hboard]
+    credentials: []        # names only; values live with the harness, never in HBoard
+  ops:
+    title: Ops
+    icon: cycle
+    summary: "Deploy, publish, maintain and supervise."
+    workflows: [deploy-release]
+    ready: "The release is approved and the checklist is green."
+    done: "The deploy is verified in the target environment."
+    skills: { manager: plan-ops, executor: deploy, validator: verify-ops }
+    grants: { tools: [read, write, shell], reads: [release, task], writes: [task] }
+    mcp: [hboard]
+    credentials: [DEPLOY_KEY_NAME]
+```
+
+`credentials` lists the names an instance of this domain needs. HBoard checks that the instance profile declares each name and never sees a value. This extends the existing rule that HBoard never touches provider credentials.
+
+## Effective permission
+
+For one call by a session on one item:
+
+1. The session's role gives the cap: its `tools`, `reads` and `writes`.
+2. The item's domains give the allowance: the union of the `grants` of each of its domains.
+3. The effective grant is the intersection of the cap and the allowance.
+4. A session may claim an item only if the item's domains are all in the session's domain set. A session limited to `code` cannot claim a `code`+`ops` item; tagging an item with a second domain therefore never gives a narrower session more power.
+5. The independence rule is unchanged and is checked per item.
+
+What this cannot limit: the harness's own shell, network and credentials. HBoard sees only its MCP tools and record kinds. That is why the session filter below is a real boundary only when paired with a separate harness profile per domain (plan 12, `runner.yaml`).
+
+## Where the session's domain filter is set: options
+
+| Option | What it is | For | Against |
+| --- | --- | --- | --- |
+| A. At token creation | `hboard enroll --domain ops` stores the allowed domains with the token in the daemon | Enforced by the daemon; the agent cannot widen it; owner decides once | Changing it means re-enrolling or editing the token; the runner cannot choose per instance |
+| B. In `runner.yaml` | Each instance lists its `domains` and sends them at join | Easy to change; sits next to the harness profile | Client-side: a compromised or misconfigured client could ask for more |
+| C. In `domains.yaml` | Each domain lists the roles or instances allowed | One file shows who serves what | A token is not tied to an instance, so it says nothing about who is calling |
+| D. Two layers | The token carries the **allowed** domains (A). The session **narrows** them at join, from `HBOARD_DOMAINS` set by the runner or the enroll files (B). The daemon rejects a narrowing outside the allowed set | Authority is on the daemon side and owner-set; convenience on the runner side; matches how roles work today | Two places to look; needs a join parameter and a token field |
+
+**Recommendation: D.** The filter is a security boundary, so the authority must be where the agent cannot edit it: the token, set by the owner with `hboard enroll`. The convenient choice per instance, which domain this session serves today, is a narrowing of that set at join, and the runner or the enrolled harness files write it. A token with no domains is refused (every token names at least one), and `hboard doctor` lists, per token, the allowed set and the sessions narrowing it. This reuses the existing path where a token's role is validated at join (plan 08) and adds one field and one check.
+
+## The Domains screens
+
+The sidebar entry **Domains** opens a list: one card per domain with its title, summary, open items, waiting approvals, agents serving it and usage. A card opens the domain dashboard, with tabs:
+
+| Tab | What it shows | Source |
+| --- | --- | --- |
+| Overview | Counts, items waiting for the owner, the live sessions, the domain's goals and its latest decisions | Filters over existing data |
+| Tasks | Items of the domain by state, with the same cards as the board | `GET` lists with a `domain` filter |
+| Roadmap | Phases, epics, releases and milestones of the domain | Plan 04 kinds with a `domain` field |
+| Decisions | Decisions that apply to the domain | Plan 05 kind `decision` |
+| Goals | Objectives and how they are measured | New kind `goal` (approval flow like other content) |
+| Memory | Notes the domain keeps for its agents, approved before use | New kind `memory`, same approval flow |
+| Usage | Calls, tokens and runs by role and by day for the domain | Telemetry counters attributed to the session's domain |
+| Config | Grants, tools, MCP servers, credential names, workflows, ready and done rules, who may serve it | `domains.yaml`, read only to begin with |
+
+Rules for the screens: text from the daemon is shown as text; credential names are shown, values never exist; a change to grants, tools or MCP entries goes through the same approval flow as any content change (decision 8 of the plans README), and until that flow exists the Config tab is read-only and says the file to edit.
+
+## What exists
+
+The sidebar and the Domains screens are sketched in the app with fixed sample domains (code, product, growth, security, ops) and no daemon data. Each screen carries a Draft banner. Nothing is connected. The existing Product screens (documents, theme) and the Project screens (board, roadmap, releases) are unchanged and reachable from the sketch.
+
+## Tasks (proposals)
+
+| Id | Owner | Size | After | What | Done when |
+| --- | --- | --- | --- | --- | --- |
+| PL-96 | R | M | none | `domains.yaml` schema and validator with codes (unknown role, unknown workflow, empty grants, icon outside the closed list, credential value instead of a name); `domain` field on records with a migration that gives every existing record the default domain | Validator tests per code; an existing project loads unchanged; no record is left without a domain |
+| PL-97 | R | M | PL-96 | The three-role trio in the example config, skills chosen by role and domain, migration notes from the PM and product trios, old role names kept working for one release | `hboard validate` passes on the example; each old role's reads and writes are covered by a domain grant |
+| PL-98 | R | M | PL-96 | Effective permission as described, with the claim rule for several domains | Property test: a session never gains a grant it would not have on every domain of the item; claim refused with a code when a domain is missing |
+| PL-99 | R | S | PL-96 | Token allowed domains (`hboard enroll --domain`, stored with the token) and narrowing at join (`HBOARD_DOMAINS`), refused outside the allowed set; doctor lists both | Tests for refusal, narrowing and old tokens (migrated to the default domain) |
+| PL-100 | R | M | PL-96 | `GET /v1/domains` (config summary and counts) and a `domain` filter on the list endpoints (records, roadmap, decisions, needs-you) | Contract doc, tests, old clients unaffected |
+| PL-101 | R | S | PL-99 | Usage attributed to the session's domain (calls, tokens, runs per day, 30 days) | Counters per domain match the sum of sessions in a real-daemon test |
+| PL-102 | R | M | PL-96 | Kinds `goal` and `memory` with the approval flow; memory handed to executors and validators as extracts chosen by deterministic code, as for product documents | Flow tests; a memory note is not served before approval |
+| PL-103 | U | M | PL-100 | Domains screens on real data, replacing the sample data | Browser checks on a fixture world with two domains; narrow widths; hostile text |
+| PL-104 | U | S | PL-100 | Domain filter on the board, roadmap and Needs you | Filter state in the address; counts match the API |
+| PL-105 | R | S | PL-99, PL-88 | `domains` per instance in `runner.yaml` (plan 12), written to `HBOARD_DOMAINS` and checked against the token | Fake-adapter test; a wider request is refused |
+
+## Risks
+
+- **Migration of the trios.** The PM and product roles have precise `reads` and `writes`. A domain grant that is wider than the old role is a permission increase; PL-97 must show the old and new grants side by side and fail on an increase.
+- **A generic validator may approve without skill.** The ready and done rules and the validator's skill per domain must be concrete, with the evidence the validator has to reproduce.
+- **Several domains on one item widen permissions by design.** The claim rule (a session must hold every domain) is what keeps this from being an escalation path. It also means some items need a broader session; the owner decides which.
+- **The filter is not a sandbox.** It limits HBoard's tools and records. Shell, network and credentials are limited by the harness profile and the machine.
+
+## Open questions
+
+1. Is `default_domain` a single project-wide value, or may it depend on the record kind?
+2. Who may create a domain: only by editing `domains.yaml`, or also from the app through an approved change?
+3. Should memory notes be per domain only, or can a project-level memory exist as a domain of its own (`general`)?
+4. Do goals need measures from outside HBoard (a metric read from somewhere), or are they text with a state?

@@ -112,6 +112,16 @@ ON HOLD except PL-81 (approved on 2026-12-03). The owner's goal is that nobody r
 | PL-93 | U | S | PL-86, PL-88 | Agents view shows driven by opencode, server up or idle, version and start command, read only | Browser check on a fixture world; nothing in the app starts a process |
 | PL-94 | R | M | PL-89, PL-91 | Real-key end to end on a disposable project: join, claim, work, submit, idle, re-prompt, stop, and recovery after killing the server mid-step | A written run report with exact versions, counts and costs; every limit shown to stop the run |
 | PL-95 | R | S | PL-94 | Owner documentation: README section and page for installing the pinned OpenCode, setting a key, writing `runner.yaml`, starting the runner; the `attach` recipe with a `session.idle` plugin | A person following the page alone gets a driven session; docs paths exist |
+| PL-96 | R | M | none | Plan 13: `domains.yaml` schema and validator with codes, `domain` field on records with a migration to the default domain | Validator tests per code; an existing project loads unchanged; no record without a domain |
+| PL-97 | R | M | PL-96 | Plan 13: manager, executor and validator in the example config, skills by role and domain, migration notes from the PM and product trios | `hboard validate` passes; each old role's reads and writes are covered; no silent permission increase |
+| PL-98 | R | M | PL-96 | Plan 13: effective permission (role cap, union of the item's domains) and the claim rule for several domains | Property test: no grant beyond every domain of the item; claim refused with a code |
+| PL-99 | R | S | PL-96 | Plan 13: token allowed domains (`hboard enroll --domain`) and narrowing at join (`HBOARD_DOMAINS`) | Tests for refusal, narrowing and migrated old tokens |
+| PL-100 | R | M | PL-96 | Plan 13: `GET /v1/domains` and a `domain` filter on the list endpoints | Contract doc and tests; old clients unaffected |
+| PL-101 | R | S | PL-99 | Plan 13: usage attributed to the session's domain | Per-domain counters equal the sum of sessions in a real-daemon test |
+| PL-102 | R | M | PL-96 | Plan 13: kinds `goal` and `memory` with the approval flow and deterministic extracts | A memory note is not served before approval |
+| PL-103 | U | M | PL-100 | Plan 13: Domains screens on real data, replacing the sample data | Browser checks on a fixture world with two domains, narrow widths, hostile text |
+| PL-104 | U | S | PL-100 | Plan 13: domain filter on the board, roadmap and Needs you | Filter state in the address; counts match the API |
+| PL-105 | R | S | PL-99, PL-88 | Plan 13: `domains` per instance in `runner.yaml`, sent as `HBOARD_DOMAINS` and checked against the token | A wider request is refused |
 
 ## Wave E: later
 
