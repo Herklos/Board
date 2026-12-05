@@ -1402,7 +1402,7 @@ fn dispatch(
     }
     match tool {
         "join" => {
-            let result = engine.join_with_domains(
+            let result = engine.join_with_skill(
                 token,
                 body.get("harness").and_then(|v| v.as_str()).unwrap_or(""),
                 body.get("model").and_then(|v| v.as_str()).unwrap_or(""),
@@ -1411,6 +1411,7 @@ fn dispatch(
                 body.get("role").and_then(|v| v.as_str()).unwrap_or(""),
                 key,
                 body.get("domains"),
+                body.get("skill"),
             )?;
             // WO-37: self-reported host details and token totals are advisory; a
             // failure to store them never fails the join.

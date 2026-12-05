@@ -309,8 +309,11 @@ fn check_domain_scopes(
                 && parse_epoch(&session.last_call_at) > live_since
         }) {
             let domains = store.session_domains(&session.id)?;
+            let skill = session.skill.as_ref().map_or_else(String::new, |skill| {
+                format!(" skill {}@{}", skill.name, skill.digest)
+            });
             out.push(Check::info(format!(
-                "project {project}: token {} live session {} domains [{}]",
+                "project {project}: token {} live session {} domains [{}]{skill}",
                 agent.id,
                 session.id,
                 domains.join(", ")

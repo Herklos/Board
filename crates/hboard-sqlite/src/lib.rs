@@ -163,10 +163,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         ON events(project, session_id, at) WHERE kind = 'report_papercut';"),
     (19, "token and session domains", domains::SCOPE_MIGRATION),
     (20, "daily domain usage", domain_usage::MIGRATION),
+    (21, "session skill identity", "ALTER TABLE sessions ADD COLUMN skill_name TEXT; ALTER TABLE sessions ADD COLUMN skill_digest TEXT;"),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 20;
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -2252,8 +2253,8 @@ pub(crate) fn update_agent_seen(c: &Connection, id: &str, at: &str) -> Result<()
 
 pub(crate) fn create_session(c: &Connection, s: &Session) -> Result<(), StoreError> {
     c.execute(
-            "INSERT INTO sessions (id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![s.id, s.agent_id, s.role, s.team, s.harness, s.model, s.model_family, s.machine, s.joined_at, s.last_call_at],
+            "INSERT INTO sessions (id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at, skill_name, skill_digest) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            params![s.id, s.agent_id, s.role, s.team, s.harness, s.model, s.model_family, s.machine, s.joined_at, s.last_call_at, s.skill.as_ref().map(|skill| &skill.name), s.skill.as_ref().map(|skill| &skill.digest)],
         ).map_err(sql_err)?;
     Ok(())
 }
@@ -2263,8 +2264,8 @@ pub(crate) fn create_session(c: &Connection, s: &Session) -> Result<(), StoreErr
     reason = "every rusqlite error except a missing row is a backend failure"
 )]
 pub(crate) fn get_session(c: &Connection, id: &str) -> Result<Session, StoreError> {
-    c.query_row("SELECT id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at FROM sessions WHERE id=?1", params![id],
-            |r| Ok(Session { id: r.get(0)?, agent_id: r.get(1)?, role: r.get(2)?, team: r.get(3)?, harness: r.get(4)?, model: r.get(5)?, model_family: r.get(6)?, machine: r.get(7)?, joined_at: r.get(8)?, last_call_at: r.get(9)? }))
+    c.query_row("SELECT id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at, skill_name, skill_digest FROM sessions WHERE id=?1", params![id],
+            |r| Ok(Session { id: r.get(0)?, agent_id: r.get(1)?, role: r.get(2)?, team: r.get(3)?, harness: r.get(4)?, model: r.get(5)?, model_family: r.get(6)?, machine: r.get(7)?, joined_at: r.get(8)?, last_call_at: r.get(9)?, skill: session_skill(r)? }))
             .map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound(format!("session {id}")), other => StoreError::Backend(other.to_string()) })
 }
 
@@ -2281,8 +2282,18 @@ pub(crate) fn update_session_activity(
     telemetry::presence_on_activity(c, id, at)
 }
 
+fn session_skill(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<Option<hboard_core::store::SessionSkill>> {
+    let name: Option<String> = row.get(10)?;
+    let digest: Option<String> = row.get(11)?;
+    Ok(name
+        .zip(digest)
+        .map(|(name, digest)| hboard_core::store::SessionSkill { name, digest }))
+}
+
 pub(crate) fn list_sessions(c: &Connection) -> Result<Vec<Session>, StoreError> {
-    let mut stmt = c.prepare("SELECT id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at FROM sessions ORDER BY joined_at ASC").map_err(sql_err)?;
+    let mut stmt = c.prepare("SELECT id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at, skill_name, skill_digest FROM sessions ORDER BY joined_at ASC").map_err(sql_err)?;
     let rows = stmt
         .query_map([], |r| {
             Ok(Session {
@@ -2296,6 +2307,7 @@ pub(crate) fn list_sessions(c: &Connection) -> Result<Vec<Session>, StoreError> 
                 machine: r.get(7)?,
                 joined_at: r.get(8)?,
                 last_call_at: r.get(9)?,
+                skill: session_skill(r)?,
             })
         })
         .map_err(sql_err)?;

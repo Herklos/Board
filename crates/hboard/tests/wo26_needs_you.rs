@@ -189,6 +189,7 @@ fn seed_stuck(store: &SqliteStore, project: &str, now: &str) {
             machine: "fixture-machine".into(),
             joined_at: now.into(),
             last_call_at: now.into(),
+            skill: None,
         })
         .unwrap();
     store

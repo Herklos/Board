@@ -518,3 +518,21 @@ fn asked_by_role_survives_the_session() {
         .asked_by_role
         .is_none());
 }
+
+#[test]
+fn pre_skill_session_migrates_without_identity() {
+    let (path, old) = database_at("legacy-skill", 20);
+    old.execute_batch(
+        "INSERT INTO sessions (id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at)
+         VALUES ('s','a','builder','team','test','model','family','machine','t','t');",
+    ).unwrap();
+    drop(old);
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(schema_version(&store), SCHEMA_VERSION);
+    assert_eq!(store.get_session("s").unwrap().skill, None);
+    let sessions = store.list_sessions().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions.first().unwrap().skill, None);
+    drop(store);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

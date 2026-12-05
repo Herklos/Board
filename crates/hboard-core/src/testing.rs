@@ -259,6 +259,7 @@ pub fn run_store_conformance<S: Store>(store: &S) -> Result<(), String> {
         machine: "laptop".into(),
         joined_at: "2026-11-30T00:00:00Z".into(),
         last_call_at: "2026-11-30T00:00:00Z".into(),
+        skill: None,
     };
     ok(store.create_session(&session))?;
     ok(store.update_session_activity("sess-1", "2026-11-30T00:03:00Z"))?;

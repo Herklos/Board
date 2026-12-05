@@ -72,6 +72,7 @@ fn seed_agent(store: &SqliteStore, id: &str, revoked_at: Option<String>) {
             machine: id.into(),
             joined_at: format_epoch(NOW),
             last_call_at: format_epoch(NOW),
+            skill: None,
         })
         .unwrap();
     if let Some(at) = revoked_at {

@@ -1,6 +1,7 @@
 //! The engine: dispatch / complete / tick over the store.
 
 mod papercut;
+mod skill;
 
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -656,6 +657,39 @@ impl Engine {
         key: &str,
         domains: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
+        self.join_with_skill(
+            token,
+            harness,
+            model,
+            model_family,
+            team,
+            role,
+            key,
+            domains,
+            None,
+        )
+    }
+
+    /// Join with advisory skill identity and optional domain narrowing.
+    ///
+    /// # Errors
+    /// Refuses malformed skill identity and propagates other join errors.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the parameter list is the call contract"
+    )]
+    pub fn join_with_skill(
+        &self,
+        token: &str,
+        harness: &str,
+        model: &str,
+        model_family: Option<&str>,
+        team: &str,
+        role: &str,
+        key: &str,
+        domains: Option<&serde_json::Value>,
+        skill: Option<&serde_json::Value>,
+    ) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
             self.join_inner(
                 store,
@@ -667,6 +701,7 @@ impl Engine {
                 role,
                 key,
                 domains,
+                skill,
             )
         })
     }
@@ -686,8 +721,10 @@ impl Engine {
         role: &str,
         key: &str,
         domains: Option<&serde_json::Value>,
+        skill: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
         let agent = Self::authenticate_store(store, token)?;
+        let skill = skill.map(skill::parse_session_skill).transpose()?;
         // C8: a token bound to another project cannot join here. Legacy rows
         // with an empty project match any single-project daemon.
         if !agent.project.is_empty() && agent.project != self.config.project {
@@ -747,6 +784,7 @@ impl Engine {
             machine: agent.machine.clone(),
             joined_at: now.clone(),
             last_call_at: now.clone(),
+            skill,
         };
         store.create_session(&session)?;
         store.set_session_domains(&self.config.project, &session.id, &scope)?;

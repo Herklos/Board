@@ -213,6 +213,7 @@ fn sessions_that_predate_the_table_get_a_joined_row() {
             machine: "laptop".into(),
             joined_at: format_epoch(T0),
             last_call_at: format_epoch(T0),
+            skill: None,
         })
         .unwrap();
     assert_eq!(store.list_presence().unwrap().len(), 0);

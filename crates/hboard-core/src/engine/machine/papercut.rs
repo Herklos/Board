@@ -4,7 +4,7 @@ use super::{err, sanitize_text, CallResult, Engine, EngineError};
 use crate::engine::clock::format_epoch;
 use crate::store::{Event, Record, Session, Step, Store, StoreError};
 
-fn validate_papercut_text(text: &str) -> Result<(), EngineError> {
+pub(super) fn validate_papercut_text(text: &str) -> Result<(), EngineError> {
     if text.chars().count() > 1_000 {
         return Err(err(
             "papercut_text_too_long",

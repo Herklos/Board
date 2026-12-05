@@ -1172,6 +1172,23 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
         }),
     );
     add(
+        "join_with_skill",
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
+        Box::new(|c| {
+            c.engine.join_with_skill(
+                "builder-token",
+                "h",
+                "claude-sonnet",
+                None,
+                "implementation",
+                "builder",
+                "k",
+                None,
+                Some(&serde_json::json!({"name": "review", "digest": "a".repeat(64)})),
+            )
+        }),
+    );
+    add(
         "claim_next",
         std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&join_b),
         Box::new(|c| {

@@ -632,3 +632,78 @@ async fn two_sessions_on_two_machines_across_a_daemon_restart() {
     assert_eq!(all.json_field("identities").as_array().unwrap().len(), 2);
     daemon.child.kill().await.unwrap();
 }
+
+#[tokio::test]
+async fn skill_identity_survives_daemon_restart() {
+    let root = fixture();
+    seed_agents(&root, &["laptop"]);
+    let mut daemon = real_daemon(root).await;
+    let base =
+        json!({"harness":"codex", "model":"gpt-5", "team":"implementation", "role":"builder"});
+    let mut invalid = base.clone();
+    invalid["skill"] = json!({"name":"review", "digest":"too-short"});
+    let refused = daemon.call("token-laptop", "join", invalid).await;
+    assert_eq!(refused["error"]["code"], "invalid_skill");
+    assert!(!refused.to_string().contains("too-short"));
+    let mut expected = Vec::new();
+    for skill in [
+        None,
+        Some(json!({"name":"review-v2", "digest":"a".repeat(64)})),
+        Some(json!({"name":"review-v2", "digest":"b".repeat(64)})),
+    ] {
+        let mut body = base.clone();
+        if let Some(value) = &skill {
+            body["skill"] = value.clone();
+            body["tokens_input"] = json!(50);
+        }
+        let response = daemon.call("token-laptop", "join", body).await;
+        let id = response
+            .json_field("result")
+            .json_field("session_id")
+            .clone();
+        assert!(id.is_string());
+        expected.push((id, skill));
+    }
+    let _ = daemon.get("/v1/agents").await; // Flush join counts before the hard restart.
+    daemon.restart().await;
+    for path in ["/v1/agents", "/v1/agents/all"] {
+        let directory = daemon.get(path).await;
+        let identity = &directory["identities"][0];
+        let usage = identity["usage_by_skill"].as_array().unwrap();
+        assert_eq!(usage.len(), 3);
+        assert_eq!(usage[0], json!({"skill":null, "calls":1}));
+        for (row, (_, skill)) in usage[1..].iter().zip(&expected[1..]) {
+            assert_eq!(row["skill"], *skill.as_ref().unwrap());
+            assert_eq!(row["calls"], 1);
+            assert_eq!(row["tokens"]["input"], 50);
+        }
+        let sessions = identity["projects"][0]["sessions"].as_array().unwrap();
+        for (id, skill) in &expected {
+            let session = sessions
+                .iter()
+                .find(|row| row.get("id") == Some(id))
+                .unwrap();
+            assert_eq!(session.get("skill"), skill.as_ref());
+        }
+    }
+    let doctor = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .env("HOME", &daemon.root.0)
+        .arg("doctor")
+        .output()
+        .await
+        .unwrap();
+    let stdout = String::from_utf8(doctor.stdout).unwrap();
+    for (id, skill) in &expected {
+        let id = id.as_str().unwrap();
+        let line = stdout.lines().find(|line| line.contains(id)).unwrap();
+        if let Some(skill) = skill {
+            assert!(line.contains(&format!(
+                "skill review-v2@{}",
+                skill["digest"].as_str().unwrap()
+            )));
+        } else {
+            assert!(!line.contains(" skill "));
+        }
+    }
+    daemon.child.kill().await.unwrap();
+}

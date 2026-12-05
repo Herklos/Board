@@ -1003,3 +1003,21 @@ Each total in the owner aggregate inbox counts the items returned in that
 section across all project slots after domain filtering. Empty project slots
 do not contribute. A documentation excerpt that omits items must identify
 the omissions if it retains the full response totals.
+
+## DN-160 — Advisory skill identity at join
+
+An optional `skill` object identifies a harness session with `name` (1–64 ASCII
+letters, digits, underscores or hyphens) and `digest` (64 SHA-256 hexadecimal
+characters, stored lowercase). Both fields are required together. An omitted
+object stores no identity; null, malformed values and values matching the
+papercut credential check refuse join with `invalid_skill`, without echoing the
+input. The daemon does not verify the digest against any skill contents.
+
+The owner agents API exposes `skill` on annotated sessions and `usage_by_skill`
+on identities with at least one annotated session. Buckets use the exact
+name/digest pair and include unannotated sessions in a null-skill bucket if one
+exists. They sum the displayed sessions' lifetime calls and reported token
+snapshots. They do not infer rejection attribution: that requires linking an
+outcome to the session that produced the work, not the session that rejected it.
+`hboard doctor` displays `name@digest` on existing live-session lines. No
+permission, claim or domain decision consumes this metadata.

@@ -260,6 +260,19 @@ pub struct Session {
     pub joined_at: String,
     /// When the session last called the engine, RFC 3339 UTC.
     pub last_call_at: String,
+    /// Advisory skill identity, if supplied at join.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SessionSkill>,
+}
+
+/// Advisory identity of the skill used by a harness session.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSkill {
+    /// The harness's skill directory name.
+    pub name: String,
+    /// The normalized lowercase SHA-256 content digest.
+    pub digest: String,
 }
 
 impl Session {

@@ -39,6 +39,7 @@ fn seed_session(store: &SqliteStore, now: &str, id: &str, domains: &[String], ca
             machine: "fixture".into(),
             joined_at: yesterday.clone(),
             last_call_at: now.into(),
+            skill: None,
         })
         .unwrap();
     if !domains.is_empty() {

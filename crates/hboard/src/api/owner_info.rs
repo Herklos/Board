@@ -405,6 +405,8 @@ pub(super) async fn agents_all(
     let rows: Vec<_> = identities
         .into_iter()
         .map(|(id, row)| {
+            let skill_usage =
+                group_skill_usage(row.projects.iter().flat_map(|project| &project.sessions));
             let mut identity = json!({
                 "id": id,
                 "machines": row.machines.into_values().collect::<Vec<_>>(),
@@ -419,6 +421,9 @@ pub(super) async fn agents_all(
             });
             if let (Some(tokens), Some(object)) = (row.tokens.to_json(), identity.as_object_mut()) {
                 object.insert("tokens".into(), tokens);
+            }
+            if let Some(object) = identity.as_object_mut().filter(|_| !skill_usage.is_empty()) {
+                object.insert("usage_by_skill".into(), json!(skill_usage));
             }
             identity
         })
@@ -520,12 +525,22 @@ struct AgentIdentity {
     tokens: Option<Value>,
     uptime: Value,
     usage: Value,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    usage_by_skill: Vec<SkillUsage>,
     #[serde(skip)]
     intervals: Vec<Interval>,
     #[serde(skip)]
     usage_summary: UsageSummary,
     #[serde(skip)]
     token_totals: TokenTotals,
+}
+
+#[derive(Serialize)]
+struct SkillUsage {
+    skill: Option<hboard_core::store::SessionSkill>,
+    calls: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -562,6 +577,30 @@ struct AgentSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     harness_version: Option<String>,
     domains: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skill: Option<hboard_core::store::SessionSkill>,
+}
+
+fn group_skill_usage<'a>(sessions: impl IntoIterator<Item = &'a AgentSession>) -> Vec<SkillUsage> {
+    let mut groups = BTreeMap::<_, (i64, TokenTotals)>::new();
+    for session in sessions {
+        let (calls, totals) = groups.entry(session.skill.as_ref()).or_default();
+        *calls = calls.saturating_add(session.calls);
+        if let Some(tokens) = &session.tokens {
+            totals.add(tokens["input"].as_i64(), tokens["output"].as_i64());
+        }
+    }
+    if groups.keys().all(Option::is_none) {
+        return Vec::new();
+    }
+    groups
+        .into_iter()
+        .map(|(skill, (calls, tokens))| SkillUsage {
+            skill: skill.cloned(),
+            calls,
+            tokens: tokens.to_json(),
+        })
+        .collect()
 }
 
 fn agent_directory<'a>(
@@ -631,6 +670,7 @@ fn agent_directory<'a>(
                     model_family: session.model_family,
                     started_at: session.joined_at,
                     domains,
+                    skill: session.skill,
                 })
             })
             .collect::<Result<_, StoreError>>()?;
@@ -649,6 +689,7 @@ fn agent_directory<'a>(
             uptime: Uptime::from_intervals(&intervals, now).to_json(),
             intervals,
             usage: usage_summary.to_json(),
+            usage_by_skill: group_skill_usage(&sessions),
             usage_summary,
             tokens: token_totals.to_json(),
             token_totals,
