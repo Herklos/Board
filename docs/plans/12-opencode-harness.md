@@ -1,6 +1,6 @@
 # 12. OpenCode through `opencode serve` as a harness
 
-Status: planning only. Nothing here is built. Written on 2026-12-05 and aligned the same day with [13-domains.md](13-domains.md), which the owner validated: three generic roles (manager, executor, validator) and work organised by domain. Written after the owner chose `opencode serve` over a CLI-and-hooks setup (2026-12-04) and after the PL-87 spike ran (`docs/notes/PL-87-opencode-serve.md`). Task numbers below are proposals until an agent lands them; take the next free number at the time.
+Status: PL-88 implements the runner-side adapter and fake-server coverage. Queue wiring, real-provider validation and the later phases remain separate. This plan was written on 2026-12-05 and aligned the same day with [13-domains.md](13-domains.md), which the owner validated: three generic roles (manager, executor, validator) and work organised by domain. Written after the owner chose `opencode serve` over a CLI-and-hooks setup (2026-12-04) and after the PL-87 spike ran (`docs/notes/PL-87-opencode-serve.md`).
 
 This plan turns the OpenCode section of [11-session-adapters.md](11-session-adapters.md) into work. Plan 11 says why `drive` exists and what the runner is; this plan says what the `opencode` adapter does, in what order it is built, and what must be true before it runs unattended.
 
@@ -62,6 +62,11 @@ Not seen, because no key was set: a real provider, how a denied or pending permi
 5. On `/event` EOF or error it reconnects with backoff, then reconciles against `GET /session/{id}` and the message list before deciding anything. It never assumes the session ended because the stream did.
 6. When the idle timer runs out, or the kill switch is set, or a cap is hit, the runner aborts any busy session, stops the server and removes its temporary files.
 7. A crashed server is restarted in the same directory; the old session is continued if the daemon still shows its lease, otherwise a new session starts. A lease the runner left behind is released by the daemon's own sweeper.
+
+PL-88 implements adoption of a single matching session without replaying
+an ambiguous prompt. PL-117 tracks the durable, lease-aware runner
+recovery needed for step 7. The PL-83 runner executable does not start
+driving work until its queue integration lands.
 
 ### Permissions
 

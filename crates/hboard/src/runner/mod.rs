@@ -9,6 +9,8 @@ pub mod config;
 pub mod doctor;
 /// HTTP implementation of the read-only queue.
 pub mod http;
+/// Owner-local `OpenCode` server and classic HTTP adapter.
+pub mod opencode;
 #[cfg(test)]
 mod tests;
 
@@ -64,7 +66,7 @@ pub struct StartSpec<'a> {
     pub initial_text: &'a str,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 /// Sanitized failure reasons, independent of provider messages.
 #[derive(Debug)]
 pub enum Failure {
@@ -82,6 +84,8 @@ pub enum Failure {
     RunnerScope,
     /// Credential lacks a requested domain.
     DomainNotHeld,
+    /// Fixed, redacted `OpenCode` diagnostic.
+    OpenCode(&'static str),
 }
 
 impl Failure {
@@ -95,6 +99,7 @@ impl Failure {
             Self::DomainNotHeld => "E-RUN-016",
             Self::Unavailable => "E-RUN-017",
             Self::Rejected | Self::SessionFailed => "E-RUN-018",
+            Self::OpenCode(code) => code,
         }
     }
 }
@@ -404,6 +409,7 @@ pub fn journal(path: &Path, now: u64, event: Event) -> std::io::Result<()> {
         Event::Failed(Failure::Unavailable) => "failed unavailable",
         Event::Failed(Failure::Rejected) => "failed rejected",
         Event::Failed(Failure::SessionFailed) => "ended session_failed",
+        Event::Failed(Failure::OpenCode(code)) => code,
         Event::Failed(_) => "failed",
         Event::QueueStopped(reason) => {
             return append_journal(path, now, &format!("queue stopped {}", reason.queue_code()));

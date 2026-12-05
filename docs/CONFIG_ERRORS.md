@@ -130,3 +130,12 @@ URLs, or parser details.
 | E-RUN-025 | Doctor found an adapter version different from its pin. |
 | E-RUN-026 | Doctor could not compare a pinned adapter version because health did not report a version. |
 | E-RUN-027 | The installed sibling runner could not produce a usable doctor report. |
+
+| E-RUN-030 | The OpenCode HTTP transport is unavailable. |
+| E-RUN-031 | The OpenCode server does not report exactly 1.19.6. Use the pinned version, or rerun the [PL-87 probe](notes/PL-87-opencode-serve.md) before revising the pin. |
+| E-RUN-032 | OpenCode does not report the `hboard` MCP server connected. |
+| E-RUN-033 | OpenCode rejected the request or returned an unexpected response. |
+| E-RUN-034 | The OpenCode instance configuration is invalid or could not be written. |
+| E-RUN-035 | The OpenCode server could not be started or stopped. |
+| E-RUN-036 | The runner could not write the OpenCode permission journal. |
+| E-RUN-037 | Multiple OpenCode sessions match the runner in the instance directory. |

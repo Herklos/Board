@@ -1243,3 +1243,37 @@ Use owner declarations and validated environment-variable names only. Do not res
 ## DN-199 — Runner doctor process boundary
 
 Probe health without starting sessions, compare reported versions to declared pins, and report billing and role limits in the runner. The daemon CLI consumes the sibling executable's structured report without linking runner code.
+
+## DN-200 — OpenCode wire contract
+
+Use the runner executable's existing reqwest and Tokio stack, with classic
+route names in one module. Accept only server version 1.19.6. An upgrade
+needs the PL-87 probe before the pin changes.
+
+## DN-201 — OpenCode process and credentials
+
+One adapter owns one server in a dedicated directory. Bind IPv4 loopback,
+send Basic auth on every request, and disable proxy and redirect handling.
+The child receives a random password and the HBoard credentials in its
+environment only. Do not forward process output or HTTP response bodies
+to the runner journal. The same-user process environment remains visible.
+
+## DN-202 — Rendered rules and permission requests
+
+Write an instance configuration atomically with ordered allow/deny rules
+and environment placeholders for MCP. Default to deny except for
+`hboard_*`. Check pending requests while observing the session, reject
+each through OpenCode, and record a fixed label without request details.
+PL-90 owns rendering the effective grants.
+
+## DN-203 — Session recovery and its limits
+
+Retain an idle session in memory for the next eligible batch. After
+event-stream EOF, reconnect and reconcile against the session status
+and messages; EOF alone is not terminal. On runner restart, adopt the
+single matching OpenCode session in the dedicated directory without
+replaying a prompt. Refuse ambiguous matches. Without evidence of a
+completed or active turn, wait for a human rather than replaying it.
+PL-117 owns durable runner start intents, lease-aware recovery and
+process ownership across runner crashes. Adapter recovery alone is not
+permission to enable unattended paid work.

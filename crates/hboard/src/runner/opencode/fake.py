@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Loopback-only OpenCode fixture, launched by Rust tests in a disposable cwd."""
+
+import base64
+import hashlib
+import json
+import os
+import pathlib
+import queue
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock
+
+
+assert sys.argv[1:4] == ["serve", "--hostname", "127.0.0.1"]
+assert sys.argv[4] == "--port"
+root = pathlib.Path.cwd()
+case = json.loads((root / "case.json").read_text())
+token = os.environ["HBOARD_TOKEN"]
+assert hashlib.sha256(token.encode()).hexdigest() == case["digest"]
+assert token not in " ".join(sys.argv)
+assert os.environ["HBOARD_URL"] == "http://127.0.0.1:1"
+password = os.environ["OPENCODE_SERVER_PASSWORD"]
+assert len(bytes.fromhex(password)) == 32
+assert password not in " ".join(sys.argv)
+config = json.loads(pathlib.Path(os.environ["OPENCODE_CONFIG"]).read_text())
+assert config["permission"] == {"*": "deny", "hboard_*": "allow"}
+assert config["mcp"]["hboard"]["environment"] == {
+    "HBOARD_TOKEN": "{env:HBOARD_TOKEN}", "HBOARD_URL": "{env:HBOARD_URL}"
+}
+auth = "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode()
+events = []
+events_lock = Lock()
+stored = root / "session.json"
+session = {"title": "HBoard runner session", "id": "ses_fake"}
+pending = []
+
+
+def record(label):
+    with (root / "requests").open("a") as out:
+        print(label, file=out)
+
+
+def publish(event):
+    with events_lock:
+        for subscriber in events:
+            subscriber.put(event)
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def result(self, value=None, status=200):
+        body = b"" if value is None else json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def authorized(self):
+        if self.headers.get("Authorization") == auth:
+            return True
+        self.result(status=401)
+        return False
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        record(self.path)
+        if self.path == "/global/health":
+            self.result({"healthy": True, "version": case.get("version", "1.19.6")})
+        elif self.path == "/mcp":
+            self.result({"hboard": {"status": case.get("mcp", "connected")}})
+        elif self.path == "/session":
+            self.result([session] if stored.exists() else [])
+        elif self.path == "/session/status":
+            self.result({"ses_fake": {"type": "busy"}} if case.get("busy") else {})
+        elif self.path == "/session/ses_fake":
+            self.result(session)
+        elif self.path == "/session/ses_fake/message":
+            info = (
+                {"role": "user"} if case.get("unfinished")
+                else {"role": "assistant", "time": {"completed": 1}}
+            )
+            self.result([{"info": info}])
+        elif self.path == "/permission":
+            self.result(list(pending))
+        elif self.path == "/event":
+            subscriber = queue.Queue()
+            with events_lock:
+                events.append(subscriber)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.emit("server.connected", {})
+                while True:
+                    event = subscriber.get(timeout=10)
+                    if event == "eof":
+                        break
+                    self.emit(event, {"sessionID": "ses_fake"})
+            except (BrokenPipeError, ConnectionResetError, queue.Empty):
+                pass
+            finally:
+                with events_lock:
+                    events.remove(subscriber)
+        else:
+            self.result(status=404)
+
+    def emit(self, name, properties):
+        event = json.dumps({"type": name, "properties": properties})
+        self.wfile.write(f"data: {event}\r\n\r\n".encode())
+        self.wfile.flush()
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        record(self.path)
+        if self.path == "/session":
+            assert json.loads(body)["title"] == session["title"]
+            assert not stored.exists(), "must not create a duplicate"
+            stored.write_text(json.dumps(session))
+            self.result(session)
+        elif self.path == "/session/ses_fake/prompt_async":
+            assert json.loads(body) == {
+                "parts": [{"type": "text", "text": "Join and work the queue."}]
+            }
+            assert token.encode() not in body
+            mode = case.get("events", "session.idle")
+            if mode == "permission.asked":
+                pending.append({"id": "per_fake"})
+            if mode != "silent":
+                publish(mode)
+            self.result(status=case.get("prompt_status", 204))
+        elif self.path == "/permission/per_fake/reply":
+            assert json.loads(body) == {"reply": "reject"}
+            pending.clear()
+            publish("session.idle")
+            self.result(True)
+        elif self.path == "/session/ses_fake/abort":
+            publish("session.idle")
+            self.result(True)
+        else:
+            self.result(status=404)
+
+
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[5])), Fixture).serve_forever()
