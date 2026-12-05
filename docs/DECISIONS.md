@@ -983,7 +983,7 @@ A session can hold every domain on an item and still be unable to submit it.
 Consider rejecting an explicit claim, and skipping a queued claim, when the
 current workflow action requires a write but the role and effective item
 allowance provide no write path for that kind. Preserve read-only and
-verification leases. D11b (DN-129) defines the adopted rule and how it handles
+verification leases with a usable path. D11c (DN-129) defines the adopted rule and how it handles
 configuration changes after claim.
 
 ## DN-130 — Domain usage buckets
@@ -1037,16 +1037,17 @@ not reads. References, `after` dependencies and aggregate views span domains;
 the data holds secret names only. If real per-domain confidentiality is ever
 needed, use separate projects or per-domain keys, not a read filter.
 
-## DN-129 — Claims require a usable submit or verification path (D11; blocked)
+## DN-129 — Claims require a usable submit or verification path (D11c)
 
-Authoring claims require the role and item domain allowance to permit the
-record's write kind. Verification claims require both to permit the `test`
-category. Read-only and other steps needing neither remain unchanged. Queue
+Authoring claims require the item allowance to grant `write` and the record
+kind. The existing role kind check applies only to product records.
+Verification claims require the item allowance to grant `test`; the existing
+pinned verifier-role check stays separate.
+Read-only and other steps needing neither remain unchanged. Queue
 scans and peek skip denied work without treating it as held; explicit claims
 return `domain_grant_denied`. Submit and verify use the same path check and
 remain authoritative if configuration changed after claim.
 
-The specified authoring predicate does not include submit's existing item
-`write` tool-category check. Dropping that check would broaden submit access
-for an item that grants the kind but omits the category. Keep that category
-check in the shared authoring predicate to preserve the existing boundary.
+A pinned verifier role without `test` can still verify through direct API
+dispatch even though generated tool lists hide `verify`. This is a
+configuration inconsistency and a candidate for an unscheduled validation rule.

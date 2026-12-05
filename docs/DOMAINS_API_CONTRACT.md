@@ -45,6 +45,9 @@ a domain does not change board permissions or workflow transitions.
 Session reads remain role-based. An explicit claim returns `domain_not_held`
 when the session does not hold every item domain. Automatic claims and peek
 skip those steps.
+An explicit claim also returns `domain_grant_denied` if the applicable
+submit or verify grant check fails. Automatic claims and peek skip such steps
+without counting them as held back. Submit and verify recheck the same grants.
 Workflow `file` entries inherit the full source domain set and test the child
 kind against the union of those grants. Evidence item `domains`, if present,
 must match the inherited set; `invalid_domains` leaves the step and children

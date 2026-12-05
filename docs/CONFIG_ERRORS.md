@@ -76,7 +76,9 @@ Unknown tool categories and record kinds still receive the unknown-grant
 error (072). The tool category list includes `land`.
 
 At runtime, `domain_not_held` means an explicit claim needs a session that
-holds every item domain. `domain_grant_denied` means the checked tool category
+holds every item domain. Explicit claims can also return `domain_grant_denied`
+when the step has no usable submit or verification path. For item operations,
+`domain_grant_denied` means the checked tool category
 or write kind is absent from the item's allowance.
 
 Workflow `file` entries require the child kind in the union of inherited
