@@ -1593,8 +1593,10 @@ impl serde::Serialize for DomainsLast<'_> {
 
 /// Record context for the inbox. Omit title and workflow when unavailable.
 fn slim_record(rec: &Record) -> Value {
-    let mut v =
-        json!({ "id": rec.id, "kind": rec.kind, "status": rec.status, "domains": rec.domains });
+    let mut v = json!({ "id": rec.id, "kind": rec.kind, "status": rec.status });
+    if !rec.domains.is_empty() {
+        insert_field(&mut v, "domains", json!(rec.domains));
+    }
     if let Some(w) = &rec.workflow {
         insert_field(&mut v, "workflow", json!(w));
     }
@@ -1828,7 +1830,7 @@ async fn needs_you_all(
             .iter()
             .any(|engine| domain_defined(engine, name))
     }) {
-        return *unknown_domain();
+        return unknown_domain();
     }
     let names = if state.daemon_config.projects.is_empty() {
         state
@@ -2626,11 +2628,11 @@ fn domain_defined(engine: &Engine, domain: &str) -> bool {
     engine.config.board.domains.domains.contains_key(domain)
 }
 
-fn unknown_domain() -> Box<Response> {
-    Box::new((StatusCode::NOT_FOUND, Json(json!({
+fn unknown_domain() -> Response {
+    (StatusCode::NOT_FOUND, Json(json!({
         "ok": false,
         "error": {"code": "unknown_domain", "rule": "Unknown domain. Edit .hboard/domains.yaml to define it."}
-    }))).into_response())
+    }))).into_response()
 }
 
 fn domain_filter<'a>(
@@ -2640,7 +2642,7 @@ fn domain_filter<'a>(
 ) -> Result<Option<&'a str>, Box<Response>> {
     let domain = requested_domain(uri, query)?;
     if domain.is_some_and(|name| !domain_defined(engine, name)) {
-        return Err(unknown_domain());
+        return Err(Box::new(unknown_domain()));
     }
     Ok(domain)
 }

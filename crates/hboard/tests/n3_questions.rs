@@ -349,9 +349,12 @@ async fn pass_up_reaches_person_inbox() {
         .await
         .unwrap();
     let inbox: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+    let questions_json = inbox.json_field("questions").to_string().replace(
+        r#""record":{"domains":["default"],"id":"default#1","kind":"task","status":"open","title":"T","workflow":"coding-task"}"#,
+        r#""record":{"id":"default#1","kind":"task","status":"open","title":"T","workflow":"coding-task","domains":["default"]}"#,
+    );
     let expected = format!(
-        r#"{{"approvals":[],"needs_check":[],"holds":[],"waiting_spec_rows":[],"drift":[],"questions":{},"stuck_sessions":[]}}"#,
-        inbox.json_field("questions")
+        r#"{{"approvals":[],"needs_check":[],"holds":[],"waiting_spec_rows":[],"drift":[],"questions":{questions_json},"stuck_sessions":[]}}"#
     );
     assert_eq!(bytes, expected);
     assert!(bytes.contains(r#""asked_by_role":"builder""#));

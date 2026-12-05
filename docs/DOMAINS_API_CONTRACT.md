@@ -8,7 +8,7 @@ daemon's default project if it is omitted or does not select a hosted project.
 ## Domain catalog
 
 `GET /v1/domains?project=<name>` returns `default_domain` and `domains`, in the
-order the definitions appear in `.hboard/domains.yaml`. Without that file the
+order the definitions appear in the project’s domains.yaml file. The repository ships [an example catalog](../examples/hboard/domains.yaml). Without that file the
 catalog has one built-in `default` entry with live counts. A configured domain
 with no members has zero for each count.
 
@@ -71,7 +71,7 @@ is selected in SQL before paging.
 
 HTTP 400 `invalid_domain_filter` means the request repeated `domain` or sent
 a comma list. HTTP 404 `unknown_domain` means no definition was found and its
-`error.rule` reads `Unknown domain. Edit .hboard/domains.yaml to define it.`
+`error.rule` reads “Unknown domain. Edit .hboard/domains.yaml to define it.”
 Both errors have `ok: false` and an `error` object with `code` and `rule`.
 Pagination continues to use `bad_limit`, `bad_cursor` and
 `wrong_project_cursor`.
@@ -145,6 +145,42 @@ the same run.
   "questions": [],
   "stuck_sessions": []
 }
+```
+
+`GET /v1/board` with `domain=code` (excerpt).
+
+```json
+{"records":[{"created_at":"2026-12-05T15:54:13Z","fields_json":"{\"cited\":[],\"criterion\":\"[test] domain smoke\",\"title\":\"Both\"}","frozen_digest":null,"hold_json":null,"id":"catalog#rec-dbb1e708f89c14a6","kind":"task","links_json":"[\"catalog#fixtures\"]","project":"catalog","run_id":"run-f01e9a1787d93d80","status":"open","team":"implementation","updated_at":"2026-12-05T15:54:13Z","version":1,"workflow":"coding-task","domains":["code","product"]}]}
+```
+
+`GET /v1/needs-you/all` with `domain=code` (excerpt).
+
+```json
+{"projects":[{"approvals":[],"drift":[],"holds":[{"project":"catalog","reason":"Owner review","record":{"id":"catalog#rec-dbb1e708f89c14a6","kind":"task","status":"open","title":"Both","workflow":"coding-task","domains":["code","product"]},"since":"2026-12-05T15:54:13Z","target":"catalog#rec-dbb1e708f89c14a6","who":"person"}],"needs_check":[],"project":"catalog","questions":[{"asked_by_session":"fixture-session","created_at":"2026-12-05T15:54:13Z","id":"question-both","kind":"question","project":"catalog","question":"Can this ship?","record":{"id":"catalog#rec-dbb1e708f89c14a6","kind":"task","status":"open","title":"Both","workflow":"coding-task","domains":["code","product"]},"record_id":"catalog#rec-dbb1e708f89c14a6","state":"passed","step_id":"fixture-step"}],"stuck_sessions":[],"waiting_spec_rows":[]}],"totals":{"approvals":0,"drift":0,"holds":2,"needs_check":0,"questions":1,"stuck_sessions":0,"waiting_spec_rows":0}}
+```
+
+`GET /v1/roadmap` with `domain=code`.
+
+```json
+{"later":[{"epics":[{"blockers":[],"done":false,"goal":"epic","id":"catalog#epic","progress":{"done":0,"total":0},"status":"open","domains":["code","product"]}],"goal":"","horizon":"later","id":null,"order":0}],"next":[],"now":[{"epics":[],"goal":"roadmap_phase","horizon":"now","id":"catalog#roadmap_phase","order":0,"domains":["code","product"]}]}
+```
+
+`GET /v1/documents` with `domain=code`.
+
+```json
+{"documents":[{"digest":null,"id":"catalog#decision","kind":"decision","revision_id":null,"status":"pending","title":"decision","domains":["code","product"]}]}
+```
+
+`GET /v1/releases` with `domain=code`.
+
+```json
+{"releases":[{"checklist":{"done":0,"total":0},"content":{"epics":[],"tasks":[]},"id":"catalog#release","notes_ref":"","state":"","target_date":"","version":""}]}
+```
+
+`GET /v1/owner/questions` with `domain=code`.
+
+```json
+{"ok":true,"questions":[{"asked_by_session":"fixture-session","created_at":"2026-12-05T15:54:13Z","id":"question-both","kind":"question","project":"catalog","question":"Can this ship?","record":{"id":"catalog#rec-dbb1e708f89c14a6","kind":"task","status":"open","title":"Both","workflow":"coding-task","domains":["code","product"]},"record_id":"catalog#rec-dbb1e708f89c14a6","state":"passed","step_id":"fixture-step"}]}
 ```
 
 ## What is not here yet

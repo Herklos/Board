@@ -270,14 +270,15 @@ async fn owner_reads_domain_catalog_and_filters_each_list() {
     id(&plain);
     let response = daemon.get("/v1/domains?project=plain").await;
     assert_eq!(response.0, 200);
-    assert_eq!(response.2["default_domain"], "default");
-    assert_eq!(response.2["domains"][0]["items_total"], 1);
-    assert_eq!(response.2["domains"][0]["items_open"], 1);
+    assert_eq!(response.2.json_field("default_domain"), "default");
+    let default = array(&response.2, "domains").first().unwrap();
+    assert_eq!(default.json_field("items_total"), 1);
+    assert_eq!(default.json_field("items_open"), 1);
 
     let store = fixture.store("catalog");
     seed_domain_lists(&daemon, &store).await;
     let catalog = daemon.get("/v1/domains?project=catalog").await.2;
-    let domains = catalog["domains"].as_array().unwrap();
+    let domains = array(&catalog, "domains");
     let names: Vec<_> = domains
         .iter()
         .map(|domain| domain["name"].as_str().unwrap())
@@ -286,25 +287,32 @@ async fn owner_reads_domain_catalog_and_filters_each_list() {
     let code = domains.first().unwrap();
     assert_eq!(code["title"], hostile);
     assert_eq!(code["credentials"], json!(["BUILD_CREDENTIAL_NAME"]));
-    assert!(domains[1..]
-        .iter()
-        .all(|domain| domain["credentials"] == json!([])));
+    assert!(
+        domains
+            .iter()
+            .skip(1)
+            .all(|domain| domain["credentials"] == json!([])),
+        "{catalog}"
+    );
 
     PAGE_STATEMENTS.with(|count| count.set(0));
     store.trace_statements(Some(trace)).unwrap();
     let counts = store.domain_counts("catalog", "", "").unwrap();
     store.trace_statements(None).unwrap();
     assert_eq!(PAGE_STATEMENTS.with(Cell::get), 1);
-    assert_eq!(counts["code"].items_total, 6);
-    assert_eq!(counts["code"].waiting_approvals, 2);
+    assert_eq!(counts.get("code").map(|count| count.items_total), Some(6));
+    assert_eq!(
+        counts.get("code").map(|count| count.waiting_approvals),
+        Some(2)
+    );
 
     assert_domain_lists(&daemon, domains).await;
     let page = daemon
         .get("/v1/board?project=catalog&domain=product&limit=1")
         .await
         .2;
-    assert_eq!(page["records"].as_array().unwrap().len(), 1);
-    assert!(page["next_after"].is_string(), "{page}");
+    assert_eq!(array(&page, "records").len(), 1);
+    assert!(page.json_field("next_after").is_string(), "{page}");
     log_projection("catalog", &catalog.to_string());
     daemon.child.kill().await.unwrap();
 }
@@ -377,59 +385,115 @@ async fn assert_domain_lists(daemon: &Daemon, domains: &[Value]) {
         ] {
             let response = daemon.get(&format!("{path}&{query}")).await;
             assert_eq!(response.0, status, "{endpoint} {query}: {}", response.1);
-            assert_eq!(response.2["error"]["code"], code);
+            assert_eq!(
+                response.2.json_field("error").json_field("code"),
+                code,
+                "{endpoint}: {}",
+                response.1
+            );
         }
         for (domain, count) in [("code", 2), ("product", 2), ("growth", 0)] {
             let response = daemon.get(&format!("{path}&domain={domain}")).await;
             assert_eq!(response.0, 200, "{endpoint}: {}", response.1);
             let value = &response.2;
-            match endpoint {
-                "board" => {
-                    let records = value["records"].as_array().unwrap();
-                    assert_eq!(records.len(), if count == 0 { 0 } else { count + 4 });
-                    let counts = domains.iter().find(|row| row["name"] == domain).unwrap();
-                    assert_eq!(
-                        usize::try_from(counts["items_total"].as_u64().unwrap()).unwrap(),
-                        records.len()
-                    );
-                }
-                "needs-you" => assert_eq!(value["holds"].as_array().unwrap().len(), count),
-                "needs-you/all" => {
-                    assert_eq!(value["totals"]["holds"], count);
-                    assert_eq!(
-                        value["projects"][1]["holds"].as_array().unwrap().len(),
-                        count
-                    );
-                }
-                "roadmap" => {
-                    assert_eq!(
-                        value["now"].as_array().unwrap().len(),
-                        usize::from(count > 0)
-                    );
-                    assert_eq!(
-                        value["later"].as_array().unwrap().len(),
-                        usize::from(count > 0)
-                    );
-                }
-                "documents" => assert_eq!(
-                    value["documents"].as_array().unwrap().len(),
-                    usize::from(count > 0)
-                ),
-                "releases" => assert_eq!(
-                    value["releases"].as_array().unwrap().len(),
-                    usize::from(count > 0)
-                ),
-                "owner/questions" => assert_eq!(
-                    value["questions"].as_array().unwrap().len(),
-                    usize::from(count > 0)
-                ),
-                _ => panic!("missing assertions for {endpoint}"),
-            }
-            if matches!(endpoint, "board" | "needs-you") {
+            assert_domain_list(endpoint, domain, count, value, domains);
+            if domain == "code" || matches!(endpoint, "board" | "needs-you") {
                 log_projection(&format!("{endpoint} {domain}"), &response.1);
             }
         }
     }
+}
+
+fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    value.json_field(key).as_array().unwrap()
+}
+
+fn assert_domain_list(
+    endpoint: &str,
+    domain: &str,
+    count: usize,
+    value: &Value,
+    domains: &[Value],
+) {
+    let rows = match endpoint {
+        "board" => {
+            let rows = array(value, "records");
+            let counts = domains
+                .iter()
+                .find(|row| row.json_field("name") == domain)
+                .unwrap();
+            assert_eq!(
+                counts.json_field("items_total"),
+                rows.len(),
+                "{domain}: {value}"
+            );
+            let titles: Vec<String> = rows
+                .iter()
+                .filter(|row| row.json_field("kind") == "task")
+                .map(|row| {
+                    let fields: Value =
+                        serde_json::from_str(row.json_field("fields_json").as_str().unwrap())
+                            .unwrap();
+                    fields.json_field("title").as_str().unwrap().to_owned()
+                })
+                .collect();
+            let exclusive = if domain == "code" {
+                "Code only"
+            } else {
+                "Product only"
+            };
+            assert_eq!(
+                titles.iter().any(|title| title == exclusive),
+                count > 0,
+                "{domain}: {value}"
+            );
+            assert_eq!(
+                titles.iter().any(|title| title == "Both"),
+                count > 0,
+                "{domain}: {value}"
+            );
+            assert_eq!(
+                rows.len(),
+                if count == 0 { 0 } else { count + 4 },
+                "{domain}: {value}"
+            );
+            return;
+        }
+        "needs-you" => {
+            assert_eq!(array(value, "holds").len(), count, "{domain}: {value}");
+            return;
+        }
+        "needs-you/all" => {
+            assert_eq!(
+                value.json_field("totals").json_field("holds"),
+                count,
+                "{domain}: {value}"
+            );
+            let project = array(value, "projects")
+                .iter()
+                .find(|row| row.json_field("project") == "catalog")
+                .unwrap();
+            assert_eq!(array(project, "holds").len(), count, "{domain}: {value}");
+            return;
+        }
+        "roadmap" => {
+            assert_eq!(
+                array(value, "later").len(),
+                usize::from(count > 0),
+                "{domain}: {value}"
+            );
+            array(value, "now")
+        }
+        "documents" => array(value, "documents"),
+        "releases" => array(value, "releases"),
+        "owner/questions" => array(value, "questions"),
+        _ => panic!("missing assertions for {endpoint}"),
+    };
+    assert_eq!(
+        rows.len(),
+        usize::from(count > 0),
+        "{endpoint} {domain}: {value}"
+    );
 }
 
 fn log_projection(label: &str, body: &str) {

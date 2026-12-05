@@ -250,6 +250,52 @@ mod page_tests {
     }
 
     #[test]
+    fn grouped_counts_use_memberships_record_status_and_current_leases() {
+        let store = SqliteStore::in_memory().unwrap();
+        let mut paper = task("paper", &["code", "product"]);
+        paper.kind = "papercut".into();
+        let mut done = task("done", &["code"]);
+        done.status = "done".into();
+        store.create_record(&paper).unwrap();
+        store.create_record(&done).unwrap();
+        {
+            let conn = store.lock().unwrap();
+            conn.execute_batch("
+                INSERT INTO agents (id, role, machine, token_hash, last_seen_at) VALUES
+                  ('agent', 'builder', 'fixture', 'fixture', '15');
+                INSERT INTO sessions (id, agent_id, role, team, harness, model, model_family, machine, joined_at, last_call_at) VALUES
+                  ('live', 'agent', 'builder', 'team', 'fixture', 'fixture', 'fixture', 'fixture', '01', '15'),
+                  ('stale', 'agent', 'builder', 'team', 'fixture', 'fixture', 'fixture', 'fixture', '01', '10'),
+                  ('expired', 'agent', 'builder', 'team', 'fixture', 'fixture', 'fixture', 'fixture', '01', '15');
+                INSERT INTO steps (id, run_id, record_id, flow_index, role, team, state, max_attempts, lease_owner, lease_expires_at) VALUES
+                  ('first', 'run', 'paper', 0, 'builder', 'team', 'leased', 1, 'live', '25'),
+                  ('second', 'run', 'done', 0, 'builder', 'team', 'leased', 1, 'live', '25'),
+                  ('stale', 'run', 'paper', 1, 'builder', 'team', 'leased', 1, 'stale', '25'),
+                  ('expired', 'run', 'paper', 2, 'builder', 'team', 'leased', 1, 'expired', '20');
+                INSERT INTO approvals (id, step_id, summary, summary_hash, state) VALUES
+                  ('pending', 'first', 'Review', 'fixture', 'pending'),
+                  ('decided', 'second', 'Review', 'fixture', 'approved');
+                INSERT INTO holds VALUES ('paper', 'Review', 'person', '12'),
+                  ('team:team', 'Review', 'person', '12');
+            ").unwrap();
+        }
+        let counts = store.domain_counts("board", "10", "20").unwrap();
+        for (domain, total) in [("code", 2), ("product", 1)] {
+            assert_eq!(
+                counts.get(domain),
+                Some(&hboard_core::store::DomainCounts {
+                    items_open: 1,
+                    items_total: total,
+                    waiting_approvals: 2,
+                    sessions_live: 1,
+                    papercuts_open: 1,
+                }),
+                "{domain}"
+            );
+        }
+    }
+
+    #[test]
     fn removing_last_domain_is_refused_and_keeps_memberships() {
         let store = SqliteStore::in_memory().unwrap();
         store.create_record(&task("a", &["ops", "code"])).unwrap();

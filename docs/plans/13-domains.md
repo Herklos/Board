@@ -105,6 +105,7 @@ Rules for the screens: text from the daemon is shown as text; credential names a
 
 PL-96 validates the optional catalog and stores at least one domain per record.
 See [DN-117](../DECISIONS.md#dn-117--store-record-domains-as-memberships).
+PL-100 exposes the [owner domains API](../DOMAINS_API_CONTRACT.md).
 
 The sidebar and the Domains screens are sketched in the app with fixed sample domains (code, product, growth, security, ops) and no daemon data. Each screen carries a Draft banner. Nothing is connected. The existing Product screens (documents, theme) and the Project screens (board, roadmap, releases) are unchanged and reachable from the sketch.
 
@@ -116,7 +117,7 @@ The sidebar and the Domains screens are sketched in the app with fixed sample do
 | PL-97 | R | M | PL-96 | The three-role trio in the example config, skills chosen by role and domain, migration notes from the PM and product trios, old role names kept working for one release | `hboard validate` passes on the example; each old role's reads and writes are covered by a domain grant |
 | PL-98 | R | M | PL-96 | Effective permission as described, with the claim rule for several domains | Property test: a session never gains a grant it would not have on every domain of the item; claim refused with a code when a domain is missing |
 | PL-99 | R | S | PL-96 | Token allowed domains (`hboard enroll --domain`, stored with the token) and narrowing at join (`HBOARD_DOMAINS`), refused outside the allowed set; doctor lists both | Tests for refusal, narrowing and old tokens (migrated to the default domain) |
-| PL-100 | R | M | PL-96 | `GET /v1/domains` (config summary and counts) and a `domain` filter on the list endpoints (records, roadmap, decisions, needs-you) | Contract doc, tests, old clients unaffected |
+| PL-100 | R | M | PL-96 | Done. `GET /v1/domains` (config summary and counts) and a `domain` filter on the list endpoints (records, roadmap, decisions, needs-you) | Contract doc, tests, old clients unaffected |
 | PL-101 | R | S | PL-99 | Usage attributed to the session's domain (calls, tokens, runs per day, 30 days) | Counters per domain match the sum of sessions in a real-daemon test |
 | PL-102 | R | M | PL-96 | Kinds `goal` and `memory` with the approval flow; memory handed to executors and validators as extracts chosen by deterministic code, as for product documents | Flow tests; a memory note is not served before approval |
 | PL-103 | U | M | PL-100 | Domains screens on real data, replacing the sample data | Browser checks on a fixture world with two domains; narrow widths; hostile text |

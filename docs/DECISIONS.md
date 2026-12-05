@@ -899,3 +899,21 @@ marker, so requiring a line prefix can time out and kill a daemon that
 has already bound its socket. Scan for new markers outside quoted strings
 and parse the next token as a socket address. The last valid match wins.
 The daemon still prints the same readiness line.
+
+## DN-121 — Filter owner lists by a single domain membership
+
+Owner list requests accept one `domain` parameter. A record matches if it
+has that membership, including records that also belong to other domains.
+A repeated parameter or comma list returns 400 `invalid_domain_filter`.
+An unknown name returns 404 `unknown_domain` with the catalog file to edit.
+For the cross-project inbox the name can be defined in any hosted project.
+
+The catalog endpoint projects validated configuration and uses one grouped
+SQLite statement for all five counts. Grouping avoids issuing a statement
+for every domain and count, and gives those counts a shared read snapshot.
+The filtered record reads select memberships in SQL before pagination.
+
+Until PL-99 introduces session domain scope, a live session serves a domain
+when it has an unexpired lease on a member record. Count each live session
+once per domain, using the existing inactivity interval and excluding
+revoked identities.

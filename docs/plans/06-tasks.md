@@ -116,7 +116,7 @@ ON HOLD except PL-81 (approved on 2026-12-03). The owner's goal is that nobody r
 | PL-97 | R | M | PL-96 | Plan 13: manager, executor and validator in the example config, skills by role and domain, migration notes from the PM and product trios | `hboard validate` passes; each old role's reads and writes are covered; no silent permission increase |
 | PL-98 | R | M | PL-96 | Plan 13: effective permission (role cap, union of the item's domains) and the claim rule for several domains | Property test: no grant beyond every domain of the item; claim refused with a code |
 | PL-99 | R | S | PL-96 | Plan 13: token allowed domains (`hboard enroll --domain`) and narrowing at join (`HBOARD_DOMAINS`) | Tests for refusal, narrowing and migrated old tokens |
-| PL-100 | R | M | PL-96 | Plan 13: `GET /v1/domains` and a `domain` filter on the list endpoints | Contract doc and tests; old clients unaffected |
+| PL-100 | R | M | PL-96 | Done. Plan 13: `GET /v1/domains` and a `domain` filter on the list endpoints | Contract doc and tests; old clients unaffected |
 | PL-101 | R | S | PL-99 | Plan 13: usage attributed to the session's domain | Per-domain counters equal the sum of sessions in a real-daemon test |
 | PL-102 | R | M | PL-96 | Plan 13: kinds `goal` and `memory` with the approval flow and deterministic extracts | A memory note is not served before approval |
 | PL-103 | U | M | PL-100 | Plan 13: Domains screens on real data, replacing the sample data | Browser checks on a fixture world with two domains, narrow widths, hostile text |
