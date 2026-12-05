@@ -1,8 +1,18 @@
 # 12. OpenCode through `opencode serve` as a harness
 
-Status: planning only. Nothing here is built. Written on 2026-12-05 after the owner chose `opencode serve` over a CLI-and-hooks setup (2026-12-04) and after the PL-87 spike ran (`docs/notes/PL-87-opencode-serve.md`). Task numbers below are proposals until an agent lands them; take the next free number at the time.
+Status: planning only. Nothing here is built. Written on 2026-12-05 and aligned the same day with [13-domains.md](13-domains.md), which the owner validated: three generic roles (manager, executor, validator) and work organised by domain. Written after the owner chose `opencode serve` over a CLI-and-hooks setup (2026-12-04) and after the PL-87 spike ran (`docs/notes/PL-87-opencode-serve.md`). Task numbers below are proposals until an agent lands them; take the next free number at the time.
 
 This plan turns the OpenCode section of [11-session-adapters.md](11-session-adapters.md) into work. Plan 11 says why `drive` exists and what the runner is; this plan says what the `opencode` adapter does, in what order it is built, and what must be true before it runs unattended.
+
+## How this plan fits plan 13
+
+Plan 13 replaces the role-per-area setup with three roles, `manager`, `executor` and `validator`, and moves the differences between areas into domains. For this adapter that means:
+
+- **An instance is a role plus a domain profile.** One runner entry names a role and the domains it serves. The session is limited to those domains: the token carries the allowed set and the instance narrows it at join with `HBOARD_DOMAINS` (plan 13, option D). The runner never widens it.
+- **The profile is where HBoard's limits stop.** HBoard limits its own tools and record kinds. Shell, network and credentials belong to the OpenCode profile of the instance, so an `ops` executor and a `code` executor are two instances with two profiles (permission rules, worktree, credential names present in the environment), not two roles.
+- **Few agents.** The default is one instance per role, serving the domains whose profiles are alike. A second executor instance exists only when a domain needs different credentials or permissions (Ops needing deploy credentials is the example).
+- **One session, one domain set.** The runner starts a session for the domains of the work it found in the queue and does not mix contexts between domains inside one session.
+- **Domain config feeds the instance.** The domain's `skills`, `mcp` and `credentials` names (plan 13) tell the config writer which skill text to hand the role, which MCP entries to write and which environment variable names must exist. A missing credential name stops the instance with a code before it starts.
 
 ## Why OpenCode, in one paragraph
 
@@ -38,14 +48,14 @@ Not seen, because no key was set: a real provider, how a denied or pending permi
 | --- | --- | --- |
 | `opencode` adapter | `hboard runner` | Implements the adapter contract of plan 11: start, status, interrupt, stop, for one role instance |
 | OpenCode client | the `hboard` crate, runner side only | Health, create session, `prompt_async`, session messages, abort, permission list and reply, `/event` stream with reconnect |
-| Permission renderer | runner side | Turns a role's grants (tools, reads, writes from `roles.yaml`) into OpenCode `allow` and `deny` rules in a config file in the role's own directory |
-| Config writer | runner side | Writes the per-role OpenCode config: the `hboard` MCP entry with `{env:HBOARD_TOKEN}` and `{env:HBOARD_URL}`, the permission rules, the model, and nothing else |
+| Permission renderer | runner side | Turns the effective grants of an instance (its role capped by its domains, plan 13) into OpenCode `allow` and `deny` rules in a config file in the instance's own directory |
+| Config writer | runner side | Writes the per-instance OpenCode config: the `hboard` MCP entry with `{env:HBOARD_TOKEN}`, `{env:HBOARD_URL}` and `{env:HBOARD_DOMAINS}`, the other MCP entries named by the domains, the permission rules, the model, and nothing else |
 | Doctor checks | `hboard doctor` | OpenCode binary found, version equals the pin, server reachable when running, billing mode declared, the config the runner would write is valid |
 | Agents view | web app, read only | Shows "driven by opencode", server up or idle, version, and the exact command that starts the runner |
 
 ### Lifecycle of one driven session
 
-1. The runner's queue poll (PL-82) says role R has work in project P. The cap, cooldown and kill switch of the runner are checked first.
+1. The runner's queue poll (PL-82) says role R has work in project P for domains D. The cap, cooldown and kill switch of the runner are checked first.
 2. If no server runs for R, the runner starts `opencode serve --hostname 127.0.0.1 --port <free>` in R's directory, with `HBOARD_URL`, `HBOARD_TOKEN` and a random `OPENCODE_SERVER_PASSWORD` in the environment only. It waits for `GET /global/health`, warms the directory, and checks `GET /mcp` reports `hboard` connected.
 3. It creates a session and sends the fixed initial text (role name, "join and work the queue", nothing else) with `prompt_async`.
 4. It follows `/event`. While the session is busy it does nothing. On `session.idle` it asks the queue endpoint again: work left means a fixed re-prompt text; no work means the session ends and the idle timer starts.
@@ -55,8 +65,8 @@ Not seen, because no key was set: a real provider, how a denied or pending permi
 
 ### Permissions
 
-- `hboard_*` allowed. Shell and edit allowed only inside the role's worktree. Everything else denied. No `ask`.
-- The rule file is generated from the role's grants every time the server starts; it is never edited by hand and never contains a secret.
+- `hboard_*` allowed. Shell and edit allowed only inside the instance's worktree. Everything else denied. No `ask`.
+- The rule file is generated from the instance's effective grants every time the server starts; it is never edited by hand and never contains a secret.
 - A denied call must fail at once with a reason the agent can read. This is untested (PL-87 question 2) and is the first thing the real-key run checks.
 
 ### Security
@@ -76,10 +86,11 @@ Not seen, because no key was set: a real provider, how a denied or pending permi
 
 ### Configuration (proposed)
 
-In `~/.hboard/runner.yaml`, one entry per role instance:
+In `~/.hboard/runner.yaml`, one entry per instance (a role and the domains it serves):
 
 ```yaml
-- role: builder
+- role: executor
+  domains: [code, product]   # narrows the token's allowed domains; never wider
   adapter: opencode
   billing: api_key          # api_key | subscription | local
   model: anthropic/claude-sonnet-4-5
@@ -92,7 +103,7 @@ The model string is passed through to OpenCode and is not validated by HBoard. T
 ### What this does not do
 
 - It does not make OpenCode safe by itself: the permission rules and the worktree are what limit it.
-- It does not share a server between roles, because one server has one environment and so one token.
+- It does not share a server between instances, because one server has one environment and so one token.
 - It does not start anything from the daemon or the web app.
 - It does not give token or cost totals unless OpenCode reports them. Totals from `join` and heartbeat are the harness's own claim, as in the telemetry contract.
 
@@ -105,10 +116,11 @@ Phase 0 needs a real model key. Phases 1 and 2 need none: they use a fake OpenCo
 | 0 | PL-89 | Real-key run of the PL-87 questions that were untested: permissions (denied reason, pending ask, reject), idle and re-prompt token cost, abort timing and lease state, session provider field | An API key in the agent's environment, and the owner's go for paid calls | `docs/notes/PL-87-opencode-serve.md` has every question answered yes or no with output, and states the provider field name |
 | 1 | PL-83, PL-85 | Runner skeleton and billing guard (already in plan 11). The adapter contract and the fake adapter exist before OpenCode code | None | As in plan 11 |
 | 1 | PL-88 | `opencode` adapter on the classic routes with the lifecycle above, a fake OpenCode server in tests, exact version pin, canary-token test | PL-83, PL-87 | Fake-server tests for start, health, MCP check, prompt, idle re-prompt, EOF reconnect with reconcile, abort, crash restart, version refusal, permission denial |
-| 1 | PL-90 | Permission renderer and config writer from `roles.yaml` grants, with golden files | PL-88 | Golden tests per role shape; a role with no grants produces deny-all except `hboard_*`; no secret in any output |
+| 1 | PL-90 | Permission renderer and config writer from the effective grants of an instance (role capped by its domains, plan 13), with golden files | PL-88, PL-98 | Golden tests per role and domain set; no grants gives deny-all except `hboard_*`; a credential name the domain requires but the profile lacks stops the instance with a code; no secret in any output |
 | 2 | PL-91 | On-demand server: start on queue work, warm the directory, idle stop, caps on how many servers run at once (default 2), memory figure logged per server | PL-88 | Injected-time tests; the cap is never exceeded; a slow first request is not counted as a failure |
 | 2 | PL-92 | `hboard doctor` for OpenCode: binary, version against the pin, config validity, billing declaration, reachability when running | PL-88, PL-85 | One test per warning and per refusal |
 | 2 | PL-93 | Agents view and runner status: driven by opencode, server up or idle, version, start command | PL-86, PL-88 | Browser check on a fixture world; nothing in the app starts a process |
+| 3 | PL-105 | `domains` per instance in `runner.yaml`, sent as `HBOARD_DOMAINS` and checked against the token (also listed in plan 13) | PL-99, PL-88 | A wider request is refused by the daemon and by the runner before start |
 | 3 | PL-94 | Real-key end to end on a disposable project: join, claim, work a step, submit, idle, re-prompt, finish, stop; kill the server mid-step and recover | PL-89, PL-91 | A written run report with exact versions, counts and costs; every limit shown to stop the run |
 | 3 | PL-95 | Documentation: README section and `docs/` page for owners (install the pinned OpenCode, set a key, write `runner.yaml`, start the runner), and the `attach`-mode recipe (below) | PL-94 | A person following the page alone gets a driven session; docs paths exist |
 
@@ -116,18 +128,19 @@ The `attach` recipe (PL-95) is documentation only: how to open OpenCode in a ter
 
 ## Order and gates
 
-1. PL-83 and PL-85 first; they are shared with every adapter.
+1. PL-83 and PL-85 first; they are shared with every adapter. PL-96 to PL-99 of plan 13 come before PL-90 and PL-105, because the instance model depends on domains.
 2. PL-88 and PL-90 together; PL-89 can run in parallel as soon as a key exists.
 3. PL-91 to PL-93.
 4. PL-94, which is the gate before anyone turns the adapter on for work that costs money. Until it is done, the adapter's billing guard refuses `api_key` mode unless the role entry carries an explicit `acknowledged_untested: true`.
 
 ## Open questions for the owner
 
-1. Where does the runner run: your Mac, a dedicated machine, or a Hetzner host? It decides the memory budget (about 1 GiB per active role) and whether a dedicated user is needed.
-2. Which provider and which key for PL-89, and what spend cap for the real-key runs?
-3. How many roles should be able to run at once? The proposal is 2, which fits a 24 GiB laptop with room to spare.
-4. Is `acknowledged_untested` an acceptable stop-gap, or should the adapter stay off until PL-94?
-5. Should the `attach` recipe be shipped at all, or is `drive` enough?
+1. Which domains share one executor instance, and which need their own profile (Ops with deploy credentials is the likely second one)?
+2. Where does the runner run: your Mac, a dedicated machine, or a Hetzner host? It decides the memory budget (about 1 GiB per active role) and whether a dedicated user is needed.
+3. Which provider and which key for PL-89, and what spend cap for the real-key runs?
+4. How many instances should be able to run at once? The proposal is 2, which fits a 24 GiB laptop with room to spare.
+5. Is `acknowledged_untested` an acceptable stop-gap, or should the adapter stay off until PL-94?
+6. Should the `attach` recipe be shipped at all, or is `drive` enough?
 
 ## Risks
 
