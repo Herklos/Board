@@ -149,6 +149,7 @@ fn validator_rejects_unknown_role() {
     cfg.roles.roles.insert(
         "builder".into(),
         hboard_core::config::workflows::Role {
+            class: None,
             title: None,
             description: None,
             skill: "build".into(),
@@ -191,6 +192,7 @@ fn validator_rejects_unknown_guard() {
     cfg.roles.roles.insert(
         "builder".into(),
         hboard_core::config::workflows::Role {
+            class: None,
             title: None,
             description: None,
             skill: "build".into(),
@@ -233,6 +235,7 @@ fn validator_rejects_unbounded_loop() {
     cfg.roles.roles.insert(
         "builder".into(),
         hboard_core::config::workflows::Role {
+            class: None,
             title: None,
             description: None,
             skill: "build".into(),

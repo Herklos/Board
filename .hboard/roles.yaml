@@ -1,7 +1,7 @@
 roles:
-  planner:  { skill: plan,   tools: [read, spec],        reads: [spec_row, roadmap_phase, task, decision], writes: [spec_row, roadmap_phase, decision], check: "hboard validate" }
-  builder:  { skill: build,  tools: [read, write, shell], reads: [spec_row, task, vision, decision, persona, design, experience], writes: [task], worktree: true, worktree_glob: ".hboard/worktrees/builder/**", check: "cargo test --workspace" }
-  reviewer: { skill: verify, tools: [read, test],         reads: [spec_row, task, vision, decision, persona, design, experience], writes: [], independent_of: builder, check: "cargo test --workspace" }
+  planner:  { class: manager, skill: plan,   tools: [read, spec],        reads: [spec_row, roadmap_phase, task, decision], writes: [spec_row, roadmap_phase, decision], check: "hboard validate" }
+  builder:  { class: executor, skill: build,  tools: [read, write, shell], reads: [spec_row, task, vision, decision, persona, design, experience], writes: [task], worktree: true, worktree_glob: ".hboard/worktrees/builder/**", check: "cargo test --workspace" }
+  reviewer: { class: validator, skill: verify, tools: [read, test],         reads: [spec_row, task, vision, decision, persona, design, experience], writes: [], independent_of: builder, check: "cargo test --workspace" }
 families:
   - { contains: claude, family: anthropic }
   - { contains: gpt,    family: openai }

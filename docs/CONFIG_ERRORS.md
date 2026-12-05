@@ -67,6 +67,7 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-065 | An inheritance rule has an empty kinds list | List at least one product kind |
 | E-CFG-066 | A project lists a source more than once | Combine the kinds under one source rule |
 | E-CFG-067 | An inheritance rule contains an unknown key | Use the keys `from` and `kinds` |
+| E-CFG-078 | A role declares an invalid class | Use `manager`, `executor`, or `validator`, or omit `class` |
 
 ### Domain grants
 

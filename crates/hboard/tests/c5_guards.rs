@@ -179,6 +179,7 @@ fn loop_roles() -> RolesFile {
     roles.roles.insert(
         "builder".into(),
         Role {
+            class: None,
             title: None,
             description: None,
             skill: "build".into(),
@@ -197,6 +198,7 @@ fn loop_roles() -> RolesFile {
     roles.roles.insert(
         "reviewer".into(),
         Role {
+            class: None,
             title: None,
             description: None,
             skill: "verify".into(),

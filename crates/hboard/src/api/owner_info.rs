@@ -758,6 +758,7 @@ pub(super) fn role_view(
         "name": name,
         "title": title,
         "description": description,
+        "class": hboard_core::config::workflows::role_class(role),
         "tools": role.tools,
         "reads": role.reads,
         "writes": role.writes,
@@ -773,6 +774,22 @@ pub(super) fn role_view(
             "description": source(description_override.is_some()),
         },
     })
+}
+
+#[cfg(test)]
+#[test]
+fn role_view_serializes_configured_and_absent_classes() {
+    use hboard_core::config::workflows::{BoardConfig, Role};
+
+    for (yaml, expected) in [
+        ("skill: build", Value::Null),
+        ("skill: build\nclass: executor", json!("executor")),
+    ] {
+        let role: Role = serde_yaml::from_str(yaml).unwrap();
+        let view = role_view(&BoardConfig::default(), "builder", &role, 0, None);
+        assert_eq!(view.get("class"), Some(&expected));
+        assert_eq!(view["name"], "builder");
+    }
 }
 
 type HostFields = [Option<String>; 3];

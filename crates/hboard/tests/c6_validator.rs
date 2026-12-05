@@ -14,6 +14,7 @@ use hboard_core::config::workflows::{
 
 fn role(independent_of: Option<&str>) -> Role {
     Role {
+        class: None,
         title: None,
         description: None,
         skill: "s".into(),

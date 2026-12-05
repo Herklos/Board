@@ -17,9 +17,40 @@ pub struct RolesFile {
     pub families: Vec<FamilyEntry>,
 }
 
+/// A role's purpose, independent of its authorization identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleClass {
+    /// Plans or coordinates work.
+    Manager,
+    /// Produces work.
+    Executor,
+    /// Checks work.
+    Validator,
+}
+
+fn deserialize_role_class<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<RoleClass>, D::Error> {
+    Option::<RoleClass>::deserialize(deserializer).map_err(|error| {
+        serde::de::Error::custom(format_args!(
+            "E-CFG-078: role class must be manager, executor, or validator; omit class to leave the role unclassified ({error})"
+        ))
+    })
+}
+
+/// Return the declared classification, if any.
+#[must_use]
+pub const fn role_class(role: &Role) -> Option<RoleClass> {
+    role.class
+}
+
 /// One role in roles.yaml.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Role {
+    /// Optional classification; never grants permissions.
+    #[serde(default, deserialize_with = "deserialize_role_class")]
+    pub class: Option<RoleClass>,
     /// Optional plain-text display title.
     #[serde(
         default,
@@ -490,6 +521,7 @@ fn resolve_roles(text: &str, path: &Path, directory: Option<&Path>) -> Result<Ro
                     }),
                     Some("description" | "title") => value.as_str().is_some(),
                     Some("loop") => value.as_mapping().is_some(),
+                    Some("class") => true,
                     _ => false,
                 };
                 if !allowed {
@@ -545,6 +577,8 @@ fn roles_parse_error(path: &Path, error: &serde_yaml::Error) -> String {
         "E-CFG-059"
     } else if message.contains("E-CFG-060") {
         "E-CFG-060"
+    } else if message.contains("E-CFG-078: role class") {
+        "E-CFG-078"
     } else {
         "E-CFG-002"
     };

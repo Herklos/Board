@@ -5,9 +5,40 @@
     reason = "snapshot failures should panic in tests"
 )]
 
-use hboard_core::config::workflows::BoardConfig;
+use hboard_core::config::workflows::{role_class, BoardConfig, RoleClass};
 use serde_json::{json, Value};
 use std::path::Path;
+
+#[test]
+fn role_class_is_optional_and_invalid_values_have_a_config_error() {
+    let dir = std::env::temp_dir().join(format!("hboard-role-class-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("roles.yaml");
+    for (field, expected) in [
+        ("", None),
+        (", class: manager", Some(RoleClass::Manager)),
+        (", class: executor", Some(RoleClass::Executor)),
+        (", class: validator", Some(RoleClass::Validator)),
+    ] {
+        std::fs::write(&file, format!("roles: {{example: {{skill: plan{field}}}}}")).unwrap();
+        let board = BoardConfig::load(&dir).unwrap();
+        assert_eq!(
+            role_class(board.roles.roles.get("example").unwrap()),
+            expected
+        );
+    }
+    for invalid in ["administrator", "[]"] {
+        std::fs::write(
+            &file,
+            format!("roles: {{example: {{skill: plan, class: {invalid}}}}}"),
+        )
+        .unwrap();
+        let error = BoardConfig::load(&dir).unwrap_err();
+        assert!(error.starts_with("E-CFG-078:"), "{error}");
+        assert!(error.contains("omit class"), "{error}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
 
 #[test]
 fn shipped_permissions_match_snapshot() {

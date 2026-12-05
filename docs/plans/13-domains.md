@@ -1,4 +1,4 @@
-# 13. Domains: three generic roles, work organised by domain
+# 13. Domains: three role classes, work organised by domain
 
 Status: PL-96 configuration and record storage implemented. The Domains screens
 still use mock data. Interaction, permissions and token scope remain in the
@@ -8,10 +8,10 @@ Plans 04 and 05 added a project-management trio and a product trio next to the d
 
 ## The model in one page
 
-- **Three roles, the same in every domain.**
-  - `manager`: finds subjects, prepares and maintains the board for the domain (items, roadmap, goals), decides what is ready. Today's `planner`, `roadmapper`, `releaser` and `strategist` become skills of this role.
+- **Three optional role classes, the same vocabulary in every domain.**
+  - `manager`: finds subjects, maintains the board and decides what is ready. Includes `planner`, `roadmapper`, `releaser` and `strategist`.
   - `executor`: does the work (code, writing, publishing, deploying, actions). Today's `builder` and `designer`.
-  - `validator`: checks that an item is really ready to start and really done and valid. Independent of the executor (`independent_of: executor`, the rule that exists today). Today's `reviewer`, `challenger` and `critic`.
+  - `validator`: checks whether an item is ready or done. `reviewer`, `challenger` and `critic` retain their existing per-role `independent_of` links.
 - **A domain** is a named area of the project: `code`, `product`, `growth`, `security`, `ops`, and any the owner defines. It has its own rules for what "ready" and "done" mean, its own workflows and approvals, its own grants, tools, MCP servers and credential names, its own memory, decisions, goals, roadmap and usage.
 - **Every item belongs to one domain or more.** Tasks, phases, epics, releases, decisions, goals, memory notes. An item with no domain gets the project's `default_domain`, so nothing is unscoped.
 - **Dashboards are filters.** A domain dashboard is the project's data filtered by domain. The same filter is available on the board and on Needs you.
@@ -20,7 +20,7 @@ What does not change: the project is the unit of storage; a session belongs to o
 
 ## Decisions taken with the owner (2026-12-05)
 
-1. Three generic roles: manager, executor, validator.
+1. Three classifications: manager, executor, validator. Role IDs, skill bindings and authorization remain unchanged in PL-97.
 2. One session works in one domain (or a declared set, see decision 3). Contexts are not mixed inside a session.
 3. An item may have several domains. That **extends** what the executor may do on it: the item's grants are the union of its domains' grants, capped by the role. A session may claim such an item only if it is allowed every one of the item's domains (see "Effective permission").
 4. The sidebar becomes: Needs you (pending approvals), Project (the board, roadmap, releases), Domains, Agents, Settings. Product, Growth, Security and Ops leave the sidebar and become domains.
@@ -125,7 +125,7 @@ The sidebar and the Domains screens are sketched in the app with fixed sample do
 | Id | Owner | Size | After | What | Done when |
 | --- | --- | --- | --- | --- | --- |
 | PL-96 | R | M | none | Done. Optional catalog with coded validation and a membership table backfilled to the project default | Validator, daemon restart, single-statement reads and mirror restore tests |
-| PL-97 | R | M | PL-96 | The three-role trio in the example config, skills chosen by role and domain, migration notes from the PM and product trios, old role names kept working for one release | `hboard validate` passes on the example; each old role's reads and writes are covered by a domain grant |
+| PL-97 | R | M | PL-96 | Optional manager, executor and validator classifications for skill selection, metrics and display; existing role identities and permissions stay unchanged. Authority consolidation is deferred to PL-97b and requires per-skill caps. | Shipped permissions match the baseline exactly; class validation and owner serialization pass. |
 | PL-98 | R | M | PL-96 | Done. Effective permission, strict multi-domain claims, and inherited workflow filing | Exhaustive permission and claim tests, workflow and product regressions, and [five tagged daemon loops and the verification gate](../OVERNIGHT_REPORT_45.md) |
 | PL-98b | R | M | PL-98 | Done. Claims enforce the write or verification grants required by the step (D11c, DN-129) | Claim and planner regression tests |
 | PL-99 | R | S | PL-96 | Done. Token allowed domains (`hboard enroll --domain`, stored with the token) and narrowing at join (`HBOARD_DOMAINS`), refused outside the allowed set; doctor lists both | Tests for refusal, narrowing and one-time assignment of legacy tokens to the configured default |
@@ -158,7 +158,7 @@ A measurement caveat that argues for per-domain and per-model figures: a cost sa
 
 ## Risks
 
-- **Migration of the trios.** The PM and product roles have precise `reads` and `writes`. A domain grant that is wider than the old role is a permission increase; PL-97 must show the old and new grants side by side and fail on an increase.
+- **Classification of the trios.** PL-97 keeps each existing role and its domain restrictions. Any later authority consolidation belongs to PL-97b and requires per-skill caps.
 - **A generic validator may approve without skill.** The ready and done rules and the validator's skill per domain must be concrete, with the evidence the validator has to reproduce.
 - **Several domains on one item widen permissions by design.** The claim rule (a session must hold every domain) is what keeps this from being an escalation path. It also means some items need a broader session; the owner decides which.
 - **The filter is not a sandbox.** It limits HBoard's tools and records. Shell, network and credentials are limited by the harness profile and the machine.
