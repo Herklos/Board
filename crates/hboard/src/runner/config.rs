@@ -7,10 +7,36 @@ use std::path::{Path, PathBuf};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    queue: Option<QueueConfig>,
     adapters: BTreeMap<String, Instance>,
     projects: BTreeMap<String, BTreeMap<String, Mapping>>,
 }
 
+/// Daemon origin and runner credential reference.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueConfig {
+    url: String,
+    token_env: String,
+}
+
+impl QueueConfig {
+    fn credential(&self) -> io::Result<String> {
+        std::env::var(&self.token_env)
+            .ok()
+            .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic()))
+            .ok_or_else(|| io::Error::other("E-RUN-011"))
+    }
+
+    /// Create an independent cursor for one role.
+    ///
+    /// # Errors
+    /// Returns a sanitized configuration or initialization code.
+    pub fn source(&self) -> io::Result<super::http::HttpQueue> {
+        let url = origin(&self.url).ok_or_else(|| io::Error::other("E-RUN-003"))?;
+        super::http::HttpQueue::new(&url, self.credential()?)
+    }
+}
 /// Adapter endpoint and credential reference (not a credential).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +50,8 @@ pub struct Instance {
 /// Validated adapters and role state machines, ready for dependency injection.
 #[derive(Debug)]
 pub struct Plan {
+    /// Read-only queue connection.
+    pub queue: Option<QueueConfig>,
     /// Adapter instances keyed by their owner-declared name.
     pub adapters: BTreeMap<String, Instance>,
     /// Role runners paired with their configured adapter instance name.
@@ -39,6 +67,7 @@ struct Mapping {
     team: String,
     #[serde(default)]
     domains: Vec<String>,
+    #[serde(default)]
     model_family: String,
     #[serde(default)]
     limits: Limits,
@@ -59,18 +88,22 @@ fn env_name(text: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+fn origin(text: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(text).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && matches!(url.path(), "" | "/"))
+    .then_some(url)
+}
+
 fn validate(text: &str) -> Result<Plan, &'static str> {
     let config: Config = serde_yaml::from_str(text).map_err(|_redacted| "E-RUN-002")?;
     for instance in config.adapters.values() {
-        let url = reqwest::Url::parse(&instance.url).map_err(|_redacted| "E-RUN-003")?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !matches!(url.path(), "" | "/")
-        {
+        if origin(&instance.url).is_none() {
             return Err("E-RUN-003");
         }
         if instance
@@ -88,11 +121,13 @@ fn validate(text: &str) -> Result<Plan, &'static str> {
                 || !identifier(&role)
                 || !identifier(&mapping.harness)
                 || !identifier(&mapping.team)
-                || !identifier(&mapping.model_family)
                 || !mapping.cwd.is_absolute()
                 || !config.adapters.contains_key(&mapping.adapter)
             {
                 return Err("E-RUN-005");
+            }
+            if !identifier(&mapping.model_family) {
+                return Err("E-RUN-010");
             }
             if mapping.limits.daily_starts == 0
                 || mapping.limits.cooldown_seconds == 0
@@ -123,6 +158,7 @@ fn validate(text: &str) -> Result<Plan, &'static str> {
         }
     }
     Ok(Plan {
+        queue: config.queue,
         adapters: config.adapters,
         roles,
     })
@@ -134,7 +170,19 @@ fn validate(text: &str) -> Result<Plan, &'static str> {
 /// Returns a sanitized code if the input cannot be read or validated.
 pub fn load(path: &Path) -> io::Result<Plan> {
     let text = std::fs::read_to_string(path).map_err(|_redacted| io::Error::other("E-RUN-001"))?;
-    validate(&text).map_err(io::Error::other)
+    let plan = validate(&text).map_err(io::Error::other)?;
+    let queue = plan
+        .queue
+        .as_ref()
+        .ok_or_else(|| io::Error::other("E-RUN-011"))?;
+    if origin(&queue.url).is_none() {
+        return Err(io::Error::other("E-RUN-003"));
+    }
+    if !env_name(&queue.token_env) {
+        return Err(io::Error::other("E-RUN-011"));
+    }
+    queue.credential()?;
+    Ok(plan)
 }
 
 #[cfg(test)]

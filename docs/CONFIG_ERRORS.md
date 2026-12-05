@@ -107,8 +107,17 @@ URLs, or parser details.
 |---|---|
 | E-RUN-001 | Owner home, runner configuration, or stop marker is inaccessible. |
 | E-RUN-002 | Runner YAML does not match the closed configuration schema. |
-| E-RUN-003 | Adapter URL is not a bare HTTP(S) origin. Put no credentials, query, fragment, or path in it. |
+| E-RUN-003 | Adapter or queue URL is not a bare HTTP(S) origin. Put no credentials, query, fragment, or path in it. |
 | E-RUN-004 | Secret reference is not an environment variable name. |
 | E-RUN-005 | Mapping has an unknown adapter, invalid identifier, or non-absolute working directory. |
 | E-RUN-006 | A role limit is zero. |
 | E-RUN-007 | The working directory's role declaration is unreadable, malformed, or missing the mapped role. |
+| E-RUN-010 | Role mapping is missing a valid `model_family`. |
+| E-RUN-011 | Queue token reference is missing or invalid, or the referenced environment variable does not contain a usable token. |
+| E-RUN-012 | Queue client could not be initialized. |
+| E-RUN-013 | Queue token was not recognized or was revoked. |
+| E-RUN-014 | Queue access was forbidden. |
+| E-RUN-015 | Credential is not scoped to the runner queue. |
+| E-RUN-016 | Credential does not hold a requested domain. |
+| E-RUN-017 | Transient queue failure, including transport errors, queue saturation or daemon errors. |
+| E-RUN-018 | Queue request was permanently rejected. |

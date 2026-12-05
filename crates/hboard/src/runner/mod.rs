@@ -5,6 +5,8 @@ use std::time::Duration;
 
 /// Owner-local configuration loader.
 pub mod config;
+/// HTTP implementation of the read-only queue.
+pub mod http;
 #[cfg(test)]
 mod tests;
 
@@ -70,6 +72,29 @@ pub enum Failure {
     Rejected,
     /// Session reported terminal failure.
     SessionFailed,
+    /// Runner token is absent, invalid or revoked.
+    Unauthorized,
+    /// Queue access was forbidden.
+    Forbidden,
+    /// Credential is not scoped as a runner.
+    RunnerScope,
+    /// Credential lacks a requested domain.
+    DomainNotHeld,
+}
+
+impl Failure {
+    /// Stable diagnostic code for a queue failure.
+    #[must_use]
+    pub fn queue_code(self) -> &'static str {
+        match self {
+            Self::Unauthorized => "E-RUN-013",
+            Self::Forbidden => "E-RUN-014",
+            Self::RunnerScope => "E-RUN-015",
+            Self::DomainNotHeld => "E-RUN-016",
+            Self::Unavailable => "E-RUN-017",
+            Self::Rejected | Self::SessionFailed => "E-RUN-018",
+        }
+    }
 }
 
 /// Current session lifecycle state.
@@ -180,6 +205,7 @@ pub struct RoleRunner {
     starts: u64,
     failures: u64,
     retry_at: u64,
+    queue_stopped: bool,
 }
 
 /// Exclusive owner-local runtime directory and journal.
@@ -238,6 +264,8 @@ pub enum Event {
     Failed(Failure),
     /// Stop requested but not yet confirmed.
     StopRequested,
+    /// Queue permanently refused the role.
+    QueueStopped(Failure),
 }
 
 impl RoleRunner {
@@ -254,7 +282,14 @@ impl RoleRunner {
             starts: 0,
             failures: 0,
             retry_at: 0,
+            queue_stopped: false,
         }
+    }
+
+    /// Configured read-only eligibility filter.
+    #[must_use]
+    pub fn queue_key(&self) -> &QueueKey {
+        &self.key
     }
 
     fn failed(&mut self, now: u64, reason: Failure) -> Event {
@@ -295,11 +330,18 @@ impl RoleRunner {
             self.live = None;
             return Ok(Some(event));
         }
-        if stopping
-            || !self.can_start(clock.unix_seconds())
-            || !matches!(queue.claimable(&self.key, wait), Ok(1..))
-            || stop_file.try_exists()?
-        {
+        if stopping || self.queue_stopped || !self.can_start(clock.unix_seconds()) {
+            return Ok(None);
+        }
+        match queue.claimable(&self.key, wait) {
+            Ok(1..) => {}
+            Ok(0) | Err(Failure::Unavailable | Failure::SessionFailed) => return Ok(None),
+            Err(reason) => {
+                self.queue_stopped = true;
+                return Ok(Some(Event::QueueStopped(reason)));
+            }
+        }
+        if stop_file.try_exists()? {
             return Ok(None);
         }
         let now = clock.unix_seconds();
@@ -349,15 +391,23 @@ impl RoleRunner {
 /// # Errors
 /// Opening or appending the journal can fail.
 pub fn journal(path: &Path, now: u64, event: Event) -> std::io::Result<()> {
-    use std::io::Write as _;
     let label = match event {
         Event::Started => "started",
         Event::Done => "ended done",
         Event::Failed(Failure::Unavailable) => "failed unavailable",
         Event::Failed(Failure::Rejected) => "failed rejected",
         Event::Failed(Failure::SessionFailed) => "ended session_failed",
+        Event::Failed(_) => "failed",
+        Event::QueueStopped(reason) => {
+            return append_journal(path, now, &format!("queue stopped {}", reason.queue_code()));
+        }
         Event::StopRequested => "stop requested",
     };
+    append_journal(path, now, label)
+}
+
+fn append_journal(path: &Path, now: u64, label: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
     let mut output = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

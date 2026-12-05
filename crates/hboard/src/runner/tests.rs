@@ -71,6 +71,37 @@ impl QueueSource for Queue {
 
 struct Time(u64);
 
+#[test]
+fn queue_refusal_is_journaled_once_and_stops_role() {
+    struct Refused(usize);
+    impl QueueSource for Refused {
+        fn claimable(&mut self, _: &QueueKey, _: Duration) -> Result<u64, Failure> {
+            self.0 += 1;
+            Err(Failure::DomainNotHeld)
+        }
+    }
+
+    let mut fixture = Fixture::new();
+    let mut owner = OwnerRun::acquire(fixture.dir.clone()).unwrap();
+    let mut queue = Refused(0);
+    for _ in 0..2 {
+        owner
+            .cycle(
+                &mut fixture.runner,
+                &mut fixture.adapter,
+                &mut queue,
+                &fixture.time,
+                Duration::ZERO,
+            )
+            .unwrap();
+    }
+    assert_eq!(queue.0, 1);
+    assert_eq!(fixture.adapter.starts, 0);
+    let journal = std::fs::read_to_string(fixture.dir.join("runner.log")).unwrap();
+    assert_eq!(journal.lines().count(), 1);
+    assert!(journal.ends_with(" queue stopped E-RUN-016\n"));
+}
+
 impl Clock for Time {
     fn unix_seconds(&self) -> u64 {
         self.0

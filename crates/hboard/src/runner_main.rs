@@ -2,7 +2,10 @@
 
 pub mod runner;
 
-use std::io;
+use std::io::{self, Write as _};
+use std::time::Duration;
+
+use runner::QueueSource as _;
 
 fn main() -> Result<(), io::Error> {
     let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("E-RUN-001"))?;
@@ -16,8 +19,20 @@ fn main() -> Result<(), io::Error> {
             .map_err(|_redacted| io::Error::other("E-RUN-001"))?;
         return Ok(());
     }
-    let _roles = runner::config::load(&root.join("runner.yaml"))?;
-    Err(io::Error::other(
-        "Queue source unavailable in this build (PL-114); no session started",
-    ))
+    let plan = runner::config::load(&root.join("runner.yaml"))?;
+    let queue = plan.queue.ok_or_else(|| io::Error::other("E-RUN-011"))?;
+    let mut counts = Vec::new();
+    for (_, role) in plan.roles {
+        let key = role.queue_key();
+        let count = queue
+            .source()?
+            .claimable(key, Duration::ZERO)
+            .map_err(|reason| io::Error::other(reason.queue_code()))?;
+        counts.push((key.project.clone(), key.role.clone(), count));
+    }
+    let mut output = io::stdout().lock();
+    for (project, role, count) in counts {
+        writeln!(output, "{project}/{role}: {count}")?;
+    }
+    Ok(())
 }

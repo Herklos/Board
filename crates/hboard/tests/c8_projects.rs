@@ -17,6 +17,11 @@ use hboard_core::store::{Agent, Record, Step, Store};
 use hboard_sqlite::SqliteStore;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use std::time::Duration;
+
+#[path = "../src/runner/mod.rs"]
+pub mod runner;
+use runner::{Failure, QueueKey, QueueSource as _};
 
 fn hash_token(token: &str) -> String {
     let mut h = Sha256::new();
@@ -82,10 +87,211 @@ struct Daemon {
     stores: Vec<Arc<SqliteStore>>,
     ui_secret: String,
     state: Arc<ApiState>,
+    requests: RequestLog,
+    shutdown: tokio::sync::oneshot::Sender<()>,
+    server: tokio::task::JoinHandle<()>,
 }
 
 async fn start_two_projects() -> Daemon {
     start_projects(false).await
+}
+
+#[tokio::test]
+async fn http_queue_wakes_revokes_and_only_reads_queue() {
+    let mut daemon = start_two_projects().await;
+    let token = "hb-runner-client-canary";
+    let store = daemon.stores.first().unwrap();
+    store
+        .create_agent(&agent("queue-client", "runner", token, "alpha"))
+        .unwrap();
+    store
+        .set_agent_domains("queue-client", &["code".into()])
+        .unwrap();
+    let origin = reqwest::Url::parse(&daemon.base).unwrap();
+    let mut key = QueueKey {
+        project: "alpha".into(),
+        role: "builder".into(),
+        team: "implementation".into(),
+        domains: vec!["product".into()],
+        harness: "fixture".into(),
+        model_family: "fixture".into(),
+    };
+    let (source, key) = tokio::task::spawn_blocking(move || {
+        let mut source = runner::http::HttpQueue::new(&origin, token.into()).unwrap();
+        assert!(matches!(
+            source.claimable(&key, Duration::ZERO),
+            Err(Failure::DomainNotHeld)
+        ));
+        key.domains = vec!["code".into()];
+        assert_eq!(source.claimable(&key, Duration::ZERO).unwrap(), 0);
+        (source, key)
+    })
+    .await
+    .unwrap();
+    let pending = tokio::task::spawn_blocking(move || {
+        let mut source = source;
+        assert_eq!(source.claimable(&key, Duration::from_secs(5)).unwrap(), 1);
+        (source, key)
+    });
+    wait_for_queue(&daemon).await;
+    daemon
+        .engines
+        .first()
+        .unwrap()
+        .file_record(
+            "task",
+            "coding-task",
+            "wake",
+            "fixture",
+            &[],
+            "alpha#src",
+            "client-wake",
+        )
+        .unwrap();
+    daemon.state.work_wake.notify_waiters();
+    let (source, key) = tokio::time::timeout(Duration::from_secs(2), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    daemon.shutdown.send(()).unwrap();
+    daemon.server.await.unwrap();
+    let (source, key) = assert_no_work(source, key, false).await;
+    let listener = tokio::net::TcpListener::bind(&daemon.state.own_addr)
+        .await
+        .unwrap();
+    let (shutdown, stop) = tokio::sync::oneshot::channel();
+    daemon.shutdown = shutdown;
+    daemon.server = serve(
+        listener,
+        Arc::clone(&daemon.state),
+        Arc::clone(&daemon.requests),
+        stop,
+    );
+    let (source, key) = assert_no_work(source, key, true).await;
+    let pending = tokio::task::spawn_blocking(move || {
+        let mut source = source;
+        let failure = source.claimable(&key, Duration::from_secs(5)).unwrap_err();
+        assert!(matches!(failure, Failure::Unauthorized));
+        assert!(!format!("{failure:?}").contains(token));
+    });
+    wait_for_queue(&daemon).await;
+    assert!(store
+        .revoke_agent_hash(&hash_token(token), &daemon.state.clock.now_string())
+        .unwrap());
+    daemon.state.work_wake.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(2), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    let requests = daemon.requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    assert!(requests
+        .iter()
+        .all(|(method, path)| *method == axum::http::Method::GET && path == "/v1/runner/queue"));
+}
+
+async fn assert_no_work(
+    mut source: runner::http::HttpQueue,
+    key: QueueKey,
+    online: bool,
+) -> (runner::http::HttpQueue, QueueKey) {
+    tokio::task::spawn_blocking(move || {
+        let result = source.claimable(&key, Duration::from_secs(1));
+        if online {
+            assert_eq!(
+                result.unwrap(),
+                0,
+                "an unchanged snapshot must not start work after restart"
+            );
+        } else {
+            assert!(
+                matches!(result, Err(Failure::Unavailable)),
+                "an offline daemon must yield a transient error"
+            );
+        }
+        (source, key)
+    })
+    .await
+    .unwrap()
+}
+
+async fn wait_for_queue(daemon: &Daemon) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while daemon.state.runner_waits.available_permits() == 32 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn runner_cli_reports_counts_and_redacts_authentication_errors() {
+    let daemon = start_two_projects().await;
+    let token = "hb-runner-cli-canary";
+    let store = daemon.stores.first().unwrap();
+    store
+        .create_agent(&agent("cli-runner", "runner", token, "alpha"))
+        .unwrap();
+    store
+        .set_agent_domains("cli-runner", &["code".into()])
+        .unwrap();
+    let base = daemon.base.clone();
+    tokio::task::spawn_blocking(move || {
+        let home = std::env::temp_dir().join(format!("pl114-{}", rand::random::<u64>()));
+        let dir = home.join(".hboard");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("roles.yaml"),
+            "roles: {builder: {skill: skills/example}}",
+        )
+        .unwrap();
+        let config = format!(
+            "queue: {{url: '{base}', token_env: PL114_TEST_TOKEN}}\n\
+             adapters: {{fake: {{url: 'http://localhost'}}}}\n\
+             projects:\n  alpha:\n    builder: {{adapter: fake, harness: fixture, \
+             cwd: '{}', team: implementation, domains: [code], model_family: fixture}}\n",
+            home.display()
+        );
+        let run = |credential: Option<&str>| {
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"));
+            command
+                .arg("runner")
+                .env("HOME", &home)
+                .env_remove("PL114_TEST_TOKEN");
+            if let Some(value) = credential {
+                command.env("PL114_TEST_TOKEN", value);
+            }
+            command.output().unwrap()
+        };
+        let path = dir.join("runner.yaml");
+        std::fs::write(&path, config.replace(", model_family: fixture", "")).unwrap();
+        let missing_family = run(Some(token));
+        assert!(!missing_family.status.success());
+        assert!(String::from_utf8_lossy(&missing_family.stderr).contains("E-RUN-010"));
+        std::fs::write(&path, config).unwrap();
+        let missing = run(None);
+        assert!(!missing.status.success());
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("E-RUN-011"));
+        let good = run(Some(token));
+        assert!(
+            good.status.success(),
+            "{}",
+            String::from_utf8_lossy(&good.stderr)
+        );
+        assert_eq!(good.stdout, b"alpha/builder: 0\n");
+        let bad_token = "hb-runner-rejected-canary";
+        let bad = run(Some(bad_token));
+        assert!(!bad.status.success());
+        assert_eq!(bad.stdout, b"");
+        let error = String::from_utf8_lossy(&bad.stderr);
+        assert!(error.contains("E-RUN-013"));
+        assert!(!error.contains(bad_token));
+        std::fs::remove_dir_all(home).unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(daemon.requests.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -333,22 +539,49 @@ async fn start_projects(three: bool) -> Daemon {
         stopping: hboard::work_wait::new_stopping(),
     };
     let state = Arc::new(state);
-    let app = router(Arc::clone(&state));
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (shutdown, stop) = tokio::sync::oneshot::channel();
+    let server = serve(listener, Arc::clone(&state), Arc::clone(&requests), stop);
     Daemon {
         base: format!("http://{addr}"),
         engines,
         stores: vec![store_a, store_b],
         ui_secret,
         state,
+        requests,
+        shutdown,
+        server,
     }
+}
+
+type RequestLog = Arc<std::sync::Mutex<Vec<(axum::http::Method, String)>>>;
+
+fn serve(
+    listener: tokio::net::TcpListener,
+    state: Arc<ApiState>,
+    requests: RequestLog,
+    stop: tokio::sync::oneshot::Receiver<()>,
+) -> tokio::task::JoinHandle<()> {
+    let app = router(state).layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            requests
+                .lock()
+                .unwrap()
+                .push((request.method().clone(), request.uri().path().into()));
+            next.run(request)
+        },
+    ));
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async {
+            let _ = stop.await;
+        })
+        .await
+        .unwrap();
+    })
 }
 
 async fn call(

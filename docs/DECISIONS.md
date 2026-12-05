@@ -1197,3 +1197,29 @@ Serialize start and observation, retain the live session until terminal status, 
 ## DN-189 — Journal
 
 Journal only sanitized lifecycle reasons locally. Sending lifecycle events to the daemon is a possible PL-86 follow-up and would require a separately designed surface.
+
+## DN-190 — Separate runner queue credentials from adapter credentials
+
+The owner config requires `queue: {url: ..., token_env: ...}`. The URL is the
+daemon origin and `token_env` names the environment variable containing the
+runner token. Adapter URLs and secret references remain independent. Every
+role mapping explicitly supplies `model_family` (DN-181).
+
+## DN-191 — One endpoint, one cursor per role
+
+Use the existing reqwest client and Tokio runtime. Only GET the queue route;
+disable redirects and implicit proxies. Carry the last opaque version across
+transport failures: an identical snapshot, including after daemon restart,
+does not authorize another start. A changed snapshot can signal work.
+
+## DN-192 — Bound failure retries and stop on refusal
+
+Bound connection setup to three seconds and the full request to the server
+wait plus five seconds. Retry transient errors after 1, 2, 4, … seconds, capped
+at 30. A permanent refusal stops only the affected role and journals a stable
+code, without recording response text or credentials.
+
+## DN-193 — CLI validation does not drive sessions
+
+`hboard runner` validates each configured role with one non-waiting queue
+request and prints only its project/role label and count.
