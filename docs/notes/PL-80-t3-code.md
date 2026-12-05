@@ -26,9 +26,9 @@ Trois runs au total, tous `t3 thread start --provider cursor --model gpt-6.2-sol
 
 | Projet jetable | Thread | Tâche et résultat |
 |---|---|---|
-| `ef1d00cc-e1bb-48be-bfd6-491cbc39e639` | [mcp:b6815e11-e15c-4367-8c80-73b34ec3d3d5](https://app.t3.codes/threads/15f077d9-b158-435e-96f1-ed7709f11cbd/mcp%3Ab6815e11-e15c-4367-8c80-73b34ec3d3d5) | Répondre `PL80_OK` ; `completed`. |
-| `19cc9600-bc83-470e-b75b-c7ad48712f0c` | [mcp:c8eba8a7-1bd6-4d97-a096-06f02d3edf97](https://app.t3.codes/threads/15f077d9-b158-435e-96f1-ed7709f11cbd/mcp%3Ac8eba8a7-1bd6-4d97-a096-06f02d3edf97) | Appeler `join` une fois ; run `completed`, appel HBoard `bad_token`. |
-| `19cc9600-bc83-470e-b75b-c7ad48712f0c` | [mcp:a51a52a4-82f4-4078-9b90-974265dc4168](https://app.t3.codes/threads/15f077d9-b158-435e-96f1-ed7709f11cbd/mcp%3Aa51a52a4-82f4-4078-9b90-974265dc4168) | Répondre `PL80_WORKTREE_OK` avec `--worktree HEAD --branch pl80-disposable-probe` ; `completed`. |
+| `ef1d00cc-e1bb-48be-bfd6-491cbc39e639` | `mcp:b6815e11-e15c-4367-8c80-73b34ec3d3d5` | Répondre `PL80_OK` ; `completed`. |
+| `19cc9600-bc83-470e-b75b-c7ad48712f0c` | `mcp:c8eba8a7-1bd6-4d97-a096-06f02d3edf97` | Appeler `join` une fois ; run `completed`, appel HBoard `bad_token`. |
+| `19cc9600-bc83-470e-b75b-c7ad48712f0c` | `mcp:a51a52a4-82f4-4078-9b90-974265dc4168` | Répondre `PL80_WORKTREE_OK` avec `--worktree HEAD --branch pl80-disposable-probe` ; `completed`. |
 
 | Question | Résultat actualisé |
 |---|---|
