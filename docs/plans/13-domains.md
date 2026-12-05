@@ -72,11 +72,13 @@ For one call by a session on one item:
 5. The independence rule still applies per item.
 
 A workflow `file` entry gives each child the source item's domains. An empty
-legacy source uses the project default. Automated filing requires every
-inherited domain to grant the child kind. A denial rolls back the workflow
-transition and files no records.
+legacy source uses the project default. Automated filing requires the union
+of inherited grants to allow the child kind. Evidence item `domains`, if
+supplied, must equal the inherited set or the call returns `invalid_domains`.
+A denial rolls back the workflow transition and files no records.
 
-Open visibility decision: should agent sessions see only items that share a domain with the session? Keep current visibility until the owner decides.
+Visibility is decided (D10, DN-128): retain role-based reads, including
+references, `after` dependencies and aggregate views that span domains.
 
 What this cannot limit: the harness's own shell, network and credentials. HBoard sees only its MCP tools and record kinds. That is why the session filter below is a real boundary only when paired with a separate harness profile per domain (plan 12, `runner.yaml`).
 
@@ -165,4 +167,4 @@ A measurement caveat that argues for per-domain and per-model figures: a cost sa
 2. Who may create a domain: only by editing `domains.yaml`, or also from the app through an approved change?
 3. Should memory notes be per domain only, or can a project-level memory exist as a domain of its own (`general`)?
 4. Do goals need measures from outside HBoard (a metric read from somewhere), or are they text with a state?
-5. In the validator metrics, does "validator rejected, then accepted unchanged" count as a validator error, or can a rejection be fixed by new work that makes it right?
+5. Decided (D9, DN-127). Report reversals separately per domain: a rejection followed by acceptance with the same evidence digest and commit SHA is neither a productive catch nor a first-pass acceptance. Measurement only.

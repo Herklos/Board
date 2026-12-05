@@ -961,9 +961,7 @@ Queue scans skip unmatched work. An explicit refusal returns `domain_not_held`
 with the item and session domain names. A legacy session with no stored set
 holds only the project's current default domain. Independence remains per item.
 
-The owner still needs to decide whether an agent session should see only items
-with at least one shared domain. Keep existing visibility while assessing how
-shared references and cross-domain coordination would work with that filter.
+Read visibility is decided by D10 (DN-128): retain existing role-based reads.
 
 ## DN-124 — Keep test catalogs scoped to the behavior under test
 
@@ -975,18 +973,18 @@ default `code` domain grants writes to the five kinds produced by the example
 product drafting workflow; the existing roles still cap those writes.
 
 Workflow `file` entries (D6) inherit their source's domains and use the project
-default only when the source has none. A file entry requires its child kind to
-be granted in every inherited domain. A refusal rolls back the transition and
-any child writes.
+default only when the source has none. DN-126 defines the child-kind grant
+and evidence validation rules. A refusal rolls back the transition and any
+child writes.
 
-## DN-125 — Should a claim require a write path? (Open)
+## DN-125 — Should a claim require a write path? (Decided)
 
 A session can hold every domain on an item and still be unable to submit it.
 Consider rejecting an explicit claim, and skipping a queued claim, when the
 current workflow action requires a write but the role and effective item
 allowance provide no write path for that kind. Preserve read-only and
-verification leases. Specify how to handle configuration changes after claim
-before adopting the proposal. PL-98 keeps the existing claim rule.
+verification leases. D11b (DN-129) defines the adopted rule and how it handles
+configuration changes after claim.
 
 ## DN-130 — Domain usage buckets
 
@@ -1021,3 +1019,34 @@ snapshots. They do not infer rejection attribution: that requires linking an
 outcome to the session that produced the work, not the session that rejected it.
 `hboard doctor` displays `name@digest` on existing live-session lines. No
 permission, claim or domain decision consumes this metadata.
+## DN-126 — Workflow filing inherits domains and uses their union (D8, D12)
+
+A workflow `file` entry may create its child kind when the union of the
+source's inherited domains grants that kind. A supplied evidence item
+`domains` must equal the inherited domains as a set; absence is fine.
+Mismatches return `invalid_domains` without creating children or transitioning.
+
+## DN-127 — Validator reversals (D9)
+
+Validator metrics: "rejected, then accepted unchanged" counts as a REVERSAL, a separate counter. It is neither a productive catch (do not reward noisy validators) nor a first-pass acceptance (do not hide instability). "Unchanged" = same evidence digest and same commit sha. Report a reversal rate per domain; measurement only, no automatic action.
+
+## DN-128 — Domain membership does not filter reads (D10)
+
+Session read visibility stays role-based. Domains filter writes and claims,
+not reads. References, `after` dependencies and aggregate views span domains;
+the data holds secret names only. If real per-domain confidentiality is ever
+needed, use separate projects or per-domain keys, not a read filter.
+
+## DN-129 — Claims require a usable submit or verification path (D11; blocked)
+
+Authoring claims require the role and item domain allowance to permit the
+record's write kind. Verification claims require both to permit the `test`
+category. Read-only and other steps needing neither remain unchanged. Queue
+scans and peek skip denied work without treating it as held; explicit claims
+return `domain_grant_denied`. Submit and verify use the same path check and
+remain authoritative if configuration changed after claim.
+
+The specified authoring predicate does not include submit's existing item
+`write` tool-category check. Dropping that check would broaden submit access
+for an item that grants the kind but omits the category. Keep that category
+check in the shared authoring predicate to preserve the existing boundary.

@@ -77,7 +77,9 @@ error (072). The tool category list includes `land`.
 
 At runtime, `domain_not_held` means an explicit claim needs a session that
 holds every item domain. `domain_grant_denied` means the checked tool category
-or write kind is absent from the item's allowance. For workflow `file` entries,
-the child kind must be allowed by each inherited domain; a refusal leaves no
-child records. Use the source's domains to diagnose this refusal, even if the
-submitted evidence mentions other domains.
+or write kind is absent from the item's allowance.
+
+Workflow `file` entries require the child kind in the union of inherited
+domain grants. Omit evidence-item `domains` or supply the same set as the
+source inherits to the child. A mismatch returns `invalid_domains`; neither
+that refusal nor a child grant refusal creates children or advances the run.

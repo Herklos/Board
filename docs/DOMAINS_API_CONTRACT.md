@@ -42,6 +42,14 @@ case-sensitive. A record matches if any membership equals that name. A known
 domain with no applicable records returns the usual empty arrays. Choosing
 a domain does not change board permissions or workflow transitions.
 
+Session reads remain role-based. An explicit claim returns `domain_not_held`
+when the session does not hold every item domain. Automatic claims and peek
+skip those steps.
+Workflow `file` entries inherit the full source domain set and test the child
+kind against the union of those grants. Evidence item `domains`, if present,
+must match the inherited set; `invalid_domains` leaves the step and children
+unchanged.
+
 | GET route | Other parameters | Response |
 | --- | --- | --- |
 | `/v1/board` | `project`, `limit`, `after` | `records` array with the existing card fields and `domains` |
