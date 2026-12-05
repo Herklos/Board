@@ -83,12 +83,9 @@ impl Engine {
                 "Use vision, persona, design, experience, or decision.",
             ));
         }
-        if !fields.is_object() {
-            return Err(err(
-                "bad_fields",
-                "fields must be a JSON object.",
-                "Send the kind's fields as an object.",
-            ));
+        let agent_revision = session_id.is_some() && record_id.is_some();
+        if !agent_revision {
+            Self::require_object_fields(fields)?;
         }
         let mut clean = sanitize_value(fields);
         if kind == "decision" {
@@ -111,7 +108,9 @@ impl Engine {
             serde_json::json!({ "body": body, "fields": clean })
         }
         .to_string();
-        Self::limit_bytes(&evidence, self.config.limits.max_text_bytes, "evidence")?;
+        if !agent_revision {
+            Self::limit_bytes(&evidence, self.config.limits.max_text_bytes, "evidence")?;
+        }
         let draft = Draft {
             session_id: session_id.map(str::to_string),
             kind: kind.to_string(),
@@ -123,6 +122,18 @@ impl Engine {
             domains: domains.cloned(),
         };
         self.run_tx(|store| self.propose_inner(store, &draft))
+    }
+
+    fn require_object_fields(fields: &Value) -> Result<(), EngineError> {
+        if fields.is_object() {
+            Ok(())
+        } else {
+            Err(err(
+                "bad_fields",
+                "fields must be a JSON object.",
+                "Send the kind's fields as an object.",
+            ))
+        }
     }
 
     /// Product documents in this project, optionally one kind.
@@ -454,6 +465,12 @@ impl Engine {
         if let Some(record) = &existing {
             if draft.session_id.is_some() {
                 self.require_item_grants(record, Some("write"), Some(&draft.kind))?;
+                Self::require_object_fields(&draft.fields)?;
+                Self::limit_bytes(
+                    &draft.evidence,
+                    self.config.limits.max_text_bytes,
+                    "evidence",
+                )?;
             }
         }
         let guard_record = existing.clone().unwrap_or_else(|| {

@@ -142,22 +142,35 @@ fn revision_checks_target_domains_before_product_guards() {
         ("default#denied", "security", "draft"),
         ("default#allowed", "product", "draft"),
         ("default#referenced", "security", "approved"),
+        ("default#product-reference", "product", "approved"),
     ] {
         let mut record = bare(id, "decision", status, &decision_fields("old", None));
         record.domains = vec![domain.into()];
         f.store.create_record(&record).unwrap();
     }
 
-    let refused = f.engine.propose_document(
-        Some(&f.strategist),
-        "decision",
-        "Invalid draft",
-        &serde_json::json!({"supersedes": "default#missing"}),
-        Some("default#denied"),
-        false,
-        "denied-revision",
-    );
-    assert_eq!(tool_code(refused.unwrap_err()), "domain_grant_denied");
+    for (fields, key) in [
+        (
+            serde_json::json!({"supersedes": "default#missing"}),
+            "bad-reference",
+        ),
+        (Value::Null, "bad-field-shape"),
+        (
+            decision_fields("Valid rationale", Some("default#product-reference")),
+            "reference-cannot-grant-write",
+        ),
+    ] {
+        let refused = f.engine.propose_document(
+            Some(&f.strategist),
+            "decision",
+            "Invalid draft",
+            &fields,
+            Some("default#denied"),
+            false,
+            key,
+        );
+        assert_eq!(tool_code(refused.unwrap_err()), "domain_grant_denied");
+    }
 
     let accepted = f.engine.propose_document(
         Some(&f.strategist),
