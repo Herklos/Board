@@ -966,9 +966,15 @@ impl Daemon {
     async fn propose_memory(&self, marker: &str, record: Option<&str>) -> String {
         let mut proposal = json!({"kind": "memory", "body": marker, "fields": {"title": marker}});
         if let Some(record) = record {
-            proposal["record_id"] = json!(record);
+            proposal
+                .as_object_mut()
+                .unwrap()
+                .insert("record_id".into(), json!(record));
         } else {
-            proposal["domains"] = json!(["code", "product"]);
+            proposal
+                .as_object_mut()
+                .unwrap()
+                .insert("domains".into(), json!(["code", "product"]));
         }
         self.owner_post("/v1/documents?project=catalog", proposal)
             .await
@@ -1028,6 +1034,13 @@ impl Daemon {
             .await;
         assert_eq!(list.json_field("ok"), &json!(true), "{list}");
         assert!(!list.to_string().contains(marker), "MCP list exposed draft");
+    }
+
+    async fn approve_fixture_memory(&self, token: &str, session: &str, record: &str) {
+        self.review_memory(token, session, record, "initial").await;
+        self.assert_hidden_memory(record, "approved fixture note", token, session)
+            .await;
+        self.decide_memory(record, "approve").await;
     }
 
     async fn review_memory(&self, token: &str, session: &str, approved: &str, round: &str) {
@@ -1186,12 +1199,8 @@ async fn memory_reads_require_approval_across_daemon_restart() {
             .await;
     }
     daemon
-        .review_memory(&token, session, &approved, "initial")
+        .approve_fixture_memory(&token, session, &approved)
         .await;
-    daemon
-        .assert_hidden_memory(&approved, "approved fixture note", &token, session)
-        .await;
-    daemon.decide_memory(&approved, "approve").await;
     let rejected = daemon.propose_memory("rejected fixture note", None).await;
     daemon
         .review_memory(&token, session, &rejected, "initial")
