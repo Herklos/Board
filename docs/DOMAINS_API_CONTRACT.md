@@ -219,6 +219,42 @@ default. No session or record identifiers are returned.
 The local CLI exposes the same projection as
 `hboard usage [--domain <name>] [--project <name>] [--url <url>]`.
 
+## Validator metrics (PL-109)
+
+`GET /v1/domains/validator-metrics?project=<project>&domain=<name>` and
+`hboard validator-metrics [--domain <name>] [--project <name>] [--url <url>]`
+return `domain`, `totals`, and 30 daily entries (`date`, `metrics`) for today
+and the previous 29 UTC dates, oldest first. Both use the owner UI cookie.
+Omit `domain` for the project default; an unknown domain returns 404
+`unknown_domain`, and repeated or comma-separated domains return 400
+`invalid_domain_filter`. An item contributes fully to each of its stored
+domains; an item with no stored domains contributes to the project default.
+
+Each metrics object contains `counts` and `reversal_rate`. The counts are
+`verdicts`, `accepted`, `rejected`, `blocked`, `first_pass_acceptances`,
+`productive_catches`, `reversals`, and `accepted_then_owner_rejected`.
+Only recorded `verify` decisions are verdicts. First-pass acceptance means
+the step had no prior rejection. An owner decline in a recorded approval or
+gate decision counts once if a verification acceptance preceded it on the
+same item; the decline date is used. There is no agent ranking or identity
+in the response.
+
+On a later acceptance of the same step, each pending rejection is a
+reversal only if the submitted commit and evidence digest are known and
+never changed in between. Any observed change makes it a productive catch,
+even if a subsequent submission restores the original values. Both
+classifications are credited on the UTC rejection date. The reversal rate
+is reversals divided by all rejections in that domain and period, or zero
+when there are no rejections.
+
+New submissions persist a SHA-256 fingerprint of the stored, sanitized
+evidence in the existing event history. Older submission events contain
+the commit but not the evidence fingerprint: changed commits can establish
+a catch, but equal commits cannot establish a reversal. Missing fingerprints
+are not reconstructed from mutable step payloads. There is no schema
+migration. No raw evidence, fingerprints, commit IDs, or credentials are
+returned by this endpoint. Metrics do not drive workflow or permissions.
+
 ## What is not here yet
 
 - Domain-based agent read visibility.

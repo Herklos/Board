@@ -125,23 +125,5 @@ ON HOLD except PL-81 (approved on 2026-12-03). The owner's goal is that nobody r
 | PL-106 | R | M | PL-96 | Done. Plan 13: kind `papercut` and the MCP tool `report_papercut`, with caps, a daily cap per session, a refusal code for secret-looking text, domains from the item or the session, and the existing approval flow | Tool and flow tests; oversize and secret-pattern refusals; text shown as text; old clients unaffected |
 | PL-107 | R | S | PL-96 | Done. Plan 13: `hboard export evals --domain` as JSON lines of rejected items with their reasons, optional papercuts | Golden-file test; no token or secret in the output; empty domain gives an empty file and a clear message |
 | PL-108 | R | S | PL-101 | Done. Plan 13: optional `skill` name and digest at join, stored per session, usage by skill in the agents API | Old sessions without it unchanged; two digests of one skill are told apart in a real-daemon test |
-| PL-109 | R | M | PL-100, PL-101 | Plan 13: validator metrics per domain and period (verdicts, accepted-then-owner-rejected) in the API and the Usage tab | Counts match a fixture history; the definition is written down in the contract doc |
-
-## Wave E: later
-
-| Id | Agent | Size | What |
-| --- | --- | --- | --- |
-| PL-40 | R | M | Notifications for approvals and mirror failures (timing decided with the owner) |
-| PL-41 | R, U | L | Portfolio view across projects |
-| PL-42 | R | M | Native S3-compatible mirror target, after the shared HTTP client decision |
-| PL-43 | R | M | Built-in encryption for mirror sets |
-| PL-44 | R | M | `opencode` adapter on OpenCode's HTTP server with a pinned version, if wanted |
-| PL-45 | R | M | `acp` adapter over stdio, one adapter for every ACP agent, if wanted |
-
-## Suggested order and parallelism
-
-- Wave A can start now and runs in parallel with the first half of wave B. PL-04 and PL-05 wait for their APIs; they can start from fixtures.
-- Wave B is the critical path. Nothing in C or D can start before PL-11.
-- C and D are independent of each other after PL-11 and can run with two Rust agents and the UI agent.
-- Wave F: PL-50, PL-51 and PL-52 are independent of storage and can start with wave A. PL-53 waits for canon (PL-32). PL-56 is the most useful early item for daily use once there are several projects.
-- Anytype (PL-16) and GitHub (PL-17) do not block C and D: the SQLite content store is the default.
+| PL-109 | R | M | PL-100, PL-101 | Plan 13: read-only validator metrics per domain and period (verdicts, accepted-then-owner-rejected, and D9 reversals) in the API and CLI | Counts match a fixture history; the definition is written down in the contract doc |
+| PL-109-UI | R | M | PL-109 | Plan 13: validator metrics in the Usage tab; reviewer owns this after PL-109 merges | Usage tab displays the read-only API metrics |

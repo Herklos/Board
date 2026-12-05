@@ -595,9 +595,13 @@ impl Engine {
     fn check_idem(store: &dyn Store, key: &str) -> Result<Option<CallResult>, EngineError> {
         if let Some(ev) = store.get_event_by_key(key)? {
             if let Some(r) = ev.result_json {
-                return Ok(Some(
-                    serde_json::from_str(&r).unwrap_or(serde_json::Value::Null),
-                ));
+                let mut result = serde_json::from_str(&r).unwrap_or(serde_json::Value::Null);
+                if ev.kind == "submit" {
+                    if let Some(fields) = result.as_object_mut() {
+                        fields.remove("evidence_digest");
+                    }
+                }
+                return Ok(Some(result));
             }
         }
         Ok(None)
@@ -2067,6 +2071,7 @@ impl Engine {
         };
         step.state = new_state.into();
         step.commit_sha = Some(commit.to_string());
+        let evidence_digest = hex::encode(Sha256::digest(evidence.as_bytes()));
         let mut payload = serde_json::json!({ "evidence": evidence, "submitter": session_id });
         let lb = Self::loop_base_of(&step);
         if lb != 0 {
@@ -2096,6 +2101,13 @@ impl Engine {
         crate::failpoint!("submit_mid");
         let result =
             serde_json::json!({ "step_id": step.id, "state": new_state, "commit": commit });
+        let mut event_result = result.clone();
+        if let Some(fields) = event_result.as_object_mut() {
+            fields.insert(
+                "evidence_digest".into(),
+                serde_json::Value::String(evidence_digest),
+            );
+        }
         self.log_event(
             store,
             &self.config.project,
@@ -2104,7 +2116,7 @@ impl Engine {
             Some(session_id),
             "submit",
             Some(key),
-            Some(&result.to_string()),
+            Some(&event_result.to_string()),
         )?;
         if new_state == "accepted" {
             self.advance_run(store, &step)?;

@@ -1051,3 +1051,28 @@ remain authoritative if configuration changed after claim.
 A pinned verifier role without `test` can still verify through direct API
 dispatch even though generated tool lists hide `verify`. This is a
 configuration inconsistency and a candidate for an unscheduled validation rule.
+
+## DN-170 — Validator outcomes are read-only domain metrics
+
+PL-109 reports recorded verification activity through the API and CLI in
+30 UTC day buckets. PL-109-UI owns displaying those metrics after PL-109
+merges. Role classes are not required: the recorded action identifies the
+validator. Item domain credit follows DN-130, with the project default for
+items without stored domains. Owner contradiction means a recorded owner
+approval decline after a verification acceptance on the same item, and is
+counted on the decline date.
+
+## DN-171 — Unchanged acceptance is a reversal, not a catch
+
+D9 counts a rejection followed by acceptance on the same step as a reversal
+only when both submitted evidence and commit remained unchanged. Observed
+changes make it a productive catch; neither is a first-pass acceptance.
+The outcome belongs to the rejection date; the reversal rate uses all
+rejections as its denominator. Record a sanitized evidence fingerprint in
+the same transaction as each new submission. Historical events without
+fingerprints can show a changed commit but cannot prove unchanged evidence.
+Pre-existing verdicts still count, including in the rejection denominator.
+An unchanged commit with missing fingerprints does not establish a reversal
+or a productive catch. Do not backfill missing fingerprints or migrate the
+database: new fingerprints are stored in the existing submission event
+payload. Nothing acts on these measurements.

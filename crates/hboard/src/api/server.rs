@@ -224,6 +224,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/board", &["GET"]),
     ("/v1/domains", &["GET"]),
     ("/v1/domains/usage", &["GET"]),
+    ("/v1/domains/validator-metrics", &["GET"]),
     ("/v1/settings", &["GET", "PATCH"]),
     ("/v1/roles/{name}", &["GET", "PATCH"]),
     ("/v1/about", &["GET"]),
@@ -269,6 +270,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/board", "GET") => get(board),
         ("/v1/domains", "GET") => get(domain_catalog),
         ("/v1/domains/usage", "GET") => get(domain_usage),
+        ("/v1/domains/validator-metrics", "GET") => get(domain_validator_metrics),
         ("/v1/settings", "GET") => get(owner_info::settings),
         ("/v1/settings", "PATCH") => axum::routing::patch(patch_settings),
         ("/v1/roles/{name}", "GET") => get(roles::get_role),
@@ -2679,6 +2681,30 @@ async fn domain_usage(
     };
     match domain_usage::read(&engine, domain) {
         Ok(usage) => Json(usage).into_response(),
+        Err(_) => page_store_error(),
+    }
+}
+
+#[path = "validator_metrics.rs"]
+mod validator_metrics;
+
+async fn domain_validator_metrics(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = gate(&state, &headers, peer.ip()) {
+        return response;
+    }
+    let engine = state.resolve_query(query.get("project").map(String::as_str));
+    let domain = match domain_filter(&uri, &query, &engine) {
+        Ok(domain) => domain.unwrap_or(&engine.config.board.domains.default_domain),
+        Err(response) => return *response,
+    };
+    match validator_metrics::read(&engine, domain) {
+        Ok(metrics) => Json(metrics).into_response(),
         Err(_) => page_store_error(),
     }
 }

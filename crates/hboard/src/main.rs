@@ -159,6 +159,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             project,
             url,
         } => cmd_usage(domain.as_deref(), project.as_deref(), url.as_deref()).await?,
+        Commands::ValidatorMetrics {
+            domain,
+            project,
+            url,
+        } => cmd_validator_metrics(domain.as_deref(), project.as_deref(), url.as_deref()).await?,
         Commands::Doctor { project, json } => {
             hboard::first_run::ensure_project_cwd();
             let home = home_dir();
@@ -918,6 +923,32 @@ async fn cmd_usage(
     let body: serde_json::Value = response.json().await?;
     if !status.is_success() {
         return Err(format!("domain usage: {status}: {body}").into());
+    }
+    stdout_println(format_args!("{}", serde_json::to_string_pretty(&body)?));
+    Ok(())
+}
+
+async fn cmd_validator_metrics(
+    domain: Option<&str>,
+    project: Option<&str>,
+    url: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let url = hboard::up::resolve_url(url);
+    let secret = read_ui_secret()?;
+    let query: Vec<_> = [("domain", domain), ("project", project)]
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|value| (key, value)))
+        .collect();
+    let response = reqwest::Client::new()
+        .get(format!("{url}/v1/domains/validator-metrics"))
+        .query(&query)
+        .header(reqwest::header::COOKIE, format!("hboard_ui={secret}"))
+        .send()
+        .await?;
+    let status = response.status();
+    let body: serde_json::Value = response.json().await?;
+    if !status.is_success() {
+        return Err(format!("validator metrics: {status}: {body}").into());
     }
     stdout_println(format_args!("{}", serde_json::to_string_pretty(&body)?));
     Ok(())
