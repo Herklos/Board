@@ -599,6 +599,51 @@ async fn effective_permissions_with_shipped_catalog() {
         .file("catalog", "Single", Some(json!(["code"])))
         .await;
     let store = fixture.store("catalog");
+    let restricted = daemon
+        .file("catalog", "Restricted", Some(json!(["product"])))
+        .await;
+    let restricted_id = id(&restricted);
+    let restricted_token = permission_token(&fixture, "builder", "restricted", "product");
+    let restricted_session = daemon
+        .permission_join(&restricted_token, "builder", "claude", "join-restricted")
+        .await;
+    let refused = daemon
+        .permission_call(
+            &restricted_token,
+            "claim_next",
+            "restricted-claim",
+            json!({"session_id": restricted_session, "record_id": restricted_id}),
+        )
+        .await;
+    assert_eq!(
+        refused.json_field("error").json_field("code"),
+        "domain_grant_denied"
+    );
+    let steps = store.list_steps_for_record(restricted_id).unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].state, "queued");
+    assert!(steps[0].lease_owner.is_none());
+    let peek = daemon
+        .permission_call(
+            &restricted_token,
+            "peek_work",
+            "restricted-peek",
+            json!({"session_id": restricted_session}),
+        )
+        .await;
+    assert_eq!(
+        peek.json_field("result"),
+        &json!({"leased": [], "claimable": 0, "held_back": 0})
+    );
+    let scan = daemon
+        .permission_call(
+            &restricted_token,
+            "claim_next",
+            "restricted-scan",
+            json!({"session_id": restricted_session}),
+        )
+        .await;
+    assert_eq!(scan.json_field("result"), &json!({"step_id": null}));
     let mut legacy = store.get_session(&wide).unwrap();
     legacy.id = "legacy-session".into();
     store.create_session(&legacy).unwrap();
@@ -688,6 +733,20 @@ async fn effective_permissions_with_shipped_catalog() {
     assert_eq!(
         self_verify.json_field("error").json_field("code"),
         &json!("self_verify")
+    );
+    let verification_claim = daemon
+        .permission_call(
+            &verifier_token,
+            "claim_next",
+            "verify-claim",
+            json!({"session_id": verifier, "record_id": id(&both)}),
+        )
+        .await;
+    assert_eq!(
+        verification_claim
+            .json_field("result")
+            .json_field("step_id"),
+        step
     );
     let finish = daemon
         .permission_call(
