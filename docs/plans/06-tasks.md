@@ -123,6 +123,7 @@ APPROVED on 2026-12-05: the owner decided to build three driving adapters beside
 | PL-100 | R | M | PL-96 | Done. Plan 13: `GET /v1/domains` and a `domain` filter on the list endpoints | Contract doc and tests; old clients unaffected |
 | PL-101 | R | S | PL-99 | Done. Plan 13: 30 UTC days of usage by domain through the read-only API and CLI | Per-domain counters match fixture sessions and items before and after a real-daemon restart |
 | PL-102 | R | M | PL-96 | Done. Plan 13: kinds `goal` and `memory` with the approval flow and deterministic extracts | A memory note is not served before approval |
+| PL-102b | R | M | PL-102 | Done. Inventory of memory read paths, owner-only pending approval preview, and redaction of draft fingerprints | [HTTP, MCP and CLI inventory](../DOMAINS_API_CONTRACT.md#où-une-note-memory-peut-apparaître); registration and real-daemon regression tests |
 | PL-103 | U | M | PL-100 | Plan 13: Domains screens on real data, replacing the sample data | Browser checks on a fixture world with two domains, narrow widths, hostile text |
 | PL-104 | U | S | PL-100 | Plan 13: domain filter on the board, roadmap and Needs you | Filter state in the address; counts match the API |
 | PL-105 | R | S | PL-99, PL-88 | Plan 13: `domains` per instance in `runner.yaml`, sent as `HBOARD_DOMAINS` and checked against the token | A wider request is refused |

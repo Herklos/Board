@@ -5,6 +5,7 @@ use hboard::JsonField;
 use hboard_core::store::Store;
 use hboard_sqlite::SqliteStore;
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 use std::cell::Cell;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -1059,6 +1060,21 @@ impl Daemon {
             .json_field("step_id")
             .as_str()
             .unwrap();
+        let peek = self
+            .permission_call(
+                token,
+                "peek_work",
+                &format!("memory-peek-{step}"),
+                json!({"session_id": session}),
+            )
+            .await;
+        let leases = array(peek.json_field("result"), "leased");
+        let lease = leases
+            .iter()
+            .find(|lease| lease.json_field("step_id") == step)
+            .unwrap();
+        assert_eq!(lease.json_field("title"), "", "{peek}");
+        self.assert_memory_loop_snapshot(token, session, step).await;
         let verify = self
             .permission_call(
                 token,
@@ -1070,6 +1086,27 @@ impl Daemon {
             )
             .await;
         assert_eq!(verify.json_field("ok"), &json!(true), "{verify}");
+    }
+
+    async fn assert_memory_loop_snapshot(&self, token: &str, session: &str, step: &str) {
+        let response: Value = reqwest::Client::new()
+            .post(format!("{}/v1/loop/snapshot", self.base))
+            .bearer_auth(token)
+            .header("X-HBoard-Project", "catalog")
+            .json(&json!({"session_id": session}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let lease = array(response.json_field("result"), "leased")
+            .iter()
+            .find(|lease| lease.json_field("step_id") == step)
+            .unwrap();
+        assert_eq!(lease.json_field("title"), "", "{response}");
     }
 
     async fn assert_memory_preview(&self, fixture: &Fixture) {
@@ -1129,6 +1166,21 @@ impl Daemon {
             .find(|row| row.json_field("record").json_field("id") == record)
             .unwrap();
         let approval_id = approval.json_field("id").as_str().unwrap();
+        let preview_path = format!("/v1/approvals/{approval_id}/memory?project=catalog");
+        let (status, _, preview) = self.get(&preview_path).await;
+        assert_eq!(status, 200, "{preview}");
+        let marker = if decision == "approve" {
+            "approved fixture note"
+        } else {
+            "rejected fixture note"
+        };
+        assert_eq!(preview.json_field("body"), marker, "{preview}");
+        assert_eq!(
+            preview.json_field("fields").json_field("title"),
+            marker,
+            "{preview}"
+        );
+        assert_eq!(preview.as_object().unwrap().len(), 3, "{preview}");
         let decision = self
             .owner_post(
                 &format!("/v1/approvals/{approval_id}/decide?project=catalog"),
@@ -1138,6 +1190,9 @@ impl Daemon {
             )
             .await;
         assert_eq!(decision.json_field("ok"), &json!(true), "{decision}");
+        let (status, text, _) = self.get(&preview_path).await;
+        assert_eq!(status, 404, "{text}");
+        assert!(!text.contains(marker), "{text}");
     }
 }
 
@@ -1171,6 +1226,7 @@ fn assert_memory_exports(fixture: &Fixture) {
 #[tokio::test]
 async fn memory_reads_require_approval_across_daemon_restart() {
     let fixture = Fixture::new("memory-persistence");
+    enable_memory_canon_claim(&fixture);
     let mut daemon = fixture.start().await;
     let token = permission_token(&fixture, "critic", "memory-critic", "code,product");
     let joined = daemon
@@ -1225,32 +1281,7 @@ async fn memory_reads_require_approval_across_daemon_restart() {
         "approved fixture note",
         "{document}"
     );
-    let direct = daemon
-        .permission_call(
-            &token,
-            "read_item",
-            "approved-read",
-            json!({
-                "session_id": session, "record_id": approved,
-            }),
-        )
-        .await;
-    assert_eq!(
-        direct.json_field("result").json_field("body"),
-        "approved fixture note",
-        "{direct}"
-    );
-    let list = daemon
-        .permission_call(
-            &token,
-            "list_items",
-            "approved-list",
-            json!({
-                "session_id": session, "kind": "memory",
-            }),
-        )
-        .await;
-    assert!(list.to_string().contains("approved fixture note"), "{list}");
+    assert_approved_memory_tools(&daemon, &token, session, &approved).await;
     daemon
         .propose_memory("pending revision fixture", Some(&approved))
         .await;
@@ -1266,6 +1297,368 @@ async fn memory_reads_require_approval_across_daemon_restart() {
         "{document}"
     );
     assert!(!text.contains("pending revision fixture"), "{text}");
+    assert_memory_session_matrix(&daemon, &fixture, [&draft, &rejected, &approved]).await;
     assert_memory_exports(&fixture);
+    assert_memory_owner_collections(&daemon, &url_id).await;
+    assert_memory_evidence_digest_hidden(&daemon, &fixture, &draft).await;
+    assert_pending_memory_preview(&daemon, &token, &approved).await;
+    assert_frozen_memory_canon(&daemon, &fixture).await;
+    assert_withdrawn_memory(&daemon, &url_id).await;
     daemon.child.kill().await.unwrap();
+}
+
+fn enable_memory_canon_claim(fixture: &Fixture) {
+    // The test task deliberately spans both domains of the note. Grant task
+    // writes to that fixture domain so a builder can freeze its canon.
+    let path = fixture.0.join("catalog/.hboard/domains.yaml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    let config = original.replace(
+        "writes: [vision, persona, design, experience, decision, goal, memory]",
+        "writes: [task, vision, persona, design, experience, decision, goal, memory]",
+    );
+    assert_ne!(original, config, "fixture product domain grant moved");
+    std::fs::write(path, config).unwrap();
+}
+
+async fn assert_frozen_memory_canon(daemon: &Daemon, fixture: &Fixture) {
+    let task = daemon
+        .file(
+            "catalog",
+            "Frozen memory scope",
+            Some(json!(["code", "product"])),
+        )
+        .await;
+    let record = id(&task);
+    let wide = permission_token(fixture, "builder", "canon-wide", "code,product");
+    let narrow = permission_token(fixture, "builder", "canon-narrow", "code");
+    let wide_session = daemon
+        .permission_join(&wide, "builder", "claude", "canon-wide-join")
+        .await;
+    let narrow_session = daemon
+        .permission_join(&narrow, "builder", "claude", "canon-narrow-join")
+        .await;
+    for (token, session, tool, visible) in [
+        (&wide, &wide_session, "claim_next", true),
+        (&wide, &wide_session, "read_item", true),
+        (&narrow, &narrow_session, "read_item", false),
+    ] {
+        let response = daemon
+            .permission_call(
+                token,
+                tool,
+                &format!("canon-{session}-{tool}"),
+                json!({"session_id": session, "record_id": record}),
+            )
+            .await;
+        assert_eq!(response.json_field("ok"), &json!(true), "{response}");
+        let text = response.to_string();
+        assert_eq!(
+            text.contains("approved fixture note"),
+            visible,
+            "{response}"
+        );
+        for marker in [
+            "unapproved fixture note",
+            "rejected fixture note",
+            "pending revision fixture",
+        ] {
+            assert!(
+                !text.contains(marker),
+                "{tool} exposed {marker}: {response}"
+            );
+        }
+    }
+}
+
+async fn assert_pending_memory_preview(daemon: &Daemon, token: &str, record: &str) {
+    let (_, _, inbox) = daemon.get("/v1/needs-you?project=catalog").await;
+    let approval = array(&inbox, "approvals")
+        .iter()
+        .find(|row| row.json_field("record").json_field("id") == record)
+        .unwrap();
+    let id = approval.json_field("id").as_str().unwrap();
+    let path = format!("/v1/approvals/{id}/memory?project=catalog");
+    let (status, text, preview) = daemon.get(&path).await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(
+        preview.json_field("body"),
+        "pending revision fixture",
+        "{preview}"
+    );
+    assert_eq!(preview.as_object().unwrap().len(), 3, "{preview}");
+    for marker in [
+        "approved fixture note",
+        "unapproved fixture note",
+        "rejected fixture note",
+    ] {
+        assert!(!text.contains(marker), "{text}");
+    }
+    let denied = reqwest::Client::new()
+        .get(format!("{}{path}", daemon.base))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        matches!(denied.status().as_u16(), 401 | 403),
+        "{}",
+        denied.status()
+    );
+    assert!(
+        !denied
+            .text()
+            .await
+            .unwrap()
+            .contains("pending revision fixture"),
+        "role token received pending memory"
+    );
+}
+
+async fn assert_memory_owner_collections(daemon: &Daemon, memory_url_id: &str) {
+    let (status, body, _) = daemon
+        .get(&format!("/v1/releases/{memory_url_id}?project=catalog"))
+        .await;
+    assert_eq!(
+        status, 404,
+        "release detail accepted a memory record: {body}"
+    );
+    for path in [
+        "/v1/needs-you/all",
+        "/v1/roadmap",
+        "/v1/releases",
+        "/v1/owner/questions",
+        "/v1/board",
+        "/v1/documents?kind=memory",
+        "/v1/events",
+    ] {
+        let separator = if path.contains('?') { '&' } else { '?' };
+        let (status, text, _) = daemon
+            .get(&format!("{path}{separator}project=catalog"))
+            .await;
+        assert_eq!(status, 200, "{path}: {text}");
+        for marker in [
+            "unapproved fixture note",
+            "rejected fixture note",
+            "pending revision fixture",
+        ] {
+            assert!(!text.contains(marker), "{path} exposed {marker}: {text}");
+        }
+    }
+}
+
+async fn assert_memory_evidence_digest_hidden(daemon: &Daemon, fixture: &Fixture, draft: &str) {
+    let store = fixture.store("catalog");
+    let digest = hex::encode(Sha256::digest("unapproved fixture note"));
+    let mut record = store.get_record(draft).unwrap();
+    let bar = hboard_core::engine::machine::compute_bar_digest(&record);
+    record.frozen_digest = Some(bar.clone());
+    store.update_record(&record).unwrap();
+    seed_memory_verdict_digest(&store, draft, &bar);
+    store
+        .append_event(&hboard_core::store::Event {
+            seq: 0,
+            at: "2026-01-01T00:00:00Z".into(),
+            project: "catalog".into(),
+            record_id: Some(draft.into()),
+            step_id: None,
+            session_id: None,
+            kind: "submit".into(),
+            idempotency_key: None,
+            result_json: Some(json!({"evidence_digest": digest, "state": "verifying"}).to_string()),
+        })
+        .unwrap();
+    store
+        .append_event(&hboard_core::store::Event {
+            seq: 0,
+            at: "2026-01-01T00:00:00Z".into(),
+            project: "catalog".into(),
+            record_id: Some(draft.into()),
+            step_id: None,
+            session_id: None,
+            kind: "freeze".into(),
+            idempotency_key: None,
+            result_json: Some(json!({"digest": bar}).to_string()),
+        })
+        .unwrap();
+    let (status, text, _) = daemon.get("/v1/events?project=catalog&limit=100").await;
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("verifying"), "fixture event missing");
+    assert!(
+        !text.contains(&digest),
+        "owner events expose the draft digest"
+    );
+    assert!(
+        !text.contains(&bar),
+        "owner events expose the draft bar digest"
+    );
+    let out = fixture.0.join("memory-digest-export");
+    let export = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["export", "--project", "catalog", "--out"])
+        .arg(&out)
+        .env("HOME", &fixture.0)
+        .current_dir(fixture.0.join("catalog"))
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        export.status.success(),
+        "export failed: {}",
+        String::from_utf8_lossy(&export.stderr)
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).unwrap();
+    assert!(events.contains("verifying"), "fixture event missing");
+    assert!(!events.contains(&digest), "export exposes the draft digest");
+    assert!(
+        !events.contains(&bar),
+        "export exposes the draft bar digest"
+    );
+    let records = std::fs::read_to_string(out.join("records.ndjson")).unwrap();
+    assert!(
+        !records.contains(&bar),
+        "exported record exposes the draft bar digest"
+    );
+    let verdicts = std::fs::read_to_string(out.join("verdicts.ndjson")).unwrap();
+    assert!(
+        verdicts.contains("memory-bar-fixture"),
+        "fixture verdict missing"
+    );
+    assert!(
+        !verdicts.contains(&bar),
+        "exported verdict exposes the draft bar digest"
+    );
+}
+
+fn seed_memory_verdict_digest(store: &SqliteStore, draft: &str, digest: &str) {
+    let step = store.list_steps_for_record(draft).unwrap().remove(0);
+    let session = store.list_sessions().unwrap().remove(0);
+    store
+        .create_verdict(&hboard_core::store::Verdict {
+            id: "memory-bar-fixture".into(),
+            step_id: step.id,
+            record_id: draft.into(),
+            decision: "accept".into(),
+            reason_code: None,
+            failing_clause: None,
+            note: None,
+            commit_sha: String::new(),
+            digest: digest.into(),
+            verifier_session: session.id,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        })
+        .unwrap();
+}
+
+async fn assert_memory_session_matrix(daemon: &Daemon, fixture: &Fixture, records: [&str; 3]) {
+    for (role, domains) in [
+        ("builder", "code,product"),
+        ("critic", "code,product"),
+        ("planner", "code,product"),
+        ("critic", "code"),
+    ] {
+        let key = format!("matrix-{role}-{domains}");
+        let reader = permission_token(fixture, role, &key, domains);
+        let join_key = format!("{key}-join");
+        let joined = daemon
+            .permission_call(
+                &reader,
+                "join",
+                &join_key,
+                json!({"role": role, "team": "design", "harness": "test", "model": "gpt"}),
+            )
+            .await;
+        let reader_session = joined.json_field("result").json_field("session_id");
+        let list = daemon
+            .permission_call(
+                &reader,
+                "list_items",
+                &format!("{key}-list"),
+                json!({"session_id": reader_session, "kind": "memory"}),
+            )
+            .await
+            .to_string();
+        assert_eq!(
+            list.contains("approved fixture note"),
+            domains == "code,product",
+            "{key}: {list}"
+        );
+        for marker in [
+            "unapproved fixture note",
+            "rejected fixture note",
+            "pending revision fixture",
+        ] {
+            assert!(!list.contains(marker), "{key} exposed {marker}: {list}");
+        }
+        for (index, record) in records.into_iter().enumerate() {
+            let result = daemon
+                .permission_call(
+                    &reader,
+                    "read_item",
+                    &format!("{key}-{index}"),
+                    json!({"session_id": reader_session, "record_id": record}),
+                )
+                .await
+                .to_string();
+            for marker in [
+                "unapproved fixture note",
+                "rejected fixture note",
+                "pending revision fixture",
+            ] {
+                assert!(!result.contains(marker), "{key} exposed {marker}: {result}");
+            }
+            assert_eq!(
+                result.contains("approved fixture note"),
+                index == 2 && domains == "code,product",
+                "{key}: {result}"
+            );
+        }
+    }
+}
+
+async fn assert_withdrawn_memory(daemon: &Daemon, url_id: &str) {
+    let withdrawn = daemon
+        .owner_post(
+            &format!("/v1/holds/{url_id}/withdraw?project=catalog"),
+            json!({"reason": "withdrawal fixture"}),
+        )
+        .await;
+    assert_eq!(withdrawn.json_field("ok"), &json!(true), "{withdrawn}");
+    let (_, text, document) = daemon
+        .get(&format!("/v1/documents/{url_id}?project=catalog"))
+        .await;
+    // Withdrawing a record does not revoke its already published revision.
+    assert_eq!(
+        document.json_field("body"),
+        "approved fixture note",
+        "{document}"
+    );
+    assert!(!text.contains("pending revision fixture"), "{text}");
+}
+
+async fn assert_approved_memory_tools(daemon: &Daemon, token: &str, session: &str, approved: &str) {
+    let direct = daemon
+        .permission_call(
+            token,
+            "read_item",
+            "approved-read",
+            json!({
+                "session_id": session, "record_id": approved,
+            }),
+        )
+        .await;
+    assert_eq!(
+        direct.json_field("result").json_field("body"),
+        "approved fixture note",
+        "{direct}"
+    );
+    let list = daemon
+        .permission_call(
+            token,
+            "list_items",
+            "approved-list",
+            json!({
+                "session_id": session, "kind": "memory",
+            }),
+        )
+        .await;
+    assert!(list.to_string().contains("approved fixture note"), "{list}");
 }

@@ -275,3 +275,93 @@ extracts through canon. Eligible memory belongs to the project and has
 all its domains on the task or epic. Sections use the existing deterministic
 canon budget. Owner previews use the same selector. Builder-token previews
 omit memory because they have no session domain scope.
+
+## Où une note memory peut apparaître
+
+Une ligne par méthode HTTP explicite et par outil MCP, y compris les outils expérimentaux. HEAD implicite reprend la politique de GET, sans corps. Le test `pl102b_inventory` compare les inscriptions du routeur et le registre MCP à ce tableau. « Inventaire » signale une décision fondée sur le type de réponse, sans fixture de non-divulgation dédiée.
+
+La seule lecture propriétaire d’un brouillon de mémoire est la prévisualisation explicite par identifiant d’approbation. Elle ne sert que la révision capturée pour cette approbation encore en attente, sans historique ni autres brouillons. L’inbox contient les références et le résumé expurgé. Retirer un record ne révoque pas une révision déjà publiée.
+
+Il n’y a pas de route HTTP de recherche ou d’export, ni d’outil MCP
+`canon`/`get_canon`. Le canon passe par la prévisualisation HTTP et par les
+réponses d’outils sur les records de travail. `doctor` vérifie les instantanés
+et l’état du daemon, mais ne restitue pas de corps de note.
+
+| Chemin | Sert du contenu de record ? | Test |
+| --- | --- | --- |
+| `CLI hboard doctor` | Non — diagnostic | Inventaire |
+| `CLI hboard export` | Oui — corpus et preuves exportés | PL-102b (`pl96_domains`, processus CLI et fichiers) |
+| `CLI hboard export evals` | Oui — exemples d’évaluation | PL-102 (fonction, pas CLI) |
+| `HTTP GET /` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /app` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /app/` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /app/{*path}` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /login` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /pair` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /v1/about` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /v1/agents` | Non — métadonnées ou agrégats | Inventaire |
+| `HTTP GET /v1/agents/all` | Non — métadonnées ou agrégats | Inventaire |
+| `HTTP GET /v1/approvals/{id}/memory` | Oui — brouillon de l’approbation ouverte uniquement | PL-102b (`pl96_domains`) |
+| `HTTP GET /v1/board` | Oui — projection, canon ou événements | PL-102 (partiel) |
+| `HTTP GET /v1/canon/preview` | Oui — projection, canon ou événements | PL-102 (partiel) |
+| `HTTP GET /v1/documents` | Oui — projection, canon ou événements | PL-102 (partiel) |
+| `HTTP GET /v1/documents/{id}` | Oui — projection, canon ou événements | PL-102 (partiel) |
+| `HTTP GET /v1/documents/{id}/revisions` | Oui — projection, canon ou événements | PL-102 (partiel) |
+| `HTTP GET /v1/domains` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /v1/domains/usage` | Non — métadonnées ou agrégats | Inventaire |
+| `HTTP GET /v1/domains/validator-metrics` | Non — métadonnées ou agrégats | Inventaire |
+| `HTTP GET /v1/events` | Oui — événements sans empreintes de soumission ou de gel mémoire | PL-102b (`pl96_domains`) |
+| `HTTP GET /v1/needs-you` | Oui — projection, canon ou événements | PL-102 (partiel) |
+| `HTTP GET /v1/needs-you/all` | Oui — inbox agrégée, résumés expurgés | PL-102b (`pl96_domains`) |
+| `HTTP GET /v1/owner/devices` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /v1/owner/questions` | Oui — questions remontées au propriétaire | PL-102b (`pl96_domains`, réponse de collection) |
+| `HTTP GET /v1/owner/tokens` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /v1/records/{id}` | Oui — projection, canon ou événements | PL-102 (partiel) |
+| `HTTP GET /v1/releases` | Oui — releases uniquement | PL-102b (`pl96_domains`) |
+| `HTTP GET /v1/releases/{id}` | Oui — exige un record de type release | PL-102b : 404 pour un identifiant mémoire |
+| `HTTP GET /v1/roadmap` | Oui — contenu de planification | PL-102b (`pl96_domains`) |
+| `HTTP GET /v1/roles/{name}` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /v1/settings` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP GET /v1/status` | Non — métadonnées ou agrégats | Inventaire |
+| `HTTP PATCH /v1/roles/{name}` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP PATCH /v1/settings` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP POST /login` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP POST /logout` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP POST /pair` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP POST /v1/approvals/{id}/decide` | Non — identifiant et états de décision | PL-102b (`pl96_domains`) |
+| `HTTP POST /v1/call/{tool}` | Selon l’outil (voir lignes MCP) | Selon l’outil |
+| `HTTP POST /v1/documents` | Oui — projection, canon ou événements | PL-102 (partiel) |
+| `HTTP POST /v1/documents/{id}/drift` | Non — identifiant et choix de résolution | Inventaire |
+| `HTTP POST /v1/holds/{target}/release` | Non — transition de workflow | Inventaire |
+| `HTTP POST /v1/holds/{target}/reopen` | Non — transition de workflow | Inventaire |
+| `HTTP POST /v1/holds/{target}/withdraw` | Non — transition de workflow | PL-102b (`pl96_domains`) |
+| `HTTP POST /v1/loop/commit` | Non — accusé de réception | Inventaire |
+| `HTTP POST /v1/loop/policy` | Non — paramètres de la boucle | Inventaire |
+| `HTTP POST /v1/loop/snapshot` | Oui — baux et titres | PL-102b : titre mémoire masqué |
+| `HTTP POST /v1/owner/devices/{id}/revoke` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP POST /v1/owner/pair-codes` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP POST /v1/owner/questions/answer` | Non pour le record — réponse saisie par le propriétaire | `n3_questions` (flux questions) |
+| `HTTP POST /v1/owner/tokens` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP POST /v1/owner/tokens/revoke` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP POST /v1/owner/tokens/rotate` | Non — configuration, authentification ou statique | Inventaire |
+| `HTTP POST /v1/records` | Non — accusé de création | Inventaire |
+| `HTTP POST /v1/records/{id}/proposals` | Non — accusé de proposition | Inventaire |
+| `MCP add_fact` | Non — session, bail ou accusé de réception | Inventaire |
+| `MCP answer_question` | Non pour le record — réponse saisie par le coordinateur | `n3_questions` (flux questions) |
+| `MCP ask` | Non — identifiants et état de la question | Inventaire |
+| `MCP claim_next` | Oui — étape et canon figé | PL-102b : validation mémoire et canon de tâche |
+| `MCP heartbeat` | Non — session, bail ou accusé de réception | Inventaire |
+| `MCP join` | Non — session, bail ou accusé de réception | Inventaire |
+| `MCP landing_acquire` | Non — bail de landing, référence de branche | Inventaire |
+| `MCP landing_record` | Non — accusé de landing, identifiants et commit | Inventaire |
+| `MCP list_items` | Oui — enregistrements | PL-102b : états et rôles |
+| `MCP pass_up` | Non — identifiants et état de la question | Inventaire |
+| `MCP peek_work` | Oui — baux et titres | PL-102b : titre mémoire masqué |
+| `MCP propose_document` | Non — accusé de proposition | Inventaire |
+| `MCP read_item` | Oui — enregistrements | PL-102b : états et rôles |
+| `MCP record_learning` | Non — session, bail ou accusé de réception | Inventaire |
+| `MCP report_papercut` | Non — session, bail ou accusé de réception | Inventaire |
+| `MCP request_approval` | Non — identifiants et état de l’approbation | Inventaire |
+| `MCP submit` | Non — accusé de soumission ; empreinte interne expurgée des lectures d’événements | PL-102b : événement et export |
+| `MCP verify` | Non — accusé de validation | PL-102b (`pl96_domains`) |
+| `MCP wait_for_work` | Non — compteurs et délai | Inventaire |

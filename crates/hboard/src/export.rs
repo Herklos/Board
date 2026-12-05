@@ -9,7 +9,7 @@
 use crate::RecordOutput;
 use hboard_core::engine::clock::{format_epoch, Clock};
 use hboard_core::engine::machine::Engine;
-use hboard_core::store::{Record, Store};
+use hboard_core::store::{Event, Record, Store};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -45,6 +45,32 @@ fn write_ndjson<T: serde::Serialize>(path: &Path, rows: &[T]) -> Result<(usize, 
 
 fn row<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+/// Field containing an internal fingerprint of unpublished memory text.
+pub(crate) fn memory_event_fingerprint(kind: &str) -> Option<&'static str> {
+    match kind {
+        "submit" => Some("evidence_digest"),
+        "freeze" => Some("digest"),
+        "refreeze" => Some("frozen_digest"),
+        _ => None,
+    }
+}
+
+/// Keep the event receipt but omit the draft fingerprint.
+pub(crate) fn redact_memory_event(event: &mut Event) {
+    let Some(field) = memory_event_fingerprint(&event.kind) else {
+        return;
+    };
+    if let Some(raw) = &mut event.result_json {
+        if let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(raw) {
+            if fields.remove(field).is_some() {
+                *raw = Value::Object(fields).to_string();
+            }
+        } else {
+            event.result_json = None;
+        }
+    }
 }
 
 /// Export one project. `since` filters events only (seq > since).
@@ -141,7 +167,12 @@ pub fn export_project(
         .map_err(|e| e.to_string())?
         .into_iter()
         .filter(|v| record_ids.contains(v.record_id.as_str()))
-        .map(|v| row(&v))
+        .map(|mut verdict| {
+            if memory_ids.contains(verdict.record_id.as_str()) {
+                verdict.digest.clear();
+            }
+            row(&verdict)
+        })
         .collect();
     let approvals: Vec<Value> = store
         .list_all_approvals()
@@ -190,7 +221,13 @@ pub fn export_project(
             Some(e) => e.seq,
             None => break,
         };
-        for e in batch {
+        for mut e in batch {
+            if e.record_id
+                .as_deref()
+                .is_some_and(|id| memory_ids.contains(id))
+            {
+                redact_memory_event(&mut e);
+            }
             events.push(row(&e));
         }
         from += 1;

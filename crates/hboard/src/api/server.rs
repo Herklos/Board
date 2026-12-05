@@ -9,7 +9,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -241,6 +241,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/roadmap", &["GET"]),
     ("/v1/releases", &["GET"]),
     ("/v1/releases/{id}", &["GET"]),
+    ("/v1/approvals/{id}/memory", &["GET"]),
     ("/v1/approvals/{id}/decide", &["POST"]),
     ("/v1/holds/{target}/release", &["POST"]),
     ("/v1/holds/{target}/reopen", &["POST"]),
@@ -290,6 +291,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/roadmap", "GET") => get(roadmap),
         ("/v1/releases", "GET") => get(releases),
         ("/v1/releases/{id}", "GET") => get(release_detail),
+        ("/v1/approvals/{id}/memory", "GET") => get(documents::approval_memory),
         ("/v1/approvals/{id}/decide", "POST") => post(decide_approval),
         ("/v1/holds/{target}/release", "POST") => post(hold_release),
         ("/v1/holds/{target}/reopen", "POST") => post(hold_reopen),
@@ -3822,7 +3824,7 @@ async fn events(
         None => since,
     };
     let engine = state.resolve_query(q.get("project").map(String::as_str));
-    let events =
+    let mut events =
         match engine
             .store
             .list_events_page(&engine.config.project, lower, pagination.fetch_limit())
@@ -3831,6 +3833,37 @@ async fn events(
             Err(_) if !pagination.is_requested() => Vec::new(),
             Err(_) => return page_store_error(),
         };
+    let fingerprinted: HashSet<_> = events
+        .iter()
+        .filter(|event| crate::export::memory_event_fingerprint(&event.kind).is_some())
+        .filter_map(|event| event.record_id.clone())
+        .collect();
+    if !fingerprinted.is_empty() {
+        let fingerprinted: Vec<_> = fingerprinted.into_iter().collect();
+        let mut public = HashSet::new();
+        // The unpaginated endpoint can return more events than SQLite allows
+        // bind parameters in one statement.
+        for batch in fingerprinted.chunks(500) {
+            let Ok(records) = engine.store.list_records_by_ids(batch) else {
+                return page_store_error();
+            };
+            public.extend(
+                records
+                    .into_iter()
+                    .filter(|record| record.kind != "memory")
+                    .map(|record| record.id),
+            );
+        }
+        for event in &mut events {
+            if !event
+                .record_id
+                .as_deref()
+                .is_some_and(|id| public.contains(id))
+            {
+                crate::export::redact_memory_event(event);
+            }
+        }
+    }
     pagination.response("events", events, |e| format!("events-{}", e.seq))
 }
 

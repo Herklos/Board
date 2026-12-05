@@ -128,6 +128,29 @@ pub(super) async fn get_document(
     }
 }
 
+/// Owner-only preview of the exact memory revision staged for a pending gate.
+pub(super) async fn approval_memory(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(query): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Some(response) = gate(&state, &headers, peer.ip()) {
+        return response;
+    }
+    let engine = project_engine(&state, &query);
+    match engine.pending_memory_preview(&id) {
+        Ok(Some(preview)) => Json(preview).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"ok": false, "error": {"code": "not_found"}})),
+        )
+            .into_response(),
+        Err(error) => refused(&error),
+    }
+}
+
 /// `GET /v1/documents/{id}/revisions` returns approved history and line diffs.
 pub(super) async fn document_revisions(
     State(state): State<Arc<ApiState>>,

@@ -1127,3 +1127,25 @@ A role without `class` is valid and unclassified. An unknown class is rejected
 with E-CFG-078. Doctor reports unclassified roles through its existing warning
 channel. The guard test requires every role in both shipped configurations to
 have a class.
+
+## DN-177 — Keep memory draft fingerprints out of external events
+
+The owner event feed and project export omit submission evidence digests
+for memory. A digest can confirm guesses about short private evidence.
+Keep the stored digest for validator metrics and apply the redaction on read
+so events written before this change are covered too.
+
+## DN-178 — Preview only the memory draft bound to an open owner approval
+
+The owner can explicitly preview the staged revision by approval ID. The
+inbox, ordinary document reads and history keep their approved-only or
+redacted projections. A denied, closed, withdrawn or unrelated approval
+does not provide draft content. Withdrawal does not revoke a previously
+published revision.
+
+## DN-179 — The frozen workflow bar is internal for memory
+
+The workflow bar may fingerprint an unpublished title. Omit it from memory
+record projections, verdict exports and external freeze events, including
+events written before this change. Preserve the digest of the published
+revision on document reads.

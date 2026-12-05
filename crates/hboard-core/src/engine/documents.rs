@@ -252,6 +252,41 @@ impl Engine {
         Ok(None)
     }
 
+    /// Preview only the exact memory revision staged for an open owner approval.
+    ///
+    /// # Errors
+    ///
+    /// Returns an engine error if the approval or staged revision cannot be read.
+    pub fn pending_memory_preview(&self, id: &str) -> Result<Option<Value>, EngineError> {
+        let view = self.run_tx(|store| {
+            let approval = match store.get_approval(id) {
+                Ok(approval) if approval.state == "pending" => approval,
+                Ok(_) | Err(StoreError::NotFound(_)) => return Ok(Value::Null),
+                Err(error) => return Err(error.into()),
+            };
+            let step = store.get_step(&approval.step_id)?;
+            let record = store.get_record(&step.record_id)?;
+            if record.project != self.config.project
+                || record.kind != "memory"
+                || record.status == "withdrawn"
+            {
+                return Ok(Value::Null);
+            }
+            let Some(revision) = store.staged_proposal(id)? else {
+                return Ok(Value::Null);
+            };
+            if revision.doc_id != record.id || revision.kind != record.kind {
+                return Ok(Value::Null);
+            }
+            Ok(serde_json::json!({
+                "body": revision.body,
+                "fields": revision.fields,
+                "revision_id": revision.revision_id,
+            }))
+        })?;
+        Ok((!view.is_null()).then_some(view))
+    }
+
     /// Approved revisions, oldest first, with a line diff against the previous one.
     ///
     /// # Errors
@@ -715,6 +750,9 @@ impl Engine {
         record: &mut Record,
     ) -> Result<Option<String>, StoreError> {
         record.hold_json = None;
+        // The workflow bar may have been frozen from an unpublished title.
+        // Public document digests come from the approved revision pointer.
+        record.frozen_digest = None;
         record.fields_json = "{}".into();
         record.links_json = "[]".into();
         let Some(pointer) = store.document_pointer(&record.id)? else {
