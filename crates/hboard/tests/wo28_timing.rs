@@ -120,6 +120,9 @@ fn seed_builder(root: &Scratch) -> String {
             memberships: None,
         })
         .unwrap();
+    store
+        .set_agent_domains("builder-fixture", &["code".into()])
+        .unwrap();
     file_task(root, store, "file-fixture")
 }
 

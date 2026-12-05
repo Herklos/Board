@@ -70,6 +70,12 @@ fn fixture_with(dir: &std::path::Path) -> F {
                 memberships: None,
             })
             .unwrap();
+        store
+            .set_agent_domains(
+                id,
+                std::slice::from_ref(&engine.config.board.domains.default_domain),
+            )
+            .unwrap();
     }
     F { engine, store }
 }

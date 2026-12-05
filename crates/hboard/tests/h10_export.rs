@@ -79,6 +79,7 @@ fn scenario() -> F {
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     let r = engine
         .file_record(

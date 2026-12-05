@@ -237,6 +237,22 @@ impl Store for FailingStore {
         self.inner.list_runs()
     }
 
+    fn agent_domains(&self, agent_id: &str) -> Result<Vec<String>, StoreError> {
+        self.inner.agent_domains(agent_id)
+    }
+
+    fn set_session_domains(
+        &self,
+        project: &str,
+        session_id: &str,
+        domains: &[String],
+    ) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.set_session_domains(project, session_id, domains)
+    }
+
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
         if self.bump() {
             return Err(StoreError::Backend("injected failure".into()));
@@ -582,6 +598,22 @@ impl Store for FailingView<'_> {
 
     fn list_runs(&self) -> Result<Vec<Run>, StoreError> {
         self.inner.list_runs()
+    }
+
+    fn agent_domains(&self, agent_id: &str) -> Result<Vec<String>, StoreError> {
+        self.inner.agent_domains(agent_id)
+    }
+
+    fn set_session_domains(
+        &self,
+        project: &str,
+        session_id: &str,
+        domains: &[String],
+    ) -> Result<(), StoreError> {
+        if self.bump() {
+            return Err(StoreError::Backend("injected failure".into()));
+        }
+        self.inner.set_session_domains(project, session_id, domains)
     }
 
     fn create_agent(&self, a: &Agent) -> Result<(), StoreError> {
@@ -930,6 +962,7 @@ fn ctx(case: &str) -> Ctx {
                 memberships: None,
             })
             .unwrap();
+        sqlite.set_agent_domains(id, &["code".into()]).unwrap();
     }
     sqlite.create_record(&make_record("default#1")).unwrap();
     sqlite
@@ -1011,6 +1044,22 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
                 "implementation",
                 "builder",
                 "k",
+            )
+        }),
+    );
+    add(
+        "join_with_domains",
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
+        Box::new(|c| {
+            c.engine.join_with_domains(
+                "builder-token",
+                "h",
+                "claude-sonnet",
+                None,
+                "implementation",
+                "builder",
+                "k",
+                Some(&serde_json::json!(["code"])),
             )
         }),
     );

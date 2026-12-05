@@ -77,6 +77,7 @@ async fn fixture(tag: &str) -> D {
             memberships: None,
         })
         .unwrap();
+    store.set_agent_domains("b", &["code".into()]).unwrap();
     let r = engine
         .file_record(
             "task",

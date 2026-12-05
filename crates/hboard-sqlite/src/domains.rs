@@ -48,6 +48,8 @@ pub(crate) const SCOPE_MIGRATION: &str = "
         domain TEXT NOT NULL CHECK (domain <> ''),
         PRIMARY KEY(project, session_id, domain)
     );
+    CREATE INDEX agent_domains_by_agent ON agent_domains(agent_id, domain);
+    CREATE INDEX session_domains_by_session ON session_domains(session_id, domain);
     CREATE TRIGGER agent_domains_on_create
     AFTER INSERT ON agents BEGIN
         INSERT INTO agent_domains VALUES (NEW.project, NEW.id, 'default');
@@ -205,7 +207,7 @@ impl SqliteStore {
         .map_err(sql_err)?;
         tx.execute(
             "INSERT INTO agent_domains
-             SELECT project, id, ?2 FROM agents
+             SELECT ?1, id, ?2 FROM agents
              WHERE (project = ?1 OR project = '')
              AND NOT EXISTS (SELECT 1 FROM agent_domains WHERE agent_id = agents.id)",
             params![project, domain],
@@ -222,8 +224,12 @@ mod tests {
     #[test]
     fn legacy_token_scopes_are_assigned_once() {
         let conn = Connection::open_in_memory().unwrap();
-        let old_migrations = crate::MIGRATIONS.get(..18).unwrap();
-        crate::run_migrations(&conn, None, old_migrations, 18).unwrap();
+        let old_migrations: Vec<_> = crate::MIGRATIONS
+            .iter()
+            .copied()
+            .filter(|(version, _, _)| *version <= 18)
+            .collect();
+        crate::run_migrations(&conn, None, &old_migrations, 18).unwrap();
         conn.execute_batch(
             "INSERT INTO agents (id, role, machine, token_hash, project)
              VALUES ('first','builder','one','first-fixture','board'),

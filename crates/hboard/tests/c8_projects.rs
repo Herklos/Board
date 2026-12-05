@@ -101,6 +101,10 @@ async fn start_projects(three: bool) -> Daemon {
     store_b
         .create_agent(&agent("a-in-b", "builder", "a-tok", "alpha"))
         .unwrap();
+    store_a.set_agent_domains("a1", &["code".into()]).unwrap();
+    for id in ["b1", "a-in-b"] {
+        store_b.set_agent_domains(id, &["code".into()]).unwrap();
+    }
     let mut engines = vec![
         mk_engine(
             "alpha",

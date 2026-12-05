@@ -316,6 +316,7 @@ fn loop_limit_then_human() {
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     store
         .create_record(&task_record(&store, "default#1", &serde_json::json!([])))

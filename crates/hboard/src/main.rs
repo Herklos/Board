@@ -1417,7 +1417,6 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
             let store = SqliteStore::open(&p.db_path)?;
             let board =
                 hboard::build_engine_config_with_library(&p, cfg.roles_library.as_deref())?.board;
-            store.assign_legacy_domains(&p.name, &board.domains.default_domain)?;
             let new_token = hboard::tokens::rotate_token(
                 &store,
                 role,

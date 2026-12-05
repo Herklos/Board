@@ -16,7 +16,7 @@ pub enum TokenError {
     /// The role is not listed in `roles.yaml`. The string is the role name.
     UnknownRole(String),
     /// Domains missing from the project's catalog.
-    UnknownDomain(String),
+    UnknownDomain,
     /// The domain request has the wrong shape or contains no names.
     InvalidDomains,
     /// no project given and several projects are configured
@@ -34,7 +34,7 @@ impl TokenError {
         match self {
             TokenError::Exists => "exists",
             TokenError::UnknownRole(_) => "unknown_role",
-            TokenError::UnknownDomain(_) => "unknown_domain",
+            TokenError::UnknownDomain => "unknown_domain",
             TokenError::InvalidDomains => "invalid_domains",
             TokenError::ProjectRequired => "project_required",
             TokenError::UnknownProject(_) => "unknown_project",
@@ -46,7 +46,7 @@ impl TokenError {
     pub fn message(&self) -> String {
         match self {
             TokenError::Exists => "a token already exists for this role/machine".into(),
-            TokenError::UnknownDomain(names) => format!("unknown domains: {names}"),
+            TokenError::UnknownDomain => "a requested domain is absent from domains.yaml".into(),
             TokenError::InvalidDomains => "domains must contain at least one name".into(),
             TokenError::UnknownRole(r) => format!("unknown_role '{r}': not in roles.yaml"),
             TokenError::ProjectRequired => {
@@ -95,13 +95,11 @@ pub fn resolve_domains(
     if domains.is_empty() {
         return Err(TokenError::InvalidDomains);
     }
-    let unknown: Vec<_> = domains
+    if domains
         .iter()
-        .filter(|name| !catalog.domains.contains_key(*name))
-        .cloned()
-        .collect();
-    if !unknown.is_empty() {
-        return Err(TokenError::UnknownDomain(unknown.join(", ")));
+        .any(|name| !catalog.domains.contains_key(name))
+    {
+        return Err(TokenError::UnknownDomain);
     }
     Ok(domains)
 }
@@ -160,40 +158,28 @@ pub fn create_token(
     created_at: &str,
     domains: &[String],
 ) -> Result<(String, Agent), TokenError> {
-    if store
-        .list_agents()?
-        .iter()
-        .any(|a| a.id == agent_id(role, machine))
-    {
-        return Err(TokenError::Exists);
-    }
     let token = new_token(role);
     let hash = hash_token(&token);
-    let role = role.to_string();
-    let machine = machine.to_string();
-    let project = project.to_string();
-    let created_at = created_at.to_string();
-    store.transact(&mut |tx| {
+    let agent = make_agent(role, machine, project, hash, created_at);
+    let result = store.transact(&mut |tx| {
         let err = |e: StoreError| serde_json::json!({"code": "store", "message": e.to_string()});
-        // Hard-delete only a revoked leftover (an active row would have
-        // returned Exists above); then insert the new agent.
-        tx.delete_agent(&role, &machine).map_err(err)?;
-        tx.create_agent(&make_agent(
-            &role,
-            &machine,
-            &project,
-            hash.clone(),
-            &created_at,
-        ))
-        .map_err(err)?;
-        tx.set_agent_domains(&agent_id(&role, &machine), domains)
-            .map_err(err)?;
-        Ok(serde_json::json!({"ok": true}))
+        if tx
+            .list_agents()
+            .map_err(err)?
+            .iter()
+            .any(|a| a.id == agent.id)
+        {
+            return Ok(serde_json::Value::Bool(false));
+        }
+        tx.delete_agent(role, machine).map_err(err)?;
+        tx.create_agent(&agent).map_err(err)?;
+        tx.set_agent_domains(&agent.id, domains).map_err(err)?;
+        Ok(serde_json::Value::Bool(true))
     })?;
-    Ok((
-        token,
-        make_agent(&role, &machine, &project, hash, &created_at),
-    ))
+    if result.as_bool() == Some(false) {
+        return Err(TokenError::Exists);
+    }
+    Ok((token, agent))
 }
 
 /// Revoke: soft delete at time `at`. The token is refused on its next call

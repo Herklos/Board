@@ -621,9 +621,6 @@ impl Engine {
         key: &str,
         domains: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = Self::check_idem(store, key)? {
-            return Ok(r);
-        }
         let agent = Self::authenticate_store(store, token)?;
         // C8: a token bound to another project cannot join here. Legacy rows
         // with an empty project match any single-project daemon.
@@ -636,6 +633,10 @@ impl Engine {
                 ),
                 "Set HBOARD_PROJECT to the token's project, or create a token for this project.",
             ));
+        }
+        let scope = self.join_domains(store, &agent.id, domains)?;
+        if let Some(r) = Self::check_idem(store, key)? {
+            return Ok(r);
         }
         // H2: at most max_sessions_per_agent open sessions per agent.
         let open = store.list_sessions().map_or(0, |v| {
@@ -668,7 +669,6 @@ impl Engine {
                 )
             })?,
         };
-        let scope = self.join_domains(store, &agent.id, domains)?;
         let now = self.now();
         let session = Session {
             id: self.uid("sess"),

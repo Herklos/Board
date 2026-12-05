@@ -1154,8 +1154,12 @@ impl Store for SqliteStore {
     }
 
     fn set_agent_domains(&self, agent_id: &str, scope: &[String]) -> Result<(), StoreError> {
-        let c = self.lock()?;
-        domains::set_agent_domains(&c, agent_id, scope)
+        let mut connection = self.lock()?;
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        domains::set_agent_domains(&tx, agent_id, scope)?;
+        tx.commit().map_err(sql_err)
     }
 
     fn session_domains(&self, session_id: &str) -> Result<Vec<String>, StoreError> {

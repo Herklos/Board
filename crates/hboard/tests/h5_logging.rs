@@ -44,7 +44,7 @@ fn logs_never_contain_secrets() {
 
     let store = Arc::new(SqliteStore::open(dir.join("default.db").to_str().unwrap()).unwrap());
     let other = SqliteStore::open(dir.join("other.db").to_str().unwrap()).unwrap();
-    let identity = hboard::tokens::create_identity(
+    let identity = hboard::tokens::create_scoped_identity(
         &[("default", &*store), ("other", &other)],
         "shared-canary",
         &[
@@ -53,6 +53,12 @@ fn logs_never_contain_secrets() {
         ]
         .into(),
         "2023-11-14T22:13:20Z",
+        &[
+            ("default".into(), vec!["code".into()]),
+            ("other".into(), vec!["code".into()]),
+        ]
+        .into_iter()
+        .collect(),
     )
     .unwrap();
     let identity_hash = hash_token(&identity);
@@ -84,6 +90,7 @@ fn logs_never_contain_secrets() {
             memberships: None,
         })
         .unwrap();
+    store.set_agent_domains("b", &["code".into()]).unwrap();
     let mut state = ApiState::single(engine, clock, CANARY_SECRET.to_string());
 
     // Drive the API over HTTP in a tiny blocking runtime.

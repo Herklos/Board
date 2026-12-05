@@ -108,6 +108,7 @@ fn fixture() -> (Engine, Arc<SqliteStore>, Arc<FakeClock>) {
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     (engine, store, clock)
 }

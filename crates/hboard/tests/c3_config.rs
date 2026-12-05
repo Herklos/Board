@@ -129,6 +129,9 @@ fn planner_session_can_claim_next() {
         })
         .unwrap();
     store
+        .set_agent_domains("planner-laptop", &["code".into()])
+        .unwrap();
+    store
         .create_record(&Record {
             id: "default#1".into(),
             project: "default".into(),

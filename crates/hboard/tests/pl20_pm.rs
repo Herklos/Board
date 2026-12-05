@@ -83,6 +83,7 @@ fn fixture() -> F {
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     F { engine, store }
 }

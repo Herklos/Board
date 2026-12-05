@@ -89,6 +89,7 @@ fn engine_with(
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     (engine, store, clock)
 }

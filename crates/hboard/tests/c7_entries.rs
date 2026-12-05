@@ -61,6 +61,7 @@ fn fixture() -> F {
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     F { engine, store }
 }
@@ -290,6 +291,7 @@ async fn start_daemon() -> Daemon {
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

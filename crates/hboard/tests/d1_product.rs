@@ -92,6 +92,7 @@ fn project_fixture(project: &str, store: Arc<SqliteStore>) -> F {
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     let join = |token: &str, model: &str, role: &str, team: &str, key: &str| {
         engine
@@ -921,6 +922,9 @@ fn task_claim_freezes_approved_canon_for_builder_review_and_reopen() {
             memberships: None,
         })
         .unwrap();
+    f.store
+        .set_agent_domains("reviewer", &["code".into()])
+        .unwrap();
     let reviewer = f
         .engine
         .join(
@@ -1380,6 +1384,7 @@ async fn start_http() -> Http {
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     serve_http(engine, clock).await
 }

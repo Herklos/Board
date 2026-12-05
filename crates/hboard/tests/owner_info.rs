@@ -55,6 +55,7 @@ fn enroll_agent(store: &SqliteStore, id: &str, revoked: bool) {
             memberships: None,
         })
         .unwrap();
+    store.set_agent_domains(id, &["code".into()]).unwrap();
 }
 
 fn seed_agent(store: &SqliteStore, id: &str, revoked_at: Option<String>) {

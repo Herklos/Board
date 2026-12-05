@@ -84,6 +84,7 @@ async fn start(tag: &str, n_records: usize) -> S {
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     // File n records (each gets a queued builder step).
     for i in 0..n_records {

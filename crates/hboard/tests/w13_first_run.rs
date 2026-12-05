@@ -1024,3 +1024,415 @@ async fn call(
     assert_eq!(value.json_field("ok"), true, "tool {tool} failed: {value}");
     value.json_field("result").clone()
 }
+
+fn domain_layout(tag: &str) -> Layout {
+    let layout = Layout::new(tag);
+    copy_dir(
+        &repo_root().join("examples/hboard"),
+        &layout.project.join(".hboard"),
+    );
+    layout.project_yaml("listen: 127.0.0.1:0\n");
+    layout
+}
+
+#[test]
+fn enroll_domain_forms_preserve_the_old_goldens_and_append_the_scope() {
+    let layout = domain_layout("enroll-domains");
+    let roles = layout.project.join(".hboard/roles.yaml");
+    let config = std::fs::read_to_string(&roles).unwrap();
+    // Use the builder check in the existing settings golden.
+    std::fs::write(
+        &roles,
+        config.replacen(
+            "check: \"cargo test\"",
+            "check: \"cargo test --workspace\"",
+            1,
+        ),
+    )
+    .unwrap();
+    assert_ok(&layout.run(&["up", "--json"]), "up");
+    for (machine, harness, args, expected) in [
+        (
+            "single",
+            "claude-code",
+            vec!["--domain", "code"],
+            vec!["code"],
+        ),
+        (
+            "repeated",
+            "claude-code",
+            vec![
+                "--domain",
+                " product ",
+                "--domain",
+                "code",
+                "--domain",
+                "code",
+            ],
+            vec!["code", "product"],
+        ),
+        (
+            "comma",
+            "codex",
+            vec!["--domain", "code, product"],
+            vec!["code", "product"],
+        ),
+        ("implicit", "none", vec![], vec!["code"]),
+    ] {
+        let mut command = vec![
+            "enroll",
+            "builder",
+            "--machine",
+            machine,
+            "--harness",
+            harness,
+            "--dir",
+            machine,
+            "--json",
+        ];
+        command.extend(args);
+        let output = layout.run(&command);
+        assert!(
+            output.status.success(),
+            "enroll {machine}: {}",
+            text(&output.stderr)
+        );
+        let store =
+            hboard_sqlite::SqliteStore::open(layout.project.join("board.db").to_str().unwrap())
+                .unwrap();
+        let scopes =
+            hboard_core::store::Store::agent_domains(&store, &format!("builder-{machine}"))
+                .unwrap();
+        assert_eq!(scopes, expected);
+    }
+    let generated = |path| std::fs::read_to_string(layout.project.join(path)).unwrap();
+    assert_eq!(
+        generated("single/.mcp.json"),
+        include_str!("golden/enroll-single.mcp.json")
+    );
+    assert_eq!(
+        generated("repeated/.mcp.json"),
+        include_str!("golden/enroll-two-domains.mcp.json")
+    );
+    assert_eq!(
+        generated("comma/builder.toml"),
+        include_str!("golden/enroll-two-domains.toml")
+    );
+    assert_eq!(
+        generated("repeated/builder.settings.json"),
+        generated("single/builder.settings.json")
+    );
+    assert_eq!(
+        generated("single/builder.settings.json"),
+        include_str!("golden/enroll-single.settings.json")
+    );
+    assert_unknown_enrollment(&layout);
+    assert_scope_refresh_on_rotation(&layout);
+}
+
+fn assert_scope_refresh_on_rotation(layout: &Layout) {
+    for (machine, harness, path, golden) in [
+        (
+            "repeated",
+            "claude-code",
+            "repeated/.mcp.json",
+            include_str!("golden/enroll-single.mcp.json"),
+        ),
+        (
+            "comma",
+            "codex",
+            "comma/builder.toml",
+            include_str!("golden/builder.toml"),
+        ),
+    ] {
+        let output = layout.run(&[
+            "enroll",
+            "builder",
+            "--machine",
+            machine,
+            "--harness",
+            harness,
+            "--dir",
+            machine,
+            "--rotate",
+            "--domain",
+            "product",
+            "--json",
+        ]);
+        assert!(
+            output.status.success(),
+            "rotate {machine}: {}",
+            text(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(layout.project.join(path))
+                .unwrap()
+                .trim_end(),
+            golden.trim_end(),
+            "old scope survived rotation",
+        );
+    }
+}
+
+fn assert_unknown_enrollment(layout: &Layout) {
+    let refused = layout.run(&[
+        "enroll",
+        "builder",
+        "--machine",
+        "unknown",
+        "--harness",
+        "claude-code",
+        "--dir",
+        "unknown",
+        "--domain",
+        "absent",
+        "--json",
+    ]);
+    assert!(
+        !refused.status.success(),
+        "unknown domain enrollment succeeded"
+    );
+    assert!(
+        text(&refused.stderr).contains("unknown_domain"),
+        "expected domain refusal"
+    );
+    assert!(
+        !layout.project.join("unknown").exists(),
+        "refused enrollment wrote a harness file"
+    );
+    let store = hboard_sqlite::SqliteStore::open(layout.project.join("board.db").to_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        hboard_core::store::Store::list_agents(&store)
+            .unwrap()
+            .len(),
+        4,
+        "refused enrollment created a token"
+    );
+}
+
+#[test]
+fn token_create_validates_domains_before_opening_the_direct_database() {
+    let layout = domain_layout("token-domains");
+    let base = [
+        "token",
+        "create",
+        "--direct",
+        "--role",
+        "builder",
+        "--machine",
+        "direct",
+        "--domain",
+    ];
+    let mut command = base.to_vec();
+    command.push("absent");
+    let refused = layout.run(&command);
+    assert!(!refused.status.success());
+    assert!(text(&refused.stderr).contains("unknown_domain"));
+    assert!(!layout.project.join("board.db").exists());
+
+    let mut command = base.to_vec();
+    command.extend(["product,code", "--domain", "product"]);
+    let created = layout.run(&command);
+    assert!(created.status.success(), "{}", text(&created.stderr));
+    let store = hboard_sqlite::SqliteStore::open(layout.project.join("board.db").to_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        hboard_core::store::Store::agent_domains(&store, "builder-direct").unwrap(),
+        ["code", "product"]
+    );
+}
+
+fn shim_domain_join(layout: &Layout, base: &str, token: &str, scope: &str) -> serde_json::Value {
+    use std::process::Stdio;
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .env("HOME", &layout.home)
+        .env("HBOARD_URL", base)
+        .env("HBOARD_PROJECT", "default")
+        .env("HBOARD_TOKEN", token)
+        .env("HBOARD_DOMAINS", scope)
+        .env_remove("HBOARD_TRACE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "join", "arguments": {
+                "harness": "codex", "model": "gpt-5", "team": "implementation", "role": "builder"
+            }}
+        })
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "shim process failed");
+    assert!(
+        !text(&output.stderr).contains(token),
+        "shim printed a credential"
+    );
+    let rpc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    serde_json::from_str(
+        rpc.pointer("/result/content/0/text")
+            .and_then(serde_json::Value::as_str)
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one credential is followed through join, reporting and catalog removal"
+)]
+async fn domain_joins_and_doctor_use_the_daemon_held_scope() {
+    use serde_json::{json, Value};
+    let layout = domain_layout("join-domains");
+    let url = || {
+        let up = layout.run(&["up", "--json"]);
+        assert_ok(&up, "up");
+        serde_json::from_slice::<Value>(&up.stdout)
+            .unwrap()
+            .json_field("url")
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let base = url();
+    let output = layout.run(&[
+        "token",
+        "create",
+        "--role",
+        "builder",
+        "--machine",
+        "scoped",
+        "--domain",
+        "code,product",
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let token_text = text(&output.stdout);
+    let token = token_text
+        .lines()
+        .find_map(|line| line.strip_prefix("token: "))
+        .unwrap();
+    let client = reqwest::Client::new();
+    let body = json!({"harness":"codex","model":"gpt-5","team":"implementation","role":"builder"});
+    let scoped = |names| {
+        let mut body = body.clone();
+        body.as_object_mut()
+            .unwrap()
+            .insert("domains".into(), names);
+        body
+    };
+    let legacy = call(&client, &base, "join", token, "old-shim", body.clone()).await;
+    let subset = call(
+        &client,
+        &base,
+        "join",
+        token,
+        "subset",
+        scoped(json!([" code ", "code"])),
+    )
+    .await;
+    let refused = post(
+        &client,
+        &base,
+        "join",
+        token,
+        "unauthorized",
+        scoped(json!(["ops"])),
+    )
+    .await;
+    assert_eq!(
+        refused.pointer("/error/code"),
+        Some(&json!("domain_not_allowed"))
+    );
+    assert_eq!(
+        refused.pointer("/error/rule"),
+        Some(&json!(
+            "Requested domains outside the token scope: ops. Allowed domains: code, product."
+        ))
+    );
+    assert_eq!(
+        shim_domain_join(&layout, &base, token, "ops"),
+        refused.json_field("error").clone()
+    );
+    for (key, names, error) in [
+        ("unknown", json!(["absent"]), "unknown_domain"),
+        ("wrong-case", json!(["Code"]), "unknown_domain"),
+        ("empty", json!([]), "invalid_domains"),
+    ] {
+        let response = post(&client, &base, "join", token, key, scoped(names)).await;
+        assert_eq!(response.pointer("/error/code"), Some(&json!(error)));
+    }
+    let shim = shim_domain_join(&layout, &base, token, " code, code ");
+    let empty_env = shim_domain_join(&layout, &base, token, "");
+    let secret = std::fs::read_to_string(layout.home.join(".hboard/ui-secret")).unwrap();
+    for route in ["/v1/agents", "/v1/agents/all"] {
+        let raw = client
+            .get(format!("{base}{route}"))
+            .header("Cookie", format!("hboard_ui={}", secret.trim()))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!raw.contains(token), "agents view printed a credential");
+        let view: Value = serde_json::from_str(&raw).unwrap();
+        let project = view.pointer("/identities/0/projects/0").unwrap();
+        assert_eq!(
+            project.json_field("allowed_domains"),
+            &json!(["code", "product"])
+        );
+        let sessions = project.json_field("sessions").as_array().unwrap();
+        assert_eq!(sessions.len(), 4);
+        for (joined, domains) in [
+            (&legacy, json!(["code", "product"])),
+            (&subset, json!(["code"])),
+            (&shim, json!(["code"])),
+            (&empty_env, json!(["code", "product"])),
+        ] {
+            let session = sessions
+                .iter()
+                .find(|session| session.json_field("id") == joined.json_field("session_id"))
+                .unwrap();
+            assert_eq!(session.json_field("domains"), &domains);
+        }
+    }
+    assert_ok(&layout.run(&["stop"]), "stop");
+    let catalog = layout.project.join(".hboard/domains.yaml");
+    let text_without_product = std::fs::read_to_string(&catalog).unwrap();
+    let (beginning, rest) = text_without_product.split_once("  product:\n").unwrap();
+    let (_, ending) = rest.split_once("  growth:\n").unwrap();
+    std::fs::write(catalog, format!("{beginning}  growth:\n{ending}")).unwrap();
+    let base = url();
+    let doctor = layout.run(&["doctor"]);
+    let doctor_out = text(&doctor.stdout);
+    assert!(doctor_out.contains("token builder-scoped allowed domains [code, product]"));
+    assert!(doctor_out.contains("missing from domains.yaml: product"));
+    assert!(doctor_out.contains("domains [code]"));
+    assert!(
+        !doctor_out.contains(token) && !text(&doctor.stderr).contains(token),
+        "doctor printed a credential"
+    );
+    let response = post(
+        &client,
+        &base,
+        "join",
+        token,
+        "stale",
+        scoped(json!(["product"])),
+    )
+    .await;
+    assert_eq!(
+        response.pointer("/error/code"),
+        Some(&json!("unknown_domain"))
+    );
+    let log = std::fs::read_to_string(layout.home.join(".hboard/daemon.log")).unwrap();
+    assert!(!log.contains(token), "daemon log contained a credential");
+}

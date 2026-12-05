@@ -61,6 +61,7 @@ fn fixture(limits: LimitsConfig) -> F {
             memberships: None,
         })
         .unwrap();
+    store.set_agent_domains("b", &["code".into()]).unwrap();
     store
         .create_agent(&Agent {
             id: "r".into(),
@@ -74,6 +75,7 @@ fn fixture(limits: LimitsConfig) -> F {
             memberships: None,
         })
         .unwrap();
+    store.set_agent_domains("r", &["code".into()]).unwrap();
     F { engine, store }
 }
 
@@ -306,6 +308,7 @@ async fn http_state(limits: LimitsConfig) -> (String, Arc<FakeClock>) {
             memberships: None,
         })
         .unwrap();
+    store.set_agent_domains("a-t", &["code".into()]).unwrap();
     let engine = Arc::new(Engine::new(
         store,
         std::sync::Arc::<hboard_core::engine::FakeClock>::clone(&clock),

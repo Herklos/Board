@@ -66,6 +66,7 @@ fn scenario_store(dir: &Path) -> (Arc<SqliteStore>, Engine, Arc<FakeClock>) {
             memberships: None,
         })
         .unwrap();
+    store.set_agent_domains("b", &["code".into()]).unwrap();
     let r = engine
         .file_record(
             "task",

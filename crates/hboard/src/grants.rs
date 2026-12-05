@@ -124,6 +124,30 @@ pub fn mcp_json_claude_code() -> serde_json::Value {
     })
 }
 
+const CLAUDE_ENV_URL: &str = r#"        "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}""#;
+const CLAUDE_ENV_DOMAINS: &str = r#"        "HBOARD_DOMAINS": "#;
+
+fn unscoped_harness_config(content: &str) -> String {
+    use std::fmt::Write as _;
+    let mut unscoped = String::new();
+    let mut lines = content.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.strip_suffix(',') == Some(CLAUDE_ENV_URL)
+            && lines
+                .peek()
+                .is_some_and(|next| next.starts_with(CLAUDE_ENV_DOMAINS))
+        {
+            lines.next();
+            let _ = writeln!(unscoped, "{CLAUDE_ENV_URL}");
+        } else if let Some((project, _)) = line.rsplit_once(", HBOARD_DOMAINS = ") {
+            let _ = writeln!(unscoped, "{project} }}");
+        } else if !(line.starts_with("env = { HBOARD_DOMAINS = ") && line.ends_with(" }")) {
+            let _ = writeln!(unscoped, "{line}");
+        }
+    }
+    unscoped
+}
+
 /// Files written or left alone by one enroll.
 #[derive(Debug, Default)]
 pub struct PlacedFiles {
@@ -340,6 +364,7 @@ fn update_hooks(
 pub struct HarnessFiles {
     files: Vec<(PathBuf, String)>,
     multi: bool,
+    manage_domains: bool,
     hook_file: Option<(PathBuf, String)>,
 }
 
@@ -357,6 +382,18 @@ impl HarnessFiles {
         projects: &[String],
         domains: Option<&str>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::prepare_files(role_name, role, harness, dir, projects, domains, true)
+    }
+
+    fn prepare_files(
+        role_name: &str,
+        role: &Role,
+        harness: &str,
+        dir: &Path,
+        projects: &[String],
+        domains: Option<&str>,
+        manage_domains: bool,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut projects = projects.to_vec();
         projects.sort();
         let mut hook_file = None;
@@ -367,9 +404,11 @@ impl HarnessFiles {
                 if let Some(domains) = domains {
                     // HBOARD_URL is the last existing key in every server's env.
                     // Append the scope after it while preserving the original order.
-                    let url = r#"        "HBOARD_URL": "${HBOARD_URL:-http://127.0.0.1:7878}""#;
                     let scope = serde_json::to_string(domains)?;
-                    mcp = mcp.replace(url, &format!("{url},\n        \"HBOARD_DOMAINS\": {scope}"));
+                    mcp = mcp.replace(
+                        CLAUDE_ENV_URL,
+                        &format!("{CLAUDE_ENV_URL},\n{CLAUDE_ENV_DOMAINS}{scope}"),
+                    );
                 }
                 hook_file = Some((
                     dir.join(format!("{role_name}.settings.json")),
@@ -387,6 +426,7 @@ impl HarnessFiles {
         let mut plan = Self {
             files,
             multi: projects.len() > 1,
+            manage_domains,
             hook_file,
         };
         if harness == "codex" {
@@ -394,7 +434,12 @@ impl HarnessFiles {
                 let profile = codex_profile_path(role_name);
                 let body = if domains.is_none() && !plan.multi && path.exists() && !profile.exists()
                 {
-                    std::fs::read_to_string(path)?
+                    let existing = std::fs::read_to_string(path)?;
+                    if manage_domains && existing.contains("HBOARD_DOMAINS") {
+                        generated.clone()
+                    } else {
+                        existing
+                    }
                 } else {
                     generated.clone()
                 };
@@ -413,23 +458,35 @@ impl HarnessFiles {
                 with_loop_hooks(value, path.ends_with("hooks.json"))?;
             }
         }
-        if self.multi {
-            for (path, body) in &self.files {
-                match std::fs::read_to_string(path) {
-                    Ok(existing) if existing != *body => {
-                        return Err(format!(
-                            "move {} before enrolling with these projects",
-                            path.display()
-                        )
-                        .into());
-                    }
-                    Ok(_) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => return Err(err.into()),
-                }
+        for (path, body) in &self.files {
+            if let Some(existing) = read_existing(path)? {
+                self.update_scope(path, &existing, body)?;
             }
         }
         Ok(())
+    }
+
+    fn update_scope(
+        &self,
+        path: &Path,
+        existing: &str,
+        body: &str,
+    ) -> Result<bool, std::io::Error> {
+        if existing == body {
+            return Ok(false);
+        }
+        let has_scope = self.manage_domains
+            && (existing.contains("HBOARD_DOMAINS") || body.contains("HBOARD_DOMAINS"));
+        if has_scope && unscoped_harness_config(existing) == unscoped_harness_config(body) {
+            return Ok(true);
+        }
+        if self.multi || has_scope {
+            return Err(std::io::Error::other(format!(
+                "move {} before enrolling with these projects or domains",
+                path.display()
+            )));
+        }
+        Ok(false)
     }
 
     /// Write generated files and report existing ones.
@@ -441,6 +498,13 @@ impl HarnessFiles {
         self.check()?;
         let mut out = PlacedFiles::default();
         for (path, body) in &self.files {
+            if let Some(existing) = read_existing(path)? {
+                if self.update_scope(path, &existing, body)? {
+                    std::fs::write(path, body)?;
+                    out.written.push(display_path(path));
+                    continue;
+                }
+            }
             place(path, body, &mut out)?;
         }
         if let Some((path, fallback)) = &self.hook_file {
@@ -461,7 +525,7 @@ pub fn write_harness_files(
     harness: &str,
     dir: &Path,
 ) -> Result<PlacedFiles, Box<dyn std::error::Error>> {
-    HarnessFiles::prepare(role_name, role, harness, dir, &[], None)?.write()
+    HarnessFiles::prepare_files(role_name, role, harness, dir, &[], None, false)?.write()
 }
 
 /// The argv of the harness, without the token.

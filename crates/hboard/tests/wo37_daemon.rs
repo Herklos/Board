@@ -196,6 +196,9 @@ fn seed_agents(root: &Scratch, machines: &[&str]) {
                 memberships: None,
             })
             .unwrap();
+        store
+            .set_agent_domains(&format!("builder-{machine}"), &["code".into()])
+            .unwrap();
     }
 }
 

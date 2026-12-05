@@ -167,6 +167,7 @@ fn open_world() -> F {
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     let builder = join(&engine, "b-tok", "claude-sonnet", "builder", "jb");
     let reviewer = join(&engine, "r-tok", "gpt-5", "reviewer", "jr");
@@ -1260,6 +1261,7 @@ async fn start_http() -> Http {
                 memberships: None,
             })
             .unwrap();
+        store.set_agent_domains(id, &["code".into()]).unwrap();
     }
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1918,6 +1920,7 @@ fn papercut_inherits_domains_and_triages_before_owner_approval() {
             memberships: None,
         })
         .unwrap();
+    f.store.set_agent_domains("p", &["code".into()]).unwrap();
     let planner = f
         .engine
         .join(

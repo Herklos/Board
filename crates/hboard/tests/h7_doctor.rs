@@ -153,6 +153,12 @@ fn scenario(home: &Path, project: &Path) -> (Arc<SqliteStore>, Engine, String, S
             memberships: None,
         })
         .unwrap();
+    store
+        .set_agent_domains(
+            "b",
+            std::slice::from_ref(&engine.config.board.domains.default_domain),
+        )
+        .unwrap();
     let r = engine
         .file_record(
             "task",
