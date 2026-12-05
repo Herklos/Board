@@ -1105,14 +1105,14 @@ and the evaluation export excludes memory because it reports rejected work.
 The example grants the new kinds at domain level
 and leaves role grants to explicit project configuration.
 
-## DN-172 — Classify roles without consolidating authority
+## DN-174 — Classify roles without consolidating authority
 
 Role IDs remain authorization identities. Optional `class` is metadata for
 display and for later skill selection and metrics consumers. Existing skill
 bindings, grants, and independence rules are unchanged. PL-97b would need
 per-skill caps before consolidating authorities.
 
-## DN-173 — Classify mixed-purpose shipped roles by their primary work
+## DN-175 — Classify mixed-purpose shipped roles by their primary work
 
 Planner is a manager: its writes are specification rows, roadmap phases and
 decisions used to plan work. Releaser is a manager: its only write kind is
@@ -1121,7 +1121,7 @@ not confer independent verification. Roadmapper and strategist remain
 managers even though they author planning and strategy records. Roles with
 independence requirements remain validators.
 
-## DN-174 — Role classification is optional (D13)
+## DN-176 — Role classification is optional (D13)
 
 A role without `class` is valid and unclassified. An unknown class is rejected
 with E-CFG-078. Doctor reports unclassified roles through its existing warning
