@@ -8,6 +8,7 @@
 
 use hboard_core::engine::clock::{format_epoch, Clock};
 use hboard_core::store::{Record, Store};
+use serde::ser::SerializeMap as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ pub struct Manifest {
     pub value: Value,
 }
 
-fn write_ndjson(path: &Path, rows: &[Value]) -> Result<(usize, String), String> {
+fn write_ndjson<T: serde::Serialize>(path: &Path, rows: &[T]) -> Result<(usize, String), String> {
     let mut s = String::new();
     for r in rows {
         s.push_str(&serde_json::to_string(r).map_err(|e| e.to_string())?);
@@ -43,6 +44,25 @@ fn write_ndjson(path: &Path, rows: &[Value]) -> Result<(usize, String), String> 
 
 fn row<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+struct ExportRecord<'a>(&'a Record);
+
+impl serde::Serialize for ExportRecord<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let value = serde_json::to_value(self.0).map_err(serde::ser::Error::custom)?;
+        let fields = value
+            .as_object()
+            .ok_or_else(|| serde::ser::Error::custom("expected a record object"))?;
+        let mut map = serializer.serialize_map(Some(fields.len()))?;
+        for (key, value) in fields {
+            if key != "domains" {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.serialize_entry("domains", &self.0.domains)?;
+        map.end()
+    }
 }
 
 /// Export one project. `since` filters events only (seq > since).
@@ -183,17 +203,15 @@ pub fn export_project(
         from += 1;
     }
 
-    let mut files: Vec<(String, usize, String)> = Vec::new();
+    let record_rows: Vec<_> = records.iter().map(ExportRecord).collect();
+    let (count, digest) = write_ndjson(&out_dir.join("records.ndjson"), &record_rows)?;
+    let mut files = vec![("records.ndjson".into(), count, digest)];
     let mut write = |name: &str, rows: &[Value]| -> Result<(), String> {
         let p = out_dir.join(name);
         let (n, d) = write_ndjson(&p, rows)?;
         files.push((name.to_string(), n, d));
         Ok(())
     };
-    write(
-        "records.ndjson",
-        &records.iter().map(row).collect::<Vec<_>>(),
-    )?;
     write("runs.ndjson", &runs)?;
     let _ = run_ids;
     write("steps.ndjson", &steps)?;

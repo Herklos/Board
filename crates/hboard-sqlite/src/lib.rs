@@ -807,12 +807,13 @@ pub fn inspect_database(path: &std::path::Path) -> Result<DbInspection, String> 
         })
         .unwrap_or(0);
     let mut counts = std::collections::BTreeMap::new();
-    for table in INSPECT_TABLES {
+    let domains = (schema_version >= 17).then_some("record_domains");
+    for table in INSPECT_TABLES.iter().copied().chain(domains) {
         let sql = format!("SELECT COUNT(*) FROM {table}");
         let count: i64 = conn
             .query_row(&sql, [], |row| row.get(0))
             .map_err(|e| format!("count {table}: {e}"))?;
-        counts.insert((*table).to_string(), count);
+        counts.insert(table.to_string(), count);
     }
     Ok(DbInspection {
         schema_version,

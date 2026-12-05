@@ -15,7 +15,7 @@ use hboard::mirror::{
     verify_mirror, MirrorRequest, ProjectDb,
 };
 use hboard_core::config::daemon::{BackupConfig, BackupKeep, BackupTarget};
-use hboard_core::store::{Event, Store};
+use hboard_core::store::{Event, Record, Store};
 use hboard_sqlite::{inspect_database, SqliteStore};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -200,7 +200,26 @@ fn snapshot_restores_and_doctor_has_no_integrity_failure() {
     );
     git_init(&project);
     let db = project.join("board.db");
-    let _store = SqliteStore::open(db.to_str().unwrap()).unwrap();
+    let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
+    let record = Record {
+        id: "default#domains".into(),
+        project: "default".into(),
+        kind: "task".into(),
+        status: "open".into(),
+        fields_json: "{}".into(),
+        links_json: "[]".into(),
+        team: None,
+        workflow: None,
+        run_id: None,
+        frozen_digest: None,
+        hold_json: None,
+        version: 1,
+        created_at: "2026-12-05T00:00:00Z".into(),
+        updated_at: "2026-12-05T00:00:00Z".into(),
+        domains: vec!["code".into(), "ops".into()],
+    };
+    store.create_record(&record).unwrap();
+    drop(store);
     let data = root.join(".hboard");
     std::fs::create_dir_all(&data).unwrap();
     let secret = data.join("ui-secret");
@@ -232,8 +251,21 @@ fn snapshot_restores_and_doctor_has_no_integrity_failure() {
     let projects = vec![project_of(&db)];
     let req = request(&home, &backup, &projects, JAN1);
     run_mirror(&req).unwrap();
+    let set = newest_set(&data);
+    let export = std::fs::read_to_string(set.join("tail/records.ndjson")).unwrap();
+    assert!(
+        export.trim_end().ends_with(r#""domains":["code","ops"]}"#),
+        "{export}"
+    );
+    assert!(export.starts_with(r#"{"created_at":"#), "{export}");
     std::fs::remove_file(&db).unwrap();
     restore_from_mirror(&data, "default", "disk", &db, false).unwrap();
+    let restored = SqliteStore::open(db.to_str().unwrap()).unwrap();
+    assert_eq!(
+        restored.get_record(&record.id).unwrap().domains,
+        ["code", "ops"]
+    );
+    drop(restored);
     let checks = run_doctor(&root, None);
     let fails: Vec<_> = checks
         .iter()
