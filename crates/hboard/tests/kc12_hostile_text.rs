@@ -1783,3 +1783,237 @@ async fn kc12_owner_file_route_and_call_surface() {
         assert_silent("daemon log", &logs, &sample.raw);
     }
 }
+
+fn papercut() -> serde_json::Value {
+    serde_json::json!({
+        "skill_or_step": "review",
+        "what_happened": "<img src=x onerror=alert(1)> appeared in the output",
+        "context": "While checking the report.",
+        "severity": "medium",
+    })
+}
+
+#[tokio::test]
+async fn papercut_tool_refuses_bad_text_and_stores_markup_as_text() {
+    let http = start_http().await;
+    let (_, joined, _) = post_json(
+        &http, "/v1/call/join", false, Some("r-tok"),
+        serde_json::json!({"harness":"t","model":"gpt-5","team":"implementation","role":"reviewer"}),
+    ).await;
+    let mut body = papercut();
+    body.as_object_mut().unwrap().insert(
+        "session_id".into(),
+        joined.json_field("result").json_field("session_id").clone(),
+    );
+    for (field, input, code) in [
+        ("context", "é".repeat(1_001), "papercut_text_too_long"),
+        (
+            "suggested_fix",
+            "Remove sk-test0123456789abcdef".into(),
+            "papercut_secret_text",
+        ),
+        (
+            "context",
+            "Authorization: Bearer abcdef1234567890".into(),
+            "papercut_secret_text",
+        ),
+        ("severity", "critical".into(), "papercut_invalid_fields"),
+    ] {
+        let mut invalid = body.clone();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .insert(field.into(), input.clone().into());
+        let (_, reply, text) = post_json(
+            &http,
+            "/v1/call/report_papercut",
+            false,
+            Some("r-tok"),
+            invalid,
+        )
+        .await;
+        assert_eq!(reply.json_field("error").json_field("code"), code, "{text}");
+        assert_silent("papercut refusal", &text, &input);
+    }
+    assert_eq!(record_ids(&http.store), Vec::<String>::new());
+    let (_, reply, text) = post_json(
+        &http,
+        "/v1/call/report_papercut",
+        false,
+        Some("r-tok"),
+        body.clone(),
+    )
+    .await;
+    let id = reply
+        .pointer("/result/record_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("{text}"));
+    let record = http.store.get_record(id).unwrap();
+    assert_eq!(record.kind, "papercut");
+    assert_eq!(record.domains, ["code"]);
+    assert_eq!(
+        fields_of(&record).json_field("what_happened"),
+        body.json_field("what_happened")
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise one papercut from a claimed item through owner approval and quota reset"
+)]
+fn papercut_inherits_domains_and_triages_before_owner_approval() {
+    let f = open_world();
+    let mut source = Record {
+        id: "default#papercut-source".into(),
+        project: "default".into(),
+        kind: "task".into(),
+        status: "open".into(),
+        fields_json: "{}".into(),
+        links_json: "[]".into(),
+        team: None,
+        workflow: None,
+        run_id: None,
+        frozen_digest: None,
+        hold_json: None,
+        version: 1,
+        created_at: f.clock.now_string(),
+        updated_at: f.clock.now_string(),
+        domains: vec!["code".into(), "ops".into()],
+    };
+    f.store.create_record(&source).unwrap();
+    f.engine
+        .start_run(&source.id, "coding-task", "source-run")
+        .unwrap();
+    f.engine
+        .claim_next(&f.builder, Some(&source.id), "source-claim")
+        .unwrap();
+    let mut body = papercut();
+    body.as_object_mut()
+        .unwrap()
+        .insert("suggested_fix".into(), "Escape the report output.".into());
+    let filed = f
+        .engine
+        .report_papercut(&f.builder, &body, "report")
+        .unwrap();
+    let id = filed.json_field("record_id").as_str().unwrap();
+    source = f.store.get_record(&source.id).unwrap();
+    let record = f.store.get_record(id).unwrap();
+    assert_eq!(record.domains, source.domains);
+    assert_eq!(
+        fields_of(&record).json_field("source_record_id"),
+        &source.id
+    );
+    assert_eq!(f.store.list_pending_approvals("default").unwrap().len(), 0);
+    f.store
+        .create_agent(&Agent {
+            id: "p".into(),
+            role: "planner".into(),
+            machine: "m".into(),
+            token_hash: hash_token("p-tok"),
+            last_seen_at: None,
+            project: String::new(),
+            created_at: None,
+            revoked_at: None,
+            memberships: None,
+        })
+        .unwrap();
+    let planner = f
+        .engine
+        .join(
+            "p-tok",
+            "planner",
+            "gpt-5",
+            None,
+            "product",
+            "planner",
+            "join-plan",
+        )
+        .unwrap();
+    let planner = planner.json_field("session_id").as_str().unwrap();
+    let claimed = f
+        .engine
+        .claim_next(planner, Some(id), "triage-claim")
+        .unwrap();
+    let step_id = claimed.json_field("step_id").as_str().unwrap();
+    let triage = f
+        .engine
+        .request_approval(planner, step_id, "Reproduced.", "triage")
+        .unwrap();
+    let approval_id = triage.json_field("approval_id").as_str().unwrap();
+    let approval = f.store.get_approval(approval_id).unwrap();
+    assert!(approval.summary.contains("Escape the report output."));
+    f.engine
+        .decide_approval(approval_id, "approve", None, "owner")
+        .unwrap();
+    assert_eq!(f.store.get_record(id).unwrap().status, "done");
+
+    let observed = f
+        .engine
+        .report_papercut(&f.reviewer, &papercut(), "report")
+        .unwrap();
+    assert_ne!(observed, filed, "retry keys are per session");
+    let observed_id = observed.json_field("record_id").as_str().unwrap();
+    let claim = f
+        .engine
+        .claim_next(planner, Some(observed_id), "observation-claim")
+        .unwrap();
+    let step = claim.json_field("step_id").as_str().unwrap();
+    let triage = f
+        .engine
+        .request_approval(planner, step, "Recorded.", "observation-triage")
+        .unwrap();
+    assert_eq!(triage.json_field("state"), "done");
+    assert_eq!(f.store.get_record(observed_id).unwrap().status, "done");
+    assert_eq!(f.store.list_pending_approvals("default").unwrap().len(), 0);
+
+    for n in 1..20 {
+        f.engine
+            .report_papercut(&f.builder, &body, &format!("report-{n}"))
+            .unwrap();
+    }
+    assert_eq!(
+        f.engine
+            .report_papercut(&f.builder, &body, "report")
+            .unwrap(),
+        filed
+    );
+    let refused = f
+        .engine
+        .report_papercut(&f.builder, &body, "over-quota")
+        .unwrap_err();
+    assert_eq!(tool_err(refused).0, "papercut_daily_limit");
+    f.clock.advance(86_400);
+    f.engine
+        .report_papercut(&f.builder, &body, "over-quota")
+        .unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+#[test]
+fn papercut_daily_limit_is_configurable_and_validated() {
+    use hboard_core::config::{validator::validate_daemon, DaemonConfig};
+
+    let parse = |value| {
+        serde_yaml::from_str::<DaemonConfig>(&format!(
+            "limits:\n  max_papercuts_per_session_per_day: {value}"
+        ))
+    };
+    parse("-1").unwrap_err();
+    parse("1.5").unwrap_err();
+    let error = validate_daemon(&parse("0").unwrap()).unwrap_err();
+    assert!(error.contains("limits.max_papercuts_per_session_per_day"));
+    let cfg = parse("1").unwrap();
+    validate_daemon(&cfg).unwrap();
+    let mut f = open_world();
+    f.engine.config.limits = cfg.limits;
+    f.engine
+        .report_papercut(&f.builder, &papercut(), "first")
+        .unwrap();
+    let refused = f
+        .engine
+        .report_papercut(&f.builder, &papercut(), "second")
+        .unwrap_err();
+    assert_eq!(tool_err(refused).0, "papercut_daily_limit");
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}

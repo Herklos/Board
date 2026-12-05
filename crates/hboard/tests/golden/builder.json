@@ -10,6 +10,7 @@
       "mcp__hboard__heartbeat",
       "mcp__hboard__request_approval",
       "mcp__hboard__record_learning",
+      "mcp__hboard__report_papercut",
       "mcp__hboard__read_item",
       "mcp__hboard__list_items",
       "mcp__hboard__add_fact",

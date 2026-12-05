@@ -66,13 +66,19 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "request_approval",
         gate: ToolGate::All,
-        description: "Ask a person to approve. Never approve yourself.",
+        description: "Ask a person to approve. For a held papercut triage step, give the triage summary. A suggested fix goes to the owner, and an observation closes. Never approve yourself.",
         experimental: false,
     },
     ToolSpec {
         name: "record_learning",
         gate: ToolGate::All,
         description: "Record a learning.",
+        experimental: false,
+    },
+    ToolSpec {
+        name: "report_papercut",
+        gate: ToolGate::All,
+        description: "Report friction in a skill or step. Summarize in your own words. Never paste prompts, tool arguments, file contents or secrets. The daily limit per session defaults to 20 and resets at midnight UTC.",
         experimental: false,
     },
     ToolSpec {
@@ -181,6 +187,22 @@ fn props(p: &Value) -> Value {
     json!({ "type": "object", "properties": p })
 }
 
+fn papercut_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "session_id": {"type":"string"},
+            "record_id": {"type":"string", "description":"Active item held by this session. Required when multiple items are held."},
+            "skill_or_step": {"type":"string", "maxLength":1000},
+            "what_happened": {"type":"string", "maxLength":1000},
+            "context": {"type":"string", "maxLength":1000},
+            "suggested_fix": {"type":"string", "maxLength":1000},
+            "severity": {"type":"string", "enum":["low","medium","high"]}
+        },
+        "required": ["session_id","skill_or_step","what_happened","context","severity"]
+    })
+}
+
 /// Full MCP tool definitions for `tools/list`, built from `TOOLS`.
 /// Experimental tools are included only when `include_experimental` is set
 /// (the shim sets it from `HBOARD_EXPERIMENTAL=1`).
@@ -216,6 +238,7 @@ pub fn board_tool_definitions(include_experimental: bool) -> Vec<Value> {
             "request_approval" => props(&json!({
                 "session_id": {"type":"string"}, "step_id": {"type":"string"}, "summary": {"type":"string"}
             })),
+            "report_papercut" => papercut_schema(),
             "record_learning" => props(&json!({
                 "session_id": {"type":"string"}, "text": {"type":"string"}, "record_id": {"type":"string"}
             })),

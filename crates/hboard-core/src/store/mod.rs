@@ -659,6 +659,28 @@ pub trait Store: Send + Sync {
     ) -> Result<Option<Verdict>, StoreError>;
 
     // Events
+    /// Count successful papercut filings in this session since the UTC day began.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error when the event lookup fails.
+    fn count_papercuts_since(
+        &self,
+        project: &str,
+        session_id: &str,
+        since: &str,
+    ) -> Result<usize, StoreError> {
+        Ok(self
+            .list_events_since(project, 0)?
+            .into_iter()
+            .filter(|event| {
+                event.kind == "report_papercut"
+                    && event.session_id.as_deref() == Some(session_id)
+                    && event.at.as_str() >= since
+            })
+            .count())
+    }
+
     /// Append `ev` and return the sequence number the store assigned.
     ///
     /// # Errors

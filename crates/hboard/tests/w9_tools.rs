@@ -62,11 +62,7 @@ fn tools_list_matches_the_shared_table() {
         listed, table,
         "tools/list must be exactly the non-experimental hboard_mcp::tools::TOOLS"
     );
-    assert_eq!(
-        listed.len(),
-        11,
-        "default tools/list stays at 11: {listed:?}"
-    );
+    assert_eq!(listed.len(), 12, "default tools/list has 12: {listed:?}");
     assert!(
         listed.iter().any(|n| n == "add_fact"),
         "add_fact must be in tools/list"
@@ -92,8 +88,8 @@ fn experimental_tools_list_includes_question_tools() {
     let listed = shim_tool_names(true);
     assert_eq!(
         listed.len(),
-        18,
-        "HBOARD_EXPERIMENTAL=1 lists 18 tools: {listed:?}"
+        19,
+        "HBOARD_EXPERIMENTAL=1 lists 19 tools: {listed:?}"
     );
     for name in [
         "ask",

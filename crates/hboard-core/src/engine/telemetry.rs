@@ -385,6 +385,7 @@ pub const COUNTED_TOOLS: &[&str] = &[
     "propose_document",
     "request_approval",
     "record_learning",
+    "report_papercut",
     "add_fact",
     "ask",
     "answer_question",

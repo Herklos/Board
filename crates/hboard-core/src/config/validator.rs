@@ -498,6 +498,9 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
 /// Returns `E-CFG-042` when `public_url` is set and is not an http or https
 /// URL with a host and no path, query, or fragment.
 pub fn validate_daemon(cfg: &super::daemon::DaemonConfig) -> Result<(), String> {
+    if cfg.limits.max_papercuts_per_session_per_day == 0 {
+        return Err("limits.max_papercuts_per_session_per_day must be a positive integer".into());
+    }
     if let Some(url) = &cfg.public_url {
         let bad = |why: &str| {
             format!(
@@ -721,7 +724,9 @@ fn validate_domain_grants(grants: &super::domains::DomainGrants) -> Result<(), D
 }
 
 fn known_domain_kind(kind: &str) -> bool {
-    matches!(kind, "task" | "spec_row" | "roadmap_phase" | "learning")
-        || crate::engine::pm::NEW_KINDS.contains(&kind)
+    matches!(
+        kind,
+        "task" | "spec_row" | "roadmap_phase" | "learning" | "papercut"
+    ) || crate::engine::pm::NEW_KINDS.contains(&kind)
         || crate::product::is_product_kind(kind)
 }

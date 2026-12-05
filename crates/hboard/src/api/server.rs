@@ -1178,7 +1178,7 @@ async fn call_tool(
             state.work_wake.notify_waiters();
         }
     }
-    if tool == "landing_record" && result.is_ok() {
+    if matches!(tool.as_str(), "landing_record" | "report_papercut") && result.is_ok() {
         state.work_wake.notify_waiters();
     }
     hboard_core::failpoint!("http_after_commit");
@@ -1454,6 +1454,7 @@ fn dispatch(
             body.get("summary").and_then(|v| v.as_str()).unwrap_or(""),
             key,
         ),
+        "report_papercut" => engine.report_papercut(sid, body, key),
         "record_learning" => engine.record_learning(
             sid,
             body.get("text").and_then(|v| v.as_str()).unwrap_or(""),

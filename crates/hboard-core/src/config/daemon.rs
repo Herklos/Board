@@ -191,6 +191,8 @@ pub struct LimitsConfig {
     pub max_sessions_per_agent: i64,
     /// Max pending approvals per project (200).
     pub max_pending_approvals: i64,
+    /// Max papercut reports per session per UTC day (20).
+    pub max_papercuts_per_session_per_day: usize,
     /// Per-token sustained rate (requests per second).
     pub rate_limit_rps: f64,
     /// Per-token burst capacity.
@@ -207,6 +209,7 @@ impl Default for LimitsConfig {
             max_list_items: 200,
             max_sessions_per_agent: 8,
             max_pending_approvals: 200,
+            max_papercuts_per_session_per_day: 20,
             rate_limit_rps: 50.0,
             rate_limit_burst: 100.0,
         }

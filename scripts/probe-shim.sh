@@ -26,8 +26,9 @@ grep -q '"id":3' "$out" && grep -q '"tools"' "$out" \
   && echo "PASS tools/list answered with tools" \
   || echo "FAIL tools/list answered with tools"
 names=$(grep '"id":3' "$out" | grep -o '"name":"[^"]*"' | wc -l | tr -d ' ')
-if [ "$names" -eq 11 ] \
+if [ "$names" -eq 12 ] \
   && grep -q '"name":"propose_document"' "$out" \
+  && grep -q '"name":"report_papercut"' "$out" \
   && ! grep -q '"name":"ask"' "$out" \
   && ! grep -q '"name":"answer_question"' "$out" \
   && ! grep -q '"name":"pass_up"' "$out" \
@@ -35,9 +36,9 @@ if [ "$names" -eq 11 ] \
   && ! grep -q '"name":"wait_for_work"' "$out" \
   && ! grep -q '"name":"landing_acquire"' "$out"
 then
-  echo "PASS default tools/list has 11 names and hides question tools"
+  echo "PASS default tools/list has 12 names and hides question tools"
 else
-  echo "FAIL default tools/list has 11 names and hides question tools (got $names)"
+  echo "FAIL default tools/list has 12 names and hides question tools (got $names)"
 fi
 rm -f "$out"
 
@@ -49,11 +50,12 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}' \
   | HBOARD_TOKEN=probe-token HBOARD_PROJECT=probe-project HBOARD_EXPERIMENTAL=1 "$bin" mcp >"$out" 2>/dev/null
 names=$(grep '"id":3' "$out" | grep -o '"name":"[^"]*"' | wc -l | tr -d ' ')
-if [ "$names" -eq 18 ] \
+if [ "$names" -eq 19 ] \
   && grep -q '"name":"ask"' "$out" \
   && grep -q '"name":"answer_question"' "$out" \
   && grep -q '"name":"pass_up"' "$out" \
   && grep -q '"name":"propose_document"' "$out" \
+  && grep -q '"name":"report_papercut"' "$out" \
   && grep -q '"name":"peek_work"' "$out" \
   && grep -q '"name":"wait_for_work"' "$out" \
   && grep -q '"name":"landing_acquire"' "$out" \
@@ -61,8 +63,8 @@ if [ "$names" -eq 18 ] \
   && grep -q '"trunk_sha"' "$out" \
   && grep -q '"tree_sha"' "$out"
 then
-  echo "PASS experimental tools/list has 18 names including question tools"
+  echo "PASS experimental tools/list has 19 names including question tools"
 else
-  echo "FAIL experimental tools/list has 18 names including question tools (got $names)"
+  echo "FAIL experimental tools/list has 19 names including question tools (got $names)"
 fi
 rm -f "$out"

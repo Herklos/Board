@@ -1,5 +1,7 @@
 //! The engine: dispatch / complete / tick over the store.
 
+mod papercut;
+
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1658,6 +1660,13 @@ impl Engine {
             ));
         }
         let rec = store.get_record(&step.record_id)?;
+        if rec.kind == "papercut" {
+            return Err(err(
+                "papercut_triage_required",
+                "Use request_approval to finish papercut triage.",
+                "Send the triage summary with request_approval.",
+            ));
+        }
         if crate::product::is_product_kind(&rec.kind)
             && !self.can_write_product(&sess.role, &rec.kind)
         {
@@ -2150,7 +2159,6 @@ impl Engine {
         }
         // H2: summary size limit, sanitize, and the pending-approval cap.
         Self::limit_bytes(summary, self.config.limits.max_text_bytes, "summary")?;
-        self.check_approval_limit(store)?;
         let summary = sanitize_text(summary);
         let _sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
@@ -2164,6 +2172,10 @@ impl Engine {
                 "Claim the step first.",
             ));
         }
+        if step.name.ends_with(".triage") && store.get_record(&step.record_id)?.kind == "papercut" {
+            return self.triage_papercut(store, &mut step, session_id, &summary, key);
+        }
+        self.check_approval_limit(store)?;
         let approval = self.pending_approval(&step.id, &summary);
         store.create_approval(&approval)?;
         crate::failpoint!("request_approval_mid");
@@ -4051,10 +4063,6 @@ impl Engine {
         self.run_tx(|store| self.start_run_inner(store, record_id, workflow_name, key))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "starting a run is one transaction; splitting it splits the order of the writes"
-    )]
     fn start_run_inner(
         &self,
         store: &dyn Store,
@@ -4078,9 +4086,23 @@ impl Engine {
                     "Check the workflow name.",
                 )
             })?;
-        let mut rec = store
+        let rec = store
             .get_record(record_id)
             .map_err(|_err| err("no_record", "No such record.", "Check the record id."))?;
+        self.start_run_with_workflow(store, rec, wf, Some(key))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "starting a run is one transaction; splitting it splits the order of the writes"
+    )]
+    fn start_run_with_workflow(
+        &self,
+        store: &dyn Store,
+        mut rec: Record,
+        wf: &crate::config::workflows::WorkflowFile,
+        key: Option<&str>,
+    ) -> Result<CallResult, EngineError> {
         if !super::pm::kind_covered(&wf.applies_to, &rec.kind)
             && !crate::product::workflow_matches(&wf.applies_to, &rec.kind)
         {
@@ -4193,7 +4215,7 @@ impl Engine {
             Some(&step.id),
             None,
             "run_started",
-            Some(key),
+            key,
             Some(&result.to_string()),
         )?;
         Ok(result)

@@ -156,10 +156,12 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (15, "session usage counters", telemetry::USAGE_MIGRATION),
     (16, "session host details", telemetry::HOST_MIGRATION),
     (17, "record domains", domains::MIGRATION),
+    (18, "papercut quota index", "CREATE INDEX events_papercut_quota
+        ON events(project, session_id, at) WHERE kind = 'report_papercut';"),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -1027,6 +1029,16 @@ impl Store for SqliteStore {
         latest_freeze(&conn, project, record_id)
     }
 
+    fn count_papercuts_since(
+        &self,
+        project: &str,
+        session_id: &str,
+        since: &str,
+    ) -> Result<usize, StoreError> {
+        let c = self.lock()?;
+        count_papercuts_since(&c, project, session_id, since)
+    }
+
     fn list_events_page(
         &self,
         project: &str,
@@ -1786,6 +1798,19 @@ fn latest_freeze(
         .optional()
         .map_err(sql_err)?;
     Ok(payload.flatten())
+}
+
+fn count_papercuts_since(
+    c: &Connection,
+    project: &str,
+    session_id: &str,
+    since: &str,
+) -> Result<usize, StoreError> {
+    c.query_row(
+        "SELECT count(*) FROM events WHERE project = ?1 AND session_id = ?2 AND at >= ?3 AND kind = 'report_papercut'",
+        params![project, session_id, since],
+        |row| row.get(0),
+    ).map_err(sql_err)
 }
 
 fn list_events_page(
@@ -2776,6 +2801,15 @@ impl Store for TxView<'_> {
 
     fn latest_freeze(&self, project: &str, record_id: &str) -> Result<Option<String>, StoreError> {
         latest_freeze(self.0, project, record_id)
+    }
+
+    fn count_papercuts_since(
+        &self,
+        project: &str,
+        session_id: &str,
+        since: &str,
+    ) -> Result<usize, StoreError> {
+        count_papercuts_since(self.0, project, session_id, since)
     }
 
     fn list_events_page(
