@@ -63,6 +63,10 @@ struct Fx {
 
 impl Fx {
     async fn start(tag: &str) -> Fx {
+        Self::start_with_approval_gate(tag, false).await
+    }
+
+    async fn start_with_approval_gate(tag: &str, gate: bool) -> Fx {
         let home = temp_dir(&format!("{tag}-home"));
         let home_guard = CleanDir(home.clone());
         let project = temp_dir(&format!("{tag}-proj"));
@@ -71,6 +75,13 @@ impl Fx {
             &repo_root().join("examples/hboard"),
             &project.join(".hboard"),
         );
+        if gate {
+            std::fs::write(
+                project.join(".hboard/workflows/approval-task.yaml"),
+                "name: approval-task\napplies_to: task\nflow:\n  - step: builder.implement\n  - step: reviewer.verify\n  - gate: human.approve\n    then: {status: done}\n",
+            )
+            .unwrap();
+        }
         let db_path = project.join("board.db");
         std::fs::create_dir_all(home.join(".hboard")).unwrap();
         let daemon_yaml = format!(
@@ -262,6 +273,100 @@ impl Fx {
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
     }
+}
+
+#[tokio::test]
+async fn classified_roles_complete_one_task_through_approval() {
+    let fx = Fx::start_with_approval_gate("role-classes", true).await;
+    let client = reqwest::Client::new();
+    let builder = fx.token("builder", "laptop-a");
+    let reviewer = fx.token("reviewer", "laptop-b");
+    let b = fx.call(&client, "join", &builder, "j1", json!({
+        "harness":"claude-code","model":"claude-sonnet-4","team":"implementation","role":"builder"
+    })).await;
+    let r = fx
+        .call(
+            &client,
+            "join",
+            &reviewer,
+            "j2",
+            json!({
+                "harness":"codex","model":"gpt-5","team":"implementation","role":"reviewer"
+            }),
+        )
+        .await;
+    let b = b.json_field("session_id");
+    let r = r.json_field("session_id");
+    let record = fx.file("Role class smoke test", "task", "approval-task");
+    let (ui, cookie) = fx.ui().await;
+    let claim = fx
+        .call(
+            &client,
+            "claim_next",
+            &builder,
+            "c1",
+            json!({
+                "session_id": b, "record_id": record
+            }),
+        )
+        .await;
+    let step = claim.json_field("step_id");
+    fx.call(
+        &client,
+        "submit",
+        &builder,
+        "s1",
+        json!({
+            "session_id": b, "step_id": step, "commit": "aaa111", "evidence": EV_OK
+        }),
+    )
+    .await;
+    let claim = fx
+        .call(
+            &client,
+            "claim_next",
+            &reviewer,
+            "c2",
+            json!({
+                "session_id": r, "record_id": record
+            }),
+        )
+        .await;
+    assert_eq!(claim.json_field("step_id"), step);
+    fx.call(
+        &client,
+        "verify",
+        &reviewer,
+        "v1",
+        json!({
+            "session_id": r, "step_id": step, "decision": "accept", "note": "looks good"
+        }),
+    )
+    .await;
+    let pending = fx.get(&ui, &cookie, "/v1/needs-you?project=default").await;
+    let approvals = pending.json_field("approvals").as_array().unwrap();
+    assert_eq!(approvals.len(), 1);
+    let approval = approvals.first().unwrap();
+    let id = approval.json_field("id").as_str().unwrap();
+    let response = ui
+        .post(format!(
+            "{}/v1/approvals/{id}/decide?project=default",
+            fx.base
+        ))
+        .header(reqwest::header::COOKIE, &cookie)
+        .json(&json!({"decision":"approve", "summary_hash": approval.json_field("summary_hash")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let item = fx
+        .get(
+            &ui,
+            &cookie,
+            &format!("/v1/records/{}?project=default", record.replace('#', "%23")),
+        )
+        .await;
+    assert_eq!(item.json_field("record").json_field("status"), "done");
 }
 
 #[tokio::test]

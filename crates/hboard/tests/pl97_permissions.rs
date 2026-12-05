@@ -23,8 +23,8 @@ fn role_class_is_optional_and_invalid_values_have_a_config_error() {
         std::fs::write(&file, format!("roles: {{example: {{skill: plan{field}}}}}")).unwrap();
         let board = BoardConfig::load(&dir).unwrap();
         assert_eq!(
-            role_class(board.roles.roles.get("example").unwrap()),
-            expected
+            board.roles.roles.get("example").map(role_class),
+            Some(expected)
         );
     }
     for invalid in ["administrator", "[]"] {
@@ -59,13 +59,14 @@ fn shipped_permissions_match_snapshot() {
                     "writes": role.writes,
                     "independent_of": role.independent_of,
                     "worktree": role.worktree,
-                    "harness_permissions": hboard::grants::grants_claude_code(role)["permissions"],
+                    "harness_permissions": hboard::grants::grants_claude_code(role).get("permissions").unwrap(),
                 }),
             );
         }
         snapshot.insert(dir.to_owned(), Value::Object(roles));
     }
-    let actual = serde_json::to_string_pretty(&snapshot).unwrap() + "\n";
+    let mut actual = serde_json::to_string_pretty(&snapshot).unwrap();
+    actual.push('\n');
     assert_eq!(
         include_str!("../../../docs/PL97_PERMISSION_SNAPSHOT.json"),
         actual

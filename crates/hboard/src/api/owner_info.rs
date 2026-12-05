@@ -788,7 +788,7 @@ fn role_view_serializes_configured_and_absent_classes() {
         let role: Role = serde_yaml::from_str(yaml).unwrap();
         let view = role_view(&BoardConfig::default(), "builder", &role, 0, None);
         assert_eq!(view.get("class"), Some(&expected));
-        assert_eq!(view["name"], "builder");
+        assert_eq!(view.get("name").and_then(Value::as_str), Some("builder"));
     }
 }
 
