@@ -157,7 +157,10 @@ the same run.
 {"records":[{"created_at":"2026-12-05T15:54:13Z","fields_json":"{\"cited\":[],\"criterion\":\"[test] domain smoke\",\"title\":\"Both\"}","frozen_digest":null,"hold_json":null,"id":"catalog#rec-dbb1e708f89c14a6","kind":"task","links_json":"[\"catalog#fixtures\"]","project":"catalog","run_id":"run-f01e9a1787d93d80","status":"open","team":"implementation","updated_at":"2026-12-05T15:54:13Z","version":1,"workflow":"coding-task","domains":["code","product"]}]}
 ```
 
-`GET /v1/needs-you/all` with `domain=code` (excerpt).
+`GET /v1/needs-you/all` with `domain=code` (excerpt). The full response
+includes an empty `plain` project slot and two holds in `catalog`:
+`Code only` and `Both`. The excerpt shows only the `Both` hold; `totals`
+still describes the full filtered response.
 
 ```json
 {"projects":[{"approvals":[],"drift":[],"holds":[{"project":"catalog","reason":"Owner review","record":{"id":"catalog#rec-dbb1e708f89c14a6","kind":"task","status":"open","title":"Both","workflow":"coding-task","domains":["code","product"]},"since":"2026-12-05T15:54:13Z","target":"catalog#rec-dbb1e708f89c14a6","who":"person"}],"needs_check":[],"project":"catalog","questions":[{"asked_by_session":"fixture-session","created_at":"2026-12-05T15:54:13Z","id":"question-both","kind":"question","project":"catalog","question":"Can this ship?","record":{"id":"catalog#rec-dbb1e708f89c14a6","kind":"task","status":"open","title":"Both","workflow":"coding-task","domains":["code","product"]},"record_id":"catalog#rec-dbb1e708f89c14a6","state":"passed","step_id":"fixture-step"}],"stuck_sessions":[],"waiting_spec_rows":[]}],"totals":{"approvals":0,"drift":0,"holds":2,"needs_check":0,"questions":1,"stuck_sessions":0,"waiting_spec_rows":0}}

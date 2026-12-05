@@ -996,3 +996,10 @@ call date and token snapshot differences on the UTC report date. A downward
 revision is a signed correction. Workflow runs count on the creation date
 against the item's stored domains; a run has no single role. Each matching
 domain receives full credit.
+
+## DN-140 — Aggregate inbox totals count the full filtered response
+
+Each total in the owner aggregate inbox counts the items returned in that
+section across all project slots after domain filtering. Empty project slots
+do not contribute. A documentation excerpt that omits items must identify
+the omissions if it retains the full response totals.
