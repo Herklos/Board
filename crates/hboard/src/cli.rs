@@ -28,6 +28,23 @@ pub enum QuestionsAction {
     },
 }
 
+/// Specialized exports.
+#[derive(Debug, Subcommand)]
+pub enum ExportAction {
+    /// Write evaluation examples as JSON lines to stdout.
+    Evals {
+        /// Domain membership to export.
+        #[arg(long)]
+        domain: String,
+        /// Include decisions and reports on or after this UTC date (YYYY-MM-DD).
+        #[arg(long)]
+        since: Option<String>,
+        /// Include filed papercuts.
+        #[arg(long)]
+        include_papercuts: bool,
+    },
+}
+
 /// Parsed `hboard` command line.
 #[derive(Debug, Parser)]
 #[command(
@@ -241,14 +258,18 @@ pub enum Commands {
         #[command(subcommand)]
         action: TokensAction,
     },
-    /// Export one project's board as NDJSON files plus manifest.json.
+    /// Export a project snapshot or domain evaluation examples.
+    #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
     Export {
+        /// Export format other than the project snapshot.
+        #[command(subcommand)]
+        action: Option<ExportAction>,
         /// Project whose board is exported.
-        #[arg(long)]
-        project: String,
+        #[arg(long, required = true)]
+        project: Option<String>,
         /// Output directory (created if missing).
-        #[arg(long)]
-        out: String,
+        #[arg(long, required = true)]
+        out: Option<String>,
         /// Export only events with seq greater than this.
         #[arg(long)]
         since: Option<i64>,

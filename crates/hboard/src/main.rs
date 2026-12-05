@@ -1,7 +1,9 @@
 //! hboard: the `HBoard` v0 binary. Subcommands: daemon, mcp, init, validate, token, grants, status.
 
 use hboard::api;
-use hboard::cli::{Cli, Commands, DevicesAction, MirrorAction, TokenAction, TokensAction};
+use hboard::cli::{
+    Cli, Commands, DevicesAction, ExportAction, MirrorAction, TokenAction, TokensAction,
+};
 
 mod questions;
 mod session_cmd;
@@ -191,10 +193,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         },
         Commands::Export {
+            action,
             project,
             out,
             since,
-        } => cmd_export(&project, &out, since)?,
+        } => match action {
+            Some(ExportAction::Evals {
+                domain,
+                since,
+                include_papercuts,
+            }) => cmd_export_evals(&domain, since.as_deref(), include_papercuts)?,
+            None => cmd_export(
+                project.as_deref().ok_or("--project is required")?,
+                out.as_deref().ok_or("--out is required")?,
+                since,
+            )?,
+        },
         Commands::Pair {
             label,
             qr,
@@ -286,6 +300,57 @@ fn backup_all(
         stdout_println(format_args!("backup: {}", out.display()));
     }
     result
+}
+
+fn cmd_export_evals(
+    domain: &str,
+    since: Option<&str>,
+    include_papercuts: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+
+    let since = since.map(hboard::export::evals_since).transpose()?;
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
+        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let mut projects = Vec::new();
+    for project in daemon_projects(&cfg) {
+        let board = config::workflows::BoardConfig::load_with_library(
+            &hboard::config_dir_of(&project),
+            cfg.roles_library.as_deref(),
+        )?;
+        if board.domains.domains.contains_key(domain) {
+            projects.push(project);
+        }
+    }
+    if projects.is_empty() {
+        return Err(format!("Unknown domain {domain:?}: no configured project defines it.").into());
+    }
+    projects.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let mut rows = Vec::new();
+    for project in projects {
+        let store = SqliteStore::open(&project.db_path)?;
+        rows.extend(hboard::export::eval_rows(
+            &store,
+            &project.name,
+            domain,
+            since.as_deref(),
+            include_papercuts,
+        )?);
+    }
+    if rows.is_empty() {
+        writeln!(
+            std::io::stderr().lock(),
+            "No evaluation examples for domain {domain:?}."
+        )?;
+    }
+    let mut stdout = std::io::stdout().lock();
+    for row in rows {
+        serde_json::to_writer(&mut stdout, &row)?;
+        stdout.write_all(b"\n")?;
+    }
+    stdout.flush()?;
+    Ok(())
 }
 
 /// H10: export one project's board as NDJSON. Works offline (opens the

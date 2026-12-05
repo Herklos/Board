@@ -368,11 +368,8 @@ fn export_since_filters_events_only() {
     );
 }
 
-#[test]
-fn export_cli_real_binary() {
-    let f = scenario();
+fn export_cli_home(db: &std::path::Path) -> PathBuf {
     let home = temp_dir("home");
-    let db = f.db;
     std::fs::create_dir_all(home.join(".hboard")).unwrap();
     std::fs::write(
         home.join(".hboard/daemon.yaml"),
@@ -382,6 +379,13 @@ fn export_cli_real_binary() {
         ),
     )
     .unwrap();
+    home
+}
+
+#[test]
+fn export_cli_real_binary() {
+    let f = scenario();
+    let home = export_cli_home(&f.db);
     let out = temp_dir("cli-out");
     let o = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
         .args([
@@ -416,4 +420,168 @@ fn export_cli_real_binary() {
         .output()
         .unwrap();
     assert!(!o2.status.success());
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise one export fixture through CLI filters and project scopes"
+)]
+fn eval_export_cli_golden() {
+    use hboard_core::store::{Approval, RecordFilter};
+
+    let f = scenario();
+    let mut record = f
+        .store
+        .list_records(&RecordFilter::default())
+        .unwrap()
+        .remove(0);
+    f.store
+        .replace_record_domains(&record.id, &["ops".into(), "shipping".into()])
+        .unwrap();
+    let mut verdict = f
+        .store
+        .list_verdicts_for_record(&record.id)
+        .unwrap()
+        .remove(0);
+    verdict.id = "reject".into();
+    verdict.decision = "reject".into();
+    verdict.note = Some("The smoke check exits with 1.".into());
+    verdict.reason_code = Some("smoke_failed".into());
+    verdict.failing_clause = Some("[test] x".into());
+    f.store.create_verdict(&verdict).unwrap();
+
+    let mut step = f.store.get_step(&verdict.step_id).unwrap();
+    let step_name = step.name.clone();
+    step.state = "awaiting_approval".into();
+    f.store.update_step(&step).unwrap();
+    f.store
+        .create_approval(&Approval {
+            id: "owner-decision".into(),
+            step_id: step.id.clone(),
+            summary: "Review before landing".into(),
+            summary_hash: String::new(),
+            state: "pending".into(),
+            decided_by: None,
+            decided_at: None,
+            note: None,
+            created_at: Some(f.clock.now_string()),
+        })
+        .unwrap();
+    f.clock.advance(86_400);
+    let token = format!("hb-builder-{}", "0123456789abcdef".repeat(2));
+    f.engine
+        .decide_approval("owner-decision", "decline", Some(&token), "owner-1")
+        .unwrap();
+
+    let record_id = record.id.clone();
+    record.id = "papercut-1".into();
+    record.kind = "papercut".into();
+    let private_identifier = "fixture-internal-identifier";
+    record.fields_json = serde_json::json!({
+        "title": "Missing shortcut",
+        "skill_or_step": "Help",
+        "what_happened": "The help text omits the shortcut.",
+        "context": private_identifier,
+        "suggested_fix": "fixture-private-suggestion",
+        "severity": "low",
+        "secret": "fixture-unlisted-field"
+    })
+    .to_string();
+    record.run_id = None;
+    f.store.create_record(&record).unwrap();
+    f.store
+        .replace_record_domains(&record.id, &["ops".into()])
+        .unwrap();
+
+    let home = export_cli_home(&f.db);
+    let config_file = home.join(".hboard/daemon.yaml");
+    let original = std::fs::read_to_string(&config_file).unwrap();
+    let config_dir = repo_root().join("examples/hboard");
+    let config = format!("{original}    config_dir: {}\n", config_dir.display());
+    std::fs::write(&config_file, &config).unwrap();
+    let export = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+            .args(["export", "evals"])
+            .args(args)
+            .env("HOME", &home)
+            .output()
+            .unwrap()
+    };
+    let unknown = export(&["--domain", "shipping"]);
+    assert!(!unknown.status.success());
+    assert_eq!(unknown.stdout.as_slice(), b"");
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("Unknown domain"));
+
+    let output = export(&["--domain", "ops", "--include-papercuts"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for forbidden in [
+        token.as_str(),
+        &verdict.verifier_session,
+        &step.id,
+        &hash_token("r-tok-secret"),
+        "r-tok-secret",
+        "owner-decision",
+        private_identifier,
+        "fixture-private-suggestion",
+        "fixture-unlisted-field",
+    ] {
+        assert!(
+            stdout
+                .lines()
+                .chain(stderr.lines())
+                .all(|line| !line.contains(forbidden)),
+            "evaluation output included a private value"
+        );
+    }
+    let normalized = stdout.replace(&record_id, "task-1");
+    assert_eq!(step_name, "builder.implement");
+    assert_eq!(normalized, include_str!("golden/pl107-evals.ndjson"));
+
+    let rejections = export(&["--domain", "ops"]);
+    assert!(rejections.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&rejections.stdout).lines().count(),
+        2
+    );
+
+    let filtered = export(&["--domain", "ops", "--since", "2023-11-15"]);
+    assert!(filtered.status.success());
+    let filtered = String::from_utf8(filtered.stdout).unwrap();
+    assert_eq!(filtered.lines().count(), 1);
+    assert!(filtered.contains(r#""role":"owner""#));
+    assert!(!export(&["--domain", "ops", "--since", "2023-02-29"])
+        .status
+        .success());
+
+    let empty = export(&["--domain", "growth"]);
+    assert!(empty.status.success());
+    assert_eq!(empty.stdout.as_slice(), b"");
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("No evaluation examples"));
+
+    let second_db = home.join("second.db");
+    let second = SqliteStore::open(second_db.to_str().unwrap()).unwrap();
+    record.id = "second#papercut".into();
+    record.project = "second".into();
+    second.create_record(&record).unwrap();
+    second
+        .replace_record_domains(&record.id, &["ops".into()])
+        .unwrap();
+    std::fs::write(&config_file, format!(
+        "listen: 127.0.0.1:0\nprojects:\n  - name: second\n    repo_path: /tmp\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n    config_dir: {}\n{}",
+        second_db.display(), config_dir.display(),
+        config.split_once("projects:\n").unwrap().1
+    )).unwrap();
+    let shared = export(&["--domain", "ops", "--include-papercuts"]);
+    assert!(shared.status.success());
+    let shared = String::from_utf8(shared.stdout).unwrap();
+    assert_eq!(shared.lines().count(), 4);
+    assert!(shared.starts_with(&stdout));
+    assert!(shared.lines().last().unwrap().contains(&record.id));
 }

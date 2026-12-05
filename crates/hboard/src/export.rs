@@ -263,3 +263,196 @@ pub fn export_with_clock(
 pub fn default_out(project: &str) -> PathBuf {
     PathBuf::from(format!("hboard-export-{project}"))
 }
+
+/// Validate an inclusive UTC date and return its midnight timestamp.
+///
+/// # Errors
+///
+/// Returns an error when the input is not a calendar date in YYYY-MM-DD format.
+pub fn evals_since(date: &str) -> Result<String, String> {
+    use hboard_core::engine::clock::parse_epoch;
+
+    let midnight = format!("{date}T00:00:00Z");
+    if date.len() == 10 && format_epoch(parse_epoch(&midnight)) == midnight {
+        Ok(midnight)
+    } else {
+        Err("--since must be a valid UTC date (YYYY-MM-DD)".into())
+    }
+}
+
+/// Remove credential-shaped text from an exported field. Generated `HBoard`
+/// credentials use hex, with role tokens and session IDs carrying prefixes.
+fn eval_text(text: &str) -> &str {
+    let lowercase = text.to_ascii_lowercase();
+    let credential = lowercase.contains("bearer ")
+        || lowercase.contains("-----begin ")
+        || lowercase
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .any(|word| {
+                word.starts_with("hb-")
+                    || word.starts_with("sess-")
+                    || (word.len() >= 16
+                        && [
+                            "akia",
+                            "asia",
+                            "aiza",
+                            "xox",
+                            "ghp_",
+                            "gho_",
+                            "ghu_",
+                            "ghs_",
+                            "ghr_",
+                            "github_pat_",
+                            "sk_",
+                            "sk-",
+                            "eyj",
+                        ]
+                        .iter()
+                        .any(|prefix| word.starts_with(prefix)))
+            })
+        || lowercase
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .any(|word| word.len() >= 32);
+    if credential {
+        "[redacted]"
+    } else {
+        text
+    }
+}
+
+fn eval_field(fields: &Value, key: &str) -> Option<String> {
+    fields.get(key)?.as_str().map(eval_text).map(str::to_owned)
+}
+
+#[derive(serde::Serialize)]
+struct EvalRecord<'a> {
+    record_id: &'a str,
+    domain: &'a str,
+    title: Option<String>,
+    criterion: Option<String>,
+    created_at: &'a str,
+}
+
+impl<'a> EvalRecord<'a> {
+    fn new(record: &'a Record, domain: &'a str, fields: &Value) -> Self {
+        Self {
+            record_id: eval_text(&record.id),
+            domain: eval_text(domain),
+            title: eval_field(fields, "title"),
+            criterion: eval_field(fields, "criterion"),
+            created_at: &record.created_at,
+        }
+    }
+
+    fn rejection(&self, role: &str, step: &str, at: &str, reason: Option<&str>) -> Value {
+        json!({
+            "kind": "rejection",
+            "record": self,
+            "role": eval_text(role),
+            "step": eval_text(step),
+            "rejected_at": at,
+            "reason": reason.map(eval_text),
+        })
+    }
+}
+
+/// Collect evaluation examples in record ID and decision time order.
+///
+/// # Errors
+///
+/// Returns an error if a store read fails or a matching record has invalid fields.
+pub fn eval_rows(
+    store: &dyn Store,
+    project: &str,
+    domain: &str,
+    since: Option<&str>,
+    include_papercuts: bool,
+) -> Result<Vec<Value>, String> {
+    let mut records = store
+        .list_records(&hboard_core::store::RecordFilter::default())
+        .map_err(|e| e.to_string())?;
+    records.retain(|record| {
+        record.project == project
+            && record.domains.iter().any(|d| d == domain)
+            && (include_papercuts || record.kind != "papercut")
+    });
+    records.sort_by(|a, b| a.id.cmp(&b.id));
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let in_range = |at: &str| since.is_none_or(|cutoff| at >= cutoff);
+    let mut declines = std::collections::BTreeMap::<String, Vec<(String, String)>>::new();
+    for event in store
+        .list_events_since(project, 0)
+        .map_err(|e| e.to_string())?
+    {
+        if !matches!(event.kind.as_str(), "approval_decided" | "gate_decision")
+            || !in_range(&event.at)
+        {
+            continue;
+        }
+        let (Some(record_id), Some(result)) = (event.record_id, event.result_json) else {
+            continue;
+        };
+        let result: Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+        if result.get("state").and_then(Value::as_str) == Some("declined") {
+            if let Some(id) = result.get("approval_id").and_then(Value::as_str) {
+                declines
+                    .entry(record_id)
+                    .or_default()
+                    .push((event.at, id.into()));
+            }
+        }
+    }
+
+    let mut rows = Vec::new();
+    for record in records {
+        let fields: Value = serde_json::from_str(&record.fields_json).map_err(|e| e.to_string())?;
+        let item = EvalRecord::new(&record, domain, &fields);
+        let mut rejections = Vec::new();
+        for verdict in store
+            .list_verdicts_for_record(&record.id)
+            .map_err(|e| e.to_string())?
+        {
+            if verdict.decision != "reject" || !in_range(&verdict.created_at) {
+                continue;
+            }
+            let step = store
+                .get_step(&verdict.step_id)
+                .map_err(|e| e.to_string())?;
+            let role = match store.get_session(&verdict.verifier_session) {
+                Ok(session) => session.role,
+                Err(hboard_core::store::StoreError::NotFound(_)) => "verifier".into(),
+                Err(error) => return Err(error.to_string()),
+            };
+            let row = item.rejection(
+                &role,
+                &step.name,
+                &verdict.created_at,
+                verdict.note.as_deref().or(verdict.reason_code.as_deref()),
+            );
+            rejections.push((verdict.created_at, verdict.id, row));
+        }
+        for (at, id) in declines.remove(&record.id).unwrap_or_default() {
+            let approval = store.get_approval(&id).map_err(|e| e.to_string())?;
+            let step = store
+                .get_step(&approval.step_id)
+                .map_err(|e| e.to_string())?;
+            let row = item.rejection("owner", &step.name, &at, approval.note.as_deref());
+            rejections.push((at, id, row));
+        }
+        rejections.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        rows.extend(rejections.into_iter().map(|(_, _, row)| row));
+
+        if record.kind == "papercut" && in_range(&record.created_at) {
+            rows.push(json!({
+                "kind": "papercut",
+                "record": item,
+                "step": eval_field(&fields, "skill_or_step"),
+                "reason": eval_field(&fields, "what_happened"),
+            }));
+        }
+    }
+    Ok(rows)
+}

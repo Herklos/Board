@@ -338,6 +338,20 @@ hboard export  --project default --out export/ --since 1234
 `status`, `backup`, `restore`, `doctor` and `export` are owner operations: they use
 `~/.hboard/ui-secret` or the local daemon home, never a role token.
 
+Export verifier rejections and owner declines from projects that define the domain.
+When multiple projects define it, the export includes each project's records in
+project-name order. If no configured project defines the domain, the command
+reports an error and exits with a non-zero status.
+
+```sh
+hboard export evals --domain ops --since 2026-01-01 --include-papercuts
+```
+
+Redirect stdout with `> evals.ndjson` to save the JSON lines to a file.
+`--since` includes decisions and reports from midnight UTC on that date. Omit
+`--include-papercuts` to export rejections only. If the domain has no matching
+examples, the file is empty and the command reports that on stderr.
+
 Schema upgrades are one-way. Before running a new binary on an existing database, take a
 backup (`hboard backup --project default --out before-upgrade.db`).
 
