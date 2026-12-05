@@ -1149,3 +1149,31 @@ The workflow bar may fingerprint an unpublished title. Omit it from memory
 record projections, verdict exports and external freeze events, including
 events written before this change. Preserve the digest of the published
 revision on document reads.
+
+## DN-180 — Runner credentials reuse hashed enrollment
+
+The reserved `runner` credential uses existing token hashes, revocation and
+domain memberships. It does not enroll a working session or grant board tools.
+
+## DN-181 — Missing session attributes follow join
+
+The absent harness is empty, as at join. An absent model family uses join's
+model resolution with the omitted model; `unknown_model` is preserved when
+that configuration cannot infer a family.
+
+## DN-182 — Count explicit claims independently
+
+The queue evaluates each candidate against a fresh session. Resource capacity
+is evaluated independently for each candidate; counting a candidate does not
+consume capacity for the next one. An untargeted claim stops on `same_family`
+rather than moving to the next record; that behavior is unchanged.
+
+## DN-183 — Queue versions do not expose step identifiers
+
+The transport emits the count and an opaque digest of eligible step IDs. The
+identifiers themselves never appear in the response.
+
+## DN-184 — Bound long waits
+
+Cap waits at 60 seconds and 32 concurrent pending requests. Use daemon
+notifications and a timed recheck for changes made outside the daemon.

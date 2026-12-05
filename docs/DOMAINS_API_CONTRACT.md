@@ -276,6 +276,24 @@ all its domains on the task or epic. Sections use the existing deterministic
 canon budget. Owner previews use the same selector. Builder-token previews
 omit memory because they have no session domain scope.
 
+## File runner
+
+`hboard enroll runner --machine <name> --project <project> --domain <name>`
+crée un jeton de lecture pour un projet, sans configurer de harness. Révoquer
+avec `hboard token revoke --role runner --machine <name>`.
+
+`GET /v1/runner/queue` requiert `project`, `role` et `team`. `domains`
+est une liste séparée par des virgules : la session hypothétique ne tient
+que ces domaines, et le jeton doit tous les autoriser. `harness` et
+`model_family` suivent les valeurs omises de join ; la famille doit être
+fournie si join ne peut pas la déduire. Sans bail détenu, le nom du harness
+ne change pas le plafond, qui est évalué sur les baux de la session.
+
+La réponse de succès contient uniquement `count` et `version`. Repasser la
+version comme `since` avec `wait` en secondes (maximum 60) permet d'attendre
+un changement ou le délai. Une demande concurrente au-delà de 32 attentes
+reçoit `runner_wait_limit`. Un jeton révoqué reçoit `bad_token`.
+
 ## Où une note memory peut apparaître
 
 Une ligne par méthode HTTP explicite et par outil MCP, y compris les outils expérimentaux. HEAD implicite reprend la politique de GET, sans corps. Le test `pl102b_inventory` compare les inscriptions du routeur et le registre MCP à ce tableau. « Inventaire » signale une décision fondée sur le type de réponse, sans fixture de non-divulgation dédiée.
@@ -337,6 +355,7 @@ et l’état du daemon, mais ne restitue pas de corps de note.
 | `HTTP POST /v1/holds/{target}/withdraw` | Non — transition de workflow | PL-102b (`pl96_domains`) |
 | `HTTP POST /v1/loop/commit` | Non — accusé de réception | Inventaire |
 | `HTTP POST /v1/loop/policy` | Non — paramètres de la boucle | Inventaire |
+| `HTTP GET /v1/runner/queue` | Non — décompte et version opaques, sans contenu | Jeton runner |
 | `HTTP POST /v1/loop/snapshot` | Oui — baux et titres | PL-102b : titre mémoire masqué |
 | `HTTP POST /v1/owner/devices/{id}/revoke` | Non — configuration, authentification ou statique | Inventaire |
 | `HTTP POST /v1/owner/pair-codes` | Non — configuration, authentification ou statique | Inventaire |

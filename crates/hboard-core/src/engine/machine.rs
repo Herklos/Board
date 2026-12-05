@@ -693,6 +693,11 @@ impl Engine {
     ) -> Result<crate::store::Agent, EngineError> {
         let hash = Self::hash_token(token);
         match store.get_agent_by_token_hash(&hash)? {
+            Some(a) if a.role == "runner" => Err(err(
+                "runner_scope",
+                "Runner tokens can only read the runner queue.",
+                "Use GET /v1/runner/queue.",
+            )),
             Some(a) => Ok(a),
             None => Err(err(
                 "bad_token",
@@ -700,6 +705,23 @@ impl Engine {
                 "Create a token with `hboard token create`.",
             )),
         }
+    }
+
+    pub(crate) fn resolve_model_family(
+        &self,
+        model: &str,
+        model_family: Option<&str>,
+    ) -> Result<String, EngineError> {
+        model_family
+            .map(str::to_owned)
+            .or_else(|| self.config.families.family_for(model))
+            .ok_or_else(|| {
+                err(
+                    "unknown_model",
+                    &format!("Model '{model}' is not in the families list; supply model_family."),
+                    "Pass model_family explicitly at join.",
+                )
+            })
     }
 
     /// join: create a session.
@@ -849,16 +871,7 @@ impl Engine {
                 "Use the token created for this role.",
             ));
         }
-        let family = match model_family {
-            Some(f) => f.to_string(),
-            None => self.config.families.family_for(model).ok_or_else(|| {
-                err(
-                    "unknown_model",
-                    &format!("Model '{model}' is not in the families list; supply model_family."),
-                    "Pass model_family explicitly at join.",
-                )
-            })?,
-        };
+        let family = self.resolve_model_family(model, model_family)?;
         let now = self.now();
         let session = Session {
             id: self.uid("sess"),
@@ -1038,61 +1051,6 @@ impl Engine {
         }
     }
 
-    /// DN-92: true when an older waiter still has a claim on one of `uses`.
-    ///
-    /// A matching session reserves the waiter with no timeout. A waiter with
-    /// no session of its role and team reserves each overlapping resource only
-    /// until the record's `created_at` plus that resource's `lease_minutes`.
-    fn older_waiter_reserved(
-        &self,
-        store: &dyn Store,
-        step: &Step,
-        uses: &[String],
-        now: &str,
-    ) -> Result<bool, EngineError> {
-        let waiters = store.list_resource_waiters(&self.config.project)?;
-        let Some(pos) = waiters.iter().position(|waiter| waiter.id == step.id) else {
-            return Ok(false);
-        };
-        let sessions = store.list_sessions()?;
-        let now_epoch = parse_epoch(now).unwrap_or(0);
-        for older in waiters.iter().take(pos) {
-            if older.state == "verifying" && older.lease_owner.is_some() {
-                continue;
-            }
-            let older_uses = Self::uses_of_step(store, older);
-            if !uses
-                .iter()
-                .any(|name| older_uses.iter().any(|used| used == name))
-            {
-                continue;
-            }
-            let claimable = sessions
-                .iter()
-                .any(|session| session.role == older.role && session.team == older.team);
-            if claimable {
-                return Ok(true);
-            }
-            let created = store.get_record(&older.record_id)?.created_at;
-            let Some(start) = parse_epoch(&created) else {
-                continue;
-            };
-            for name in uses {
-                if !older_uses.iter().any(|used| used == name) {
-                    continue;
-                }
-                let Some(def) = self.config.board.resources.resources.get(name) else {
-                    continue;
-                };
-                let window = def.lease_minutes.saturating_mul(60);
-                if start.saturating_add(window) > now_epoch {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
-    }
-
     /// N4: acquire every resource the step uses, all-or-nothing (the caller
     /// runs inside one transaction). Ok(false) means at least one resource is
     /// at capacity and nothing was acquired.
@@ -1103,31 +1061,23 @@ impl Engine {
         now: &str,
     ) -> Result<bool, EngineError> {
         let uses = Self::uses_of_step(store, step);
-        if uses.is_empty() {
-            return Ok(true);
-        }
-        // DN-92: an older waiter keeps the resource ahead of this step.
-        if self.older_waiter_reserved(store, step, &uses, now)? {
-            return Ok(false);
-        }
-        // Count first so a busy resource leaves no partial acquisition.
-        for name in &uses {
-            let Some(def) = self.config.board.resources.resources.get(name) else {
+        match super::eligibility::resource_availability(
+            self,
+            store,
+            step,
+            now,
+            &uses,
+            &std::collections::HashMap::new(),
+            None,
+        )? {
+            super::eligibility::Resource::Free => {}
+            super::eligibility::Resource::Busy => return Ok(false),
+            super::eligibility::Resource::Unknown(name) => {
                 return Err(err(
                     "unknown_resource",
                     &format!("Step uses resource '{name}' which is not in resources.yaml."),
                     "Add it to .hboard/resources.yaml or remove the uses entry.",
                 ));
-            };
-            let active = to_i64_len(
-                store
-                    .list_resource_leases(name)?
-                    .iter()
-                    .filter(|l| l.expires_at.as_str() > now)
-                    .count(),
-            );
-            if active >= def.capacity {
-                return Ok(false);
             }
         }
         for name in &uses {
@@ -1227,7 +1177,7 @@ impl Engine {
                 .filter(|s| s.lease_owner.as_deref() == Some(session_id))
                 .count(),
         );
-        if held >= self.config.lease.max_leased_per_harness {
+        if super::eligibility::at_lease_cap(self, held) {
             return Err(err(
                 "harness_limit",
                 &format!(
@@ -1270,18 +1220,15 @@ impl Engine {
             }
             // Independence: verifier must not be same family as the actual
             // submitter (D5; checked at claim for reviewer steps).
-            if self.config.independent_roles.contains(&sess.role) {
-                let fam = Self::submitter_family_of(store, &step)
-                    .or(self.builder_family_of(store, &step.record_id)?);
-                if let Some(prev) = fam {
-                    if prev == sess.model_family {
-                        return Err(err(
-                            "same_family",
-                            &format!("Verifier family '{}' equals builder family; independence required.", sess.model_family),
-                            "Wait for a verifier from a different model family.",
-                        ));
-                    }
-                }
+            if self.claim_same_family(store, &step, &sess.role, &sess.model_family)? {
+                return Err(err(
+                    "same_family",
+                    &format!(
+                        "Verifier family '{}' equals builder family; independence required.",
+                        sess.model_family
+                    ),
+                    "Wait for a verifier from a different model family.",
+                ));
             }
             let canon = self.freeze_claim_bar(store, &step, session_id)?;
             let lease_secs = if step.role == "builder" {
@@ -1402,6 +1349,26 @@ impl Engine {
             Some(&payload.to_string()),
         )?;
         Ok(canon)
+    }
+
+    pub(crate) fn claim_same_family(
+        &self,
+        store: &dyn Store,
+        step: &Step,
+        role: &str,
+        family: &str,
+    ) -> Result<bool, EngineError> {
+        if !self
+            .config
+            .independent_roles
+            .iter()
+            .any(|name| name == role)
+        {
+            return Ok(false);
+        }
+        let previous = Self::submitter_family_of(store, step)
+            .or(self.builder_family_of(store, &step.record_id)?);
+        Ok(previous.is_some_and(|previous| previous == family))
     }
 
     /// Find the model family of the builder of a record (from verdicts or step history).

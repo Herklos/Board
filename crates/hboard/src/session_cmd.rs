@@ -78,7 +78,7 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
         eprintln!("multi-project identities use hboard token revoke --name before re-enrollment");
         return Ok(2);
     }
-    validate_projects(&a.project)?;
+    validate_projects(&a)?;
     if a.project.len() > 1 && a.machine.trim().is_empty() {
         return Err("--machine must be nonempty".into());
     }
@@ -106,7 +106,7 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
     }
     let roles_path = hboard::first_run::absolute_config_file(&super::hboard_dir(), "roles.yaml");
     for name in &names {
-        if !board.roles.roles.contains_key(name) {
+        if name != "runner" && !board.roles.roles.contains_key(name) {
             return Err(format!("unknown role '{name}' in {}", roles_path.display()).into());
         }
     }
@@ -131,9 +131,9 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
     };
     let mut done = Vec::new();
     for name in &names {
-        let Some(role) = board.roles.roles.get(name) else {
-            return Err(format!("unknown role '{name}' in {}", roles_path.display()).into());
-        };
+        let role = (name != "runner")
+            .then(|| board.roles.roles.get(name))
+            .flatten();
         match enroll_one(&ctx, name, role).await? {
             Step::Stop(code) => return Ok(code),
             Step::Ready(one) => {
@@ -153,7 +153,11 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
     Ok(0)
 }
 
-fn validate_projects(projects: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+fn validate_projects(a: &EnrollArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let projects = &a.project;
+    if a.role.as_deref() == Some("runner") && (a.harness != "none" || projects.len() > 1) {
+        return Err("runner enrollment takes one project and no harness".into());
+    }
     if projects.len() < 2 {
         return Ok(());
     }
@@ -179,16 +183,20 @@ fn validate_projects(projects: &[String]) -> Result<(), Box<dyn std::error::Erro
 async fn enroll_one(
     ctx: &EnrollCtx<'_>,
     role_name: &str,
-    role: &Role,
+    role: Option<&Role>,
 ) -> Result<Step, Box<dyn std::error::Error>> {
-    let files = hboard::grants::HarnessFiles::prepare(
-        role_name,
-        role,
-        ctx.harness,
-        Path::new(ctx.dir),
-        ctx.projects,
-        ctx.shim_domains,
-    )?;
+    let files = role
+        .map(|role| {
+            hboard::grants::HarnessFiles::prepare(
+                role_name,
+                role,
+                ctx.harness,
+                Path::new(ctx.dir),
+                ctx.projects,
+                ctx.shim_domains,
+            )
+        })
+        .transpose()?;
     let multi = ctx.projects.len() > 1;
     let body = if multi {
         let memberships: hboard::tokens::Memberships = ctx
@@ -252,13 +260,18 @@ async fn enroll_one(
         print_api_error(&value);
         return Ok(Step::Stop(1));
     };
-    let placed = files.write()?;
+    let (written, kept) = if let Some(files) = files {
+        let placed = files.write()?;
+        (placed.written, placed.kept)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let one = OneEnroll {
         role: role_name.to_string(),
         token,
         project,
-        written: placed.written,
-        kept: placed.kept,
+        written,
+        kept,
     };
     let pairs = env_pairs(ctx, &one);
     let block = hboard::first_run::shell_env_block(ctx.shell, &pairs);

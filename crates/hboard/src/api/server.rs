@@ -26,6 +26,8 @@ use super::roles;
 
 #[path = "documents.rs"]
 mod documents;
+#[path = "runner_queue.rs"]
+mod runner_queue;
 
 /// Shared API state. `engine` is the default (first) project; `engines` holds
 /// every hosted project in config order (C8).
@@ -79,6 +81,8 @@ pub struct ApiState {
     /// Wakes `wait_for_work` when a submit, file, release, or approval can
     /// create claimable work. Also notified on shutdown.
     pub work_wake: Arc<tokio::sync::Notify>,
+    /// Bounds concurrent runner queue waits across projects.
+    pub runner_waits: tokio::sync::Semaphore,
     /// Set when the daemon is shutting down so a wait returns promptly.
     pub stopping: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -137,6 +141,7 @@ impl ApiState {
             device_idle_secs: 90 * 86_400,
             daemon_config: hboard_core::config::daemon::DaemonConfig::default(),
             work_wake: crate::work_wait::new_wake(),
+            runner_waits: tokio::sync::Semaphore::new(32),
             stopping: crate::work_wait::new_stopping(),
         }
     }
@@ -316,6 +321,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
     let mut r = Router::new()
         // Role-token endpoint: not peer-gated (S4), never the UI cookie.
         .route("/v1/call/{tool}", post(call_tool))
+        .route("/v1/runner/queue", get(runner_queue::queue))
         .route("/v1/loop/snapshot", post(loop_snapshot))
         .route("/v1/loop/commit", post(loop_commit))
         .route("/v1/loop/policy", post(loop_policy))
@@ -426,6 +432,11 @@ async fn security_headers_mw(
         return headers_too_large();
     }
     let path = req.uri().path().to_string();
+    if (path != "/v1/runner/queue" || req.method() != axum::http::Method::GET)
+        && runner_queue::has_runner_bearer(req.headers())
+    {
+        return add_security_headers(runner_queue::scope_error());
+    }
     let resp = next.run(req).await;
     // S1: /app/ carries its own header set (its own CSP, its own
     // Cache-Control rules), set by the app route — leave those alone by an
@@ -4059,7 +4070,7 @@ async fn owner_create_token(
         Ok(e) => e,
         Err(r) => return *r,
     };
-    if !engine.config.board.roles.roles.contains_key(role) {
+    if role != "runner" && !engine.config.board.roles.roles.contains_key(role) {
         return token_err(&crate::tokens::TokenError::UnknownRole(role.to_string()));
     }
     let domains =
@@ -4103,7 +4114,7 @@ fn owner_create_identity(
             Ok(engine) => engine,
             Err(response) => return *response,
         };
-        if !engine.config.board.roles.roles.contains_key(role) {
+        if role == "runner" || !engine.config.board.roles.roles.contains_key(role) {
             return token_err(&TokenError::UnknownRole(role.clone()));
         }
         match resolve_domains(&engine.config.board.domains, requested) {
@@ -4212,13 +4223,15 @@ async fn owner_revoke_token(
         Ok(guard) => guard,
         Err(e) => return token_err(&e),
     };
-    if let Err(e) = crate::tokens::revoke_across(
+    let revoked = crate::tokens::revoke_across(
         &identity_stores(&state.engines),
         role,
         machine,
         &owner_now(&state),
         project,
-    ) {
+    );
+    state.work_wake.notify_waiters();
+    if let Err(e) = revoked {
         return token_err(&e);
     }
     (
@@ -4252,7 +4265,7 @@ async fn owner_rotate_token(
         Ok(e) => e,
         Err(r) => return *r,
     };
-    if !engine.config.board.roles.roles.contains_key(role) {
+    if role != "runner" && !engine.config.board.roles.roles.contains_key(role) {
         return token_err(&crate::tokens::TokenError::UnknownRole(role.to_string()));
     }
     let catalog = &engine.config.board.domains;

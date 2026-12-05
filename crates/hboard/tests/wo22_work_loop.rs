@@ -147,6 +147,166 @@ fn claim_returned_step(
     }
 }
 
+fn generated_runner_world(seed: u64) -> (Engine, Arc<SqliteStore>, Vec<String>) {
+    let (mut engine, store, _) = engine_with(loaded_board(), LeaseConfig::default());
+    let builder = join(&engine, "b-one-tok", "claude-sonnet", "builder", "source");
+    let mut records = Vec::new();
+    let mut random = seed;
+    for i in 0..5 {
+        random = random
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        let flags = random >> 32;
+        let record = file(&engine, "generated work", &format!("file-{i}"));
+        let mut step = store.list_steps_for_record(&record).unwrap().remove(0);
+        step.role = "reviewer".into();
+        if flags & 1 != 0 {
+            step.payload_json = Some(serde_json::json!({"submitter": builder}).to_string());
+        }
+        store.update_step(&step).unwrap();
+        if flags & 2 != 0 {
+            store
+                .set_hold(&Hold {
+                    target: record.clone(),
+                    reason: "generated hold".into(),
+                    who: "owner".into(),
+                    since: "2023-11-14T22:13:20Z".into(),
+                })
+                .unwrap();
+        }
+        records.push(record);
+    }
+    if seed == 301 {
+        engine
+            .config
+            .board
+            .domains
+            .domains
+            .get_mut("code")
+            .unwrap()
+            .grants
+            .as_mut()
+            .unwrap()
+            .tools
+            .retain(|tool| tool != "write");
+    }
+    (engine, store, records)
+}
+
+#[test]
+fn runner_count_matches_fresh_explicit_claims_in_generated_worlds() {
+    let domains = ["code".into()];
+    for seed in [11, 92, 301, 1_103] {
+        let (engine, store, records) = generated_runner_world(seed);
+        for harness in ["", "claude-code", "codex"] {
+            for family in [Some("anthropic"), Some("different"), None] {
+                let count = eligibility::runner_candidates(
+                    &engine,
+                    "reviewer",
+                    "implementation",
+                    &domains,
+                    family,
+                );
+                let mut expected = 0;
+                let before = dump_rows(&store);
+                for index in 0..records.len() {
+                    let (oracle, _, oracle_records) = generated_runner_world(seed);
+                    let joined = oracle.join(
+                        "r-one-tok",
+                        harness,
+                        "",
+                        family,
+                        "implementation",
+                        "reviewer",
+                        "candidate",
+                    );
+                    if let Ok(joined) = joined {
+                        let session = joined.json_field("session_id").as_str().unwrap();
+                        let record = oracle_records.into_iter().nth(index).unwrap();
+                        expected += usize::from(claim_returned_step(oracle.claim_next(
+                            session,
+                            Some(&record),
+                            "explicit",
+                        )));
+                    } else {
+                        assert!(family.is_none());
+                        assert!(
+                            matches!(&joined, Err(hboard_core::engine::machine::EngineError::Tool(err)) if err.code == "unknown_model")
+                        );
+                    }
+                }
+                if family.is_some() {
+                    assert_eq!(
+                        count.unwrap().len(),
+                        expected,
+                        "seed={seed} harness={harness} family={family:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(count, Err(hboard_core::engine::machine::EngineError::Tool(err)) if err.code == "unknown_model")
+                    );
+                }
+                assert_eq!(before, dump_rows(&store));
+            }
+        }
+    }
+}
+
+#[test]
+fn runner_resource_and_hold_filters_match_previous_selection_rules() {
+    let domains = ["code".into()];
+    for (held, busy, allowed) in [
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+    ] {
+        let (engine, store, clock) = engine_with(resource_board(), LeaseConfig::default());
+        let record = file(&engine, "candidate", "candidate");
+        let step = store.list_steps_for_record(&record).unwrap().remove(0);
+        if held {
+            store
+                .set_hold(&Hold {
+                    target: record.clone(),
+                    reason: "held".into(),
+                    who: "owner".into(),
+                    since: clock.now_string(),
+                })
+                .unwrap();
+        }
+        if busy {
+            store
+                .create_resource_lease(&hboard_core::store::ResourceLease {
+                    resource: "test-db".into(),
+                    step_id: step.id,
+                    acquired_at: clock.now_string(),
+                    expires_at: clock.plus_seconds(60),
+                })
+                .unwrap();
+        }
+        let candidates = eligibility::runner_candidates(
+            &engine,
+            "builder",
+            "implementation",
+            &domains,
+            Some("anthropic"),
+        )
+        .unwrap();
+        assert_eq!(!candidates.is_empty(), allowed);
+        let session = join(
+            &engine,
+            "b-one-tok",
+            "claude-sonnet",
+            "builder",
+            "j-explicit",
+        );
+        assert_eq!(
+            claim_returned_step(engine.claim_next(&session, Some(&record), "take")),
+            allowed
+        );
+    }
+}
+
 fn agree(engine: &Engine, store: &SqliteStore, session: &str, label: &str) {
     let before = dump_rows(store);
     let peek = eligibility::peek_work(engine, session).unwrap();

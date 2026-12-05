@@ -81,10 +81,184 @@ struct Daemon {
     engines: Vec<Arc<Engine>>,
     stores: Vec<Arc<SqliteStore>>,
     ui_secret: String,
+    state: Arc<ApiState>,
 }
 
 async fn start_two_projects() -> Daemon {
     start_projects(false).await
+}
+
+#[tokio::test]
+async fn runner_queue_wait_times_out_wakes_and_refuses_at_capacity() {
+    let daemon = start_two_projects().await;
+    let token = "hb-runner-fixture-wait";
+    let store = daemon.stores.first().unwrap();
+    store
+        .create_agent(&agent("runner-fixture", "runner", token, "alpha"))
+        .unwrap();
+    store
+        .set_agent_domains("runner-fixture", &["code".into()])
+        .unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("{}/v1/runner/queue?project=alpha&role=builder&team=implementation&domains=code&model_family=fixture", daemon.base);
+    let narrowed = client
+        .get(url.replace("domains=code", "domains=code,product"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(narrowed.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(
+        narrowed
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+            .json_field("error")
+            .json_field("code"),
+        "domain_not_held"
+    );
+    let before: serde_json::Value = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let wait = format!(
+        "{url}&wait=1&since={}",
+        before.json_field("version").as_str().unwrap()
+    );
+    let start = tokio::time::Instant::now();
+    let unchanged: serde_json::Value = client
+        .get(&wait)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+    assert_eq!(before, unchanged);
+    let full = daemon.state.runner_waits.try_acquire_many(32).unwrap();
+    let refused = client.get(&wait).bearer_auth(token).send().await.unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        refused
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+            .json_field("error")
+            .json_field("code"),
+        "runner_wait_limit"
+    );
+    drop(full);
+    let wait = wait.replace("&wait=1", "&wait=30");
+    let send = client.get(&wait).bearer_auth(token);
+    let pending = tokio::spawn(async move { send.send().await.unwrap() });
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while daemon.state.runner_waits.available_permits() == 32 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    daemon
+        .engines
+        .first()
+        .unwrap()
+        .file_record(
+            "task",
+            "coding-task",
+            "wake",
+            "fixture",
+            &[],
+            "alpha#src",
+            "wake-file",
+        )
+        .unwrap();
+    daemon.state.work_wake.notify_waiters();
+    let after: serde_json::Value = tokio::time::timeout(std::time::Duration::from_secs(2), pending)
+        .await
+        .unwrap()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after.json_field("count"), 1);
+    assert_ne!(before.json_field("version"), after.json_field("version"));
+}
+
+#[tokio::test]
+async fn runner_queue_uses_join_family_resolution_and_rejects_revoked_tokens() {
+    let daemon = start_two_projects().await;
+    let token = "hb-runner-fixture-not-a-production-credential";
+    let store = daemon.stores.first().unwrap();
+    store
+        .create_agent(&agent("runner-fixture", "runner", token, "alpha"))
+        .unwrap();
+    store
+        .set_agent_domains("runner-fixture", &["code".into()])
+        .unwrap();
+    let client = reqwest::Client::new();
+    let url = format!(
+        "{}/v1/runner/queue?project=alpha&role=builder&team=main&domains=code",
+        daemon.base
+    );
+    let missing = client.get(&url).bearer_auth(token).send().await.unwrap();
+    assert_eq!(missing.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        missing
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+            .json_field("error")
+            .json_field("code"),
+        "unknown_model"
+    );
+    let url = format!("{url}&model_family=fixture");
+    let accepted = client.get(&url).bearer_auth(token).send().await.unwrap();
+    assert_eq!(accepted.status(), reqwest::StatusCode::OK);
+    let body = accepted.text().await.unwrap();
+    assert!(!body.contains(token));
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(value.json_field("count"), 0);
+    assert_eq!(value.as_object().unwrap().len(), 2);
+    let version = value.json_field("version").as_str().unwrap();
+    let request = client
+        .get(format!("{url}&since={version}&wait=5"))
+        .bearer_auth(token);
+    let pending = tokio::spawn(async move { request.send().await.unwrap() });
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while daemon.state.runner_waits.available_permits() == 32 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let response = client
+        .post(format!("{}/v1/owner/tokens/revoke", daemon.base))
+        .header("Cookie", format!("hboard_ui={}", daemon.ui_secret))
+        .json(&serde_json::json!({"machine": "laptop", "role": "runner", "project": "alpha"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let agent = store
+        .list_agents_with_revoked()
+        .unwrap()
+        .into_iter()
+        .find(|agent| agent.id == "runner-fixture")
+        .unwrap();
+    assert_eq!(agent.revoked_at, Some(daemon.state.clock.now_string()));
+    let response = tokio::time::timeout(std::time::Duration::from_millis(750), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert!(!response.text().await.unwrap().contains(token));
 }
 
 async fn start_projects(three: bool) -> Daemon {
@@ -155,9 +329,11 @@ async fn start_projects(three: bool) -> Daemon {
         device_idle_secs: 90 * 86_400, // S5
         daemon_config: hboard_core::config::DaemonConfig::default(),
         work_wake: hboard::work_wait::new_wake(),
+        runner_waits: tokio::sync::Semaphore::new(32),
         stopping: hboard::work_wait::new_stopping(),
     };
-    let app = router(Arc::new(state));
+    let state = Arc::new(state);
+    let app = router(Arc::clone(&state));
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -171,6 +347,7 @@ async fn start_projects(three: bool) -> Daemon {
         engines,
         stores: vec![store_a, store_b],
         ui_secret,
+        state,
     }
 }
 

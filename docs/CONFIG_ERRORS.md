@@ -86,3 +86,14 @@ Workflow `file` entries require the child kind in the union of inherited
 domain grants. Omit evidence-item `domains` or supply the same set as the
 source inherits to the child. A mismatch returns `invalid_domains`; neither
 that refusal nor a child grant refusal creates children or advances the run.
+
+Runner queue errors:
+
+- `runner_scope` (403): runner credentials cannot use any other HTTP route
+  or MCP tool. The queue also refuses non-runner credentials.
+- `runner_wait_limit` (429): all 32 long-poll slots are in use; retry later.
+- `bad_queue_query` (400): a required query field is missing or malformed.
+- `domain_not_held` (403): the hypothetical session requests a domain not
+  covered by the runner credential.
+- `unknown_model` (400): join cannot infer a model family; pass `model_family`.
+- `bad_token` (401): the token is missing, unrecognized for the project, or revoked.

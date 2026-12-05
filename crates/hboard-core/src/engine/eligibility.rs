@@ -172,6 +172,108 @@ fn value_to_error(text: &str) -> EngineError {
     ))
 }
 
+pub(crate) fn at_lease_cap(engine: &Engine, held: i64) -> bool {
+    held >= engine.config.lease.max_leased_per_harness
+}
+
+/// Read the eligible step identifiers for independent explicit claims by a
+/// fresh session. The transport must not expose the identifiers.
+///
+/// # Errors
+/// Returns the join family error or a store error.
+pub fn runner_candidates(
+    engine: &Engine,
+    role: &str,
+    team: &str,
+    domains: &[String],
+    model_family: Option<&str>,
+) -> Result<Vec<String>, EngineError> {
+    let family = engine.resolve_model_family("", model_family)?;
+    let value = engine
+        .store
+        .transact(&mut |store| {
+            runner_scan(engine, store, role, team, domains, &family)
+                .map(|ids| json!(ids))
+                .map_err(|error| error_to_value(&error))
+        })
+        .map_err(store_error)?;
+    serde_json::from_value(value)
+        .map_err(|error| EngineError::Store(StoreError::Backend(error.to_string())))
+}
+
+fn runner_scan(
+    engine: &Engine,
+    store: &dyn Store,
+    role: &str,
+    team: &str,
+    domains: &[String],
+    family: &str,
+) -> Result<Vec<String>, EngineError> {
+    let mut ids = Vec::new();
+    if at_lease_cap(engine, 0) {
+        return Ok(ids);
+    }
+    let now = engine.clock.now_string();
+    let project = &engine.config.project;
+    let extra = std::collections::HashMap::new();
+    let mut decided = std::collections::HashSet::new();
+    for step in store.list_queued_steps(project, role, team)? {
+        if decided.contains(&step.record_id) {
+            continue;
+        }
+        match select_queued(engine, store, &step, Some(&step.record_id), domains) {
+            Ok(QueuedSelect::Open) => {}
+            Ok(QueuedSelect::Blocked(_) | QueuedSelect::PassOver) => continue,
+            Err(EngineError::Tool(_)) => {
+                decided.insert(step.record_id);
+                continue;
+            }
+            Err(error @ EngineError::Store(_)) => return Err(error),
+        }
+        match resources_of_for(engine, store, &step, &now, &extra, Some((role, team)))? {
+            Resource::Busy => {}
+            Resource::Unknown(_) => {
+                decided.insert(step.record_id);
+            }
+            Resource::Free => {
+                if !engine.claim_same_family(store, &step, role, family)? {
+                    ids.push(step.id);
+                }
+                decided.insert(step.record_id);
+            }
+        }
+    }
+    for step in store.list_steps_by_state(project, "verifying")? {
+        if decided.contains(&step.record_id) {
+            continue;
+        }
+        match select_verifying(
+            engine,
+            store,
+            &step,
+            role,
+            team,
+            Some(&step.record_id),
+            domains,
+        ) {
+            Ok(VerifyingSelect::Open) => {}
+            Ok(VerifyingSelect::Held | VerifyingSelect::PassOver) => continue,
+            Err(EngineError::Tool(_)) => {
+                decided.insert(step.record_id);
+                continue;
+            }
+            Err(error @ EngineError::Store(_)) => return Err(error),
+        }
+        match resources_of_for(engine, store, &step, &now, &extra, Some((role, team)))? {
+            Resource::Busy => continue,
+            Resource::Unknown(_) => {}
+            Resource::Free => ids.push(step.id),
+        }
+        decided.insert(step.record_id);
+    }
+    Ok(ids)
+}
+
 fn scan(engine: &Engine, store: &dyn Store, session_id: &str) -> Result<Peek, EngineError> {
     let session = store.get_session(session_id).map_err(|_err| {
         EngineError::Tool(ToolError {
@@ -215,8 +317,7 @@ fn scan(engine: &Engine, store: &dyn Store, session_id: &str) -> Result<Peek, En
         .into_iter()
         .filter(|step| step.lease_owner.as_deref() == Some(session_id))
         .count();
-    let at_cap =
-        i64::try_from(held).unwrap_or(i64::MAX) >= engine.config.lease.max_leased_per_harness;
+    let at_cap = at_lease_cap(engine, i64::try_from(held).unwrap_or(i64::MAX));
     let mut extra = std::collections::HashMap::<String, i64>::new();
     let mut claimable = 0u32;
     let mut held_back = 0u32;
@@ -335,7 +436,7 @@ fn classify_verifying(
                 note_uses(store, &step, extra);
             }
             Resource::Busy => *held_back = held_back.saturating_add(1),
-            Resource::Fatal => break,
+            Resource::Unknown(_) => break,
         }
     }
     Ok(())
@@ -496,10 +597,10 @@ enum Candidate {
     Fatal,
 }
 
-enum Resource {
+pub(crate) enum Resource {
     Free,
     Busy,
-    Fatal,
+    Unknown(String),
 }
 
 #[expect(
@@ -524,7 +625,7 @@ fn queued_candidate(
     }
     match resources_of(engine, store, step, now, extra)? {
         Resource::Busy => return Ok(Candidate::Held),
-        Resource::Fatal => return Ok(Candidate::Fatal),
+        Resource::Unknown(_) => return Ok(Candidate::Fatal),
         Resource::Free => {}
     }
     if independent && same_family(store, step, &record, model_family) {
@@ -540,18 +641,39 @@ fn resources_of(
     now: &str,
     extra: &std::collections::HashMap<String, i64>,
 ) -> Result<Resource, EngineError> {
+    resources_of_for(engine, store, step, now, extra, None)
+}
+
+fn resources_of_for(
+    engine: &Engine,
+    store: &dyn Store,
+    step: &Step,
+    now: &str,
+    extra: &std::collections::HashMap<String, i64>,
+    fresh: Option<(&str, &str)>,
+) -> Result<Resource, EngineError> {
     let uses = uses_of(store, step);
+    resource_availability(engine, store, step, now, &uses, extra, fresh)
+}
+
+pub(crate) fn resource_availability(
+    engine: &Engine,
+    store: &dyn Store,
+    step: &Step,
+    now: &str,
+    uses: &[String],
+    extra: &std::collections::HashMap<String, i64>,
+    fresh: Option<(&str, &str)>,
+) -> Result<Resource, EngineError> {
     if uses.is_empty() {
         return Ok(Resource::Free);
     }
-    // Same reservation acquire_resources applies before the capacity check.
-    // That function stays private and unchanged; this read takes no lease.
-    if older_reserved(engine, store, step, &uses, now)? {
+    if older_reserved(engine, store, step, uses, now, fresh)? {
         return Ok(Resource::Busy);
     }
-    for name in &uses {
+    for name in uses {
         let Some(def) = engine.config.board.resources.resources.get(name) else {
-            return Ok(Resource::Fatal);
+            return Ok(Resource::Unknown(name.clone()));
         };
         let active = store
             .list_resource_leases(name)?
@@ -569,15 +691,14 @@ fn resources_of(
     Ok(Resource::Free)
 }
 
-/// Read-only copy of the reservation inside `acquire_resources`.
-///
-/// `older_waiter_reserved` stays private. This takes no lease.
+/// DN-92 reservation check, without acquiring a lease.
 fn older_reserved(
     engine: &Engine,
     store: &dyn Store,
     step: &Step,
     uses: &[String],
     now: &str,
+    fresh: Option<(&str, &str)>,
 ) -> Result<bool, EngineError> {
     let waiters = store.list_resource_waiters(&engine.config.project)?;
     let Some(pos) = waiters.iter().position(|waiter| waiter.id == step.id) else {
@@ -596,9 +717,10 @@ fn older_reserved(
         {
             continue;
         }
-        let reserved = sessions
-            .iter()
-            .any(|session| session.role == older.role && session.team == older.team);
+        let reserved = fresh == Some((older.role.as_str(), older.team.as_str()))
+            || sessions
+                .iter()
+                .any(|session| session.role == older.role && session.team == older.team);
         if reserved {
             return Ok(true);
         }

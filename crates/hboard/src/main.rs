@@ -1397,7 +1397,7 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
                 let board =
                     hboard::build_engine_config_with_library(p, cfg.roles_library.as_deref())?
                         .board;
-                if !board.roles.roles.contains_key(role) {
+                if role == "runner" || !board.roles.roles.contains_key(role) {
                     return Err(format!("unknown_role '{role}' in project '{project}'").into());
                 }
                 let scope = hboard::tokens::resolve_domains(&board.domains, domains.as_deref())
@@ -2468,6 +2468,7 @@ async fn run_daemon(
         device_idle_secs,
         daemon_config: file_config,
         work_wake,
+        runner_waits: tokio::sync::Semaphore::new(32),
         stopping,
     });
     let app = api::server::router(state);
