@@ -105,7 +105,7 @@ await withWorld('empty', async world => {
     // Roadmap and Releases are tabs of the Project page now, not sidebar items.
     const projectTab = {
       click: async (tab: string) => {
-        await nav.getByRole('link', { name: 'Project', exact: true }).click();
+        await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Board', exact: true }).click();
         await page.getByRole('navigation', { name: 'Project', exact: true }).getByRole('link', { name: tab, exact: true }).click();
       },
     };

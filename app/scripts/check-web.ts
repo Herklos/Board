@@ -402,7 +402,7 @@ try {
     await page.getByText('/pair?code=fake-pair-code', { exact: true }).waitFor();
     await page.getByText(/Expires in [1-9]\d+ s/).waitFor();
     assert(!page.url().includes('fake-pair-code'));
-    await page.getByRole('link', { name: 'Project', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Board', exact: true }).click();
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.getByRole('link', { name: 'Devices', exact: true }).click();
     await page.getByRole('button', { name: 'Pair another device' }).waitFor();
