@@ -72,13 +72,11 @@ For one call by a session on one item:
 5. The independence rule still applies per item.
 
 A workflow `file` entry gives each child the source item's domains. An empty
-legacy source uses the project default. Automated filing requires the union
-of inherited grants to allow the child kind. Evidence item `domains`, if
-supplied, must equal the inherited set or the call returns `invalid_domains`.
-A denial rolls back the workflow transition and files no records.
+legacy source uses the project default. Automated filing requires every
+inherited domain to grant the child kind. A denial rolls back the workflow
+transition and files no records.
 
-Visibility is decided (D10, DN-128): retain role-based reads, including
-references, `after` dependencies and aggregate views that span domains.
+Open visibility decision: should agent sessions see only items that share a domain with the session? Keep current visibility until the owner decides.
 
 What this cannot limit: the harness's own shell, network and credentials. HBoard sees only its MCP tools and record kinds. That is why the session filter below is a real boundary only when paired with a separate harness profile per domain (plan 12, `runner.yaml`).
 
@@ -149,7 +147,7 @@ Four pieces, in order of cost:
 1. **Papercut (PL-106).** A kind `papercut` and one MCP tool, `report_papercut`, available to all three roles. A papercut says: which skill or step, what happened, the context in a few sentences, a suggested fix, a severity from a closed list. It carries the domains of the item being worked, or the session's domains when there is none. It goes through the usual flow: filed, triaged by the manager, approved by the owner if it asks for a change, closed. Limits: text capped (about 1,000 characters per field), a daily cap per session, shown as text only, and refused with a code when it looks like a key or token. The skill tells the agent not to paste prompts, tool arguments, file contents or secrets; the daemon cannot prove it, so the rule from the telemetry contract (never store those) is stated again in the tool description and checked by tests on the obvious patterns.
 2. **Evaluation export (PL-107).** `hboard export evals --domain <name> [--since <date>]` writes JSON lines, run by the owner on their machine: for each item the validator rejected, or the owner rejected, the record id, domain, title, criterion, the rejection reason, the role and step, and timestamps. Papercuts can be included with a flag. No tokens, no session secrets. HBoard runs no evaluation; the file feeds whatever the owner uses.
 3. **Skill identity in the session (PL-108).** An optional `skill` (directory name and a content digest) sent at join, stored with the session, and shown in usage by skill. It lets the owner compare calls, tokens and rejections between two versions of a skill, or with and without one. Reported by the harness, so advisory, like the other telemetry.
-4. **Validator metrics (PL-109).** In a domain's Usage tab: verdicts per period, and how often the owner contradicted the validator. The firm definition is "the validator accepted, then the owner rejected the same item". Whether "the validator rejected, then the item was accepted unchanged" counts is open (question 5). Counts only; no ranking of agents.
+4. **Validator metrics (PL-109).** The API and CLI report domain verdicts per period, owner declines after acceptance, and D9 retry outcomes. An unchanged retry counts as a reversal when both commit and evidence are known. A retry with an observed change counts as a productive catch. See DN-170 and DN-171. The Usage tab is PL-109-UI.
 
 What this deliberately leaves out: a skill generator, automatic skill edits, an evaluation runner, and a tool gateway to cut MCP tokens. HBoard's own shim exposes a small tool set; the lever that matters here is keeping each domain's `mcp` list short, so only that domain's servers are loaded.
 
@@ -168,4 +166,3 @@ A measurement caveat that argues for per-domain and per-model figures: a cost sa
 2. Who may create a domain: only by editing `domains.yaml`, or also from the app through an approved change?
 3. Should memory notes be per domain only, or can a project-level memory exist as a domain of its own (`general`)?
 4. Do goals need measures from outside HBoard (a metric read from somewhere), or are they text with a state?
-5. Decided (D9, DN-127). Report reversals separately per domain: a rejection followed by acceptance with the same evidence digest and commit SHA is neither a productive catch nor a first-pass acceptance. Measurement only.

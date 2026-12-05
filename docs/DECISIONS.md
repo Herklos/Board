@@ -1072,7 +1072,9 @@ rejections as its denominator. Record a sanitized evidence fingerprint in
 the same transaction as each new submission. Historical events without
 fingerprints can show a changed commit but cannot prove unchanged evidence.
 Pre-existing verdicts still count, including in the rejection denominator.
-An unchanged commit with missing fingerprints does not establish a reversal
-or a productive catch. Do not backfill missing fingerprints or migrate the
-database: new fingerprints are stored in the existing submission event
-payload. Nothing acts on these measurements.
+An unchanged commit with missing fingerprints leaves the retry unclassified.
+For example, one standalone acceptance and one rejection followed by acceptance
+on an unchanged legacy commit yield three verdicts, one first-pass acceptance,
+zero reversals and zero productive catches. New fingerprints are stored in
+the existing submission event payload. The database opens as-is, with no
+migration or backfill. Nothing acts on these measurements.

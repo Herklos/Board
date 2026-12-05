@@ -322,6 +322,28 @@ async fn metrics_survive_daemon_restart() {
     for pass in 0..2 {
         let (mut daemon, base, secret) = start(&home, &repo).await;
         if pass == 0 {
+            let legacy: Value = reqwest::Client::new()
+                .get(format!("{base}{ENDPOINT}"))
+                .header("Cookie", format!("hboard_ui={}", secret.trim()))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                legacy.get("totals"),
+                Some(&json!({
+                    "counts": {"verdicts": 3, "accepted": 2, "rejected": 1,
+                        "blocked": 0, "first_pass_acceptances": 1, "productive_catches": 0,
+                        "reversals": 0, "accepted_then_owner_rejected": 0},
+                    "reversal_rate": 0.0,
+                })),
+                "pre-existing history should count verdicts without inferring an outcome"
+            );
+            eprintln!("daemon legacy totals {}", legacy.get("totals").unwrap());
             seed_history(&db, &base).await;
         }
         let api = check_api(&base, &secret).await;
