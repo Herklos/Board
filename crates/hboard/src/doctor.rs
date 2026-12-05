@@ -274,6 +274,52 @@ fn check_canon_snapshots(path: &Path, project: &str, out: &mut Vec<Check>) {
     }
 }
 
+fn check_domain_scopes(
+    store: &dyn Store,
+    project: &str,
+    catalog: &hboard_core::config::domains::DomainsFile,
+    live_since: i64,
+    out: &mut Vec<Check>,
+) -> Result<(), hboard_core::store::StoreError> {
+    let sessions = store.list_sessions()?;
+    for agent in store.list_agents_with_revoked()? {
+        let allowed = store.agent_domains(&agent.id)?;
+        let subject = format!(
+            "project {project}: token {} allowed domains [{}]",
+            agent.id,
+            allowed.join(", ")
+        );
+        let missing: Vec<_> = allowed
+            .iter()
+            .filter(|name| !catalog.domains.contains_key(*name))
+            .map(String::as_str)
+            .collect();
+        if missing.is_empty() {
+            out.push(Check::info(subject));
+        } else {
+            out.push(Check::warn(
+                subject,
+                format!("missing from domains.yaml: {}", missing.join(", ")),
+            ));
+        }
+        for session in sessions.iter().filter(|session| {
+            agent.revoked_at.is_none()
+                && session.agent_id == agent.id
+                && session.role == agent.role
+                && parse_epoch(&session.last_call_at) > live_since
+        }) {
+            let domains = store.session_domains(&session.id)?;
+            out.push(Check::info(format!(
+                "project {project}: token {} live session {} domains [{}]",
+                agent.id,
+                session.id,
+                domains.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Run all checks against the daemon home `home` (the directory that holds
 /// `.hboard/`). `project` filters to one project's checks where applicable.
 #[expect(
@@ -298,16 +344,22 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         }
     };
 
+    let mut inactivity_minutes = cfg.inactivity_minutes;
     match hboard_sqlite::settings::timing_differences(&home.join(".hboard"), &cfg) {
-        Ok(differences) => out.extend(differences.into_iter().map(|difference| {
-            Check::warn(
-                format!(
-                    "timing override {} = {} (file/default {})",
-                    difference.key, difference.value, difference.file_value
-                ),
-                "review owner timing settings",
-            )
-        })),
+        Ok(differences) => {
+            for difference in differences {
+                if difference.key == "inactivity_minutes" {
+                    inactivity_minutes = difference.value;
+                }
+                out.push(Check::warn(
+                    format!(
+                        "timing override {} = {} (file/default {})",
+                        difference.key, difference.value, difference.file_value
+                    ),
+                    "review owner timing settings",
+                ));
+            }
+        }
         Err(_) => out.push(Check::warn(
             "settings.db could not be read",
             "check the settings database",
@@ -481,10 +533,16 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         let name = &p.name;
         // Config validates (D1: config_dir override, else <repo_path>/.hboard/).
         let hb = crate::config_dir_of(p);
-        match BoardConfig::load_with_library(&hb, cfg.roles_library.as_deref()) {
-            Ok(board) => check_board_roles(name, &hb, &board, &mut out),
-            Err(e) => out.push(Check::fail(format!("project {name}: .hboard loads"), e)),
-        }
+        let catalog = match BoardConfig::load_with_library(&hb, cfg.roles_library.as_deref()) {
+            Ok(board) => {
+                check_board_roles(name, &hb, &board, &mut out);
+                Some(board.domains)
+            }
+            Err(e) => {
+                out.push(Check::fail(format!("project {name}: .hboard loads"), e));
+                None
+            }
+        };
         // Database file mode first (SqliteStore::open tightens it to 0600,
         // so check what is on disk before opening).
         let db = PathBuf::from(&p.db_path);
@@ -504,6 +562,17 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
         match SqliteStore::open(db.to_str().unwrap_or("")) {
             Ok(store) => {
                 check_canon_snapshots(&db, name, &mut out);
+                if let Some(catalog) = &catalog {
+                    let live_since = now.saturating_sub(inactivity_minutes.saturating_mul(60));
+                    if let Err(error) =
+                        check_domain_scopes(&store, name, catalog, live_since, &mut out)
+                    {
+                        out.push(Check::warn(
+                            format!("project {name}: token domain scopes unavailable"),
+                            error.to_string(),
+                        ));
+                    }
+                }
                 match store.integrity_check() {
                     Ok(ic) if ic == "ok" => {
                         out.push(Check::ok(format!("project {name}: db integrity ok")));
