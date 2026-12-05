@@ -182,7 +182,11 @@ impl Stub {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut sock, _)) => {
-                        let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
+                        // On macOS, the accepted socket inherits nonblocking mode.
+                        // Wait for the HTTP headers within the configured timeout.
+                        sock.set_nonblocking(false).unwrap();
+                        sock.set_read_timeout(Some(Duration::from_millis(200)))
+                            .unwrap();
                         let mut reader = BufReader::new(&sock);
                         let mut line = String::new();
                         while matches!(reader.read_line(&mut line), Ok(n) if n > 0) {
