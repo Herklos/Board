@@ -11,11 +11,23 @@ struct Config {
     projects: BTreeMap<String, BTreeMap<String, Mapping>>,
 }
 
-#[derive(Deserialize)]
+/// Adapter endpoint and credential reference (not a credential).
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Instance {
-    url: String,
-    secret_env: Option<String>,
+pub struct Instance {
+    /// Validated HTTP(S) origin.
+    pub url: String,
+    /// Name of the environment variable reserved for the adapter.
+    pub secret_env: Option<String>,
+}
+
+/// Validated adapters and role state machines, ready for dependency injection.
+#[derive(Debug)]
+pub struct Plan {
+    /// Adapter instances keyed by their owner-declared name.
+    pub adapters: BTreeMap<String, Instance>,
+    /// Role runners paired with their configured adapter instance name.
+    pub roles: Vec<(String, RoleRunner)>,
 }
 
 #[derive(Deserialize)]
@@ -47,7 +59,7 @@ fn env_name(text: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn validate(text: &str) -> Result<Vec<RoleRunner>, &'static str> {
+fn validate(text: &str) -> Result<Plan, &'static str> {
     let config: Config = serde_yaml::from_str(text).map_err(|_redacted| "E-RUN-002")?;
     for instance in config.adapters.values() {
         let url = reqwest::Url::parse(&instance.url).map_err(|_redacted| "E-RUN-003")?;
@@ -94,7 +106,7 @@ fn validate(text: &str) -> Result<Vec<RoleRunner>, &'static str> {
                 serde_yaml::from_str(&source).map_err(|_redacted| "E-RUN-007")?;
             let (declared_role, _) = declared.roles.get_key_value(&role).ok_or("E-RUN-007")?;
             let prompt = format!("Join as {declared_role} and work the queue via HBoard MCP.");
-            roles.push(RoleRunner::new(
+            let runner = RoleRunner::new(
                 QueueKey {
                     project: project.clone(),
                     role,
@@ -106,17 +118,21 @@ fn validate(text: &str) -> Result<Vec<RoleRunner>, &'static str> {
                 mapping.cwd,
                 prompt,
                 mapping.limits,
-            ));
+            );
+            roles.push((mapping.adapter, runner));
         }
     }
-    Ok(roles)
+    Ok(Plan {
+        adapters: config.adapters,
+        roles,
+    })
 }
 
 /// Read only owner configuration; never include raw YAML or parse errors in diagnostics.
 ///
 /// # Errors
 /// Returns a sanitized code if the input cannot be read or validated.
-pub fn load(path: &Path) -> io::Result<Vec<RoleRunner>> {
+pub fn load(path: &Path) -> io::Result<Plan> {
     let text = std::fs::read_to_string(path).map_err(|_redacted| io::Error::other("E-RUN-001"))?;
     validate(&text).map_err(io::Error::other)
 }
@@ -188,5 +204,25 @@ mod tests {
     fn e_run_007_missing_roles() {
         let missing = std::env::temp_dir().join(format!("missing-{}", rand::random::<u64>()));
         assert_eq!(code(&mapping(&missing, "fake", 1)), Some("E-RUN-007"));
+    }
+
+    #[test]
+    fn fixed_prompt_uses_only_declared_role_key() {
+        let root = std::env::temp_dir().join(format!("runner-role-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(root.join(".hboard")).unwrap();
+        std::fs::write(
+            root.join(".hboard/roles.yaml"),
+            "roles: {r: {skill: skills/example, description: UNSENT_CANARY}}",
+        )
+        .unwrap();
+        let plan = validate(&mapping(&root, "fake", 1)).unwrap();
+        let (adapter, role) = &plan.roles[0];
+        assert_eq!(adapter, "fake");
+        assert_eq!(plan.adapters[adapter].url, "http://localhost");
+        assert_eq!(
+            role.initial_text,
+            "Join as r and work the queue via HBoard MCP."
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
