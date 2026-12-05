@@ -273,12 +273,12 @@ struct Daemon {
     ui_secret: String,
 }
 
-async fn start_daemon() -> Daemon {
+async fn start_daemon(code_grants_task: bool) -> Daemon {
     use hboard::api::server::{router, ApiState};
     let store = Arc::new(SqliteStore::in_memory().unwrap());
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
-    board
+    let code_writes = &mut board
         .domains
         .domains
         .get_mut("code")
@@ -286,8 +286,11 @@ async fn start_daemon() -> Daemon {
         .grants
         .as_mut()
         .unwrap()
-        .writes
-        .push("roadmap_phase".into());
+        .writes;
+    code_writes.push("roadmap_phase".into());
+    if !code_grants_task {
+        code_writes.retain(|kind| kind != "task");
+    }
     board
         .domains
         .domains
@@ -387,12 +390,22 @@ async fn web_decide(d: &Daemon, approval_id: &str, decision: &str) -> serde_json
 
 #[tokio::test]
 async fn roadmap_planning_files_tasks_end_to_end() {
-    roadmap_file_scenario("growth", true).await;
+    roadmap_file_scenario("growth", true, Some(&["growth", "code"]), None).await;
 }
 
 #[tokio::test]
-async fn workflow_file_refuses_kind_missing_from_one_inherited_domain() {
-    roadmap_file_scenario("product", false).await;
+async fn workflow_file_refuses_kind_missing_from_every_inherited_domain() {
+    roadmap_file_scenario("product", false, None, Some("domain_grant_denied")).await;
+}
+
+#[tokio::test]
+async fn workflow_file_accepts_kind_granted_by_one_inherited_domain() {
+    roadmap_file_scenario("product", true, None, None).await;
+}
+
+#[tokio::test]
+async fn workflow_file_refuses_mismatched_evidence_domains() {
+    roadmap_file_scenario("growth", true, Some(&["ops"]), Some("invalid_domains")).await;
 }
 
 #[expect(
@@ -401,8 +414,13 @@ async fn workflow_file_refuses_kind_missing_from_one_inherited_domain() {
     clippy::missing_assert_message,
     reason = "shared script keeps the planning lifecycle and its wire assertions together"
 )]
-async fn roadmap_file_scenario(second_domain: &str, allowed: bool) {
-    let d = start_daemon().await;
+async fn roadmap_file_scenario(
+    second_domain: &str,
+    code_grants_task: bool,
+    evidence_domains: Option<&[&str]>,
+    refusal: Option<&str>,
+) {
+    let d = start_daemon(code_grants_task).await;
     let mut source = record(
         "default#phase1",
         "roadmap_phase",
@@ -480,7 +498,12 @@ async fn roadmap_file_scenario(second_domain: &str, allowed: bool) {
         .as_str()
         .unwrap()
         .to_string();
-    let evidence = r#"{"items": [{"title": "T1", "criterion": "[test] a", "domains": ["ops"]}, {"title": "T2", "criterion": "[test] b"}]}"#;
+    let mut first = serde_json::json!({"title": "T1", "criterion": "[test] a"});
+    if let Some(domains) = evidence_domains {
+        first["domains"] = serde_json::json!(domains);
+    }
+    let evidence =
+        serde_json::json!({"items": [first, {"title": "T2", "criterion": "[test] b"}]}).to_string();
     let s = call_tool(
         &d,
         "submit",
@@ -488,11 +511,8 @@ async fn roadmap_file_scenario(second_domain: &str, allowed: bool) {
         serde_json::json!({"session_id": p, "step_id": decomp, "commit": "c2", "evidence": evidence}),
     )
     .await;
-    if !allowed {
-        assert_eq!(
-            s.json_field("error").json_field("code"),
-            "domain_grant_denied"
-        );
+    if let Some(code) = refusal {
+        assert_eq!(s.json_field("error").json_field("code"), code);
         assert_eq!(d.store.get_step(&decomp).unwrap().state, "leased");
         assert!(d
             .store

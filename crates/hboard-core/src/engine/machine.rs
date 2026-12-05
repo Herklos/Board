@@ -1679,13 +1679,6 @@ impl Engine {
                 crate::config::workflows::FlowEntry::File(f) => {
                     let source = store.get_record(&step.record_id)?;
                     let domains = self.item_domains(&source);
-                    for domain in domains {
-                        self.require_domain_grants(
-                            std::slice::from_ref(domain),
-                            None,
-                            Some(&f.file.kind),
-                        )?;
-                    }
                     // The previous step's evidence must be a JSON object with an
                     // items array (checked at submit as bad_evidence); here, one
                     // record per item plus start_run, all in this transaction.
@@ -1706,6 +1699,26 @@ impl Engine {
                         .cloned()
                         .unwrap_or_default();
                     let mut filed = vec![];
+                    let inherited: std::collections::BTreeSet<_> =
+                        domains.iter().map(String::as_str).collect();
+                    for item in &items {
+                        if let Some(supplied) = item.get("domains") {
+                            let supplied = supplied.as_array().and_then(|values| {
+                                values
+                                    .iter()
+                                    .map(serde_json::Value::as_str)
+                                    .collect::<Option<std::collections::BTreeSet<_>>>()
+                            });
+                            if supplied.as_ref() != Some(&inherited) {
+                                return Err(err(
+                                    "invalid_domains",
+                                    "Workflow file items must inherit the source's domain set.",
+                                    "Omit item domains or supply exactly the source's domains.",
+                                ));
+                            }
+                        }
+                    }
+                    self.require_domain_grants(domains, None, Some(&f.file.kind))?;
                     for (n, item) in items.iter().enumerate() {
                         let title = item.get("title").and_then(|t| t.as_str()).unwrap_or("");
                         let criterion =
