@@ -184,3 +184,75 @@ mod tests {
         assert_eq!(before, after);
     }
 }
+
+#[cfg(test)]
+mod page_tests {
+    use crate::{record_rows, row_to_record, SqliteStore};
+    use hboard_core::store::{Record, Store};
+
+    fn task(id: &str, domains: &[&str]) -> Record {
+        Record {
+            id: id.into(),
+            project: "board".into(),
+            kind: "task".into(),
+            status: "open".into(),
+            fields_json: "{}".into(),
+            links_json: "[]".into(),
+            team: None,
+            workflow: None,
+            run_id: None,
+            frozen_digest: None,
+            hold_json: None,
+            version: 1,
+            created_at: "2026-12-05T00:00:00Z".into(),
+            updated_at: "2026-12-05T00:00:00Z".into(),
+            domains: domains.iter().map(|name| (*name).into()).collect(),
+        }
+    }
+
+    #[test]
+    fn one_prepared_statement_reads_a_page_with_domains() {
+        let store = SqliteStore::in_memory().unwrap();
+        for (id, domains) in [
+            ("a", &["ops", "code"][..]),
+            ("b", &["product"][..]),
+            ("c", &[][..]),
+        ] {
+            store.create_record(&task(id, domains)).unwrap();
+        }
+        let conn = store.lock().unwrap();
+        let sql = record_rows(
+            "SELECT * FROM records WHERE project = ?1 ORDER BY created_at, id LIMIT 2",
+            "ORDER BY page.created_at, page.id",
+        );
+        let mut statement = conn.prepare(&sql).unwrap();
+        let records = statement
+            .query_map(["board"], row_to_record)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(matches!(records.as_slice(), [first, second]
+            if first.id == "a" && first.domains == ["code", "ops"]
+            && second.id == "b" && second.domains == ["product"]));
+        drop(statement);
+        drop(conn);
+        let page = store
+            .list_records_page("board", Some(("2026-12-05T00:00:00Z", "b")), Some(2))
+            .unwrap();
+        assert!(
+            matches!(page.as_slice(), [record] if record.id == "c" && record.domains == ["default"])
+        );
+    }
+
+    #[test]
+    fn removing_last_domain_is_refused_and_keeps_memberships() {
+        let store = SqliteStore::in_memory().unwrap();
+        store.create_record(&task("a", &["ops", "code"])).unwrap();
+        store.replace_record_domains("a", &["code".into()]).unwrap();
+        let err = store.replace_record_domains("a", &[]).unwrap_err();
+        assert!(
+            matches!(err, hboard_core::store::StoreError::Conflict(code) if code == "last_domain")
+        );
+        assert_eq!(store.get_record("a").unwrap().domains, ["code"]);
+    }
+}

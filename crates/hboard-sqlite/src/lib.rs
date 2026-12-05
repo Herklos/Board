@@ -507,6 +507,15 @@ impl SqliteStore {
 }
 
 fn row_to_record(r: &rusqlite::Row) -> rusqlite::Result<Record> {
+    let index = r.as_ref().column_index("domains_json")?;
+    let encoded: String = r.get(index)?;
+    let domains = serde_json::from_str(&encoded).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })?;
     Ok(Record {
         id: r.get(0)?,
         project: r.get(1)?,
@@ -522,7 +531,7 @@ fn row_to_record(r: &rusqlite::Row) -> rusqlite::Result<Record> {
         version: r.get(11)?,
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
-        domains: Vec::new(),
+        domains,
     })
 }
 
@@ -1414,13 +1423,24 @@ pub(crate) fn create_record(c: &Connection, rec: &Record) -> Result<(), StoreErr
     Ok(())
 }
 
+// Materialize the requested record page before joining and aggregating its memberships.
+fn record_rows(selection: &str, order: &str) -> String {
+    format!(
+        "WITH page AS MATERIALIZED ({selection})
+         SELECT page.*, json_group_array(d.domain ORDER BY d.domain)
+             FILTER (WHERE d.domain IS NOT NULL) AS domains_json
+         FROM page LEFT JOIN record_domains d ON d.project = page.project AND d.record_id = page.id
+         GROUP BY page.id {order}"
+    )
+}
+
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "every rusqlite error except a missing row is a backend failure"
 )]
 pub(crate) fn get_record(c: &Connection, id: &str) -> Result<Record, StoreError> {
     c.query_row(
-        "SELECT * FROM records WHERE id=?1",
+        &record_rows("SELECT * FROM records WHERE id=?1", ""),
         params![id],
         row_to_record,
     )
@@ -1460,7 +1480,9 @@ pub(crate) fn list_records(c: &Connection, f: &RecordFilter) -> Result<Vec<Recor
     }
     let refs: Vec<&dyn rusqlite::types::ToSql> =
         args.iter().map(std::convert::AsRef::as_ref).collect();
-    let mut stmt = c.prepare(&sql).map_err(sql_err)?;
+    let mut stmt = c
+        .prepare(&record_rows(&sql, "ORDER BY page.created_at ASC"))
+        .map_err(sql_err)?;
     let rows = stmt
         .query_map(refs.as_slice(), row_to_record)
         .map_err(sql_err)?;
@@ -1489,7 +1511,9 @@ fn list_records_page(
             params![project, limit],
         ),
     };
-    let mut stmt = c.prepare(sql).map_err(sql_err)?;
+    let mut stmt = c
+        .prepare(&record_rows(sql, "ORDER BY page.created_at, page.id"))
+        .map_err(sql_err)?;
     let rows = stmt.query_map(args, row_to_record).map_err(sql_err)?;
     rows.map(|row| row.map_err(sql_err)).collect()
 }
@@ -1508,7 +1532,12 @@ pub(crate) fn list_records_by_ids(
     let sql = format!(
         "SELECT * FROM records WHERE id IN ({placeholders}) ORDER BY created_at ASC, id ASC"
     );
-    let mut stmt = c.prepare(&sql).map_err(sql_err)?;
+    let mut stmt = c
+        .prepare(&record_rows(
+            &sql,
+            "ORDER BY page.created_at ASC, page.id ASC",
+        ))
+        .map_err(sql_err)?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(ids.iter()), row_to_record)
         .map_err(sql_err)?;
