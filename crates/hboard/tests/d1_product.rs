@@ -2025,14 +2025,25 @@ fn domain_document_fixture(board_domains: bool) -> F {
 fn goal_and_memory_proposals_obey_domain_scope_and_union() {
     let f = domain_document_fixture(true);
     let allowed = vec!["product".into(), "security".into()];
-    f.store
-        .set_session_domains("default", &f.strategist, &allowed)
+    f.store.set_agent_domains("strategist", &allowed).unwrap();
+    let joined = f
+        .engine
+        .join(
+            "s-tok",
+            "test",
+            "claude-sonnet",
+            None,
+            "design",
+            "strategist",
+            "multi-strategist",
+        )
         .unwrap();
+    let strategist = joined.json_field("session_id").as_str().unwrap();
     let fields = json!({"title": "Domain document"});
     for kind in ["goal", "memory"] {
         let propose = |domains: Value| {
             f.engine.propose_document_with_domains(
-                Some(&f.strategist),
+                Some(strategist),
                 kind,
                 "fixture",
                 &fields,
@@ -2069,6 +2080,15 @@ fn goal_and_memory_proposals_obey_domain_scope_and_union() {
             "a single-domain session cannot claim the shared {kind}"
         );
     }
+    let cross_scope = f
+        .engine
+        .list_items(&f.critic_gpt, Some("goal"), None, None, None)
+        .unwrap();
+    assert_eq!(
+        cross_scope.json_field("records"),
+        &json!([]),
+        "shared goals are omitted from a single-domain list"
+    );
     let goal = draft(&f, "goal", "Measure completed work", &fields, "goal-flow");
     accept_and_approve(&f, &goal, "goal-flow");
     assert_eq!(
@@ -2076,8 +2096,8 @@ fn goal_and_memory_proposals_obey_domain_scope_and_union() {
             .get_document(&goal.record_id)
             .unwrap()
             .json_field("status"),
-        "approved",
-        "goal completes the product approval workflow"
+        "current",
+        "goal has an approved revision in the document view"
     );
 }
 
@@ -2124,6 +2144,22 @@ fn memory_canon_is_approved_deterministic_and_frozen_for_validation() {
         claim.json_field("canon"),
         first.json_field("canon"),
         "executor receives the selected canon"
+    );
+    let replay = f
+        .engine
+        .claim_next(&f.builder, Some(task_id), "memory-build")
+        .unwrap();
+    assert_eq!(
+        replay, claim,
+        "the original session can replay the full claim"
+    );
+    let other = f
+        .engine
+        .claim_next(&f.critic_gpt, Some(task_id), "memory-build")
+        .unwrap();
+    assert!(
+        !other.to_string().contains("Approved marker"),
+        "a different session cannot replay memory excerpts"
     );
     f.engine
         .submit(

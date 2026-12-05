@@ -765,16 +765,16 @@ impl Engine {
             run_state.as_deref(),
         );
         let (body, fields) = if let Some(current) = &pointer {
-            mirrored_parts(self.store.as_ref(), &rec.id, &current.revision_id)?.unwrap_or_else(
-                || {
-                    let fields = if rec.kind == "memory" {
-                        Value::Null
-                    } else {
-                        record_fields.clone()
-                    };
-                    (String::new(), fields)
-                },
-            )
+            if rec.kind == "memory" {
+                let revision = self
+                    .store
+                    .read_approved_revision(&rec.id, &current.revision_id)?;
+                revision.verify_digest(&current.digest)?;
+                (revision.body, revision.fields)
+            } else {
+                mirrored_parts(self.store.as_ref(), &rec.id, &current.revision_id)?
+                    .unwrap_or_else(|| (String::new(), record_fields.clone()))
+            }
         } else if rec.kind == "memory" {
             (String::new(), Value::Null)
         } else {

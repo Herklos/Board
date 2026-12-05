@@ -8,6 +8,7 @@
 
 use crate::RecordOutput;
 use hboard_core::engine::clock::{format_epoch, Clock};
+use hboard_core::engine::machine::Engine;
 use hboard_core::store::{Record, Store};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -72,7 +73,15 @@ pub fn export_project(
         .filter(|r| r.project == project)
         .collect();
     let mut records = records;
+    for record in records.iter_mut().filter(|record| record.kind == "memory") {
+        Engine::project_memory(store, record).map_err(|error| error.to_string())?;
+    }
     records.sort_by(|a, b| a.id.cmp(&b.id));
+    let memory_ids: std::collections::HashSet<&str> = records
+        .iter()
+        .filter(|record| record.kind == "memory")
+        .map(|record| record.id.as_str())
+        .collect();
     let record_ids: std::collections::HashSet<&str> =
         records.iter().map(|r| r.id.as_str()).collect();
 
@@ -103,10 +112,13 @@ pub fn export_project(
         "blocked",
         "failed",
     ] {
-        for s in store
+        for mut s in store
             .list_steps_by_state(project, st)
             .map_err(|e| e.to_string())?
         {
+            if memory_ids.contains(s.record_id.as_str()) {
+                s.payload_json = None;
+            }
             steps.push(row(&s));
         }
     }
@@ -373,6 +385,7 @@ pub fn eval_rows(
         .map_err(|e| e.to_string())?;
     records.retain(|record| {
         record.project == project
+            && record.kind != "memory"
             && record.domains.iter().any(|d| d == domain)
             && (include_papercuts || record.kind != "papercut")
     });

@@ -2850,10 +2850,16 @@ fn board_records(
         pagination: std::collections::BTreeMap<&'static str, Option<String>>,
         records: Vec<crate::RecordOutput<'a>>,
     }
-    for record in records.iter_mut().filter(|record| record.kind == "memory") {
-        if Engine::project_memory(engine.store.as_ref(), record).is_err() {
-            return page_store_error();
+    let mut visible = Vec::with_capacity(records.len());
+    for record in records {
+        if record.kind == "memory" {
+            match Engine::project_memory(engine.store.as_ref(), record) {
+                Ok(Some(_)) => {}
+                Ok(None) => continue,
+                Err(_) => return page_store_error(),
+            }
         }
+        visible.push(crate::RecordOutput(record));
     }
     Json(BoardRecords {
         pagination: if paged {
@@ -2861,7 +2867,7 @@ fn board_records(
         } else {
             std::collections::BTreeMap::new()
         },
-        records: records.iter().map(crate::RecordOutput).collect(),
+        records: visible,
     })
     .into_response()
 }

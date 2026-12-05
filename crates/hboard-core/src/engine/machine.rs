@@ -615,12 +615,27 @@ impl Engine {
 
     /// Idempotency check: if the key was used, return the stored result.
     fn check_idem(store: &dyn Store, key: &str) -> Result<Option<CallResult>, EngineError> {
+        Self::idempotent_result(store, key, None)
+    }
+
+    fn idempotent_result(
+        store: &dyn Store,
+        key: &str,
+        claiming_session: Option<&str>,
+    ) -> Result<Option<CallResult>, EngineError> {
         if let Some(ev) = store.get_event_by_key(key)? {
             if let Some(r) = ev.result_json {
                 let mut result = serde_json::from_str(&r).unwrap_or(serde_json::Value::Null);
                 if ev.kind == "submit" {
                     if let Some(fields) = result.as_object_mut() {
                         fields.remove("evidence_digest");
+                    }
+                }
+                if ev.kind == "claim"
+                    && (claiming_session.is_none() || claiming_session != ev.session_id.as_deref())
+                {
+                    if let Some(selection) = result.get_mut("canon") {
+                        canon::omit_memory(selection);
                     }
                 }
                 return Ok(Some(result));
@@ -1181,7 +1196,7 @@ impl Engine {
         record_id: Option<&str>,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = Self::check_idem(store, key)? {
+        if let Some(r) = Self::idempotent_result(store, key, Some(session_id))? {
             return Ok(r);
         }
         let sess = self.session(store, session_id)?;
@@ -2494,7 +2509,12 @@ impl Engine {
             return self.triage_papercut(store, &mut step, session_id, &summary, key);
         }
         self.check_approval_limit(store)?;
-        let approval = self.pending_approval(&step.id, &summary);
+        let summary = if record.kind == "memory" {
+            ""
+        } else {
+            &summary
+        };
+        let approval = self.pending_approval(&step.id, summary);
         store.create_approval(&approval)?;
         crate::failpoint!("request_approval_mid");
         step.state = "awaiting_approval".into();

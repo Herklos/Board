@@ -964,29 +964,30 @@ impl Daemon {
     }
 
     async fn propose_memory(&self, marker: &str, record: Option<&str>) -> String {
-        self.owner_post(
-            "/v1/documents?project=catalog",
-            json!({
-                "kind": "memory", "body": marker, "fields": {"title": marker},
-                "record_id": record,
-            }),
-        )
-        .await
-        .json_field("result")
-        .json_field("record_id")
-        .as_str()
-        .unwrap()
-        .into()
+        let mut proposal = json!({"kind": "memory", "body": marker, "fields": {"title": marker}});
+        if let Some(record) = record {
+            proposal["record_id"] = json!(record);
+        } else {
+            proposal["domains"] = json!(["code", "product"]);
+        }
+        self.owner_post("/v1/documents?project=catalog", proposal)
+            .await
+            .json_field("result")
+            .json_field("record_id")
+            .as_str()
+            .unwrap()
+            .into()
     }
 
     async fn assert_hidden_memory(&self, record: &str, marker: &str, token: &str, session: &str) {
+        let url_id = record.replace('#', "%23");
         for (path, status) in [
-            (format!("/v1/documents/{record}?project=catalog"), 404),
+            (format!("/v1/documents/{url_id}?project=catalog"), 404),
             (
-                format!("/v1/documents/{record}/revisions?project=catalog"),
+                format!("/v1/documents/{url_id}/revisions?project=catalog"),
                 200,
             ),
-            (format!("/v1/records/{record}?project=catalog"), 404),
+            (format!("/v1/records/{url_id}?project=catalog"), 404),
             ("/v1/documents?project=catalog&kind=memory".into(), 200),
             ("/v1/board?project=catalog&domain=code".into(), 200),
             ("/v1/board?project=catalog".into(), 200),
@@ -1029,12 +1030,12 @@ impl Daemon {
         assert!(!list.to_string().contains(marker), "MCP list exposed draft");
     }
 
-    async fn review_memory(&self, token: &str, session: &str, approved: &str) {
+    async fn review_memory(&self, token: &str, session: &str, approved: &str, round: &str) {
         let claim = self
             .permission_call(
                 token,
                 "claim_next",
-                &format!("memory-review-{approved}"),
+                &format!("memory-review-{approved}-{round}"),
                 json!({
                     "session_id": session, "record_id": approved,
                 }),
@@ -1049,13 +1050,63 @@ impl Daemon {
             .permission_call(
                 token,
                 "verify",
-                &format!("memory-accept-{approved}"),
+                &format!("memory-accept-{step}"),
                 json!({
                     "session_id": session, "step_id": step, "decision": "accept", "note": "fixture",
                 }),
             )
             .await;
         assert_eq!(verify.json_field("ok"), &json!(true), "{verify}");
+    }
+
+    async fn assert_memory_preview(&self, fixture: &Fixture) {
+        let token = permission_token(fixture, "builder", "memory-builder", "code");
+        for (domains, visible) in [(json!(["code"]), false), (json!(["code", "product"]), true)] {
+            let task = self.file("catalog", "Preview scope", Some(domains)).await;
+            let query_id = id(&task).replace('#', "%23");
+            let path = format!("/v1/canon/preview?project=catalog&task={query_id}");
+            let (status, body, _) = self.get(&path).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body.contains("approved fixture note"), visible, "{body}");
+            for marker in ["unapproved fixture note", "rejected fixture note"] {
+                assert!(!body.contains(marker), "canon preview exposed {marker}");
+            }
+            let response = reqwest::Client::new()
+                .get(format!("{}{path}", self.base))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                200,
+                "builder-token preview remains accessible"
+            );
+            let body = response.text().await.unwrap();
+            assert!(
+                !body.contains("approved fixture note"),
+                "unscoped preview exposed memory"
+            );
+        }
+    }
+
+    async fn assert_memory_usage(&self) {
+        for domain in ["code", "product"] {
+            let (status, _, usage) = self
+                .get(&format!(
+                    "/v1/domains/usage?project=catalog&domain={domain}"
+                ))
+                .await;
+            assert_eq!(status, 200, "{usage}");
+            let runs: u64 = usage
+                .json_field("days")
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|day| day.json_field("runs").as_u64().unwrap())
+                .sum();
+            assert_eq!(runs, 3, "DN-130 credits the three memory runs to {domain}");
+        }
     }
 
     async fn decide_memory(&self, record: &str, decision: &str) {
@@ -1077,11 +1128,38 @@ impl Daemon {
     }
 }
 
+fn assert_memory_exports(fixture: &Fixture) {
+    let store = fixture.store("catalog");
+    let out = fixture.0.join("memory-export");
+    let manifest =
+        hboard::export::export_project(&store, "catalog", &out, None, "fixture", 0).unwrap();
+    let records = std::fs::read_to_string(out.join("records.ndjson")).unwrap();
+    assert!(
+        records.contains("approved fixture note"),
+        "approved memory appears in record export"
+    );
+    for (name, _, _) in manifest.files {
+        let contents = std::fs::read_to_string(out.join(&name)).unwrap();
+        for marker in [
+            "unapproved fixture note",
+            "pending revision fixture",
+            "rejected fixture note",
+        ] {
+            assert!(!contents.contains(marker), "{name} exposed {marker}");
+        }
+    }
+    let rows = hboard::export::eval_rows(&store, "catalog", "code", None, false).unwrap();
+    assert!(
+        rows.is_empty(),
+        "rejected memory is omitted from evaluation export"
+    );
+}
+
 #[tokio::test]
 async fn memory_reads_require_approval_across_daemon_restart() {
     let fixture = Fixture::new("memory-persistence");
     let mut daemon = fixture.start().await;
-    let token = permission_token(&fixture, "critic", "memory-critic", "code");
+    let token = permission_token(&fixture, "critic", "memory-critic", "code,product");
     let joined = daemon
         .permission_call(
             &token,
@@ -1107,13 +1185,17 @@ async fn memory_reads_require_approval_across_daemon_restart() {
             .assert_hidden_memory(record, marker, &token, session)
             .await;
     }
-    daemon.review_memory(&token, session, &approved).await;
+    daemon
+        .review_memory(&token, session, &approved, "initial")
+        .await;
     daemon
         .assert_hidden_memory(&approved, "approved fixture note", &token, session)
         .await;
     daemon.decide_memory(&approved, "approve").await;
     let rejected = daemon.propose_memory("rejected fixture note", None).await;
-    daemon.review_memory(&token, session, &rejected).await;
+    daemon
+        .review_memory(&token, session, &rejected, "initial")
+        .await;
     daemon.decide_memory(&rejected, "decline").await;
     daemon.child.kill().await.unwrap();
     let mut daemon = fixture.start().await;
@@ -1123,8 +1205,11 @@ async fn memory_reads_require_approval_across_daemon_restart() {
     daemon
         .assert_hidden_memory(&rejected, "rejected fixture note", &token, session)
         .await;
+    daemon.assert_memory_usage().await;
+    daemon.assert_memory_preview(&fixture).await;
+    let url_id = approved.replace('#', "%23");
     let (_, _, document) = daemon
-        .get(&format!("/v1/documents/{approved}?project=catalog"))
+        .get(&format!("/v1/documents/{url_id}?project=catalog"))
         .await;
     assert_eq!(
         document.json_field("body"),
@@ -1160,9 +1245,11 @@ async fn memory_reads_require_approval_across_daemon_restart() {
     daemon
         .propose_memory("pending revision fixture", Some(&approved))
         .await;
-    daemon.review_memory(&token, session, &approved).await;
+    daemon
+        .review_memory(&token, session, &approved, "revision")
+        .await;
     let (_, text, document) = daemon
-        .get(&format!("/v1/documents/{approved}?project=catalog"))
+        .get(&format!("/v1/documents/{url_id}?project=catalog"))
         .await;
     assert_eq!(
         document.json_field("body"),
@@ -1170,5 +1257,6 @@ async fn memory_reads_require_approval_across_daemon_restart() {
         "{document}"
     );
     assert!(!text.contains("pending revision fixture"), "{text}");
+    assert_memory_exports(&fixture);
     daemon.child.kill().await.unwrap();
 }

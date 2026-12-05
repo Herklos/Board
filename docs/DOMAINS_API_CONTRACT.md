@@ -266,8 +266,8 @@ a record domain receive `domain_not_held` on explicit reads and are
 filtered out of list results. Existing kinds retain their read behavior.
 
 Memory document and MCP reads serve approved revisions only. An initial
-draft is absent from document and MCP lists. The board may show workflow
-metadata for a draft. Pending updates leave the last approved content
+draft is absent from board, document and MCP lists. The approval inbox
+shows workflow metadata. Pending updates leave the last approved content
 visible. Approval summaries omit memory content.
 
 Task claims and subsequent validation receive the same frozen memory
