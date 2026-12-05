@@ -865,3 +865,29 @@ The closed glyph list is `code`, `cycle`, `box`, `chart`, `shield`,
 Titles, summaries and ready and done text have a 400-character cap and
 exclude control characters. Credential entries are names. This step
 records metadata and leaves runtime grants and token scope to later tasks.
+
+## DN-118 — Papercuts are a record kind with a triage flow
+
+A session reports friction in a skill or step with `report_papercut`, open to
+all three roles. The report is a record of kind `papercut`, so it uses the
+existing workflow, approval and Needs-you machinery. A report with no suggested
+fix closes after manager triage. One with a suggested fix goes to the owner for
+approval. Fields are plain text capped at 1,000 characters; severity is `low`,
+`medium` or `high`. The daily cap per session is
+`limits.max_papercuts_per_session_per_day` (positive integer, default 20, UTC
+day). Credential-like text is refused by a prefix and shape check that lives in
+the papercut module; it is a guard, not proof, and the tool description tells
+the agent not to paste prompts, tool arguments, file contents or secrets. The
+report takes the domains of the item the session holds, or the project default
+until session domain scopes exist (PL-99).
+
+## DN-119 — Evaluation export is owner-run JSON lines with a field allowlist
+
+`hboard export evals --domain <name>` writes verifier rejections and owner
+declines as JSON lines, with papercuts behind `--include-papercuts`. It never
+writes to the database and runs no evaluator. Output keys are an allowlist
+(record id, domain, title, criterion, role, step, reason, timestamps, row kind);
+credential redaction is a fallback only. An unknown domain exits non-zero. A
+domain defined by several projects exports each project's rows in project-name
+order. `--since` is inclusive at midnight UTC.
+
