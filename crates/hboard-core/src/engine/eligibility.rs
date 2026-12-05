@@ -382,6 +382,14 @@ pub(crate) fn select_queued(
     if !crate::config::domains::session_may_claim(domains, engine.item_domains(&record)) {
         return Ok(QueuedSelect::PassOver);
     }
+    let grants = if record.kind == "papercut" && step.name.ends_with(".triage") {
+        Ok(())
+    } else {
+        engine.require_submit_grants(&step.role, &record)
+    };
+    if let Err(error) = grants {
+        return claim_grant_denial(engine, &record, record_id, error, QueuedSelect::PassOver);
+    }
     if store.get_hold(&step.record_id)?.is_some()
         || store.get_hold(&format!("team:{}", step.team))?.is_some()
     {
@@ -437,10 +445,40 @@ pub(crate) fn select_verifying(
     if !crate::config::domains::session_may_claim(domains, engine.item_domains(&record)) {
         return Ok(VerifyingSelect::PassOver);
     }
+    if let Err(error) = engine.require_verify_grants(&record) {
+        return claim_grant_denial(engine, &record, record_id, error, VerifyingSelect::PassOver);
+    }
     if store.get_hold(&step.record_id)?.is_some() {
         return Ok(VerifyingSelect::Held);
     }
     Ok(VerifyingSelect::Open)
+}
+
+fn claim_grant_denial<T>(
+    engine: &Engine,
+    record: &crate::store::Record,
+    requested: Option<&str>,
+    error: EngineError,
+    skip: T,
+) -> Result<T, EngineError> {
+    let EngineError::Tool(error) = error else {
+        return Err(error);
+    };
+    if requested.is_none() {
+        return Ok(skip);
+    }
+    if error.code == "domain_grant_denied" {
+        return Err(EngineError::Tool(error));
+    }
+    Err(tool_err(
+        "domain_grant_denied",
+        &format!(
+            "{} Item domains [{}].",
+            error.rule,
+            engine.item_domains(record).join(", ")
+        ),
+        &error.next,
+    ))
 }
 
 fn tool_err(code: &str, rule: &str, next: &str) -> EngineError {

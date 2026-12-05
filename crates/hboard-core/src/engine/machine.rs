@@ -478,7 +478,16 @@ impl Engine {
         tool: Option<&str>,
         write: Option<&str>,
     ) -> Result<(), EngineError> {
-        let allowance = crate::config::domains::item_allowance(domains, &self.config.board.domains);
+        Self::check_domain_grants(&self.config, domains, tool, write)
+    }
+
+    fn check_domain_grants(
+        config: &EngineConfig,
+        domains: &[String],
+        tool: Option<&str>,
+        write: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let allowance = crate::config::domains::item_allowance(domains, &config.board.domains);
         let denied = tool
             .filter(|name| !allowance.tools.allows(name))
             .map(|name| ("Tool category", name))
@@ -500,10 +509,47 @@ impl Engine {
         Ok(())
     }
 
+    pub(super) fn require_submit_grants(
+        &self,
+        role: &str,
+        record: &Record,
+    ) -> Result<(), EngineError> {
+        Self::check_submit_grants(&self.config, self.item_domains(record), role, &record.kind)
+    }
+
+    fn check_submit_grants(
+        config: &EngineConfig,
+        domains: &[String],
+        role: &str,
+        kind: &str,
+    ) -> Result<(), EngineError> {
+        if crate::product::is_product_kind(kind)
+            && !Self::role_can_write_product(config, role, kind)
+        {
+            return Err(err(
+                "kind_not_writable",
+                &format!("Role '{role}' cannot write a {kind} document."),
+                "Use a role whose writes list includes this kind.",
+            ));
+        }
+        Self::check_domain_grants(config, domains, Some("write"), Some(kind))
+    }
+
+    pub(super) fn require_verify_grants(&self, record: &Record) -> Result<(), EngineError> {
+        Self::check_verify_grants(&self.config, self.item_domains(record))
+    }
+
+    fn check_verify_grants(config: &EngineConfig, domains: &[String]) -> Result<(), EngineError> {
+        Self::check_domain_grants(config, domains, Some("test"), None)
+    }
+
     fn can_write_product(&self, role: &str, kind: &str) -> bool {
+        Self::role_can_write_product(&self.config, role, kind)
+    }
+
+    fn role_can_write_product(config: &EngineConfig, role: &str, kind: &str) -> bool {
         !matches!(role, "builder" | "reviewer")
-            && self
-                .config
+            && config
                 .board
                 .roles
                 .roles
@@ -1908,16 +1954,7 @@ impl Engine {
                 "Send the triage summary with request_approval.",
             ));
         }
-        if crate::product::is_product_kind(&rec.kind)
-            && !self.can_write_product(&sess.role, &rec.kind)
-        {
-            return Err(err(
-                "kind_not_writable",
-                &format!("Role '{}' cannot write a {} document.", sess.role, rec.kind),
-                "Use a role whose writes list includes this kind.",
-            ));
-        }
-        self.require_item_grants(&rec, Some("write"), Some(&rec.kind))?;
+        self.require_submit_grants(&sess.role, &rec)?;
         if let Some(d) = &rec.frozen_digest {
             let canon = canon::frozen_canon(store, &rec)?;
             let current = canon::bar_digest(&rec, canon.as_ref());
@@ -2149,7 +2186,7 @@ impl Engine {
             ));
         }
         let rec = store.get_record(&step.record_id)?;
-        self.require_item_grants(&rec, Some("test"), None)?;
+        self.require_verify_grants(&rec)?;
         let commit = step.commit_sha.clone().unwrap_or_default();
         let digest = rec.frozen_digest.unwrap_or_default();
 
@@ -5944,4 +5981,77 @@ pub fn cron_next(expr: &str, from_epoch: i64) -> Option<i64> {
 #[must_use]
 pub fn fmt_epoch_pub(epoch: i64) -> String {
     crate::engine::clock::format_epoch(epoch)
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::{Engine, EngineConfig};
+    use crate::config::domains::{Domain, DomainGrants};
+
+    fn old_grant_check(
+        verify: bool,
+        product: bool,
+        [role_kind, item_kind, item_write, item_test]: [bool; 4],
+    ) -> bool {
+        if verify {
+            return item_test;
+        }
+        if product && !role_kind {
+            return false;
+        }
+        item_write && item_kind
+    }
+
+    #[test]
+    fn claim_and_action_grants_match_the_previous_inline_checks() {
+        let domains = ["matrix".to_string()];
+        let mut config = EngineConfig::default();
+        for kind in ["task", "vision"] {
+            for mask in 0_u8..32 {
+                let role_kind = mask & 1 != 0;
+                let role_test = mask & 2 != 0;
+                let item_kind = mask & 4 != 0;
+                let item_write = mask & 8 != 0;
+                let item_test = mask & 16 != 0;
+                let role = serde_json::from_value(serde_json::json!({
+                    "skill": "matrix",
+                    "writes": if role_kind { vec![kind] } else { vec![] },
+                    "tools": if role_test { vec!["test"] } else { vec![] },
+                }))
+                .unwrap();
+                config.board.roles.roles.insert("matrix".into(), role);
+                config.board.domains.domains.insert(
+                    "matrix".into(),
+                    Domain {
+                        grants: Some(DomainGrants {
+                            tools: [("write", item_write), ("test", item_test)]
+                                .into_iter()
+                                .filter(|(_, permitted)| *permitted)
+                                .map(|(name, _)| name.to_string())
+                                .collect(),
+                            writes: item_kind.then(|| kind.to_string()).into_iter().collect(),
+                            ..DomainGrants::default()
+                        }),
+                        ..Domain::default()
+                    },
+                );
+                for verify in [false, true] {
+                    let actual = if verify {
+                        Engine::check_verify_grants(&config, &domains)
+                    } else {
+                        Engine::check_submit_grants(&config, &domains, "matrix", kind)
+                    };
+                    assert_eq!(
+                        actual.is_ok(),
+                        old_grant_check(
+                            verify,
+                            kind == "vision",
+                            [role_kind, item_kind, item_write, item_test],
+                        ),
+                        "kind={kind} mask={mask} verify={verify}",
+                    );
+                }
+            }
+        }
+    }
 }

@@ -1383,7 +1383,7 @@ fn dispatch(
     let agent = engine.authenticate_call(token, sid)?;
     // WO-37: counted in memory only, and only after authentication, so an
     // unauthenticated caller cannot grow the counters.
-    if tool != "join" {
+    if tool != "join" && tool != "claim_next" {
         engine.note_call(sid, tool);
     }
     if matches!(tool, "landing_acquire" | "landing_record")
@@ -1421,7 +1421,15 @@ fn dispatch(
             }
             Ok(result)
         }
-        "claim_next" => engine.claim_next(sid, body.get("record_id").and_then(|v| v.as_str()), key),
+        "claim_next" => {
+            let result =
+                engine.claim_next(sid, body.get("record_id").and_then(|v| v.as_str()), key);
+            if !matches!(&result, Err(EngineError::Tool(error)) if error.code == "domain_grant_denied")
+            {
+                engine.note_call(sid, tool);
+            }
+            result
+        }
         "heartbeat" => {
             // Token totals may ride on a heartbeat; host details belong to the join.
             let report = HostReport {
