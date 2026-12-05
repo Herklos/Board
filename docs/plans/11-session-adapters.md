@@ -167,6 +167,8 @@ The owner prefers `opencode serve` to a CLI-and-plugin setup and accepts that it
 
 **Not tried:** a real provider; the real `hboard mcp` handshake and tool calls under `hboard_*` allow rules; what a pending permission does to a session over HTTP; behaviour after a server crash or an OpenCode update; memory use of one server per role; the `/api/...` surface beyond its path list.
 
+The work plan for this adapter, with phases, tasks PL-88 to PL-95 and the PL-87 results, is in [12-opencode-harness.md](12-opencode-harness.md).
+
 ## Things I could not verify
 
 - Everything under "Hard parts" for T3 Code, notably environment and MCP passthrough to a thread and Stop hooks under the Agent SDK.

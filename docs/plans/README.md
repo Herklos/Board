@@ -15,6 +15,7 @@ Files:
 | [07-open-questions.md](07-open-questions.md) | What still needs the owner |
 | [10-autonomous-work-loop.md](10-autonomous-work-loop.md) | A session keeps claiming and working items until the queue is empty, through the harness's own Stop hook, with limits and visibility |
 | [11-session-adapters.md](11-session-adapters.md) | `attach` (the default, renamed) and `drive` through a separate owner-started runner; adapter contract; T3 Code as the first candidate; terms and billing; `/loop` and `/goal` recipes |
+| [12-opencode-harness.md](12-opencode-harness.md) | `opencode serve` as a driven harness: lifecycle, permissions, billing guard, on-demand servers, tasks PL-88 to PL-95, gates and open questions |
 | [09-run-harnesses.md](09-run-harnesses.md) | (On hold.) Starting Claude Code, Codex and others from the CLI in interactive mode, what is safe with respect to the providers' terms, and what is refused |
 | [08-multi-project-agents.md](08-multi-project-agents.md) | One agent identity across projects, a shared roles library, organization-level documents inherited by projects |
 
