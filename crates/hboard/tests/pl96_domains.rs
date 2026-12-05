@@ -14,8 +14,9 @@ use tokio::io::AsyncBufReadExt as _;
 struct Fixture(PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("hboard-pl96-{}", std::process::id()));
+    fn new(label: &str) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("hboard-domains-{label}-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let data = root.join(".hboard");
         std::fs::create_dir(&data).unwrap();
@@ -173,7 +174,7 @@ fn trace(_sql: &str) {
 
 #[tokio::test]
 async fn projects_create_and_persist_domains_across_restart() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new("persistence");
     let mut daemon = fixture.start().await;
     let plain = daemon.file("plain", "No catalog", None).await;
     let default = daemon.file("catalog", "Catalog default", None).await;
@@ -237,4 +238,201 @@ async fn projects_create_and_persist_domains_across_restart() {
         "{body}"
     );
     daemon.child.kill().await.unwrap();
+}
+
+impl Daemon {
+    async fn get(&self, path: &str) -> (u16, String, Value) {
+        let response = reqwest::Client::new()
+            .get(format!("{}{path}", self.base))
+            .header("Cookie", &self.cookie)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap();
+        let value = serde_json::from_str(&text).unwrap();
+        (status, text, value)
+    }
+}
+
+#[tokio::test]
+async fn owner_reads_domain_catalog_and_filters_each_list() {
+    let fixture = Fixture::new("owner-api");
+    let file = fixture.0.join("catalog/.hboard/domains.yaml");
+    let hostile = "<script>alert(1)</script>";
+    let source = std::fs::read_to_string(&file).unwrap().replace(
+        "title: Code",
+        &format!("title: '{hostile}'\n    credentials: [BUILD_CREDENTIAL_NAME]"),
+    );
+    std::fs::write(&file, source).unwrap();
+    let mut daemon = fixture.start().await;
+    let plain = daemon.file("plain", "Plain", None).await;
+    id(&plain);
+    let response = daemon.get("/v1/domains?project=plain").await;
+    assert_eq!(response.0, 200);
+    assert_eq!(response.2["default_domain"], "default");
+    assert_eq!(response.2["domains"][0]["items_total"], 1);
+    assert_eq!(response.2["domains"][0]["items_open"], 1);
+
+    let store = fixture.store("catalog");
+    seed_domain_lists(&daemon, &store).await;
+    let catalog = daemon.get("/v1/domains?project=catalog").await.2;
+    let domains = catalog["domains"].as_array().unwrap();
+    let names: Vec<_> = domains
+        .iter()
+        .map(|domain| domain["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["code", "product", "growth", "security", "ops"]);
+    let code = domains.first().unwrap();
+    assert_eq!(code["title"], hostile);
+    assert_eq!(code["credentials"], json!(["BUILD_CREDENTIAL_NAME"]));
+    assert!(domains[1..]
+        .iter()
+        .all(|domain| domain["credentials"] == json!([])));
+
+    PAGE_STATEMENTS.with(|count| count.set(0));
+    store.trace_statements(Some(trace)).unwrap();
+    let counts = store.domain_counts("catalog", "", "").unwrap();
+    store.trace_statements(None).unwrap();
+    assert_eq!(PAGE_STATEMENTS.with(Cell::get), 1);
+    assert_eq!(counts["code"].items_total, 6);
+    assert_eq!(counts["code"].waiting_approvals, 2);
+
+    assert_domain_lists(&daemon, domains).await;
+    let page = daemon
+        .get("/v1/board?project=catalog&domain=product&limit=1")
+        .await
+        .2;
+    assert_eq!(page["records"].as_array().unwrap().len(), 1);
+    assert!(page["next_after"].is_string(), "{page}");
+    log_projection("catalog", &catalog.to_string());
+    daemon.child.kill().await.unwrap();
+}
+
+async fn seed_domain_lists(daemon: &Daemon, store: &SqliteStore) {
+    use hboard_core::store::{Hold, Question};
+    for (title, names) in [
+        ("Code only", vec!["code"]),
+        ("Product only", vec!["product"]),
+        ("Both", vec!["code", "product"]),
+    ] {
+        let result = daemon.file("catalog", title, Some(json!(names))).await;
+        let record = store.get_record(id(&result)).unwrap();
+        store
+            .set_hold(&Hold {
+                target: record.id.clone(),
+                reason: "Owner review".into(),
+                who: "person".into(),
+                since: record.created_at.clone(),
+            })
+            .unwrap();
+        if title != "Both" {
+            continue;
+        }
+        for kind in ["roadmap_phase", "epic", "decision", "release"] {
+            let mut item = record.clone();
+            item.id = format!("catalog#{kind}");
+            item.kind = kind.into();
+            item.workflow = None;
+            item.run_id = None;
+            item.status = "open".into();
+            item.fields_json = json!({"title": kind, "goal": kind, "horizon": "now"}).to_string();
+            store.create_record(&item).unwrap();
+        }
+        store
+            .create_question(&Question {
+                id: "question-both".into(),
+                project: "catalog".into(),
+                record_id: record.id,
+                step_id: "fixture-step".into(),
+                asked_by_session: "fixture-session".into(),
+                asked_by_role: None,
+                pass_up_note: None,
+                state: "passed".into(),
+                question: "Can this ship?".into(),
+                answer: None,
+                answered_by: None,
+                created_at: record.created_at,
+                answered_at: None,
+            })
+            .unwrap();
+    }
+}
+
+async fn assert_domain_lists(daemon: &Daemon, domains: &[Value]) {
+    for endpoint in [
+        "board",
+        "needs-you",
+        "needs-you/all",
+        "roadmap",
+        "documents",
+        "releases",
+        "owner/questions",
+    ] {
+        let path = format!("/v1/{endpoint}?project=catalog");
+        for (query, status, code) in [
+            ("domain=absent", 404, "unknown_domain"),
+            ("domain=code&doma%69n=product", 400, "invalid_domain_filter"),
+            ("domain=code%2Cproduct", 400, "invalid_domain_filter"),
+        ] {
+            let response = daemon.get(&format!("{path}&{query}")).await;
+            assert_eq!(response.0, status, "{endpoint} {query}: {}", response.1);
+            assert_eq!(response.2["error"]["code"], code);
+        }
+        for (domain, count) in [("code", 2), ("product", 2), ("growth", 0)] {
+            let response = daemon.get(&format!("{path}&domain={domain}")).await;
+            assert_eq!(response.0, 200, "{endpoint}: {}", response.1);
+            let value = &response.2;
+            match endpoint {
+                "board" => {
+                    let records = value["records"].as_array().unwrap();
+                    assert_eq!(records.len(), if count == 0 { 0 } else { count + 4 });
+                    let counts = domains.iter().find(|row| row["name"] == domain).unwrap();
+                    assert_eq!(
+                        usize::try_from(counts["items_total"].as_u64().unwrap()).unwrap(),
+                        records.len()
+                    );
+                }
+                "needs-you" => assert_eq!(value["holds"].as_array().unwrap().len(), count),
+                "needs-you/all" => {
+                    assert_eq!(value["totals"]["holds"], count);
+                    assert_eq!(
+                        value["projects"][1]["holds"].as_array().unwrap().len(),
+                        count
+                    );
+                }
+                "roadmap" => {
+                    assert_eq!(
+                        value["now"].as_array().unwrap().len(),
+                        usize::from(count > 0)
+                    );
+                    assert_eq!(
+                        value["later"].as_array().unwrap().len(),
+                        usize::from(count > 0)
+                    );
+                }
+                "documents" => assert_eq!(
+                    value["documents"].as_array().unwrap().len(),
+                    usize::from(count > 0)
+                ),
+                "releases" => assert_eq!(
+                    value["releases"].as_array().unwrap().len(),
+                    usize::from(count > 0)
+                ),
+                "owner/questions" => assert_eq!(
+                    value["questions"].as_array().unwrap().len(),
+                    usize::from(count > 0)
+                ),
+                _ => panic!("missing assertions for {endpoint}"),
+            }
+            if matches!(endpoint, "board" | "needs-you") {
+                log_projection(&format!("{endpoint} {domain}"), &response.1);
+            }
+        }
+    }
+}
+
+fn log_projection(label: &str, body: &str) {
+    use std::io::Write as _;
+    writeln!(std::io::stdout().lock(), "{label} {body}").unwrap();
 }

@@ -274,7 +274,7 @@ async fn g1_approval_expands_step_and_record_missing_association_absent() {
     assert_eq!(
         *a12.json_field("record"),
         serde_json::json!({"id": "default#1", "title": "Publish the release notes",
-            "kind": "task", "workflow": "coding-task", "status": "on_hold"})
+            "kind": "task", "workflow": "coding-task", "status": "on_hold", "domains": ["default"]})
     );
     // The orphan approval keeps its fields but has no step/record keys.
     let a13 = approvals
@@ -400,7 +400,7 @@ async fn g3_record_hold_expands_record_team_and_ghost_holds_do_not() {
     assert_eq!(
         *untitled.json_field("record"),
         serde_json::json!({
-            "id": "default#2", "kind": "task", "status": "open"
+            "id": "default#2", "kind": "task", "status": "open", "domains": ["default"]
         })
     );
     // Team hold: no record key.
@@ -435,7 +435,7 @@ async fn slim_record_omits_title_for_malformed_fields() {
         .unwrap();
     assert_eq!(
         *hold.json_field("record"),
-        serde_json::json!({"id": "default#2", "kind": "task", "status": "open"})
+        serde_json::json!({"id": "default#2", "kind": "task", "status": "open", "domains": ["default"]})
     );
 }
 
