@@ -1223,3 +1223,23 @@ code, without recording response text or credentials.
 
 `hboard runner` validates each configured role with one non-waiting queue
 request and prints only its project/role label and count.
+
+## DN-195 — Owner billing declaration
+
+Require `api_key`, `subscription`, or `local` for every instance. Local execution adds no billing restriction and remains visible in doctor.
+
+## DN-196 — Claude subscription opt-in
+
+Refuse unattended Claude on a subscription unless the role opts in. The refusal points to the unresolved terms issue and leaves the decision to the owner.
+
+## DN-197 — Unverified adapter acknowledgement
+
+Maintain one registry: OpenCode until PL-94 and T3 until PL-112. Require explicit acknowledgement per unattended role independently of billing.
+
+## DN-198 — Guard credential boundary
+
+Use owner declarations and validated environment-variable names only. Do not resolve secrets in the guard or send them in health probes.
+
+## DN-199 — Runner doctor process boundary
+
+Probe health without starting sessions, compare reported versions to declared pins, and report billing and role limits in the runner. The daemon CLI consumes the sibling executable's structured report without linking runner code.

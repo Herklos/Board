@@ -88,6 +88,14 @@ Hard parts, none solved yet:
 
 ## The runner
 
+The exact per-role subscription refusal is:
+
+> E-RUN-022: Unattended Claude on a subscription raises an unresolved Anthropic terms-of-service question (plans 09 and 11). Review the current terms and, if you decide to proceed, set subscription_optin: true on this role.
+
+OpenCode (until PL-94) and T3 (until PL-112) also require
+`acknowledged_untested: true` per role for unattended runs in any billing mode.
+`local` adds no billing restriction and remains visible in doctor.
+
 The PL-83 skeleton is built with `cargo build -p hboard --bins`. Keep the
 `hboard-runner` executable next to `hboard`; `hboard runner` dispatches to it
 without linking the driving module into the daemon. The command validates
@@ -97,12 +105,22 @@ project/role without starting a session. The standalone stop command works.
 The owner config maps `adapters.<name>` to `url` and optional `secret_env`.
 The separate `queue: {url: ..., token_env: ...}` section gives the daemon
 origin and the name of the environment variable holding the runner token.
+
+The owner config maps `adapters.<name>` to `url`, required `billing` (`api_key`,
+`subscription`, or `local`), optional adapter `kind` (defaults to the instance
+name), optional `version_pin`, and optional `secret_env` (a variable name only).
 `projects.<project>.<role>` supplies `adapter`, `harness`, absolute `cwd`,
 `team`, `model_family`, optional `domains`, and optional `limits` with
 `daily_starts`, `cooldown_seconds`, and `consecutive_failures` (20, 300, and 3
 by default). Startup text is a fixed sentence using the matching role key in
 the working directory's role declaration. Counts and daemon payloads cannot
 supply prompt text.
+
+`hboard doctor` invokes the sibling `hboard-runner doctor`, or reports that
+the runner is not installed. Runner doctor reports role limits and probes
+each valid endpoint with an unauthenticated `HEAD /health`, without redirects.
+When `version_pin` is declared, it compares the `X-HBoard-Adapter-Version`
+response header without printing either version value.
 
 `hboard runner stop` creates the same owner-local marker as a manual stop
 file, `~/.hboard/runner.stop`. Remove it to permit starts again. A stop

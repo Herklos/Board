@@ -7,6 +7,8 @@ use std::time::Duration;
 pub mod config;
 /// HTTP implementation of the read-only queue.
 pub mod http;
+/// Read-only runner diagnostics.
+pub mod doctor;
 #[cfg(test)]
 mod tests;
 
@@ -200,6 +202,7 @@ pub struct RoleRunner {
     cwd: PathBuf,
     initial_text: String,
     limits: Limits,
+    declared_billing: Option<Billing>,
     live: Option<SessionRef>,
     day: u64,
     starts: u64,
@@ -277,6 +280,7 @@ impl RoleRunner {
             cwd,
             initial_text,
             limits,
+            declared_billing: None,
             live: None,
             day: 0,
             starts: 0,
@@ -352,6 +356,9 @@ impl RoleRunner {
         if !caps.start
             || !caps.status
             || !caps.stop
+            || self
+                .declared_billing
+                .is_some_and(|mode| mode != caps.billing)
             || !caps.harnesses.contains(&self.key.harness.as_str())
         {
             return Ok(Some(self.failed(now, Failure::Rejected)));

@@ -121,3 +121,12 @@ URLs, or parser details.
 | E-RUN-016 | Credential does not hold a requested domain. |
 | E-RUN-017 | Transient queue failure, including transport errors, queue saturation or daemon errors. |
 | E-RUN-018 | Queue request was permanently rejected. |
+
+| E-RUN-020 | Adapter billing declaration missing. Set `billing: api_key`, `subscription`, or `local`. |
+| E-RUN-021 | Unknown adapter billing declaration. Use one of the three supported values. |
+| E-RUN-022 | Unattended Claude on a subscription requires a per-role opt-in after reviewing Anthropic's terms (plans 09 and 11). |
+| E-RUN-023 | An unverified adapter requires `acknowledged_untested: true` on the role. |
+| E-RUN-024 | Doctor could not get a successful adapter health response. |
+| E-RUN-025 | Doctor found an adapter version different from its pin. |
+| E-RUN-026 | Doctor could not compare a pinned adapter version because health did not report a version. |
+| E-RUN-027 | The installed sibling runner could not produce a usable doctor report. |

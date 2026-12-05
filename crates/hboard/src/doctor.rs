@@ -29,7 +29,8 @@ const STATES: [&str; 10] = [
 ];
 
 /// Severity of one doctor check.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Level {
     /// The check passed.
     Ok,
@@ -42,7 +43,7 @@ pub enum Level {
 }
 
 /// One doctor finding: a level, a subject, and an optional remedy.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Deserialize)]
 pub struct Check {
     /// Whether this check passed, warned, failed, or is informational.
     pub level: Level,

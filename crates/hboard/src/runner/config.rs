@@ -1,4 +1,4 @@
-use super::{Limits, QueueKey, RoleRunner};
+use super::{Billing, Limits, QueueKey, RoleRunner};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io;
@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
-    queue: Option<QueueConfig>,
-    adapters: BTreeMap<String, Instance>,
+pub(super) struct Config {
+    pub(super) queue: Option<QueueConfig>,
+    pub(super) adapters: BTreeMap<String, Instance>,
     projects: BTreeMap<String, BTreeMap<String, Mapping>>,
 }
 
@@ -45,6 +45,54 @@ pub struct Instance {
     pub url: String,
     /// Name of the environment variable reserved for the adapter.
     pub secret_env: Option<String>,
+    /// Owner-declared billing mode.
+    pub billing: Option<String>,
+    /// Adapter implementation; defaults to the instance name.
+    pub kind: Option<String>,
+    /// Expected version from the adapter pin.
+    pub version_pin: Option<String>,
+}
+
+/// Refusal and exact owner-facing opt-in text.
+pub const SUBSCRIPTION_REFUSAL: &str = "E-RUN-022: Unattended Claude on a subscription raises an unresolved Anthropic terms-of-service question (plans 09 and 11). Review the current terms and, if you decide to proceed, set subscription_optin: true on this role.";
+
+const UNVERIFIED: &[&str] = &["opencode", "t3"];
+
+impl Instance {
+    /// Parse only the declaration, never the credential environment.
+    ///
+    /// # Errors
+    /// Returns a sanitized code for a missing or unknown declaration.
+    pub fn billing_mode(&self) -> Result<Billing, &'static str> {
+        match self.billing.as_deref() {
+            None => Err("E-RUN-020"),
+            Some("api_key") => Ok(Billing::ApiKey),
+            Some("subscription") => Ok(Billing::Subscription),
+            Some("local") => Ok(Billing::Local),
+            Some(_) => Err("E-RUN-021"),
+        }
+    }
+
+    fn guard(&self, mapping: &Mapping) -> Result<Billing, &'static str> {
+        let mode = self.billing_mode()?;
+        if mode == Billing::Subscription
+            && (mapping.harness.eq_ignore_ascii_case("claude")
+                || mapping
+                    .model_family
+                    .to_ascii_lowercase()
+                    .starts_with("claude"))
+            && !mapping.subscription_optin
+        {
+            return Err(SUBSCRIPTION_REFUSAL);
+        }
+        if (UNVERIFIED.contains(&self.kind.as_deref().unwrap_or(&mapping.adapter))
+            || UNVERIFIED.contains(&mapping.adapter.as_str()))
+            && !mapping.acknowledged_untested
+        {
+            return Err("E-RUN-023");
+        }
+        Ok(mode)
+    }
 }
 
 /// Validated adapters and role state machines, ready for dependency injection.
@@ -71,9 +119,13 @@ struct Mapping {
     model_family: String,
     #[serde(default)]
     limits: Limits,
+    #[serde(default)]
+    subscription_optin: bool,
+    #[serde(default)]
+    acknowledged_untested: bool,
 }
 
-fn identifier(text: &str) -> bool {
+pub(super) fn identifier(text: &str) -> bool {
     !text.is_empty()
         && text
             .bytes()
@@ -100,9 +152,27 @@ fn origin(text: &str) -> Option<reqwest::Url> {
     .then_some(url)
 }
 
-fn validate(text: &str) -> Result<Plan, &'static str> {
-    let config: Config = serde_yaml::from_str(text).map_err(|_redacted| "E-RUN-002")?;
-    for instance in config.adapters.values() {
+impl Config {
+    pub(super) fn parse(text: &str) -> Result<Self, &'static str> {
+        serde_yaml::from_str(text).map_err(|_redacted| "E-RUN-002")
+    }
+
+    pub(super) fn role_limits(&self) -> impl Iterator<Item = (&str, &str, &Limits)> {
+        self.projects.iter().flat_map(|(project, roles)| {
+            roles.iter().filter_map(move |(role, mapping)| {
+                (identifier(project) && identifier(role)).then_some((
+                    project.as_str(),
+                    role.as_str(),
+                    &mapping.limits,
+                ))
+            })
+        })
+    }
+}
+
+impl Instance {
+    pub(super) fn validate_endpoint(&self) -> Result<(), &'static str> {
+        let instance = self;
         if origin(&instance.url).is_none() {
             return Err("E-RUN-003");
         }
@@ -113,6 +183,14 @@ fn validate(text: &str) -> Result<Plan, &'static str> {
         {
             return Err("E-RUN-004");
         }
+        Ok(())
+    }
+}
+
+pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
+    for instance in config.adapters.values() {
+        instance.validate_endpoint()?;
+        instance.billing_mode()?;
     }
     let mut roles = Vec::new();
     for (project, mappings) in config.projects {
@@ -122,13 +200,17 @@ fn validate(text: &str) -> Result<Plan, &'static str> {
                 || !identifier(&mapping.harness)
                 || !identifier(&mapping.team)
                 || !mapping.cwd.is_absolute()
-                || !config.adapters.contains_key(&mapping.adapter)
             {
                 return Err("E-RUN-005");
             }
             if !identifier(&mapping.model_family) {
                 return Err("E-RUN-010");
             }
+            let mode = config
+                .adapters
+                .get(&mapping.adapter)
+                .ok_or("E-RUN-005")?
+                .guard(&mapping)?;
             if mapping.limits.daily_starts == 0
                 || mapping.limits.cooldown_seconds == 0
                 || mapping.limits.consecutive_failures == 0
@@ -141,7 +223,7 @@ fn validate(text: &str) -> Result<Plan, &'static str> {
                 serde_yaml::from_str(&source).map_err(|_redacted| "E-RUN-007")?;
             let (declared_role, _) = declared.roles.get_key_value(&role).ok_or("E-RUN-007")?;
             let prompt = format!("Join as {declared_role} and work the queue via HBoard MCP.");
-            let runner = RoleRunner::new(
+            let mut runner = RoleRunner::new(
                 QueueKey {
                     project: project.clone(),
                     role,
@@ -154,6 +236,7 @@ fn validate(text: &str) -> Result<Plan, &'static str> {
                 prompt,
                 mapping.limits,
             );
+            runner.declared_billing = Some(mode);
             roles.push((mapping.adapter, runner));
         }
     }
@@ -162,6 +245,10 @@ fn validate(text: &str) -> Result<Plan, &'static str> {
         adapters: config.adapters,
         roles,
     })
+}
+
+fn validate(text: &str) -> Result<Plan, &'static str> {
+    validate_config(Config::parse(text)?)
 }
 
 /// Read only owner configuration; never include raw YAML or parse errors in diagnostics.
@@ -193,9 +280,60 @@ mod tests {
         validate(yaml).err()
     }
 
+    #[test]
+    fn billing_declaration_required_and_closed() {
+        for (field, expected) in [
+            ("", Some("E-RUN-020")),
+            (", billing: invalid", Some("E-RUN-021")),
+            (", billing: local", None),
+            (", billing: api_key", None),
+            (", billing: subscription", None),
+        ] {
+            assert_eq!(
+                code(&format!(
+                    "adapters: {{fake: {{url: 'http://localhost'{field}}}}}\nprojects: {{}}"
+                )),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn claude_subscription_requires_role_opt_in() {
+        let mut config: Config =
+            serde_yaml::from_str(&mapping(&std::env::temp_dir(), "fake", 1)).unwrap();
+        let instance = config.adapters.get_mut("fake").unwrap();
+        let role = config.projects.get_mut("p").unwrap().get_mut("r").unwrap();
+        role.harness = "claude".into();
+        assert_eq!(instance.guard(role), Ok(Billing::Local));
+        instance.billing = Some("subscription".into());
+        assert_eq!(instance.guard(role), Err(SUBSCRIPTION_REFUSAL));
+        role.subscription_optin = true;
+        assert_eq!(instance.guard(role), Ok(Billing::Subscription));
+    }
+
+    #[test]
+    fn unverified_registry_requires_acknowledgement() {
+        assert_eq!(UNVERIFIED, ["opencode", "t3"]);
+        let mut config: Config =
+            serde_yaml::from_str(&mapping(&std::env::temp_dir(), "fake", 1)).unwrap();
+        let instance = config.adapters.get_mut("fake").unwrap();
+        let role = config.projects.get_mut("p").unwrap().get_mut("r").unwrap();
+        for kind in UNVERIFIED {
+            instance.kind = Some((*kind).into());
+            for billing in ["api_key", "subscription", "local"] {
+                instance.billing = Some(billing.into());
+                role.acknowledged_untested = false;
+                assert_eq!(instance.guard(role), Err("E-RUN-023"));
+                role.acknowledged_untested = true;
+                assert_eq!(instance.guard(role), instance.billing_mode());
+            }
+        }
+    }
+
     fn mapping(cwd: &Path, adapter: &str, cap: u64) -> String {
         format!(
-            "adapters: {{fake: {{url: 'http://localhost'}}}}\n\
+            "adapters: {{fake: {{url: 'http://localhost', billing: local}}}}\n\
              projects:\n  p:\n    r: {{adapter: {adapter}, harness: fake, cwd: '{}', \
              team: t, model_family: local, limits: {{daily_starts: {cap}}}}}",
             cwd.display()

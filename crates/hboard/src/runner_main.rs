@@ -7,10 +7,29 @@ use std::time::Duration;
 
 use runner::QueueSource as _;
 
-fn main() -> Result<(), io::Error> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), io::Error> {
     let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("E-RUN-001"))?;
     let root = std::path::PathBuf::from(home).join(".hboard");
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "stop") {
+    let action = std::env::args_os().nth(1);
+    if action.as_deref().is_some_and(|arg| arg == "doctor") {
+        let checks = runner::doctor::inspect(&root.join("runner.yaml")).await;
+        if std::env::args_os()
+            .nth(2)
+            .is_some_and(|arg| arg == "--json")
+        {
+            let rows: Vec<_> = checks.iter().map(hboard::doctor::Check::to_json).collect();
+            serde_json::to_writer(io::stdout().lock(), &rows)?;
+        } else {
+            use io::Write as _;
+            let mut out = io::stdout().lock();
+            for check in &checks {
+                writeln!(out, "{}", check.line())?;
+            }
+        }
+        std::process::exit(hboard::doctor::exit_code(&checks));
+    }
+    if action.as_deref().is_some_and(|arg| arg == "stop") {
         std::fs::create_dir_all(&root).map_err(|_redacted| io::Error::other("E-RUN-001"))?;
         std::fs::OpenOptions::new()
             .create(true)

@@ -6,6 +6,7 @@ struct Fake {
     stops: usize,
     status: Status,
     reject: bool,
+    billing: Billing,
 }
 
 impl Adapter for Fake {
@@ -23,7 +24,7 @@ impl Adapter for Fake {
             status: true,
             interrupt: true,
             stop: true,
-            billing: Billing::Local,
+            billing: self.billing,
             harnesses: &["fake"],
         }
     }
@@ -143,6 +144,7 @@ impl Fixture {
                 stops: 0,
                 status: Status::Working,
                 reject: false,
+                billing: Billing::Local,
             },
             queue: Queue(VecDeque::new()),
             time: Time(0),
@@ -166,6 +168,26 @@ impl Fixture {
         }
         event
     }
+}
+
+#[test]
+fn declared_billing_must_match_adapter_capabilities() {
+    let mut local = Fixture::new();
+    local.runner.declared_billing = Some(Billing::Local);
+    local.tick();
+    assert_eq!(local.adapter.starts, 1);
+
+    let mut paid = Fixture::new();
+    paid.adapter.billing = Billing::ApiKey;
+    paid.runner.declared_billing = Some(Billing::Local);
+    paid.tick();
+    assert_eq!(paid.adapter.starts, 0);
+
+    let mut matching = Fixture::new();
+    matching.adapter.billing = Billing::ApiKey;
+    matching.runner.declared_billing = Some(Billing::ApiKey);
+    matching.tick();
+    assert_eq!(matching.adapter.starts, 1);
 }
 
 impl Drop for Fixture {

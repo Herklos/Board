@@ -13,7 +13,75 @@ fn daemon_binary_does_not_link_runner() {
     assert!(symbols(env!("CARGO_BIN_EXE_hboard-runner")).contains("6runner6config"));
     let daemon = symbols(env!("CARGO_BIN_EXE_hboard"));
     assert!(!daemon.contains("6runner6config"));
+    assert!(!daemon.contains("6runner6doctor"));
     assert!(!daemon.contains("10RoleRunner"));
+}
+
+#[test]
+fn doctor_without_sibling_runner_is_informational() {
+    let home = std::env::temp_dir().join(format!("hboard-runner-doctor-{}", rand::random::<u64>()));
+    std::fs::create_dir(&home).unwrap();
+    let isolated = home.join("hboard");
+    std::fs::copy(env!("CARGO_BIN_EXE_hboard"), &isolated).unwrap();
+    let output = doctor(&isolated, &home);
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(rows
+        .iter()
+        .any(|row| row["level"] == "info" && row["subject"] == "runner not installed"));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+fn doctor(binary: &std::path::Path, home: &std::path::Path) -> std::process::Output {
+    let cwd = home.join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", port.local_addr().unwrap());
+    drop(port);
+    Command::new(binary)
+        .args(["doctor", "--json"])
+        .env("HOME", home)
+        .env("HBOARD_URL", url)
+        .current_dir(cwd)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn doctor_warns_when_sibling_report_is_unusable() {
+    let home = std::env::temp_dir().join(format!("hboard-runner-report-{}", rand::random::<u64>()));
+    std::fs::create_dir(&home).unwrap();
+    let isolated = home.join("hboard");
+    std::fs::copy(env!("CARGO_BIN_EXE_hboard"), &isolated).unwrap();
+    std::fs::write(home.join("hboard-runner"), "not an executable").unwrap();
+    let output = doctor(&isolated, &home);
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(rows
+        .iter()
+        .any(|row| row["level"] == "warn"
+            && row["subject"].as_str().unwrap().starts_with("E-RUN-027")));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn doctor_forwards_sibling_runner_refusal_in_json() {
+    let home =
+        std::env::temp_dir().join(format!("hboard-runner-forward-{}", rand::random::<u64>()));
+    let config = home.join(".hboard");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("runner.yaml"),
+        "adapters: {fake: {url: 'http://user:CANARY@localhost'}}\nprojects: {}",
+    )
+    .unwrap();
+    let output = doctor(std::path::Path::new(env!("CARGO_BIN_EXE_hboard")), &home);
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!stdout.contains("CANARY"));
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    assert!(rows
+        .iter()
+        .any(|row| row["level"] == "fail" && row["subject"] == "E-RUN-020: runner fake billing"));
+    std::fs::remove_dir_all(home).unwrap();
 }
 
 #[test]

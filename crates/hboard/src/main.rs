@@ -38,6 +38,39 @@ fn stdout_print(args: std::fmt::Arguments<'_>) {
     print!("{args}");
 }
 
+fn runner_command() -> std::io::Result<std::process::Command> {
+    Ok(std::process::Command::new(
+        std::env::current_exe()?
+            .with_file_name(format!("hboard-runner{}", std::env::consts::EXE_SUFFIX)),
+    ))
+}
+
+fn runner_doctor() -> Vec<hboard::doctor::Check> {
+    use hboard::doctor::{Check, Level};
+    let (level, subject) = match runner_command()
+        .and_then(|mut command| command.args(["doctor", "--json"]).output())
+    {
+        Ok(output) => {
+            if let Ok(checks) = serde_json::from_slice(&output.stdout) {
+                return checks;
+            }
+            (
+                Level::Warn,
+                "E-RUN-027: runner doctor returned no usable report",
+            )
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            (Level::Info, "runner not installed")
+        }
+        Err(_) => (Level::Warn, "E-RUN-027: runner doctor could not start"),
+    };
+    vec![Check {
+        level,
+        subject: subject.into(),
+        remedy: String::new(),
+    }]
+}
+
 #[expect(clippy::too_many_lines, reason = "subcommand dispatch is one match")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -58,10 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     match command {
         Commands::Runner { action } => {
-            let mut runner = std::process::Command::new(
-                std::env::current_exe()?
-                    .with_file_name(format!("hboard-runner{}", std::env::consts::EXE_SUFFIX)),
-            );
+            let mut runner = runner_command()?;
             if action.is_some() {
                 runner.arg("stop");
             }
@@ -178,6 +208,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             hboard::first_run::ensure_project_cwd();
             let home = home_dir();
             let mut checks = hboard::doctor::run_doctor(&home, project.as_deref());
+            checks.extend(runner_doctor());
             if let Some(status) = session_cmd::fetch_status_ok(&hboard::up::resolve_url(None)).await
             {
                 if let Ok(cfg) = config::DaemonConfig::load(&home.join(".hboard/daemon.yaml")) {
