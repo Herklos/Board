@@ -1253,6 +1253,23 @@ async fn cmd_token_client(
     }
 }
 
+fn direct_token_catalog(
+    project: &config::daemon::ProjectConfig,
+    library: Option<&std::path::Path>,
+) -> Result<config::domains::DomainsFile, Box<dyn std::error::Error>> {
+    // Direct token commands also serve projects before their first daemon start.
+    let path = hboard::config_dir_of(project).join("domains.yaml");
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(hboard::build_engine_config_with_library(project, library)?
+            .board
+            .domains),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(config::domains::DomainsFile::default())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// S3: the direct database path — what `hboard token ...` did before the
 /// daemon routes existed (B8 semantics), now sharing `hboard::tokens`.
 #[expect(
@@ -1288,9 +1305,8 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
                     )
                 }
             };
-            let board =
-                hboard::build_engine_config_with_library(&p, cfg.roles_library.as_deref())?.board;
-            let domains = hboard::tokens::resolve_domains(&board.domains, domains.as_deref())
+            let catalog = direct_token_catalog(&p, cfg.roles_library.as_deref())?;
+            let domains = hboard::tokens::resolve_domains(&catalog, domains.as_deref())
                 .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
             if let Some(parent) = std::path::Path::new(&p.db_path).parent() {
                 std::fs::create_dir_all(parent)?;
@@ -1411,12 +1427,11 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
                     )
                 }
             };
+            let catalog = direct_token_catalog(&p, cfg.roles_library.as_deref())?;
             if let Some(parent) = std::path::Path::new(&p.db_path).parent() {
                 std::fs::create_dir_all(parent)?;
             }
             let store = SqliteStore::open(&p.db_path)?;
-            let board =
-                hboard::build_engine_config_with_library(&p, cfg.roles_library.as_deref())?.board;
             let new_token = hboard::tokens::rotate_token(
                 &store,
                 role,
@@ -1424,7 +1439,7 @@ fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
                 &p.name,
                 &now,
                 None,
-                &board.domains.default_domain,
+                &catalog.default_domain,
             )
             .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
             // Printed exactly once, after the commit.

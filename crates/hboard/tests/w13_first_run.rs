@@ -1241,6 +1241,25 @@ fn token_create_validates_domains_before_opening_the_direct_database() {
         hboard_core::store::Store::agent_domains(&store, "builder-direct").unwrap(),
         ["code", "product"]
     );
+
+    let bare = Layout::new("token-default");
+    bare.project_yaml("listen: 127.0.0.1:0\n");
+    let created = bare.run(&[
+        "token",
+        "create",
+        "--direct",
+        "--role",
+        "builder",
+        "--machine",
+        "bare",
+    ]);
+    assert!(created.status.success(), "{}", text(&created.stderr));
+    let store =
+        hboard_sqlite::SqliteStore::open(bare.project.join("board.db").to_str().unwrap()).unwrap();
+    assert_eq!(
+        hboard_core::store::Store::agent_domains(&store, "builder-bare").unwrap(),
+        ["default"]
+    );
 }
 
 fn shim_domain_join(layout: &Layout, base: &str, token: &str, scope: &str) -> serde_json::Value {

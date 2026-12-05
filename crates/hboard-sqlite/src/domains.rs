@@ -175,7 +175,7 @@ impl SqliteStore {
         tx.commit().map_err(sql_err)
     }
 
-    /// Assign migrated records to the configured default exactly once.
+    /// Assign migrated record and token memberships to the configured default exactly once.
     ///
     /// # Errors
     /// Returns a store error if the assignment cannot be committed.
