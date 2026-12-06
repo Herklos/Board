@@ -1,3 +1,16 @@
+## DN-342 — PL-94b qualifies a proxied OpenCode submission and runner guards
+
+The [paid trial](notes/PL-94b-opencode-real.md) submitted passing local
+evidence and advanced to `verifying`. The runner's `ended done` label
+also occurred without a claim and therefore remains turn-level.
+Live duration and token guards produced `E-RUN-139` and `E-RUN-140`.
+The duration path closed the child when abort was not acknowledged;
+the token counter blocked admission after runner restart. A verified
+OpenCode child killed during an active lease was relaunched and the
+runner reattached without replaying the prompt or transferring the
+lease. These are isolated observations through a fixture proxy, not
+proof of provider-side termination or native billing provenance.
+
 ## DN-341 — A status poll relaunches an OpenCode server that died mid-turn
 
 PL-133 had dropped the server liveness check from `status`, so a server that

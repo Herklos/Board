@@ -4,7 +4,12 @@ default 600) and optional `projects.<project>.<role>.limits.daily_tokens`
 and closes the runner turn locally (`E-RUN-139` for time, `E-RUN-140` for
 reported tokens). Starts at the token cap are deferred until UTC rollover.
 Cost is logged only, and adapter completion does not confirm a board
-submission. See DN-331–333. Real OpenCode qualification remains PL-94b.
+submission. See DN-331–333. The
+[PL-94b live trial](../notes/PL-94b-opencode-real.md) verified submission
+to review, both guard codes, token admission after runner restart, and
+OpenCode child relaunch with an active lease and no replay (DN-342).
+It did not verify automatic continuation after the crash or provider-side
+termination after abort.
 
 PL-112 phases B and C verified a restart with no active thread (threads, sessions and settings unchanged) and the runner's 20-second limit against the host (`interrupted`, `E-RUN-137`). A leased step is not claimable after a daemon restart (`needs_check`). Restart during an active thread, and whether the model stops after an interrupt request, are still unverified.
 

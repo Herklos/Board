@@ -7,10 +7,14 @@ leased board step was released or accepted. The runner's queue view is an
 aggregate count and does not expose the session's lease or submission
 outcome locally. Confirm task completion on the board.
 
-The duration and reported-token guards are verified with a loopback fake
-server. Real-server behavior remains for PL-94b. Usage can be reported late
-or omitted, so a turn can overshoot the token budget; reported cost is not
-a spend limit. An abort response is not proof of provider-side termination.
+The [PL-94b trial](notes/PL-94b-opencode-real.md) observed both guards on
+live OpenCode and a relaunched server retaining the existing lease
+without prompt replay. Automatic continuation of interrupted work was
+not shown. Usage can be reported late or omitted, so a turn can
+overshoot the token budget; reported cost is not a spend limit. The live
+duration abort was unconfirmed, so the runner closed the server.
+Neither that fallback nor an abort response proves provider-side
+termination.
 
 ## T3 OAuth client lifecycle
 
