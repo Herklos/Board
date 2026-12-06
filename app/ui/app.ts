@@ -315,8 +315,7 @@ const sources: Sources = {
     return { ok: false, ...(ownerErrorCopy(reply.error) ?? roleRefusal(reply.error)), key: reply.error.key ?? '',
       unauthorized: requiresSignIn(reply.error) };
   },
-  // Sample data for the Domains sketch (plan 13). The flag only keeps the request from running on other screens.
-  domainsView: async ([flag]) => flag === '' ? { ok: true, cards: [], details: [] } : presentDomains(),
+  domainsView: ([project, id, tab]) => presentDomains(String(project ?? ''), String(id ?? ''), String(tab ?? 'overview')),
   validatorUsage: ([project, domain, period]) => validatorUsage(String(project ?? ''), String(domain ?? ''), String(period ?? '')),
   agentsView: async ([project]) => {
     if (!project) return { ok: true, unavailable: false, unauthorized: false, rule: '', next: '',

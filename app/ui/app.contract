@@ -524,8 +524,8 @@ shape DomainCard
   open: string
   approvals: string
   agents: string
-  usage: string
-  href: string
+  total: string
+  papercuts: string
 
 shape DomainDetail
   id: string
@@ -534,12 +534,13 @@ shape DomainDetail
   ready: string
   done: string
   stats: DomainStat[]
+  waiting: DomainItem[]
   tasks: DomainItem[]
   roadmap: DomainItem[]
   decisions: DomainItem[]
   goals: DomainItem[]
   memory: DomainItem[]
-  usageRows: DomainStat[]
+  readError: bool
   configRows: DomainStat[]
   hasDocuments: bool
 
@@ -945,7 +946,9 @@ component Ui
   state boardLimit = 200
   resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit) as shape Board
   resource settingsData = settingsView((session.signedIn and settingsRoute ? "load" : "")) as shape SettingsView
-  resource domainsData = domainsView((session.signedIn and domainsRoute and not validatorRoute ? "sample" : "")) as shape DomainsView
+  derive domainId = (current.name == "domains" ? "" : current.params.id)
+  derive domainTabName = (current.name == "domainTab" ? current.params.tab : "overview")
+  resource domainsData = domainsView((session.signedIn and domainsRoute and not validatorRoute ? session.project : ""), domainId, domainTabName) as shape DomainsView
   resource validatorData = validatorUsage((session.signedIn and validatorRoute ? session.project : ""), current.params.id, searchParam(current, "period")) as shape ValidatorUsage
   resource agentsData = agentsView((session.signedIn and agentsRoute ? session.project : "")) as shape AgentsView
   resource recordData = record((session.signedIn and current.name == "record" ? session.project : ""), current.params.id) as shape RecordDetails
@@ -1061,6 +1064,8 @@ component Ui
       refresh planningDraft
     else
       refresh documentData
+  action retryDomains
+    refresh domainsData
   action retryBoard
     refresh boardData
   action retryRecord
@@ -1245,7 +1250,7 @@ component Ui
               if validatorRoute
                 ValidatorUsageScreen(data=validatorData, projectQuery=projectQuery, id=current.params.id)
               else
-                DomainsScreen(data=domainsData, projectQuery=projectQuery, wide=wide, mode=current.name, id=(current.name == "domains" ? "" : current.params.id), tab=(current.name == "domainTab" ? current.params.tab : "overview"))
+                DomainsScreen(data=domainsData, loading=pending(domainsData), projectQuery=projectQuery, id=domainId, tab=domainTabName, retry=retryDomains)
             else if agentsRoute
               if current.name != "agents"
                 link class=NavLink href=(path("agents") + projectQuery) align-self="start"
@@ -2786,18 +2791,12 @@ component ReleaseScreen
         else
           Dependencies(links=data.dependencies, projectQuery=projectQuery)
 
-component DomainDraftNote
-  view
-    row gap=12 align-items="center" flex-wrap="wrap" background-color="amber-wash" border-radius=12 padding=12
-      text "Draft" font-size=13 font-weight=600 color="amber-ink" background-color="surface" border-radius=999 padding-left=10 padding-right=10 padding-top=4 padding-bottom=4
-      text "This screen is a sketch with sample data. Nothing here is connected yet and nothing is saved." color="amber-ink" font-size=14 overflow-wrap="anywhere" flex=1 min-width=0
-
 component DomainCardView
   props
     card: DomainCard
     projectQuery: string
   view
-    link href=(path("domainPage", card.id) + projectQuery) class=Card padding=20 min-width=0 flex="1 1 280px" testId=`domain-card-${card.id}`
+    link href=(path("domainPage", card.id) + projectQuery) aria-label=card.title class=Card padding=20 min-width=0 flex="1 1 280px" testId=`domain-card-${card.id}`
       column gap=12 min-width=0
         row gap=12 align-items="center" min-width=0
           text card.icon font-size=22 width=28 aria-hidden="true"
@@ -2823,13 +2822,14 @@ component DomainList
       for item in items key=item.key
         row gap=12 align-items="center" justify-content="space-between" padding-top=10 padding-bottom=10 border-top-width=1 border-top-style="dashed" border-top-color="border" min-width=0 flex-wrap="wrap"
           text item.title overflow-wrap="anywhere" min-width=0 flex="1 1 200px"
-          text item.meta color="ink-2" font-size=13 font-weight=600 background-color="ground" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3
+          text item.meta min-width=0 max-width="100%" overflow-wrap="anywhere" color="ink-2" font-size=13 font-weight=600 background-color="ground" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3
 
 component DomainDashboard
   props
     detail: DomainDetail
     tab: string
     projectQuery: string
+    retry: action
   derive tabs = [NavEntry(id="overview", label="Overview", href=path("domainPage", detail.id) + projectQuery), NavEntry(id="tasks", label="Tasks", href=path("domainTab", detail.id, "tasks") + projectQuery), NavEntry(id="roadmap", label="Roadmap", href=path("domainTab", detail.id, "roadmap") + projectQuery), NavEntry(id="decisions", label="Decisions", href=path("domainTab", detail.id, "decisions") + projectQuery), NavEntry(id="goals", label="Goals", href=path("domainTab", detail.id, "goals") + projectQuery), NavEntry(id="memory", label="Memory", href=path("domainTab", detail.id, "memory") + projectQuery), NavEntry(id="usage", label="Usage", href=path("domainTab", detail.id, "usage") + projectQuery), NavEntry(id="config", label="Config", href=path("domainTab", detail.id, "config") + projectQuery)]
   view
     column gap=16 min-width=0 testId="domain-dashboard"
@@ -2837,15 +2837,17 @@ component DomainDashboard
         for entry in tabs key=entry.id
           link class=NavLink href=entry.href aria-current=(entry.id == tab ? "page" : "false") background-color=(entry.id == tab ? "accent-wash" : "surface") color=(entry.id == tab ? "accent-ink" : "ink-2") font-weight=(entry.id == tab ? 600 : 500) padding-left=14 padding-right=14 testId=`domain-tab-${entry.id}`
             text entry.label
-      if tab == "tasks"
+      if detail.readError
+        ReadMessage(loading=false, rule="Some domain data is unavailable.", next="", retry=retry)
+      if tab == "tasks" and not detail.readError
         DomainList(title="Tasks", note="Items of this domain on the board, by state.", items=detail.tasks, empty="No tasks in this domain yet.")
-      else if tab == "roadmap"
+      else if tab == "roadmap" and not detail.readError
         DomainList(title="Roadmap", note="Phases, epics and releases of this domain.", items=detail.roadmap, empty="No roadmap items in this domain yet.")
-      else if tab == "decisions"
+      else if tab == "decisions" and not detail.readError
         DomainList(title="Decisions", note="Decisions that apply to this domain.", items=detail.decisions, empty="No decisions for this domain yet.")
-      else if tab == "goals"
+      else if tab == "goals" and not detail.readError
         DomainList(title="Goals", note="What this domain is meant to achieve, and how it is going.", items=detail.goals, empty="No goals for this domain yet.")
-      else if tab == "memory"
+      else if tab == "memory" and not detail.readError
         DomainList(title="Memory", note="Notes this domain keeps for its agents. Only approved notes are given to them.", items=detail.memory, empty="No memory notes for this domain yet.")
       else if tab == "config"
         column class=Card padding=20 gap=12 min-width=0 testId="domain-config"
@@ -2856,19 +2858,25 @@ component DomainDashboard
               text row.value font-family="ui-monospace" font-size=14 overflow-wrap="anywhere"
           text "Credential names are shown here. Their values are never stored by HBoard." color="ink-3" font-size=14 overflow-wrap="anywhere"
           text "Read only for now. Change the domain in .hboard/domains.yaml." color="ink-3" font-size=14 overflow-wrap="anywhere"
-      else
+      else if tab == "overview"
         row gap=16 flex-wrap="wrap" min-width=0 class=Card padding=20 testId="domain-overview"
           for stat in detail.stats key=stat.key
-            AgentStat(label=stat.label, value=stat.value, mono=false)
+            column gap=2 flex="1 1 96px" min-width=0
+              text stat.label font-size=12 font-weight=600 color="ink-3"
+              text stat.value overflow-wrap="anywhere" testId=`domain-count-${stat.key}`
         column class=Card padding=20 gap=8 min-width=0
           text "When is an item ready, and when is it done?" role="heading" aria-level=2 font-size=16 font-weight=600
           text `Ready: ${detail.ready}` overflow-wrap="anywhere"
           text `Done: ${detail.done}` overflow-wrap="anywhere"
-        DomainList(title="Goals", note="", items=detail.goals, empty="No goals for this domain yet.")
-        DomainList(title="Latest decisions", note="", items=detail.decisions, empty="No decisions for this domain yet.")
+        if not detail.readError
+          DomainList(title="Waiting for you", note="", items=detail.waiting, empty="Nothing is waiting for you in this domain.")
+          DomainList(title="Goals", note="", items=detail.goals, empty="No goals for this domain yet.")
+          DomainList(title="Decisions", note="", items=detail.decisions, empty="No decisions for this domain yet.")
         if detail.hasDocuments
           link class=NavLink href=(path("product") + projectQuery) align-self="start" testId="domain-documents"
             text "Open product documents and theme"
+      else if not detail.readError
+        text "This domain section could not be found." role="status"
 
 component ValidatorUsageScreen
   props
@@ -2910,15 +2918,18 @@ component DomainsScreen
   props
     data: DomainsView
     projectQuery: string
-    wide: bool
-    mode: string
+    loading: bool
     id: string
     tab: string
+    retry: action
   view
     column gap=16 min-width=0 width="100%" testId="domains-screen"
-      DomainDraftNote()
-      if mode == "domains"
+      if loading or not data.ok
+        ReadMessage(loading=loading, rule="Domains are unavailable.", next="", retry=retry)
+      else if id == ""
         PlanningHeading(title="Domains", subtitle="Areas of the project, each with its own work, memory, goals and rules.", href="", actionLabel="")
+        if data.cards.length == 0
+          text "No domains are available in this project." role="status"
         row gap=16 flex-wrap="wrap" min-width=0
           for card in data.cards key=card.id
             DomainCardView(card=card, projectQuery=projectQuery)
@@ -2928,7 +2939,7 @@ component DomainsScreen
             link class=NavLink href=(path("domains") + projectQuery) align-self="start"
               text "All domains"
             PlanningHeading(title=detail.title, subtitle=detail.summary, href="", actionLabel="")
-            DomainDashboard(detail=detail, tab=tab, projectQuery=projectQuery)
+            DomainDashboard(detail=detail, tab=tab, projectQuery=projectQuery, retry=retry)
           case none
             column class=Card padding=20 gap=8
               text "This domain could not be found." role="status" overflow-wrap="anywhere"

@@ -2074,3 +2074,12 @@ until another valid declaration arrives. This is not process health.
 The browser check uses a disposable daemon and its unmodified HTTP
 responses, and verifies that the metadata disappears after restart.
 See [PL-135](notes/PL-135-runner-metadata.md).
+
+## DN-350 — Domains display catalog counts and use filtered owner reads
+
+The domain and section are URL path parameters. The catalog is authoritative
+for overview counts; visible lists cannot reconstruct those counts because
+memberships overlap and some records are not visible in lists. Usage totals
+come from the existing 30-UTC-day usage response. The domain section never
+writes to the daemon or changes filtering on other screens. See the
+[Domains verification notes](notes/PL-103-domains-real.md).
