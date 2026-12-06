@@ -135,6 +135,7 @@ impl Fixture {
                 "fixed".into(),
                 Limits {
                     daily_starts: 2,
+                    daily_tokens: None,
                     cooldown_seconds: 10,
                     consecutive_failures: 2,
                 },

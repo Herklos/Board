@@ -57,6 +57,8 @@ pub struct Instance {
     pub domains: Option<Vec<String>>,
     /// Explicit T3 project and model for this instance.
     pub t3_target: Option<super::t3::Target>,
+    /// Optional `OpenCode` active-turn duration, in seconds.
+    pub max_seconds: Option<i64>,
 }
 
 /// Refusal and exact owner-facing opt-in text.
@@ -189,6 +191,19 @@ impl Config {
 }
 
 impl Instance {
+    pub(super) fn opencode_max_seconds(&self, name: &str) -> Result<u64, &'static str> {
+        match self.max_seconds {
+            None => Ok(super::opencode::DEFAULT_MAX_SECONDS),
+            Some(seconds) if self.kind.as_deref().unwrap_or(name) == "opencode" => {
+                u64::try_from(seconds)
+                    .ok()
+                    .filter(|seconds| (1..=600).contains(seconds))
+                    .ok_or("E-RUN-004")
+            }
+            Some(_) => Err("E-RUN-004"),
+        }
+    }
+
     pub(super) fn validate_endpoint(&self) -> Result<(), &'static str> {
         let instance = self;
         if instance.domains.as_ref().is_some_and(|domains| {
@@ -224,9 +239,10 @@ pub(super) fn granted_tools(cwd: &Path, role: &str) -> Result<Vec<String>, &'sta
 }
 
 pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
-    for instance in config.adapters.values() {
+    for (name, instance) in &config.adapters {
         instance.validate_endpoint()?;
         instance.billing_mode()?;
+        instance.opencode_max_seconds(name)?;
     }
     let mut roles = Vec::new();
     for (project, mappings) in config.projects {
@@ -244,6 +260,11 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
             }
             let instance = config.adapters.get(&mapping.adapter).ok_or("E-RUN-005")?;
             let mode = instance.guard(&mapping)?;
+            if mapping.limits.daily_tokens.is_some_and(|tokens| {
+                tokens <= 0 || instance.kind.as_deref().unwrap_or(&mapping.adapter) != "opencode"
+            }) {
+                return Err("E-RUN-006");
+            }
             if instance.domains.is_some() && !mapping.domains.is_empty() {
                 return Err("E-RUN-070");
             }

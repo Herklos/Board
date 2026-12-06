@@ -1,3 +1,9 @@
+PL-133 adds an OpenCode turn deadline and optional per-role UTC token budget.
+The runner defers exhausted roles and aborts active turns at the observed
+limit; neither guard changes board lease ownership. Reported cost is logged
+only. This is verified against a fake server; real-server verification is
+tracked by PL-94b (DN-331–333).
+
 PL-112 phases B and C: one T3 restart with no active thread kept threads, settings and sessions (the application's own session was replaced) and cost about nine seconds; a leased fixture became `needs_check` on daemon restart; the duration limit hit live (`E-RUN-137`, host `interrupted`) on paid turn five of six, with the third client reused and no fourth. See [the run report](notes/PL-112-t3-run.md#phases-b-and-c--restart-and-duration-limit-2026-12-06), DN-313 and DN-314. Restart with an active thread, model-side stop and unattended cost guards remain open.
 
 PL-112 phase A rerun 8 established that the previous writer client fails

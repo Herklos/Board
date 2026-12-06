@@ -1,3 +1,30 @@
+## DN-333 — Turn status does not establish a board lease outcome
+
+The runner has the adapter session and a role-level queue offer, not the
+agent's item lease or submission result. Keep `ended done` as a turn-level
+label until the runner has authoritative lease information without another
+network call. See [known gaps](KNOWN_GAPS.md#opencode-turn-status-and-board-leases).
+
+## DN-332 — OpenCode admission budgets reported tokens, not money
+
+`limits.daily_tokens` is optional and per role. At or above the cap, defer
+the start without consuming a start attempt or tripping the consecutive
+failure breaker. On an active turn, request abort and close with `E-RUN-140`.
+Persist observed usage increments in a private ledger alongside adapter
+state. The UTC observation day resets the total, while per-message
+high-water marks prevent recounting a reused session or a restarted runner.
+Use reported input, output, reasoning and cache tokens; prefer cumulative
+step usage when present. Reported monetary cost is a diagnostic only.
+
+## DN-331 — OpenCode active turns have an independent deadline
+
+`adapters.<name>.max_seconds` accepts 1–600 seconds for OpenCode and defaults
+to 600. The deadline covers prompt delivery and active observation, including
+human waits, but excludes cold server startup. Recovered turns use the
+durable start time when available. At the deadline the runner issues a bounded
+abort request and records `E-RUN-139` locally. This does not establish that the
+provider has stopped acting or that a board lease has been released.
+
 ## DN-314 — PL-112 verifies the runner duration limit against the host
 
 At `max_seconds` the runner requests one interrupt and ends the session

@@ -1,5 +1,17 @@
 # KNOWN GAPS — review findings, all open at start of fix plan
 
+## OpenCode turn status and board leases
+
+`ended done` reports that the adapter observed a turn finish, not that a
+leased board step was released or accepted. The runner's queue view is an
+aggregate count and does not expose the session's lease or submission
+outcome locally. Confirm task completion on the board.
+
+The duration and reported-token guards are verified with a loopback fake
+server. Real-server behavior remains for PL-94b. Usage can be reported late
+or omitted, so a turn can overshoot the token budget; reported cost is not
+a spend limit. An abort response is not proof of provider-side termination.
+
 ## T3 OAuth client lifecycle
 
 Each runner run that pairs without `oauth_client_id_env` registers a client

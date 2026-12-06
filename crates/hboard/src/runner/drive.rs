@@ -13,7 +13,7 @@ use std::{
 
 const TICK: Duration = Duration::from_millis(250);
 
-struct WallClock;
+pub(super) struct WallClock;
 
 impl Clock for WallClock {
     fn unix_seconds(&self) -> u64 {
@@ -323,6 +323,14 @@ fn run_until_stopped(root: PathBuf, plan: config::Plan, stop: &AtomicBool) -> io
                 &role.queue_key().project,
                 &role.queue_key().role,
             );
+            let max_seconds = instance.opencode_max_seconds(&name).map_err(error)?;
+            let recovered_at = role.store.as_ref().and_then(|store| {
+                store
+                    .intent
+                    .as_ref()
+                    .filter(|_| resume)
+                    .map(|intent| intent.at)
+            });
             let mut adapter = opencode::OpenCode::new(opencode::Settings {
                 domains: instance.domains.as_ref().map(|domains| domains.join(",")),
                 state_path,
@@ -340,6 +348,11 @@ fn run_until_stopped(root: PathBuf, plan: config::Plan, stop: &AtomicBool) -> io
             .and_then(|adapter| {
                 Ok(adapter
                     .with_role_reload()
+                    .with_guards(
+                        max_seconds,
+                        role.limits.daily_tokens.and_then(|n| u64::try_from(n).ok()),
+                        recovered_at,
+                    )
                     .with_lifecycle(lifecycle.clone()?))
             })
             .map_err(|reason| error(reason.queue_code()))?;

@@ -5,6 +5,7 @@ mod routes;
 pub(super) mod state;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 use std::fmt;
 use std::net::{Ipv4Addr, TcpListener};
@@ -20,6 +21,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{Adapter, Billing, Capabilities, Failure, SessionRef, StartSpec, Status};
 pub(super) use admission::DrivenAdapter;
+pub(super) use usage::LIMIT as TOKEN_LIMIT;
 
 /// `OpenCode` version verified by the PL-87 probe.
 pub const VERSION: &str = "1.19.6";
@@ -35,6 +37,9 @@ const JOURNAL: Failure = Failure::OpenCode("E-RUN-036 OpenCode permission journa
 const RECOVERY: Failure = Failure::OpenCode("E-RUN-037 OpenCode session recovery is ambiguous");
 const TIMEOUT: Duration = Duration::from_secs(120);
 const TICK: Duration = Duration::from_millis(100);
+const GUARD_IO: Duration = Duration::from_secs(2);
+const DURATION_LIMIT: Failure = Failure::OpenCode("E-RUN-139");
+pub(super) const DEFAULT_MAX_SECONDS: u64 = 600;
 const CAPACITY: Failure = Failure::OpenCode("E-RUN-090 OpenCode waiting for server capacity");
 const LIFECYCLE_CONFIG: Failure =
     Failure::OpenCode("E-RUN-091 OpenCode lifecycle configuration invalid");
@@ -184,9 +189,18 @@ pub struct OpenCode {
     lifecycle: Lifecycle,
     idle_since: Option<Instant>,
     sampled_at: Option<Instant>,
-    waiting_for_slot: bool,
+    deferred: Option<Deferral>,
     reserved: Option<Arc<Slot>>,
     reload_roles: bool,
+    max_seconds: u64,
+    daily_tokens: Option<u64>,
+    deadline: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Deferral {
+    Capacity,
+    Budget,
 }
 
 impl fmt::Debug for OpenCode {
@@ -312,6 +326,9 @@ impl OpenCode {
         self.server = Some(server);
         if resume {
             self.session.clone_from(&session);
+            if session.is_some() && self.deadline.is_none() {
+                self.arm_deadline(0);
+            }
             Ok(Recovery::Session(session.map(SessionRef)))
         } else {
             self.idle = session;
@@ -357,14 +374,101 @@ impl OpenCode {
             lifecycle: Lifecycle::default(),
             idle_since: None,
             sampled_at: None,
-            waiting_for_slot: false,
+            deferred: None,
             reserved: None,
+            max_seconds: DEFAULT_MAX_SECONDS,
+            daily_tokens: None,
+            deadline: None,
         })
     }
 
     pub(super) fn with_lifecycle(mut self, lifecycle: Lifecycle) -> Self {
         self.lifecycle = lifecycle;
         self
+    }
+
+    pub(super) fn with_guards(
+        mut self,
+        max_seconds: u64,
+        daily_tokens: Option<u64>,
+        recovered_at: Option<u64>,
+    ) -> Self {
+        self.max_seconds = max_seconds;
+        self.daily_tokens = daily_tokens;
+        if let Some(at) = recovered_at {
+            self.arm_deadline(Self::unix_seconds().saturating_sub(at));
+        }
+        self
+    }
+
+    fn unix_seconds() -> u64 {
+        use super::Clock as _;
+        super::drive::WallClock.unix_seconds()
+    }
+
+    fn arm_deadline(&mut self, elapsed: u64) {
+        self.deadline =
+            Some(Instant::now() + Duration::from_secs(self.max_seconds.saturating_sub(elapsed)));
+    }
+
+    fn usage_path(&self) -> PathBuf {
+        self.settings.state_path.with_extension("usage.json")
+    }
+
+    fn check_budget(&self) -> Result<(), Failure> {
+        if self.daily_tokens.is_some() {
+            usage::Usage::load(&self.usage_path())?
+                .check(Self::unix_seconds(), self.daily_tokens)?;
+        }
+        Ok(())
+    }
+
+    fn record_usage(&self, id: &str, messages: &Value) -> Result<(), Failure> {
+        let path = self.usage_path();
+        let now = Self::unix_seconds();
+        let mut usage = usage::Usage::load(&path)?;
+        let cost = usage.record(&path, now, id, messages)?;
+        if cost > 0.0 && cost.is_finite() {
+            self.log(&format!("OpenCode usage reported cost={cost}"));
+        }
+        usage.check(now, self.daily_tokens)
+    }
+
+    fn send_active_turn(&mut self, id: &str, text: &str) -> Result<(), Failure> {
+        self.arm_deadline(0);
+        let deadline = self.deadline.ok_or(CONFIG)?;
+        let server = self.server.as_mut().ok_or(LAUNCH)?;
+        match self.runtime.block_on(async {
+            tokio::time::timeout_at(deadline.into(), server.send_turn(id, text)).await
+        }) {
+            Ok(Err(failure)) => {
+                self.end_guarded_turn(&SessionRef(id.to_owned()), failure);
+                Err(failure)
+            }
+            // Return the session so the runner can durably close it on the next tick.
+            Ok(Ok(())) | Err(_) => Ok(()),
+        }
+    }
+
+    fn end_guarded_turn(&mut self, session: &SessionRef, reason: Failure) -> Status {
+        let aborted = self.server.as_ref().is_some_and(|server| {
+            self.runtime.block_on(async {
+                matches!(
+                    tokio::time::timeout(GUARD_IO, server.abort(&session.0)).await,
+                    Ok(Ok(()))
+                )
+            })
+        });
+        if aborted {
+            self.idle = self.session.take();
+            self.idle_since = Some((self.lifecycle.now)());
+        } else {
+            self.log("OpenCode guard abort unconfirmed");
+            self.server = None;
+            self.session = None;
+        }
+        self.deadline = None;
+        Status::Failed(reason)
     }
 
     fn log(&self, message: &str) {
@@ -374,11 +478,11 @@ impl OpenCode {
     fn acquire(&mut self) -> Result<Arc<Slot>, Failure> {
         match self.lifecycle.acquire() {
             Ok(slot) => {
-                self.waiting_for_slot = false;
+                self.deferred = None;
                 Ok(Arc::new(slot))
             }
             Err(reason) => {
-                if !self.waiting_for_slot {
+                if self.deferred != Some(Deferral::Capacity) {
                     let id = &self.settings.id;
                     let role = if !id.contains(&self.settings.hboard_token)
                         && id.len() <= 128
@@ -393,7 +497,7 @@ impl OpenCode {
                     self.log(&format!(
                         "E-RUN-090 OpenCode waiting for server capacity role={role}"
                     ));
-                    self.waiting_for_slot = true;
+                    self.deferred = Some(Deferral::Capacity);
                 }
                 Err(reason)
             }
@@ -520,6 +624,7 @@ impl Adapter for OpenCode {
         {
             return Err(CONFIG);
         }
+        self.check_budget()?;
         if self.reload_roles {
             // Role declarations are read again before every session. OpenCode reads
             // its permissions once at launch, so a changed rule set needs a new server.
@@ -550,8 +655,7 @@ impl Adapter for OpenCode {
             }
             server.reconcile = false;
             self.session = Some(id.clone());
-            self.runtime
-                .block_on(server.send_turn(&id, spec.initial_text))?;
+            self.send_active_turn(&id, spec.initial_text)?;
             return Ok(SessionRef(id));
         }
         let listed = self.runtime.block_on(server.get(routes::SESSIONS))?;
@@ -570,6 +674,7 @@ impl Adapter for OpenCode {
             }
             server.reconcile = true;
             self.session = Some(id.clone());
+            self.arm_deadline(0);
             return Ok(SessionRef(id));
         }
         let created = self
@@ -580,8 +685,7 @@ impl Adapter for OpenCode {
             return Err(PROTOCOL);
         }
         self.session = Some(id.clone());
-        self.runtime
-            .block_on(server.send_turn(&id, spec.initial_text))?;
+        self.send_active_turn(&id, spec.initial_text)?;
         Ok(SessionRef(id))
     }
 
@@ -590,16 +694,68 @@ impl Adapter for OpenCode {
         if self.stopped {
             self.stopped = false;
             self.idle = self.session.take();
+            self.deadline = None;
             return Ok(Status::Done);
         }
-        self.ensure_server()?;
+        let deadline = self.deadline.ok_or(CONFIG)?;
+        if Instant::now() >= deadline {
+            return Ok(self.end_guarded_turn(session, DURATION_LIMIT));
+        }
+        if self.check_budget() == Err(TOKEN_LIMIT) {
+            return Ok(self.end_guarded_turn(session, TOKEN_LIMIT));
+        }
         let server = self.server.as_mut().ok_or(LAUNCH)?;
-        let status = self
-            .runtime
-            .block_on(server.observe(&session.0, &self.settings.journal))?;
+        let journal = &self.settings.journal;
+        let track_active_usage = self.daily_tokens.is_some();
+        let result = self.runtime.block_on(async {
+            tokio::time::timeout_at(deadline.into(), async {
+                let mut messages = None;
+                let observe = server.observe(&session.0, journal, &mut messages);
+                let status = if track_active_usage {
+                    tokio::time::timeout(GUARD_IO, observe)
+                        .await
+                        .unwrap_or(Err(TRANSPORT))
+                } else {
+                    observe.await
+                };
+                let usage = if messages.is_some() {
+                    Ok(messages)
+                } else if track_active_usage
+                    || matches!(status, Ok(Status::Done | Status::Failed(_)))
+                {
+                    let route = routes::messages(&session.0);
+                    tokio::time::timeout(GUARD_IO, server.get(&route))
+                        .await
+                        .map_err(|_elapsed| TRANSPORT)
+                        .and_then(|result| result.map(Some))
+                } else {
+                    Ok(None)
+                };
+                (status, usage)
+            })
+            .await
+        });
+        let Ok((status, usage)) = result else {
+            return Ok(self.end_guarded_turn(session, DURATION_LIMIT));
+        };
+        let usage = usage.and_then(|messages| {
+            messages.map_or(Ok(()), |messages| self.record_usage(&session.0, &messages))
+        });
+        if usage == Err(usage::LIMIT) {
+            return Ok(self.end_guarded_turn(session, usage::LIMIT));
+        }
+        let server = self.server.as_mut().ok_or(LAUNCH)?;
+        if self.daily_tokens.is_some() {
+            if usage.is_err() {
+                server.reconcile = true;
+            }
+            usage?;
+        }
+        let status = status?;
         if matches!(status, Status::Done | Status::Failed(_)) {
             self.idle = self.session.take();
             self.idle_since = Some((self.lifecycle.now)());
+            self.deadline = None;
             server.reconcile = false;
         }
         Ok(status)
@@ -908,7 +1064,12 @@ impl Server {
         self.reconcile = true;
     }
 
-    async fn observe(&mut self, id: &str, journal: &Path) -> Result<Status, Failure> {
+    async fn observe(
+        &mut self,
+        id: &str,
+        journal: &Path,
+        messages: &mut Option<Value>,
+    ) -> Result<Status, Failure> {
         if self.stream.is_none() {
             if Instant::now() < self.reconnect_at {
                 return Ok(Status::Working);
@@ -940,7 +1101,7 @@ impl Server {
             }
         }
         if self.reconcile {
-            return self.snapshot(id).await;
+            return self.snapshot(id, messages).await;
         }
         if self.waiting_for_human {
             Ok(Status::WaitingForHuman)
@@ -1001,7 +1162,11 @@ impl Server {
         Ok(())
     }
 
-    async fn snapshot(&mut self, id: &str) -> Result<Status, Failure> {
+    async fn snapshot(
+        &mut self,
+        id: &str,
+        observed: &mut Option<Value>,
+    ) -> Result<Status, Failure> {
         let statuses = self.get(routes::STATUS).await?;
         let states = statuses.as_object().ok_or(PROTOCOL)?;
         if states
@@ -1015,7 +1180,7 @@ impl Server {
         if id_of(&session)? != id {
             return Err(PROTOCOL);
         }
-        let messages = self.get(&routes::messages(id)).await?;
+        let messages = observed.insert(self.get(&routes::messages(id)).await?);
         let messages = messages.as_array().ok_or(PROTOCOL)?;
         if let Some(info) = messages
             .last()

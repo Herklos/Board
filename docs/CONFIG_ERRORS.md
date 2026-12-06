@@ -124,9 +124,9 @@ URLs, or parser details.
 | E-RUN-001 | Owner home, runner configuration, or stop marker is inaccessible. |
 | E-RUN-002 | Runner YAML does not match the closed configuration schema. |
 | E-RUN-003 | Adapter or queue URL is not a bare HTTP(S) origin. Put no credentials, query, fragment, or path in it. |
-| E-RUN-004 | An adapter secret or OAuth client ID reference is not an environment variable name. |
+| E-RUN-004 | An adapter secret or OAuth client ID reference is not an environment variable name, or `max_seconds` is not an OpenCode adapter setting in the range 1–600. |
 | E-RUN-005 | Mapping has an unknown adapter, invalid identifier, or non-absolute working directory. |
-| E-RUN-006 | A role limit is zero. |
+| E-RUN-006 | A role limit is zero, or `daily_tokens` is not a positive integer on a role mapped to OpenCode. |
 | E-RUN-007 | The working directory's role declaration is unreadable, malformed, or missing the mapped role. |
 | E-RUN-010 | Role mapping is missing a valid `model_family`. |
 | E-RUN-011 | Queue token reference is missing or invalid, or the referenced environment variable does not contain a usable token. |
@@ -171,7 +171,7 @@ URLs, or parser details.
 | E-RUN-070 | Instance domains are empty, malformed, or conflict with mapping domains. |
 | E-RUN-071 | The daemon did not confirm the requested agent scope. |
 | E-RUN-072 | The agent scope was confirmed, but the launcher cannot forward it. |
-| E-RUN-100 | The runner could not establish its private runtime directories. |
+| E-RUN-100 | The runner could not establish its private runtime storage or read/write the private OpenCode usage ledger. |
 | E-RUN-101 | The durable intent and quota record is unreadable, invalid, or has an unknown version. Quota is not reset. |
 | E-RUN-102 | The runner could not atomically update its durable intent and quota record. |
 | E-RUN-104 | A previous start has an unknown outcome. It remains charged against quota and the role observes its cooldown. |
@@ -198,3 +198,5 @@ URLs, or parser details.
 | E-RUN-136 | T3 OAuth revocation failed or a single same-bearer MCP probe did not return HTTP `401` (warning). The runner preserves its original exit result and does not retry. The owner can follow PL-113 for manual cleanup. |
 | E-RUN-137 | The T3 session reached its local duration limit (warning). The runner requests interruption and ends the session locally without confirming or recording a stop. Later work must launch a new thread. |
 | E-RUN-138 | T3 rejected an OAuth authorization or token request using the configured client. Check the client registration, redirect URI, and pairing credential. The runner does not register a replacement. |
+| E-RUN-139 | An OpenCode turn reached the adapter's `max_seconds` limit (default 600). The runner requests abort and closes the turn locally even if abort is not confirmed. |
+| E-RUN-140 | The OpenCode role reached `limits.daily_tokens`. The runner defers new turns until the next UTC day and requests abort if it observes the limit during a turn. |

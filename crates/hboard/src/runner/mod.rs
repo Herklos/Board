@@ -207,6 +207,8 @@ pub trait Clock {
 pub struct Limits {
     /// Maximum attempts in a UTC day.
     pub daily_starts: u64,
+    /// Optional maximum reported `OpenCode` tokens in a UTC day.
+    pub daily_tokens: Option<i64>,
     /// Time before retry after a failure.
     pub cooldown_seconds: u64,
     /// Consecutive failures before tripping the breaker.
@@ -217,6 +219,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             daily_starts: 20,
+            daily_tokens: None,
             cooldown_seconds: 300,
             consecutive_failures: 3,
         }
@@ -429,6 +432,7 @@ impl RoleRunner {
                         .saturating_add(self.limits.cooldown_seconds);
                     Event::Done
                 }
+                Ok(Status::Failed(opencode::TOKEN_LIMIT)) => Event::Failed(opencode::TOKEN_LIMIT),
                 Ok(Status::Failed(reason)) => self.failed(clock.unix_seconds(), reason),
                 // A failed observation is not evidence that the session ended.
                 Err(_) | Ok(Status::Working | Status::WaitingForHuman) => {

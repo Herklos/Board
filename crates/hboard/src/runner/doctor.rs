@@ -351,7 +351,28 @@ async fn inspect_with_path(path: &Path, owner_path: Option<&OsStr>) -> Vec<Check
 }
 
 fn append_validation(config: config::Config, checks: &mut Vec<Check>) {
+    for (instance_name, instance) in &config.adapters {
+        let is_opencode = instance.kind.as_deref().unwrap_or(instance_name) == "opencode";
+        let name = display_name(instance_name);
+        match instance.opencode_max_seconds(instance_name) {
+            Ok(seconds) if is_opencode => checks.push(check(
+                Level::Info,
+                format!("runner {name} max_seconds={seconds}"),
+            )),
+            Err(code) => checks.push(check(
+                Level::Fail,
+                format!("{code}: runner {name} max_seconds"),
+            )),
+            Ok(_) => {}
+        }
+    }
     for (project, role, limits) in config.role_limits() {
+        if let Some(tokens) = limits.daily_tokens {
+            checks.push(check(
+                Level::Info,
+                format!("runner {project}/{role}: daily_tokens={tokens}"),
+            ));
+        }
         checks.push(check(
             Level::Info,
             format!(
@@ -768,6 +789,27 @@ mod tests {
         assert!(checks.iter().any(|c| c.level == Level::Info
             && c.subject
                 == "runner p/r: daily_starts=20, cooldown_seconds=300, consecutive_failures=3"));
+    }
+
+    #[test]
+    fn validates_opencode_guards_without_probes() {
+        for (seconds, tokens, expected) in [
+            (0, 10, "E-RUN-004"),
+            (601, 10, "E-RUN-004"),
+            (1, 0, "E-RUN-006"),
+            (600, -1, "E-RUN-006"),
+        ] {
+            let config = config::Config::parse(&format!(
+                "adapters: {{local: {{kind: opencode, url: 'http://localhost', billing: local, max_seconds: {seconds}}}}}\n\
+                 projects:\n  p:\n    r: {{adapter: local, harness: opencode, cwd: /unused, team: t, \
+                 model_family: local, acknowledged_untested: true, limits: {{daily_tokens: {tokens}}}}}"
+            )).unwrap();
+            let mut checks = Vec::new();
+            append_validation(config, &mut checks);
+            assert!(checks.iter().any(
+                |finding| finding.level == Level::Fail && finding.subject.starts_with(expected)
+            ));
+        }
     }
 
     #[tokio::test]
