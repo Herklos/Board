@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { chromium } from '../.exact/node_modules/playwright-core/index.mjs';
 import { pairForTest } from './native-pair';
 import { withWorld } from './world';
+import { traceBrowser } from './trace-browser';
 
 await withWorld('solo-day', async world => {
   const home = join(world.folder, 'home');
@@ -82,6 +83,7 @@ await withWorld('solo-day', async world => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME, headless: true });
   try {
     const page = await browser.newPage({ reducedMotion: 'reduce' });
+    await traceBrowser(browser, [page], world.url);
     await pairForTest(page, world.pairLink('Real loop check'));
     for (const width of [160, 320, 768, 1280]) {
       await page.setViewportSize({ width, height: 900 });
@@ -92,7 +94,8 @@ await withWorld('solo-day', async world => {
       await page.getByText('0 submitted, ' + item.continues + ' rounds without progress', { exact: true }).waitFor();
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.goto(world.url + '/app/');
-      const section = page.getByTestId('stuck-sessions');
+      await page.getByTestId('stuck-sessions').getByTestId('inbox-stuck:0').click();
+      const section = page.getByTestId('inbox-detail');
       await section.getByText(item.evidence, { exact: true }).waitFor();
       await section.getByText('Step ' + step_id, { exact: true }).waitFor();
       const record = section.getByRole('link', { name: 'Record ' + record_id, exact: true });

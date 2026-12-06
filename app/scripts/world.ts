@@ -166,6 +166,9 @@ class World {
     assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(this.origin), 'Fixture daemon did not announce a loopback address: ' +
       this.origin + ' ' + await Bun.file(join(this.folder, 'daemon.log')).text());
     this.secret = (await Bun.file(join(this.home, '.hboard/ui-secret')).text()).trim();
+    if (process.env.HBOARD_E2E_TRACE === '1') {
+      console.log(JSON.stringify({ daemonPid: this.daemon.pid, port: Number(new URL(this.origin).port) }));
+    }
   }
 
   async failureLog() {
@@ -206,6 +209,9 @@ class World {
       signal: AbortSignal.timeout(8000),
     });
     const payload = await response.json();
+    if (process.env.HBOARD_E2E_TRACE === '1') {
+      console.log(JSON.stringify({ fixtureMethod: body ? 'POST' : 'GET', status: response.status }));
+    }
     assert(response.ok && payload.ok !== false,
       `Fixture request ${path.split('?')[0]} returned ${response.status} ${payload.error?.code ?? ''}`);
     return payload;
@@ -434,6 +440,15 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
         const rolesPath = join(path, '.hboard/roles.yaml');
         const example = Bun.YAML.parse(await readFile(rolesPath, 'utf8')) as { roles: Record<string, unknown> };
         await writeFile(rolesPath, JSON.stringify({ ...example, roles: { ...example.roles, ...roles, ...coordinator } }));
+        if (coordinator) {
+          // Question escalation must pass both the role and the item's domain grant.
+          const domainsPath = join(path, '.hboard/domains.yaml');
+          const catalog = Bun.YAML.parse(await readFile(domainsPath, 'utf8')) as {
+            default_domain: string; domains: Record<string, { grants: { tools: string[] } }>;
+          };
+          catalog.domains[catalog.default_domain].grants.tools.push('coordinate');
+          await writeFile(domainsPath, JSON.stringify(catalog));
+        }
       }
       const dbPath = join(path, 'board.db');
       if (name === 'degraded-all' && project === 'alpha') {
