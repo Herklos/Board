@@ -28,6 +28,36 @@ impl DrivenAdapter {
         }
     }
 
+    pub(in crate::runner) fn declaration(
+        &mut self,
+    ) -> Option<(&'static str, Option<&'static str>)> {
+        let Self::OpenCode(adapter) = self else {
+            return None;
+        };
+        let Some(server) = &mut adapter.server else {
+            return Some(("down", None));
+        };
+        if let Some(child) = &mut server.child {
+            match child.try_wait() {
+                Ok(None) => {}
+                Ok(Some(_)) => return Some(("down", None)),
+                Err(_) => return None,
+            }
+        } else if server.stream.is_none() {
+            // A recovered server has no child handle; disconnection is not
+            // proof that its process has stopped.
+            return None;
+        }
+        Some((
+            if adapter.session.is_some() {
+                "up"
+            } else {
+                "idle"
+            },
+            server.verified_version.then_some(super::VERSION),
+        ))
+    }
+
     pub(in crate::runner) fn tick(
         &mut self,
         role: &mut RoleRunner,

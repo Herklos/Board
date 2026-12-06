@@ -92,6 +92,25 @@ impl HttpQueue {
         }
     }
 
+    pub(super) fn declare_opencode(
+        &mut self,
+        observation: Option<(&'static str, Option<&'static str>)>,
+    ) {
+        let (state, version) =
+            observation.map_or((None, None), |(state, version)| (Some(state), version));
+        for (name, value) in [
+            ("x-hboard-runner-server-state", state),
+            ("x-hboard-runner-version", version),
+        ] {
+            if let Some(value) = value {
+                self.declaration
+                    .insert(name, reqwest::header::HeaderValue::from_static(value));
+            } else {
+                self.declaration.remove(name);
+            }
+        }
+    }
+
     pub(super) fn declare_role_token(&mut self, token: &str) {
         if let Ok(mut value) = reqwest::header::HeaderValue::from_str(token) {
             value.set_sensitive(true);

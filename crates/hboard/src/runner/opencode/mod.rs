@@ -211,6 +211,7 @@ impl fmt::Debug for OpenCode {
 
 struct Server {
     child: Option<Child>,
+    verified_version: bool,
     endpoint: Option<(u32, u16)>,
     started_at: Instant,
     client: Client,
@@ -323,6 +324,7 @@ impl OpenCode {
         }
         server.reconcile = resume && session.is_some();
         server.endpoint = Some((state.pid, state.port));
+        server.verified_version = state.version == VERSION;
         self.server = Some(server);
         if resume {
             self.session.clone_from(&session);
@@ -529,6 +531,7 @@ impl OpenCode {
             };
             let mut server = Server::launch(&self.settings, slot, (self.lifecycle.now)())?;
             self.runtime.block_on(server.ready())?;
+            server.verified_version = true;
             if let Some((pid, port)) = server.endpoint {
                 state::publish(&self.settings.state_path, pid, port)?;
             }
@@ -883,6 +886,7 @@ impl Server {
             .map_err(|_redacted| TRANSPORT)?;
         Ok(Self {
             child: None,
+            verified_version: false,
             endpoint: None,
             started_at,
             client,

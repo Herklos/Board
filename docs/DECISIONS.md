@@ -2104,3 +2104,25 @@ Unknown domains and read failures keep the URL selection and surface the
 read error. The owner can retry or choose All domains explicitly. Empty
 successful responses use the existing empty states. Catalog labels are
 rendered as text.
+
+## DN-359 — Publish two optional OpenCode observations on queue polls
+
+Use the PL-135 role-authenticated observation, with no change to queue
+results, authorization, quotas or persistence. Only OpenCode declarations
+can include `server_state` and `version`. Ignore each invalid field
+independently, including duplicate headers.
+
+## DN-360 — Report observed lifecycle, not configured intent
+
+Use the runner's existing lifecycle and the version validated by readiness
+or recorded by PL-122 for an identity-confirmed recovery. `up` means a
+running server with a current session; `idle` means a running server
+without one; `down` means no managed server or a known exit. Missing or
+stale observations are unknown, not proof of an exit.
+
+## DN-361 — Keep the OpenCode panel read-only
+
+Render the status as text. Copy the literal `hboard runner run`; do not
+assemble or execute a command. Verify rendering against native fixture
+responses, separately from the runner lifecycle test with a fake server.
+See [PL-93](notes/PL-93-opencode-agents-view.md).

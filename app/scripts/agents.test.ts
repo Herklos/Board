@@ -18,6 +18,22 @@ test('runner presentation only trusts explicit mode and recognized state', () =>
 });
 import { mockDaemon } from './mock-daemon';
 
+test('OpenCode status is advisory, adapter-specific, and expires with the poll', () => {
+  const runner = { mode: 'driven', adapter: 'opencode', state: 'active', server_state: 'idle', version: '1.19.6' };
+  const { roles } = presentAgents({ ok: true, data: { roles: [
+    { runner },
+    { runner: { ...runner, state: 'stopped' } },
+    { runner: { ...runner, server_state: '<script>', version: '1.19.6\n' } },
+    { runner: { ...runner, adapter: 'fake' } },
+  ] } });
+  expect(roles.map(role => role.openCodeStatus)).toEqual([
+    'OpenCode · Server: idle · Version: 1.19.6',
+    'OpenCode · Server: inconnu · Version: inconnu',
+    'OpenCode · Server: inconnu · Version: inconnu',
+    '',
+  ]);
+});
+
 const now = Date.parse('2026-12-01T08:30:00Z');
 
 test('agents projection keeps roles, sessions, and several project rows', () => {
