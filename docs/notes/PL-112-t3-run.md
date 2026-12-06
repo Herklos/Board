@@ -1,3 +1,38 @@
+# Phase A, rerun 4 — live OAuth writer consent refused
+
+The follow-up used a fresh MCP OAuth client (registration HTTP `201`),
+PKCE S256 and a five-minute pairing code scoped to `orchestration:read`
+and `orchestration:operate`. Consent with `access: "full-access"` returned
+HTTP `400`: “That pairing code cannot grant this access. It has not been
+used, so choose an access level it grants, or create a code with the
+standard scopes.” The response did not explicitly require
+`settings:write`. Per the stop rule, no broader scope or second route
+was attempted.
+
+The unused pairing code was revoked (exit `0`); the final pairing list
+was empty. No bearer was issued, so no same-bearer `401` was applicable.
+Session snapshots had 15 entries each, with no added or removed IDs.
+The unused OAuth client registration was not deleted; no supported
+deletion route was verified. No paid turn, project or MCP entry was
+created, and there was no post-add session checkpoint.
+
+## Initial operator credential assessment
+
+Base: `78db85c7`. Live CLI: `0.1.14-nightly.20261205.5748`.
+The operator authorized a fresh, short-lived full-access credential for
+each project-scoped MCP write window (add and remove). The available
+MCP writer has no argument to bind it to a fresh operator bearer.
+The host CLI can issue a TTL-bound session, but PL-116 found that
+credential class rejected by `/mcp`; PL-119 verified the separate MCP
+OAuth exchange under supervision, not a TTL-bound full-access writer.
+Neither the ambient caller nor changing an existing client ceiling
+substitutes for the authorized credential.
+
+Stopped before registration: zero paid turns, projects, entries or
+credentials created. No removal or same-token `401` applies. Tool
+visibility, board actions, re-offer, duration enforcement and runner
+revocation remain unverified in this rerun.
+
 # PL-112 — Live T3 qualification, phase A (2026-12-06)
 
 **Live qualification remains pending.** Rerun 2 stopped before pairing

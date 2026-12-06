@@ -1832,6 +1832,23 @@ Remove the project override and revoke the credential after qualification.
 No configuration was changed and PL-112/PL-113 remain unqualified. See
 [PL-129](notes/PL-129-t3-mcp-registration.md) for the code path and limits.
 
+## DN-283 — Keep operator credentials separate from the runner
+
+Phase A rerun 4 stopped before the first live write. A disposable
+project override does not remove the writer's full-access requirement.
+Bind each write and its readback to a distinct short-lived operator
+credential; revoke it immediately and verify `401` on that credential.
+Leave the runner supervised and the existing client ceiling unchanged.
+See [run evidence](notes/PL-112-t3-run.md).
+
+## DN-284 — Fresh MCP OAuth client did not clear the writer gate
+
+Live consent returned HTTP `400` for `full-access` with the two
+orchestration scopes. The unused pairing code was revoked; no bearer
+was minted and no project MCP settings were changed. The response did
+not identify a specific additional scope, so the run stopped without
+broadening permissions. See [run evidence](notes/PL-112-t3-run.md).
+
 ## DN-282 — Private MCP shim credential files
 
 `hboard mcp --env-file <path>` reads only `HBOARD_TOKEN` (required),
