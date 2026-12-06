@@ -32,5 +32,6 @@ case "${1:-}" in
     agents) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-agents.ts" "$@" ;;
     agent-runner) shift; timeout -k 15 120 "$bun_bin" "$app_dir/scripts/check-agent-runner.ts" "$@" ;;
     validator-usage) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-validator-usage.ts" "$@" ;;
-    *) echo 'Usage: e2e-ui.sh {world <name>|layout <name> [width] [screen]|settings [world]|agents [world]|agent-runner|validator-usage|loop|loop-real|planning|decisions|faults|live [seconds]|sessions|lifecycle [--expiry]|appearance|aged|corpus|forms|speed|retention|hiddentab|arrivals|nodes}' >&2; exit 2 ;;
+    domains) shift; timeout -k 15 90 "$bun_bin" "$app_dir/scripts/check-domains.ts" "$@" ;;
+    *) echo 'Usage: e2e-ui.sh {world <name>|layout <name> [width] [screen]|settings [world]|agents [world]|agent-runner|validator-usage|domains|loop|loop-real|planning|decisions|faults|live [seconds]|sessions|lifecycle [--expiry]|appearance|aged|corpus|forms|speed|retention|hiddentab|arrivals|nodes}' >&2; exit 2 ;;
 esac

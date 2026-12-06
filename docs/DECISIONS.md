@@ -2054,3 +2054,12 @@ file or directory.
 The Usage route selects a domain by path and a UTC date or the 30-day
 total by query parameter. It displays the selected metrics object directly
 from the PL-109 endpoint. See the [Usage verification notes](notes/PL-109-ui.md).
+
+## DN-350 — Domains display catalog counts and use filtered owner reads
+
+The domain and section are URL path parameters. The catalog is authoritative
+for overview counts; visible lists cannot reconstruct those counts because
+memberships overlap and some records are not visible in lists. Usage totals
+come from the existing 30-UTC-day usage response. The domain section never
+writes to the daemon or changes filtering on other screens. See the
+[Domains verification notes](notes/PL-103-domains-real.md).

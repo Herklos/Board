@@ -49,7 +49,7 @@ function typedLinks(record: BoardRecord, type: string): string[] {
   }
 }
 
-function planningTitle(record: BoardRecord) {
+export function planningTitle(record: BoardRecord) {
   const fields = parseObject(record.fields_json);
   return text(fields.goal) || text(fields.version) || text(fields.owner_note) || text(fields.title) || record.id;
 }

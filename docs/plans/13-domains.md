@@ -118,7 +118,7 @@ PL-96 validates the optional catalog and stores at least one domain per record.
 See [DN-117](../DECISIONS.md#dn-117--store-record-domains-as-memberships).
 PL-100 exposes the [owner domains API](../DOMAINS_API_CONTRACT.md).
 
-The sidebar and the Domains screens are sketched in the app with fixed sample domains (code, product, growth, security, ops) and no daemon data. Each screen carries a Draft banner. Nothing is connected. The existing Product screens (documents, theme) and the Project screens (board, roadmap, releases) are unchanged and reachable from the sketch.
+The Domains screens read the daemon catalog and domain-filtered lists. The selected domain and section are in the URL. See [PL-103 verification](../notes/PL-103-domains-real.md). The existing Product and Project screens are unchanged.
 
 ## Tasks (proposals)
 
@@ -132,7 +132,7 @@ The sidebar and the Domains screens are sketched in the app with fixed sample do
 | PL-100 | R | M | PL-96 | Done. `GET /v1/domains` (config summary and counts) and a `domain` filter on the list endpoints (records, roadmap, decisions, needs-you) | Contract doc, tests, old clients unaffected |
 | PL-101 | R | S | PL-99 | Done. The domains usage API and `hboard usage` report 30 UTC days of calls and tokens by session role and domain, and runs by item domain | Counters match fixture sessions and items before and after a real-daemon restart |
 | PL-102 | R | M | PL-96 | Done. Kinds `goal` and `memory` with the approval flow; memory handed to executors and validators as extracts chosen by deterministic code, as for product documents | Flow tests; a memory note is not served before approval |
-| PL-103 | U | M | PL-100 | Domains screens on real data, replacing the sample data | Browser checks on a fixture world with two domains; narrow widths; hostile text |
+| PL-103 | U | M | PL-100 | Done. Domains screens on real data, replacing the sample data | Browser checks on a fixture world with two domains; narrow widths; hostile text |
 | PL-104 | U | S | PL-100 | Domain filter on the board, roadmap and Needs you | Filter state in the address; counts match the API |
 | PL-105 | R | S | PL-99, PL-88 | `domains` per instance in `runner.yaml` (plan 12), written to `HBOARD_DOMAINS` and checked against the token | Fake-adapter test; a wider request is refused |
 | PL-106 | R | M | PL-96 | Done. Kind `papercut` and the MCP tool `report_papercut`, with caps, a daily cap per session, a refusal code for secret-looking text, domains from the item or the session, and the existing approval flow | Tool and flow tests; oversize and secret-pattern refusals; text shown as text; old clients unaffected |
