@@ -484,6 +484,10 @@ shape AgentFlag
   text: string
 
 shape AgentRole
+  driveMode: string
+  runnerState: string
+  runnerCaps: string
+  startCommand: string
   key: string
   name: string
   title: string
@@ -2188,6 +2192,8 @@ component RoleCard
     role: AgentRole
     href: string
     labels: Labels
+  action copyStart(command: string)
+    copyText(command)
   view
     column class=Card padding=20 gap=10 flex="1 1 300px" max-width=480 min-width=0 box-sizing="border-box"
       row gap=8 align-items="baseline" flex-wrap="wrap" min-width=0
@@ -2197,6 +2203,15 @@ component RoleCard
       if role.description != ""
         text role.description color="ink-2" font-size=14 overflow-wrap="anywhere"
       text role.summary color="ink-3" font-size=13 overflow-wrap="anywhere"
+      text `Mode: ${role.driveMode}` font-size=13 overflow-wrap="anywhere"
+      text `Runner: ${role.runnerState}` font-size=13
+      if role.runnerCaps != ""
+        text `Runner limits: ${role.runnerCaps}` font-size=13 overflow-wrap="anywhere"
+      if role.startCommand != ""
+        column gap=6 min-width=0
+          text role.startCommand font-family="ui-monospace" background-color="ground" padding=8 overflow-wrap="anywhere" testId="runner-start-command"
+          button class=Secondary press=copyStart(role.startCommand) align-self="start" aria-label="Copy start command"
+            text "Copy"
       row gap=6 flex-wrap="wrap" align-items="center"
         text `${labels.liveSessions} ${role.liveSessions}` font-size=13 color="ink-2" background-color="ground" border-radius=999 padding-left=10 padding-right=10 padding-top=3 padding-bottom=3
         for flag in role.flags key=flag.text

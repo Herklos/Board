@@ -7,6 +7,10 @@ const DAY = 86_400_000;
 
 export interface AgentFlag { text: string }
 export interface AgentRole {
+  driveMode: string;
+  runnerState: string;
+  runnerCaps: string;
+  startCommand: string;
   key: string;
   name: string;
   title: string;
@@ -216,12 +220,26 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
   const body = asObject(result.data);
   const roles = (Array.isArray(body.roles) ? body.roles : []).map((item, index) => {
     const role = asObject(item);
+    const runner = asObject(role.runner);
+    const instance = text(runner.adapter_instance);
+    const state = runner.state;
+    const caps = asObject(runner.limits);
+    const driven = runner.mode === 'driven';
     const flags: AgentFlag[] = [];
     const health = asObject(role.health);
     if (health.missing_description === true) flags.push({ text: 'Missing description' });
     if (health.no_live_session === true) flags.push({ text: 'No live session' });
     return {
       key: 'r' + index,
+      driveMode: driven ? `Adapter-driven · ${instance || 'unknown instance'}`
+        : runner.mode === 'attach' ? 'Attach' : 'Unknown',
+      runnerState: driven && (state === 'active' || state === 'stopped') ? state : 'unknown',
+      runnerCaps: driven ? [
+        ['daily_starts', 'starts/day'],
+        ['cooldown_seconds', 'seconds cooldown'],
+        ['consecutive_failures', 'consecutive failures'],
+      ].flatMap(([key, label]) => whole(caps[key]) ? [`${caps[key]} ${label}`] : []).join(' · ') : '',
+      startCommand: driven ? 'hboard runner run' : '',
       name: text(role.name) || 'unknown',
       title: text(role.title) || text(role.name) || 'unknown',
       description: text(role.description),

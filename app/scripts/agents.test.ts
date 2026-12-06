@@ -1,5 +1,21 @@
 import { expect, test } from 'bun:test';
 import { presentAgents, presentLoop, quietLine } from '../ui/agents';
+
+test('runner presentation only trusts explicit mode and recognized state', () => {
+  const { roles } = presentAgents({ ok: true, data: { roles: [
+    { name: 'manual', runner: { mode: 'attach', state: 'active' } },
+    { name: `'; echo unwanted\n`, runner: { mode: 'driven', adapter_instance: 't3',
+      state: 'stopped', limits: { daily_starts: 3, cooldown_seconds: '2', consecutive_failures: -1 } } },
+    { live_session_count: 7 },
+    { runner: { mode: 'driven', state: 'idle' } },
+  ] } });
+  expect(roles.map(role => [role.driveMode, role.runnerState, role.runnerCaps, role.startCommand])).toEqual([
+    ['Attach', 'unknown', '', ''],
+    ['Adapter-driven · t3', 'stopped', '3 starts/day', 'hboard runner run'],
+    ['Unknown', 'unknown', '', ''],
+    ['Adapter-driven · unknown instance', 'unknown', '', 'hboard runner run'],
+  ]);
+});
 import { mockDaemon } from './mock-daemon';
 
 const now = Date.parse('2026-12-01T08:30:00Z');

@@ -118,6 +118,7 @@ class World {
   constructor(readonly folder: string, readonly binary: string, readonly name: WorldName, readonly projects: string[]) {}
 
   get url() { return this.origin; }
+  get daemonPid() { return this.daemon?.pid; }
   private get home() { return join(this.folder, 'home'); }
   private get project() { return join(this.folder, this.projects[0]); }
 
