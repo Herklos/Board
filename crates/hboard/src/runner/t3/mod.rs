@@ -224,7 +224,7 @@ fn challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier))
 }
 
-fn is_loopback(origin: &Url) -> bool {
+pub(super) fn is_loopback(origin: &Url) -> bool {
     origin.scheme() == "http"
         && origin.host_str() == Some("127.0.0.1")
         && origin.port().is_some()

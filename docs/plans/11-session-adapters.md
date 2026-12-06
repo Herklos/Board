@@ -285,7 +285,10 @@ requests interruption once and keeps the role occupied unless it can
 observe completion or loss. A rejected MCP session ID invalidates the
 connection without replay. A missing thread does not establish stop.
 
-PL-111 (`doctor`) is not implemented. PL-112 must qualify the actual build
+PL-111 (`doctor`) has a local configuration preflight. It does not pair
+or initialize MCP: the observed exchange creates a bearer surviving
+restart, and initialization can allocate a session (DN-267). Authenticated
+readback and OAuth scope verification remain open. PL-112 must qualify the actual build
 field, scoped launch and read wire formats, agent enrollment and claim
 without credential leakage, Supervised approval and timeout behavior,
 interrupt and stop effects, restart behavior with and without a transport

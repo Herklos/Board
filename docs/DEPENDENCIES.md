@@ -10,6 +10,15 @@
 - hex — encoding
 - (tracing / tracing-subscriber removed by H5, see below)
 - reqwest — shim -> daemon HTTP calls
+- PL-84 enables `reqwest`'s `blocking` feature for the synchronous T3 runner
+  transport, reusing the HTTP client instead of adding another client or
+  converting the runner interface to async. This enables `futures-channel`
+  and `futures-util` in reqwest, `futures-sink` in both futures crates, and
+  `futures-io` and `memchr` in `futures-util`. Only `futures-io` is a new
+  lockfile package; the others are new dependency edges to existing packages.
+  These are upstream feature dependencies, not separate HBoard selections.
+- PL-84 uses `base64` 0.22 directly for the unpadded URL-safe PKCE challenge.
+  It reuses the already locked codec instead of hand-writing the encoding.
 - hyper — HTTP/1 accept loop (`half_close`, header cap). Already pulled in by axum; named so the daemon can set the builder (DN-42).
 - hyper-util — `TokioIo` only (`tokio` feature). Not `server-auto` and not `http2` (DN-42).
 - tower-service — call the axum `Router` from that accept loop (DN-42).

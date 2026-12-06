@@ -1683,3 +1683,14 @@ The fake server exercises separate build and protocol refusals. Its
 T3 server advertises its build there. Verify the source of the server
 build in PL-112 before relying on it for live driving.
 
+## DN-267 — Keep T3 doctor preflight free of credential issuance
+
+Check the configured build pin, loopback origin, target and pairing
+environment locally. Do not treat the configured pin as the observed
+server build, or `t3 status` as proof of connectivity. The documented
+OAuth exchange registers a client and issues a bearer that survives
+server restart; revocation is another write. The documented MCP build
+and protocol probe uses `initialize`, which can allocate a session.
+Until a read-only contract is available, report these checks as unverified
+and do not fall back to unauthenticated health or a host session bearer.
+
