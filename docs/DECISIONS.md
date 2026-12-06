@@ -1694,3 +1694,11 @@ and protocol probe uses `initialize`, which can allocate a session.
 Until a read-only contract is available, report these checks as unverified
 and do not fall back to unauthenticated health or a host session bearer.
 
+## DN-268 — Keep PL-112 blocked on the live T3 build field
+
+Live MCP initialization returned `0.1.14-nightly.20261205.5748`, while
+the runner requires `v0.1.14-nightly.20261205.5748`. Do not bypass the pin
+or count the probe as a live adapter run. Resolve the wire-format mismatch
+under a separate implementation task and re-run phase A before any restart
+or PL-113 qualification. See [PL-112](notes/PL-112-t3-run.md).
+
