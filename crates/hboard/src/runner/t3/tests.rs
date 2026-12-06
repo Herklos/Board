@@ -183,12 +183,17 @@ fn invalidated_mcp_session_is_not_reopened() {
 }
 
 fn adapter(origin: &reqwest::Url) -> T3 {
+    adapter_with_limit(origin, 600)
+}
+
+fn adapter_with_limit(origin: &reqwest::Url, seconds: u64) -> T3 {
     let mut connection = pair(origin, CANARY, Access::Operate).unwrap();
     connection.initialize().unwrap();
     let target: Target = serde_json::from_value(serde_json::json!({
         "project_id": "00000000-0000-0000-0000-000000000002",
         "provider": "cursor",
-        "model": "fake-model"
+        "model": "fake-model",
+        "max_seconds": seconds
     }))
     .unwrap();
     T3::new(
@@ -256,7 +261,72 @@ fn mismatched_harness_is_refused_before_launch() {
     ));
     assert_eq!(
         adapter.start(spec()).unwrap().0,
-        "mcp:00000000-0000-0000-0000-000000000001"
+        format!("mcp:launch:{:064x}", 1)
+    );
+}
+
+#[test]
+fn thread_ids_accept_only_mcp_uuid_or_lowercase_launch_hash() {
+    use super::adapter::thread_id;
+    let uuid = "00000000-0000-0000-0000-00000000000A";
+    assert!(thread_id(&format!("mcp:{uuid}")));
+    assert!(thread_id(&format!("mcp:launch:{}", "ab".repeat(32))));
+    for bad in [
+        uuid.to_owned(),
+        format!("mcp:launch:{uuid}"),
+        format!("mcp:launch:{}", "A".repeat(64)),
+        format!("mcp:launch:{}", "g".repeat(64)),
+        format!("mcp:launch:{}", "a".repeat(63)),
+        format!("mcp:launch:{}", "a".repeat(65)),
+        format!("mcp:{uuid}\n"),
+    ] {
+        assert!(!thread_id(&bad));
+    }
+}
+
+#[test]
+fn thread_statuses_map_to_runner_states() {
+    for (state, expected) in [
+        ("preparing", Ok(Status::Working)),
+        ("starting", Ok(Status::Working)),
+        ("running", Ok(Status::Working)),
+        ("waiting", Ok(Status::WaitingForHuman)),
+        ("idle", Ok(Status::Done)),
+        ("completed", Ok(Status::Done)),
+        ("error", Ok(Status::Failed(Failure::SessionFailed))),
+        ("failed", Ok(Status::Failed(Failure::SessionFailed))),
+        ("unknown", Err(Failure::T3("E-RUN-132"))),
+    ] {
+        let (_server, origin) = server(false, &format!("status-{state}"));
+        let mut adapter = adapter(&origin);
+        let first = adapter.start(spec()).unwrap();
+        let actual = adapter.status(&first);
+        assert_eq!(format!("{actual:?}"), format!("{expected:?}"), "{state}");
+        if matches!(expected, Ok(Status::Done)) {
+            assert_ne!(adapter.start(spec()).unwrap().0, first.0);
+        }
+    }
+}
+
+#[test]
+fn duration_limit_ends_locally_without_confirming_stop() {
+    let (_server, origin) = server(false, "");
+    let mut adapter = adapter_with_limit(&origin, 1);
+    let first = adapter.start(spec()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    for _ in 0..2 {
+        assert!(matches!(
+            adapter.status(&first),
+            Ok(Status::Failed(Failure::T3("E-RUN-137")))
+        ));
+    }
+    assert_ne!(adapter.start(spec()).unwrap().0, first.0);
+    assert_eq!(
+        reqwest::blocking::get(origin.join("/fixture/threads").unwrap())
+            .unwrap()
+            .json::<serde_json::Value>()
+            .unwrap(),
+        serde_json::json!({"interrupts": 1, "launches": 2})
     );
 }
 
@@ -449,7 +519,10 @@ fn owner_stop_revokes() {
     let output = cleanup_child(&origin, "");
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("runner-ok"));
-    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        super::REVOKED
+    );
     assert_counts(&origin, 0, 1, 1);
 }
 

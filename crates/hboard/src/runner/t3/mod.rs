@@ -28,6 +28,8 @@ pub(super) fn build_matches(candidate: &str) -> bool {
 }
 const PINNED_PROTOCOL: &str = "2025-06-18";
 const REVOKE: &str = "E-RUN-136";
+pub(super) const DURATION_LIMIT: &str = "E-RUN-137";
+const REVOKED: &str = "T3 OAuth revocation confirmed";
 
 #[derive(Clone, Copy, Debug)]
 /// Requested orchestration authorization.
@@ -246,7 +248,9 @@ fn revoke_once(client: &Client, revoke: &Url, resource: &Url, token: &str) {
         .json(&initialize_request())
         .send()
         .is_ok_and(|response| response.status() == reqwest::StatusCode::UNAUTHORIZED);
-    if !revoked || !refused {
+    if revoked && refused {
+        let _ = writeln!(std::io::stderr().lock(), "{REVOKED}");
+    } else {
         revoke_warning();
     }
 }

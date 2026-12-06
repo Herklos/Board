@@ -1781,3 +1781,28 @@ validator rejected (`E-RUN-132`), leaving no tracked live session.
 Cursor saw the project MCP config as a file but had no HBoard tools.
 The step stayed queued without a lease. Do not schedule restart
 qualification using this fixture. See the [run report](notes/PL-112-t3-run.md).
+
+## DN-276 — Track T3 turns with strict thread IDs and terminal states
+
+Accept exactly `mcp:<uuid>` or `mcp:launch:<64 lowercase hex digits>`.
+`preparing`, `starting`, and `running` are working; `waiting` requires
+human action; `idle` and `completed` end the turn successfully; `error`
+and `failed` end it unsuccessfully. An unrecognized or missing status is
+an observation error, not evidence that the thread ended. Under DN-212,
+subsequent work launches a new thread instead of re-prompting.
+
+## DN-277 — End duration-limited T3 sessions locally
+
+At the configured duration limit (or the earlier local OAuth cutoff),
+request an interrupt and end the runner session with `E-RUN-137` even
+if the request fails. An acknowledgement is not proof of stop (DN-264).
+Do not count this as stopped or reuse the thread.
+
+## DN-278 — Log confirmed T3 revocation once per token
+
+After revocation succeeds and one same-bearer probe returns HTTP `401`,
+log only `T3 OAuth revocation confirmed`. Otherwise retain `E-RUN-136`;
+neither result changes the runner's original exit result.
+
+These changes are exercised against the fake server only. They do not
+qualify live MCP tool delivery, interruption, or restart recovery.

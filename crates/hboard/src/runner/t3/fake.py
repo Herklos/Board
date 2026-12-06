@@ -17,6 +17,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "revokes": self.server.revokes,
                 "probes": self.server.probes,
             })
+        elif self.path == "/fixture/threads":
+            self.reply(200, {
+                "launches": self.server.launches,
+                "interrupts": self.server.interrupts,
+            })
         elif self.path == "/fixture/ready":
             self.reply(200 if self.server.initialized else 503, {})
         elif self.path.startswith("/v1/runner/queue?"):
@@ -121,34 +126,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.reply(202, {})
             elif body["method"] == "tools/call" and body["params"]["name"] == "t3_thread_launch":
                 args = body["params"]["arguments"]
-                if (self.server.launched or args["runtimeMode"] != "approval-required"
+                if (args["runtimeMode"] != "approval-required"
                         or os.environ["HBOARD_TEST_T3_PAIRING"] in json.dumps(args)
                         or "fake-oauth-bearer" in json.dumps(args)):
                     self.reply(400, {})
                     return
-                self.server.launched = True
+                self.server.launches += 1
+                self.server.launched = f"mcp:launch:{self.server.launches:064x}"
                 self.reply(200, {"jsonrpc": "2.0", "id": body["id"], "result": {
                     "structuredContent": {"threadId": os.environ["HBOARD_TEST_T3_PAIRING"] if fault == "bad-reference"
-                                          else "mcp:00000000-0000-0000-0000-000000000001"},
+                                          else self.server.launched},
                 }})
             elif body["method"] == "tools/call" and body["params"]["name"] == "t3_thread_read":
                 if fault == "restart":
                     self.server.launched = False
                     self.reply(404, {})
                     return
-                if not self.server.launched:
+                if body["params"]["arguments"]["threadId"] != self.server.launched:
                     self.reply(400, {})
                     return
                 self.reply(200, {"jsonrpc": "2.0", "id": body["id"], "result": {
-                    "structuredContent": {"thread": {"status": "waiting" if fault == "approval" else "running"}},
+                    "structuredContent": {"thread": {"status": fault.removeprefix("status-")
+                                                     if fault.startswith("status-")
+                                                     else "waiting" if fault == "approval" else "running"}},
                 }})
             elif body["method"] == "tools/call" and body["params"]["name"] == "t3_thread_interrupt":
+                self.server.interrupts += 1
                 if fault == "lost" and not self.server.lost_once:
                     self.server.lost_once = True
                     self.reply(404, {})
                 else:
                     thread = body["params"]["arguments"]["threadId"]
-                    known = thread in {"fake-thread", "mcp:00000000-0000-0000-0000-000000000001"}
+                    known = thread in {"fake-thread", self.server.launched}
                     self.reply(200, {"jsonrpc": "2.0", "id": body["id"], "result": {
                         "isError": not known,
                         "content": [{"type": "text", "text": "ack" if known
@@ -161,6 +170,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+    server.launches = 0
+    server.interrupts = 0
     server.refuse = os.environ.get("HBOARD_TEST_T3_REFUSE") == "yes"
     server.used = False
     server.lost_once = False

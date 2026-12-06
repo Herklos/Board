@@ -281,8 +281,9 @@ protocol separately. Launch requests Supervised mode; the fixture
 exercises active and approval-waiting observations. Interrupt is a request,
 not proof that work stopped. Stop is unsupported; at `t3_target.max_seconds`
 (1–600, default 600) or shortly before local OAuth expiry, the adapter
-requests interruption once and keeps the role occupied unless it can
-observe completion or loss. A rejected MCP session ID invalidates the
+requests interruption once and ends the session locally with `E-RUN-137`,
+without recording a stop (DN-277). Idle or completed ends the turn;
+later work launches a new thread (DN-276). A rejected MCP session ID invalidates the
 connection without replay. A missing thread does not establish stop.
 
 PL-111 (`doctor`) has a local configuration preflight. It does not pair
@@ -312,6 +313,9 @@ not a live idle outcome. The continuation dispatched one live Cursor
 turn, but the runner rejected the returned `mcp:launch:<hash>` ID
 (`E-RUN-132`) and Cursor had no HBoard tools (DN-275). No lease exists
 for restart qualification.
+DN-276 through DN-278 address thread tracking, turn completion, duration
+limits and revocation logging in the fake fixture. MCP tool delivery
+and live qualification remain open.
 SIGKILL cannot run cleanup. PL-113 still depends on successful live
 qualification, including project-local agent credential delivery and
 verifiable credential cleanup. Restart recovery has not been tested.

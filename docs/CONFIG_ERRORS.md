@@ -180,3 +180,4 @@ URLs, or parser details.
 | E-RUN-134 | T3 doctor could not resolve a usable pairing credential from the configured environment variable. |
 | E-RUN-135 | T3 doctor did not verify the server build, authenticated MCP reachability, or OAuth scopes (warning). |
 | E-RUN-136 | T3 OAuth revocation failed or a single same-bearer MCP probe did not return HTTP `401` (warning). The runner preserves its original exit result and does not retry. The owner can follow PL-113 for manual cleanup. |
+| E-RUN-137 | The T3 session reached its local duration limit (warning). The runner requests interruption and ends the session locally without confirming or recording a stop. Later work must launch a new thread. |

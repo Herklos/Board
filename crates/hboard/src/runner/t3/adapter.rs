@@ -9,6 +9,7 @@ use crate::runner::{Adapter, Billing, Capabilities, Failure, SessionRef, StartSp
 
 const CONFIG: Failure = Failure::T3("E-RUN-131");
 const RESPONSE: Failure = Failure::T3("E-RUN-132");
+const DURATION_LIMIT: Failure = Failure::T3(super::DURATION_LIMIT);
 const STOP: Failure = Failure::T3("E-RUN-133");
 
 /// Explicit project and model for a supervised T3 launch.
@@ -32,6 +33,7 @@ pub(in crate::runner) struct T3 {
     target: Target,
     billing: Billing,
     interrupt_at: Option<Instant>,
+    duration_ended: bool,
     uncertain_start: bool,
 }
 
@@ -48,6 +50,7 @@ impl T3 {
             target,
             billing,
             interrupt_at: None,
+            duration_ended: false,
             uncertain_start: false,
         }
     }
@@ -84,7 +87,12 @@ impl Adapter for T3 {
             _ => return Err(CONFIG),
         };
         if provider != self.target.provider
-            || !thread_id(&self.target.project_id)
+            || !uuid_id(
+                self.target
+                    .project_id
+                    .strip_prefix("mcp:")
+                    .unwrap_or(&self.target.project_id),
+            )
             || self.target.model.is_empty()
             || !(1..=600).contains(&self.target.max_seconds)
         {
@@ -122,19 +130,25 @@ impl Adapter for T3 {
             return Err(RESPONSE);
         }
         self.uncertain_start = false;
+        self.duration_ended = false;
         self.interrupt_at = Some(cutoff.min(now + Duration::from_secs(self.target.max_seconds)));
         Ok(SessionRef(id.to_owned()))
     }
 
     fn status(&mut self, session: &SessionRef) -> Result<Status, Failure> {
-        let mut connection = self.connection.lock().map_err(|_redacted| RESPONSE)?;
+        if self.duration_ended {
+            return Ok(Status::Failed(DURATION_LIMIT));
+        }
         if self
             .interrupt_at
             .is_some_and(|cutoff| cutoff <= Instant::now())
         {
             self.interrupt_at = None;
-            let _redacted = connection.request_interrupt(&session.0);
+            self.duration_ended = true;
+            let _redacted = self.interrupt(session);
+            return Ok(Status::Failed(DURATION_LIMIT));
         }
+        let mut connection = self.connection.lock().map_err(|_redacted| RESPONSE)?;
         let result = connection.call(
             "t3_thread_read",
             &json!({"threadId": session.0, "limit": 1, "runLimit": 1, "maxCharsPerItem": 1}),
@@ -143,10 +157,10 @@ impl Adapter for T3 {
             Err(LOST) => Ok(Status::Failed(Failure::T3(LOST))),
             Err(code) => Err(Failure::T3(code)),
             Ok(result) => match result.pointer("/thread/status").and_then(Value::as_str) {
-                Some("running" | "idle") => Ok(Status::Working),
+                Some("preparing" | "starting" | "running") => Ok(Status::Working),
                 Some("waiting") => Ok(Status::WaitingForHuman),
-                Some("completed") => Ok(Status::Done),
-                Some("error") => Ok(Status::Failed(Failure::SessionFailed)),
+                Some("idle" | "completed") => Ok(Status::Done),
+                Some("error" | "failed") => Ok(Status::Failed(Failure::SessionFailed)),
                 _ => Err(RESPONSE),
             },
         }
@@ -165,8 +179,17 @@ impl Adapter for T3 {
     }
 }
 
-fn thread_id(id: &str) -> bool {
-    let uuid = id.strip_prefix("mcp:").unwrap_or(id);
+pub(super) fn thread_id(id: &str) -> bool {
+    if let Some(hash) = id.strip_prefix("mcp:launch:") {
+        return hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    }
+    id.strip_prefix("mcp:").is_some_and(uuid_id)
+}
+
+fn uuid_id(uuid: &str) -> bool {
     uuid.len() == 36
         && uuid.bytes().enumerate().all(|(index, byte)| {
             if matches!(index, 8 | 13 | 18 | 23) {

@@ -133,6 +133,15 @@ impl Worker {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             let status = adapter.status(&session);
+            if matches!(
+                &status,
+                Ok(Status::Failed(Failure::T3(super::t3::DURATION_LIMIT)))
+            ) {
+                let event = Event::Failed(Failure::T3(super::t3::DURATION_LIMIT));
+                self.role.persist(super::terminal_phase(event))?;
+                let ended = self.record(owner, event);
+                return logged.and(ended);
+            }
             if matches!(&status, Ok(Status::Failed(Failure::T3(super::t3::LOST)))) {
                 self.role.persist(super::durable::Phase::Ended {
                     outcome: super::durable::Outcome::Failed,
