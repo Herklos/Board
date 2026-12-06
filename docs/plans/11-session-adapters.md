@@ -260,6 +260,11 @@ staging the disposable project entry, establish a separate operator MCP
 session with the required access, bounded lifetime and verifiable
 revocation under unchanged client settings (DN-283). Fresh-client OAuth
 consent refused `full-access` with the two orchestration scopes (DN-284).
+The pinned profile also requires `settings:write` and `source-control:write`;
+it is not a one-project writer grant. Prefer the
+[owner-local staging and removal procedure](../notes/PL-131-t3-fullaccess-scope.md)
+(DN-285–DN-286). Keep the runner and fixture permissions unchanged; live
+delivery and cleanup still need PL-112 qualification.
 
 [PL-119 evidence](../notes/PL-119-t3-code-3.md) verifies a headless loopback OAuth exchange: scoped host pairing credential → consent decision → S256 authorization-code exchange → bearer accepted by `/mcp`. The bearer advertises 30 days; a host session bearer is not interchangeable. This build negotiated MCP `2025-06-18`. Read-only and Supervised list the same interrupt tool, but only the latter passed authorization on a nonexistent thread. Host CLI start/read remain candidates based on PL-80; MCP is the candidate for control, not a verified stop implementation.
 

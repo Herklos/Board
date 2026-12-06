@@ -1849,6 +1849,21 @@ was minted and no project MCP settings were changed. The response did
 not identify a specific additional scope, so the run stopped without
 broadening permissions. See [run evidence](notes/PL-112-t3-run.md).
 
+## DN-285 — Separate full-access consent from runner permissions
+
+The pinned OAuth profile requires `settings:write` and `source-control:write`
+in addition to both orchestration scopes. The refused code lacked both.
+Do not broaden the runner or fixture. A four-scope writer would still have
+environment-wide authority, not a project- or MCP-only grant.
+See [PL-131](notes/PL-131-t3-fullaccess-scope.md).
+
+## DN-286 — Prefer owner-local staging for PL-112
+
+Stage one uniquely named project override with a private env-file path,
+verify the exact entry, then remove it after the fixture ends. Prefer this
+over issuing a separate full-access bearer. This is a static recommendation,
+not authorization or evidence of live tool delivery; PL-113 remains blocked.
+
 ## DN-282 — Private MCP shim credential files
 
 `hboard mcp --env-file <path>` reads only `HBOARD_TOKEN` (required),
