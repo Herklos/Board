@@ -31,5 +31,6 @@ case "${1:-}" in
     loop-real) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-loop-real.ts" "$@" ;;
     agents) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-agents.ts" "$@" ;;
     agent-runner) shift; timeout -k 15 120 "$bun_bin" "$app_dir/scripts/check-agent-runner.ts" "$@" ;;
-    *) echo 'Usage: e2e-ui.sh {world <name>|layout <name> [width] [screen]|settings [world]|agents [world]|agent-runner|loop|loop-real|planning|decisions|faults|live [seconds]|sessions|lifecycle [--expiry]|appearance|aged|corpus|forms|speed|retention|hiddentab|arrivals|nodes}' >&2; exit 2 ;;
+    validator-usage) shift; timeout -k 15 540 "$bun_bin" "$app_dir/scripts/check-validator-usage.ts" "$@" ;;
+    *) echo 'Usage: e2e-ui.sh {world <name>|layout <name> [width] [screen]|settings [world]|agents [world]|agent-runner|validator-usage|loop|loop-real|planning|decisions|faults|live [seconds]|sessions|lifecycle [--expiry]|appearance|aged|corpus|forms|speed|retention|hiddentab|arrivals|nodes}' >&2; exit 2 ;;
 esac

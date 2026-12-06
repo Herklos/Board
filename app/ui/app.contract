@@ -885,6 +885,24 @@ style PageTitle
 style Card
   background-color="surface" border-width=1 border-style="solid" border-color="border" border-radius=16
 
+shape ValidatorDomain
+  name: string
+shape ValidatorPeriod
+  key: string
+  label: string
+shape ValidatorRow
+  key: string
+  label: string
+  help: string
+  value: string
+shape ValidatorUsage
+  state: string
+  domain: string
+  period: string
+  domains: ValidatorDomain[]
+  periods: ValidatorPeriod[]
+  rows: ValidatorRow[]
+
 component Ui
   derive current = top(nav)
   derive requestedProject = searchParam(current, "project")
@@ -893,6 +911,7 @@ component Ui
   derive querySuffix = match current.url.split("?").at(1) { case some(value) => "?" + value, case none => "" }
   derive returnPath = searchParam(current, "next")
   derive domainsRoute = current.name == "domains" or current.name == "domainPage" or current.name == "domainTab"
+  derive validatorRoute = current.name == "domainTab" and current.params.tab == "usage"
   derive agentsRoute = current.name == "agents" or current.name == "agentPage" or current.name == "agentRole"
   derive settingsRoute = current.name == "settings" or current.name == "settingsAccount" or current.name == "settingsDevices" or current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsTiming" or current.name == "settingsAbout"
   derive showCreated = current.name == "board" and searchParam(current, "created") == "1"
@@ -926,7 +945,8 @@ component Ui
   state boardLimit = 200
   resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit) as shape Board
   resource settingsData = settingsView((session.signedIn and settingsRoute ? "load" : "")) as shape SettingsView
-  resource domainsData = domainsView((session.signedIn and domainsRoute ? "sample" : "")) as shape DomainsView
+  resource domainsData = domainsView((session.signedIn and domainsRoute and not validatorRoute ? "sample" : "")) as shape DomainsView
+  resource validatorData = validatorUsage((session.signedIn and validatorRoute ? session.project : ""), current.params.id, searchParam(current, "period")) as shape ValidatorUsage
   resource agentsData = agentsView((session.signedIn and agentsRoute ? session.project : "")) as shape AgentsView
   resource recordData = record((session.signedIn and current.name == "record" ? session.project : ""), current.params.id) as shape RecordDetails
   derive selected = (current.name == "needsItem" ? current.params.id : "")
@@ -1222,7 +1242,10 @@ component Ui
               else
                 ProposalForm(scope=(session.project + current.url), project=session.project, projectQuery=projectQuery, product=productForm, editing=editing, replacement=productForm and documentData.immutable, id=(editing ? current.params.id : ""), initialKind=(productForm ? (editing ? documentData.kind : "vision") : editing ? planningDraft.kind : releaseForm ? "release" : "phase"), initialTitle=planningDraft.title, initialBody=documentData.body, initialFields=(editing ? (productForm ? documentData.fields : planningDraft.fields) : "{}"), initialLinks=planningDraft.links, initialWorkflow=(editing ? planningDraft.workflow : ""), epochAtZero=time.epochAtZero, lostSession=retry)
             else if domainsRoute
-              DomainsScreen(data=domainsData, projectQuery=projectQuery, wide=wide, mode=current.name, id=(current.name == "domains" ? "" : current.params.id), tab=(current.name == "domainTab" ? current.params.tab : "overview"))
+              if validatorRoute
+                ValidatorUsageScreen(data=validatorData, projectQuery=projectQuery, id=current.params.id)
+              else
+                DomainsScreen(data=domainsData, projectQuery=projectQuery, wide=wide, mode=current.name, id=(current.name == "domains" ? "" : current.params.id), tab=(current.name == "domainTab" ? current.params.tab : "overview"))
             else if agentsRoute
               if current.name != "agents"
                 link class=NavLink href=(path("agents") + projectQuery) align-self="start"
@@ -2824,13 +2847,6 @@ component DomainDashboard
         DomainList(title="Goals", note="What this domain is meant to achieve, and how it is going.", items=detail.goals, empty="No goals for this domain yet.")
       else if tab == "memory"
         DomainList(title="Memory", note="Notes this domain keeps for its agents. Only approved notes are given to them.", items=detail.memory, empty="No memory notes for this domain yet.")
-      else if tab == "usage"
-        column class=Card padding=20 gap=14 min-width=0 testId="domain-usage"
-          text "Usage" role="heading" aria-level=2 font-size=16 font-weight=600
-          row gap=16 flex-wrap="wrap" min-width=0
-            for row in detail.usageRows key=row.key
-              AgentStat(label=row.label, value=row.value, mono=false)
-          text "Usage is counted for the sessions that served this domain." color="ink-3" font-size=14 overflow-wrap="anywhere"
       else if tab == "config"
         column class=Card padding=20 gap=12 min-width=0 testId="domain-config"
           text "Configuration" role="heading" aria-level=2 font-size=16 font-weight=600
@@ -2853,6 +2869,42 @@ component DomainDashboard
         if detail.hasDocuments
           link class=NavLink href=(path("product") + projectQuery) align-self="start" testId="domain-documents"
             text "Open product documents and theme"
+
+component ValidatorUsageScreen
+  props
+    data: ValidatorUsage
+    projectQuery: string
+    id: string
+  view
+    column class=Card padding=20 gap=12 min-width=0 testId="domain-usage"
+      link class=NavLink href=(path("domains") + projectQuery) align-self="start"
+        text "All domains"
+      link class=NavLink href=(path("domainPage", id) + projectQuery) align-self="start"
+        text "Domain overview"
+      PlanningHeading(title="Usage", subtitle="Validator metrics", href="", actionLabel="")
+      row role="navigation" aria-label="Domains" gap=4 flex-wrap="wrap" min-width=0
+        for domain in data.domains key=domain.name
+          link class=NavLink href=(path("domainTab", domain.name, "usage") + projectQuery + "&period=" + encodeURIComponent(data.period)) aria-current=(domain.name == id ? "page" : "false") min-width=0 max-width="100%"
+            text domain.name overflow-wrap="anywhere"
+      if data.state == "unknown"
+        text "This domain could not be found." role="status"
+      else if data.state == "unavailable"
+        text "Validator metrics are unavailable. Reload the page to try again." role="status"
+      else if data.state == "loading"
+        text "Loading validator metrics…" role="status"
+      else
+        text data.domain overflow-wrap="anywhere"
+        row role="navigation" aria-label="UTC period" gap=4 flex-wrap="wrap" min-width=0
+          for period in data.periods key=period.key
+            link class=NavLink href=(path("domainTab", id, "usage") + projectQuery + "&period=" + encodeURIComponent(period.key)) aria-current=(period.key == data.period ? "page" : "false")
+              text period.label
+        if data.state == "empty"
+          text "No verification verdicts were recorded for this period." role="status"
+        for metric in data.rows key=metric.key
+          column gap=4
+            text metric.label font-weight=600
+            text metric.value testId=`validator-${metric.key}`
+            text metric.help color="ink-3" overflow-wrap="anywhere"
 
 component DomainsScreen
   props
