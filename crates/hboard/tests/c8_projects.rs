@@ -490,7 +490,7 @@ async fn runner_run_fake_holds_cap_and_exits_on_revocation() {
             &daemon.state.clock.now_string(),
         )
         .unwrap());
-    fixture.until("queue stopped E-RUN-013").await;
+    fixture.until("alpha/builder queue stopped E-RUN-013").await;
     fixture.finish().await;
     assert!(daemon
         .requests

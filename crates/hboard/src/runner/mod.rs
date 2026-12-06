@@ -434,6 +434,16 @@ impl RoleRunner {
 /// # Errors
 /// Opening or appending the journal can fail.
 pub fn journal(path: &Path, now: u64, event: Event) -> std::io::Result<()> {
+    journal_for(path, now, event, None)
+}
+
+fn journal_for(
+    path: &Path,
+    now: u64,
+    event: Event,
+    role: Option<&QueueKey>,
+) -> std::io::Result<()> {
+    let subject = role.map_or_else(String::new, |key| format!(" {}/{}", key.project, key.role));
     let label = match event {
         Event::Started => "started",
         Event::Done => "ended done",
@@ -443,18 +453,21 @@ pub fn journal(path: &Path, now: u64, event: Event) -> std::io::Result<()> {
         Event::Failed(Failure::OpenCode(code)) => code,
         Event::Failed(_) => "failed",
         Event::QueueStopped(reason) => {
-            return append_journal(path, now, &format!("queue stopped {}", reason.queue_code()));
+            return append_journal(
+                path,
+                &format!("{now}{subject} queue stopped {}\n", reason.queue_code()),
+            );
         }
         Event::StopRequested => "stop requested",
     };
-    append_journal(path, now, label)
+    append_journal(path, &format!("{now}{subject} {label}\n"))
 }
 
-fn append_journal(path: &Path, now: u64, label: &str) -> std::io::Result<()> {
+fn append_journal(path: &Path, line: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut output = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)?;
-    writeln!(output, "{now} {label}")
+    output.write_all(line.as_bytes())
 }

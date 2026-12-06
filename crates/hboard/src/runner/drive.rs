@@ -80,7 +80,7 @@ impl Worker {
                 match self.queue.reoffer(self.role.queue_key(), Duration::ZERO) {
                     Ok(_) | Err(Failure::Unavailable | Failure::SessionFailed) => {}
                     Err(reason) => {
-                        record(owner, Event::QueueStopped(reason))?;
+                        self.record(owner, Event::QueueStopped(reason))?;
                         break;
                     }
                 }
@@ -103,7 +103,7 @@ impl Worker {
                     )
                     .map_err(|_redacted| error("E-RUN-053"))?
                 {
-                    record(owner, event)?;
+                    self.record(owner, event)?;
                     if matches!(event, Event::QueueStopped(_)) {
                         break;
                     }
@@ -118,7 +118,7 @@ impl Worker {
         let Some(session) = self.role.live.take() else {
             return Ok(());
         };
-        let logged = record(owner, Event::StopRequested);
+        let logged = self.record(owner, Event::StopRequested);
         let _ = self.adapter.interrupt(&session);
         let _ = self.adapter.stop(&session);
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -133,19 +133,20 @@ impl Worker {
         }
         logged.and_then(|()| Err(error("E-RUN-054")))
     }
+
+    fn record(&self, owner: &OwnerRun, event: Event) -> io::Result<()> {
+        super::journal_for(
+            &owner.root.join("runner.log"),
+            WallClock.unix_seconds(),
+            event,
+            Some(self.role.queue_key()),
+        )
+        .map_err(|_redacted| error("E-RUN-053"))
+    }
 }
 
 fn error(code: &'static str) -> io::Error {
     io::Error::other(code)
-}
-
-fn record(owner: &OwnerRun, event: Event) -> io::Result<()> {
-    super::journal(
-        &owner.root.join("runner.log"),
-        WallClock.unix_seconds(),
-        event,
-    )
-    .map_err(|_redacted| error("E-RUN-053"))
 }
 
 /// Run configured roles under the exclusive owner lock.
