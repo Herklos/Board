@@ -549,12 +549,15 @@ fn journal_for(
 }
 
 fn append_journal(path: &Path, line: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut output = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
-    output.write_all(line.as_bytes())
+    static JOURNAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = JOURNAL
+        .lock()
+        .map_err(|_redacted| std::io::Error::other("E-RUN-053"))?;
+    let mut body = match std::fs::read(path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    body.extend_from_slice(line.as_bytes());
+    durable::atomic(path, &body)
 }

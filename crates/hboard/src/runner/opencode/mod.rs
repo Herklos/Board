@@ -7,9 +7,7 @@ pub(super) mod state;
 mod tests;
 
 use std::fmt;
-use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -301,14 +299,7 @@ impl OpenCode {
     }
 
     fn log(&self, message: &str) {
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(&self.settings.journal)
-        {
-            let _ = writeln!(file, "{message}");
-        }
+        let _ = super::append_journal(&self.settings.journal, &format!("{message}\n"));
     }
 
     fn acquire(&mut self) -> Result<Arc<Slot>, Failure> {
@@ -920,13 +911,8 @@ impl Server {
                     .json(&json!({"reply": "reject"})),
             )
             .await?;
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(journal)
+            super::append_journal(journal, "opencode permission denied\n")
                 .map_err(|_redacted| JOURNAL)?;
-            writeln!(file, "opencode permission denied").map_err(|_redacted| JOURNAL)?;
         }
         Ok(())
     }

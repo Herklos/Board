@@ -811,8 +811,16 @@ async fn runner_charges_uncertain_intent_and_refuses_corrupt_quota() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!fixture.log().contains(" started"));
     let state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(state["counts"]["starts"], 1);
-    assert_eq!(state["outcome"], "unknown");
+    assert_eq!(
+        state
+            .pointer("/counts/starts")
+            .and_then(serde_json::Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(
+        state.get("outcome").and_then(serde_json::Value::as_str),
+        Some("unknown")
+    );
     assert!(fixture.command("stop").status().unwrap().success());
     fixture.finish().await;
     std::fs::write(&path, "corrupt").unwrap();
@@ -825,6 +833,15 @@ async fn runner_charges_uncertain_intent_and_refuses_corrupt_quota() {
 #[cfg(unix)]
 #[tokio::test]
 async fn runner_adopts_open_code_after_sigkill_without_replay() {
+    struct ServerCleanup(u64);
+    impl Drop for ServerCleanup {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-TERM", &self.0.to_string()])
+                .status();
+        }
+    }
+
     let daemon = start_two_projects().await;
     let mut fixture = DriveFixture::new(&daemon, "opencode", 1);
     fixture.install_opencode(&daemon);
@@ -844,15 +861,7 @@ async fn runner_adopts_open_code_after_sigkill_without_replay() {
         .join(".hboard/runner/opencode.instance.alpha.builder.json");
     let original = std::fs::read(&state).unwrap();
     let value: serde_json::Value = serde_json::from_slice(&original).unwrap();
-    struct ServerCleanup(u64);
-    impl Drop for ServerCleanup {
-        fn drop(&mut self) {
-            let _ = std::process::Command::new("/bin/kill")
-                .args(["-TERM", &self.0.to_string()])
-                .status();
-        }
-    }
-    let _server = ServerCleanup(value["pid"].as_u64().unwrap());
+    let _server = ServerCleanup(value.get("pid").unwrap().as_u64().unwrap());
     let mut first = fixture.child.take().unwrap();
     first.kill().unwrap();
     assert!(!first.wait().unwrap().success());

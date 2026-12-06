@@ -292,6 +292,19 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
                 opencode::DrivenAdapter::OpenCode(Box::new(adapter))
             };
         if let Some(session) = &role.live {
+            if role
+                .store
+                .as_ref()
+                .is_some_and(|store| store.intent.is_none())
+            {
+                let at = WallClock.unix_seconds();
+                role.day = at / 86_400;
+                role.starts = 1;
+                let counts = role.counts(at);
+                if let Some(store) = &mut role.store {
+                    store.start(at, counts)?;
+                }
+            }
             role.persist(super::durable::Phase::Started {
                 session: session.0.clone(),
                 server: adapter.as_mut().server_endpoint(),
