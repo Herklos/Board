@@ -297,6 +297,18 @@ session ID, and the runner limits on a disposable project.
 
 The disposable profile had no active, authenticated Cursor provider, so no thread was created. Supervised approval delivery, response and timeout, live state transitions, actual interrupt/stop, restart/recovery, and HBoard `join`/`claim_next` with a valid token remain unverified. Keep these as live acceptance gates and do not infer them from schema discovery, a mode name, or a CLI exit code.
 
+### Cursor MCP delivery follow-up (PL-128, static only)
+
+T3 Nightly `0.1.14-nightly.20261205.5748` excludes the `project` source
+in the runner’s `approval-required` mode. Cursor SDK `1.5.4` skips
+file-based server approval for sources it does load. A per-project CLI
+grant therefore cannot fix this launch path. DN-280 recommends supported
+turn-scoped inline delivery without changing runner enforcement; a
+separately authorized isolated user-profile test is the file-based
+fallback. See [PL-128](../notes/PL-128-t3-cursor-mcp-delivery.md). Keep
+Phase A delivery and PL-113 unqualified until an actual turn invokes an
+HBoard tool and credential cleanup is verified.
+
 ## Things I could not verify
 
 The initial PL-112 phase A run was blocked before launch by the build prefix
