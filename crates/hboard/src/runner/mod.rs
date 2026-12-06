@@ -7,6 +7,8 @@ use std::time::Duration;
 pub mod config;
 /// Read-only runner diagnostics.
 pub mod doctor;
+/// Explicit session-driving command.
+pub mod drive;
 /// HTTP implementation of the read-only queue.
 pub mod http;
 /// Owner-local `OpenCode` server and classic HTTP adapter.
@@ -169,6 +171,14 @@ pub trait QueueSource {
     /// # Errors
     /// Returns a sanitized failure if the operation cannot complete.
     fn claimable(&mut self, key: &QueueKey, wait: Duration) -> Result<u64, Failure>;
+
+    /// Refresh eligibility after this role's own attempt has ended.
+    ///
+    /// # Errors
+    /// Returns a sanitized queue failure.
+    fn reoffer(&mut self, key: &QueueKey, wait: Duration) -> Result<u64, Failure> {
+        self.claimable(key, wait)
+    }
 }
 
 /// Time input for daily windows and cooldowns.
@@ -246,7 +256,7 @@ impl OwnerRun {
     pub fn cycle(
         &mut self,
         role: &mut RoleRunner,
-        adapter: &mut impl Adapter,
+        adapter: &mut (impl Adapter + ?Sized),
         queue: &mut impl QueueSource,
         clock: &impl Clock,
         wait: Duration,
@@ -313,23 +323,38 @@ impl RoleRunner {
     /// Checking the stop marker can fail.
     pub fn tick(
         &mut self,
-        adapter: &mut impl Adapter,
+        adapter: &mut (impl Adapter + ?Sized),
         queue: &mut impl QueueSource,
         clock: &impl Clock,
         stop_file: &Path,
         wait: Duration,
     ) -> std::io::Result<Option<Event>> {
-        let stopping = stop_file.try_exists()?;
+        self.tick_until(adapter, queue, clock, || stop_file.try_exists(), wait)
+    }
+
+    fn tick_until(
+        &mut self,
+        adapter: &mut (impl Adapter + ?Sized),
+        queue: &mut impl QueueSource,
+        clock: &impl Clock,
+        stopping: impl Fn() -> std::io::Result<bool>,
+        wait: Duration,
+    ) -> std::io::Result<Option<Event>> {
+        let stop_requested = stopping()?;
         if let Some(session) = &self.live {
             let event = match adapter.status(session) {
                 Ok(Status::Done) => {
                     self.failures = 0;
+                    self.retry_at = clock
+                        .unix_seconds()
+                        .saturating_add(self.limits.cooldown_seconds);
                     Event::Done
                 }
                 Ok(Status::Failed(reason)) => self.failed(clock.unix_seconds(), reason),
                 // A failed observation is not evidence that the session ended.
                 Err(_) | Ok(Status::Working | Status::WaitingForHuman) => {
-                    if stopping {
+                    if stop_requested {
+                        let _ = adapter.interrupt(session);
                         let _ = adapter.stop(session);
                         return Ok(Some(Event::StopRequested));
                     }
@@ -339,10 +364,15 @@ impl RoleRunner {
             self.live = None;
             return Ok(Some(event));
         }
-        if stopping || self.queue_stopped || !self.can_start(clock.unix_seconds()) {
+        if stop_requested || self.queue_stopped || !self.can_start(clock.unix_seconds()) {
             return Ok(None);
         }
-        match queue.claimable(&self.key, wait) {
+        let offer = if self.retry_at == 0 {
+            queue.claimable(&self.key, wait)
+        } else {
+            queue.reoffer(&self.key, wait)
+        };
+        match offer {
             Ok(1..) => {}
             Ok(0) | Err(Failure::Unavailable | Failure::SessionFailed) => return Ok(None),
             Err(reason) => {
@@ -350,7 +380,7 @@ impl RoleRunner {
                 return Ok(Some(Event::QueueStopped(reason)));
             }
         }
-        if stop_file.try_exists()? {
+        if stopping()? {
             return Ok(None);
         }
         let now = clock.unix_seconds();
@@ -358,8 +388,10 @@ impl RoleRunner {
             return Ok(None);
         }
         let caps = adapter.capabilities();
+        self.starts = self.starts.saturating_add(1);
         if !caps.start
             || !caps.status
+            || !caps.interrupt
             || !caps.stop
             || self
                 .declared_billing
@@ -368,7 +400,6 @@ impl RoleRunner {
         {
             return Ok(Some(self.failed(now, Failure::Rejected)));
         }
-        self.starts = self.starts.saturating_add(1);
         Ok(Some(
             match adapter.start(StartSpec {
                 role: &self.key.role,

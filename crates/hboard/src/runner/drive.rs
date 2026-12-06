@@ -1,0 +1,237 @@
+use super::{
+    config, http::HttpQueue, opencode, Adapter, Billing, Capabilities, Clock, Event, Failure,
+    OwnerRun, QueueSource, RoleRunner, SessionRef, StartSpec, Status,
+};
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const TICK: Duration = Duration::from_millis(250);
+
+struct WallClock;
+
+impl Clock for WallClock {
+    fn unix_seconds(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    }
+}
+
+struct Fake;
+
+impl Adapter for Fake {
+    fn id(&self) -> &'static str {
+        "fake"
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            start: true,
+            status: true,
+            interrupt: true,
+            stop: true,
+            billing: Billing::Local,
+            harnesses: &["fake", "fixture"],
+        }
+    }
+    fn start(&mut self, _: StartSpec<'_>) -> Result<SessionRef, Failure> {
+        Ok(SessionRef("fake".into()))
+    }
+    fn status(&mut self, _: &SessionRef) -> Result<Status, Failure> {
+        Ok(Status::Done)
+    }
+    fn interrupt(&mut self, _: &SessionRef) -> Result<(), Failure> {
+        Ok(())
+    }
+    fn stop(&mut self, _: &SessionRef) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+struct Worker {
+    role: RoleRunner,
+    queue: HttpQueue,
+    adapter: Box<dyn Adapter + Send>,
+}
+
+impl Worker {
+    fn run(&mut self, owner: &OwnerRun, stop: &AtomicBool) -> io::Result<()> {
+        let result = self.drive(owner, stop);
+        if result.is_err() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        let shutdown = self.shutdown(owner);
+        result.and(shutdown)
+    }
+
+    fn drive(&mut self, owner: &OwnerRun, stop: &AtomicBool) -> io::Result<()> {
+        let marker = owner.root.join("runner.stop");
+        while !stop.load(Ordering::Relaxed) {
+            if marker
+                .try_exists()
+                .map_err(|_redacted| error("E-RUN-053"))?
+            {
+                stop.store(true, Ordering::Relaxed);
+                break;
+            }
+            if self.role.live.is_some() || !self.role.can_start(WallClock.unix_seconds()) {
+                match self.queue.reoffer(self.role.queue_key(), Duration::ZERO) {
+                    Ok(_) | Err(Failure::Unavailable | Failure::SessionFailed) => {}
+                    Err(reason) => {
+                        record(owner, Event::QueueStopped(reason))?;
+                        break;
+                    }
+                }
+            }
+            if !stop.load(Ordering::Relaxed) {
+                if let Some(event) = self
+                    .role
+                    .tick_until(
+                        self.adapter.as_mut(),
+                        &mut self.queue,
+                        &WallClock,
+                        || {
+                            if stop.load(Ordering::Relaxed) {
+                                Ok(true)
+                            } else {
+                                marker.try_exists()
+                            }
+                        },
+                        Duration::ZERO,
+                    )
+                    .map_err(|_redacted| error("E-RUN-053"))?
+                {
+                    record(owner, event)?;
+                    if matches!(event, Event::QueueStopped(_)) {
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(TICK);
+        }
+        Ok(())
+    }
+
+    fn shutdown(&mut self, owner: &OwnerRun) -> io::Result<()> {
+        let Some(session) = self.role.live.take() else {
+            return Ok(());
+        };
+        let logged = record(owner, Event::StopRequested);
+        let _ = self.adapter.interrupt(&session);
+        let _ = self.adapter.stop(&session);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if matches!(
+                self.adapter.status(&session),
+                Ok(Status::Done | Status::Failed(_))
+            ) {
+                return logged;
+            }
+            std::thread::sleep(TICK);
+        }
+        logged.and_then(|()| Err(error("E-RUN-054")))
+    }
+}
+
+fn error(code: &'static str) -> io::Error {
+    io::Error::other(code)
+}
+
+fn record(owner: &OwnerRun, event: Event) -> io::Result<()> {
+    super::journal(
+        &owner.root.join("runner.log"),
+        WallClock.unix_seconds(),
+        event,
+    )
+    .map_err(|_redacted| error("E-RUN-053"))
+}
+
+/// Run configured roles under the exclusive owner lock.
+///
+/// # Errors
+/// Returns only fixed configuration, lifecycle or runtime diagnostics.
+pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
+    let owner = OwnerRun::acquire(root).map_err(|_redacted| error("E-RUN-052"))?;
+    let queue = plan.queue.ok_or_else(|| error("E-RUN-011"))?;
+    let queue_secret = queue.credential()?;
+    for (name, instance) in &plan.adapters {
+        if !matches!(
+            instance.kind.as_deref().unwrap_or(name),
+            "fake" | "opencode"
+        ) {
+            return Err(error("E-RUN-050"));
+        }
+    }
+    let mut directories = std::collections::BTreeSet::new();
+    let mut workers = Vec::new();
+    for (name, role) in plan.roles {
+        let instance = plan.adapters.get(&name).ok_or_else(|| error("E-RUN-050"))?;
+        let adapter: Box<dyn Adapter + Send> =
+            if instance.kind.as_deref().unwrap_or(&name) == "fake" {
+                Box::new(Fake)
+            } else {
+                let token = instance
+                    .secret_env
+                    .as_ref()
+                    .and_then(|key| std::env::var(key).ok())
+                    .filter(|value| {
+                        !value.is_empty()
+                            && *value != queue_secret
+                            && value.bytes().all(|byte| byte.is_ascii_graphic())
+                    })
+                    .ok_or_else(|| error("E-RUN-051"))?;
+                let cwd = role
+                    .cwd
+                    .canonicalize()
+                    .map_err(|_redacted| error("E-RUN-055"))?;
+                if !directories.insert(cwd) {
+                    return Err(error("E-RUN-055"));
+                }
+                let binary = std::env::current_exe().map_err(|_redacted| error("E-RUN-055"))?;
+                Box::new(
+                    opencode::OpenCode::new(opencode::Settings {
+                        id: name,
+                        cwd: role.cwd.clone(),
+                        binary: "opencode".into(),
+                        hboard_binary: binary
+                            .with_file_name(format!("hboard{}", std::env::consts::EXE_SUFFIX)),
+                        hboard_url: queue.url.clone(),
+                        hboard_token: token,
+                        journal: owner.root.join("runner.log"),
+                        billing: instance.billing_mode().map_err(error)?,
+                        rules: Vec::new(),
+                    })
+                    .map_err(|reason| error(reason.queue_code()))?,
+                )
+            };
+        workers.push(Worker {
+            role,
+            queue: queue.source()?,
+            adapter,
+        });
+    }
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let mut threads = Vec::new();
+        let mut result = Ok(());
+        for mut worker in workers {
+            let (owner, stop) = (&owner, &stop);
+            if let Ok(thread) =
+                std::thread::Builder::new().spawn_scoped(scope, move || worker.run(owner, stop))
+            {
+                threads.push(thread);
+            } else {
+                stop.store(true, Ordering::Relaxed);
+                result = Err(error("E-RUN-056"));
+                break;
+            }
+        }
+        for thread in threads {
+            let joined = thread.join().unwrap_or_else(|_| Err(error("E-RUN-056")));
+            result = result.and(joined);
+        }
+        result
+    })
+}

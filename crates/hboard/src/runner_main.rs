@@ -42,6 +42,9 @@ fn main() -> Result<(), io::Error> {
         return Ok(());
     }
     let plan = runner::config::load(&root.join("runner.yaml"))?;
+    if action.as_deref().is_some_and(|arg| arg == "run") {
+        return runner::drive::run(root, plan);
+    }
     let queue = plan.queue.ok_or_else(|| io::Error::other("E-RUN-011"))?;
     let mut counts = Vec::new();
     for (_, role) in plan.roles {

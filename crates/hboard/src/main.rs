@@ -92,8 +92,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Commands::Runner { action } => {
             let mut runner = runner_command()?;
-            if action.is_some() {
-                runner.arg("stop");
+            if let Some(action) = action {
+                runner.arg(match action {
+                    hboard::cli::RunnerAction::Stop => "stop",
+                    hboard::cli::RunnerAction::Run => "run",
+                });
             }
             std::process::exit(runner.status()?.code().unwrap_or(1));
         }

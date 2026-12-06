@@ -219,6 +219,8 @@ fn daily_limit_resets_on_utc_day_boundary() {
     for _ in 0..2 {
         assert!(matches!(f.tick(), Some(Event::Started)));
         assert!(matches!(f.tick(), Some(Event::Done)));
+        assert!(f.tick().is_none(), "completion imposes a cooldown");
+        f.time.0 += 10;
     }
     f.time.0 = 86_399;
     assert!(f.tick().is_none());

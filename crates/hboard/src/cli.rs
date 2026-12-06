@@ -346,6 +346,8 @@ pub enum Commands {
 /// Owner-local runner commands.
 #[derive(Debug, clap::Subcommand)]
 pub enum RunnerAction {
+    /// Drive configured sessions until stopped.
+    Run,
     /// Create the persistent runner stop marker.
     Stop,
 }

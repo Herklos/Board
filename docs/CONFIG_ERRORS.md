@@ -139,3 +139,10 @@ URLs, or parser details.
 | E-RUN-035 | The OpenCode server could not be started or stopped. |
 | E-RUN-036 | The runner could not write the OpenCode permission journal. |
 | E-RUN-037 | Multiple OpenCode sessions match the runner in the instance directory. |
+| E-RUN-050 | The drive registry does not recognize an adapter kind. Use `fake` or `opencode`. |
+| E-RUN-051 | OpenCode requires a nonempty agent MCP token in the named `secret_env`, distinct from the runner queue token. |
+| E-RUN-052 | The runner could not acquire the owner runtime directory and lock. Check for an existing runner. |
+| E-RUN-053 | The runner could not check the stop marker or append its lifecycle journal. |
+| E-RUN-054 | The adapter did not confirm session termination during shutdown. |
+| E-RUN-055 | OpenCode requires a resolvable, dedicated working directory per role and a resolvable runner executable path. |
+| E-RUN-056 | A role worker could not start or join. |

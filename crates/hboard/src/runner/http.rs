@@ -102,13 +102,13 @@ impl HttpQueue {
             _ => Err(Failure::Rejected),
         }
     }
-}
-
-impl QueueSource for HttpQueue {
-    fn claimable(&mut self, key: &QueueKey, wait: Duration) -> Result<u64, Failure> {
+    fn offer(&mut self, key: &QueueKey, wait: Duration, repeat: bool) -> Result<u64, Failure> {
         let wait_seconds = wait.as_secs().min(60);
         let started = Instant::now();
         if let Some(retry_at) = self.retry_at {
+            if wait.is_zero() && retry_at > started {
+                return Err(Failure::Unavailable);
+            }
             std::thread::sleep(retry_at.saturating_duration_since(started));
         }
         match self.runtime.block_on(self.poll(key, wait_seconds)) {
@@ -117,7 +117,7 @@ impl QueueSource for HttpQueue {
                 self.delay = Duration::from_secs(1);
                 let changed = self.version.as_ref() != Some(&snapshot.version);
                 self.version = Some(snapshot.version);
-                if !changed {
+                if !changed && !repeat {
                     std::thread::sleep(
                         Duration::from_secs(wait_seconds).saturating_sub(started.elapsed()),
                     );
@@ -133,5 +133,15 @@ impl QueueSource for HttpQueue {
                 Err(reason)
             }
         }
+    }
+}
+
+impl QueueSource for HttpQueue {
+    fn claimable(&mut self, key: &QueueKey, wait: Duration) -> Result<u64, Failure> {
+        self.offer(key, wait, false)
+    }
+
+    fn reoffer(&mut self, key: &QueueKey, wait: Duration) -> Result<u64, Failure> {
+        self.offer(key, wait, true)
     }
 }

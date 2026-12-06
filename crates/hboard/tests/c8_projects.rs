@@ -294,6 +294,272 @@ async fn runner_cli_reports_counts_and_redacts_authentication_errors() {
     assert_eq!(daemon.requests.lock().unwrap().len(), 2);
 }
 
+#[cfg(unix)]
+struct DriveFixture {
+    home: std::path::PathBuf,
+    queue_token: String,
+    mcp_token: String,
+    child: Option<std::process::Child>,
+}
+
+#[cfg(unix)]
+impl DriveFixture {
+    fn new(daemon: &Daemon, kind: &str, cap: u64) -> Self {
+        let nonce = rand::random::<u64>();
+        let home = std::env::temp_dir().join(format!("pl120-{nonce}"));
+        let queue_token = format!("queue-canary-{nonce}");
+        let mcp_token = format!("mcp-canary-{nonce}");
+        let store = daemon.stores.first().unwrap();
+        store
+            .create_agent(&agent("drive-runner", "runner", &queue_token, "alpha"))
+            .unwrap();
+        store
+            .set_agent_domains("drive-runner", &["code".into()])
+            .unwrap();
+        let dir = home.join(".hboard");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("roles.yaml"),
+            "roles: {builder: {skill: skills/example}}",
+        )
+        .unwrap();
+        std::fs::write(dir.join("runner.yaml"), format!(
+            "queue: {{url: '{}', token_env: PL120_QUEUE}}\n\
+             adapters: {{instance: {{kind: {kind}, url: 'http://localhost', billing: local, secret_env: PL120_MCP}}}}\n\
+             projects:\n  alpha:\n    builder: {{adapter: instance, harness: {kind}, \
+             cwd: '{}', team: implementation, domains: [code], model_family: fixture, \
+             acknowledged_untested: true, limits: {{daily_starts: {cap}, cooldown_seconds: 2}}}}\n",
+            daemon.base, home.display(),
+        )).unwrap();
+        Self {
+            home,
+            queue_token,
+            mcp_token,
+            child: None,
+        }
+    }
+
+    fn command(&self, action: &str) -> std::process::Command {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"));
+        let parent_path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(self.home.clone()).chain(std::env::split_paths(&parent_path)),
+        )
+        .unwrap();
+        command
+            .args(["runner", action])
+            .env("HOME", &self.home)
+            .env("PL120_QUEUE", &self.queue_token)
+            .env("PL120_MCP", &self.mcp_token)
+            .env("PATH", path);
+        command
+    }
+
+    fn start(&mut self) {
+        self.child = Some(
+            self.command("run")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+    }
+
+    fn install_opencode(&self, daemon: &Daemon) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let script = self.home.join("opencode");
+        let server = include_str!("../src/runner/opencode/fake.py")
+            .replace("http://127.0.0.1:1", &daemon.base)
+            .replace(
+                "Join and work the queue.",
+                "Join as builder and work the queue via HBoard MCP.",
+            );
+        std::fs::write(&script, server).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn opencode_case(&self, mut settings: serde_json::Value) {
+        use sha2::{Digest as _, Sha256};
+        settings.as_object_mut().unwrap().insert(
+            "digest".into(),
+            hex::encode(Sha256::digest(self.mcp_token.as_bytes())).into(),
+        );
+        let temp = self.home.join("case.tmp");
+        std::fs::write(&temp, settings.to_string()).unwrap();
+        std::fs::rename(temp, self.home.join("case.json")).unwrap();
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.home.join(".hboard/runner.log")).unwrap_or_default()
+    }
+
+    async fn until(&self, label: &str) {
+        tokio::time::timeout(Duration::from_secs(12), async {
+            while !self.log().contains(label) {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn finish(&mut self) {
+        let child = self.child.as_mut().unwrap();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while child.try_wait().unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let out = self.child.take().unwrap().wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+        self.check_files(&self.home);
+    }
+
+    fn check_files(&self, directory: &std::path::Path) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                self.check_files(&entry.path());
+            } else if entry.file_type().unwrap().is_file() {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                for token in [&self.queue_token, &self.mcp_token] {
+                    assert!(
+                        !bytes
+                            .windows(token.len())
+                            .any(|part| part == token.as_bytes()),
+                        "credential leaked to a fixture file"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DriveFixture {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = self.command("stop").status();
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+#[cfg(unix)]
+fn drive_work(daemon: &Daemon) {
+    daemon
+        .engines
+        .first()
+        .unwrap()
+        .file_record(
+            "task",
+            "coding-task",
+            "drive",
+            "fixture",
+            &[],
+            "alpha#src",
+            "drive-file",
+        )
+        .unwrap();
+    daemon.state.work_wake.notify_waiters();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_run_fake_holds_cap_and_exits_on_revocation() {
+    let daemon = start_two_projects().await;
+    let mut fixture = DriveFixture::new(&daemon, "fake", 1);
+    fixture.start();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(fixture.log(), "");
+    drive_work(&daemon);
+    fixture.until("ended done").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(fixture.log().matches(" started").count(), 1);
+    assert!(daemon
+        .stores
+        .first()
+        .unwrap()
+        .revoke_agent_hash(
+            &hash_token(&fixture.queue_token),
+            &daemon.state.clock.now_string(),
+        )
+        .unwrap());
+    fixture.until("queue stopped E-RUN-013").await;
+    fixture.finish().await;
+    assert!(daemon
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(method, path)| *method == axum::http::Method::GET && path == "/v1/runner/queue"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_run_opencode_reoffers_unchanged_work_after_failed_start() {
+    let daemon = start_two_projects().await;
+    let mut fixture = DriveFixture::new(&daemon, "opencode", 2);
+    fixture.install_opencode(&daemon);
+    fixture.opencode_case(serde_json::json!({"version": "0.0.0"}));
+    drive_work(&daemon);
+    fixture.start();
+    fixture.until("E-RUN-031").await;
+    fixture.opencode_case(serde_json::json!({}));
+    fixture.until("ended done").await;
+    let log = fixture.log();
+    let time = |label: &str| {
+        log.lines()
+            .find(|line| line.contains(label))
+            .unwrap()
+            .split_once(' ')
+            .unwrap()
+            .0
+            .parse::<u64>()
+            .unwrap()
+    };
+    assert!(time(" started") >= time("E-RUN-031") + 2);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(fixture.log(), log, "daily cap includes the failed start");
+    assert!(fixture.command("stop").status().unwrap().success());
+    fixture.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_run_waiting_opencode_session_is_not_restarted_and_stops_cleanly() {
+    let daemon = start_two_projects().await;
+    let mut fixture = DriveFixture::new(&daemon, "opencode", 6);
+    fixture.install_opencode(&daemon);
+    fixture.opencode_case(serde_json::json!({"events": "question.asked"}));
+    drive_work(&daemon);
+    fixture.start();
+    fixture.until(" started").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        fixture.log().lines().count(),
+        1,
+        "human wait is not terminal"
+    );
+    assert!(fixture.command("stop").status().unwrap().success());
+    fixture.finish().await;
+    assert!(fixture.log().contains("stop requested"));
+    let requests = std::fs::read_to_string(fixture.home.join("requests")).unwrap();
+    assert_eq!(
+        requests.matches("/session/ses_fake/prompt_async").count(),
+        1
+    );
+    assert!(
+        requests.contains("/session/ses_fake/abort"),
+        "live session was not interrupted"
+    );
+}
+
 #[tokio::test]
 async fn runner_queue_wait_times_out_wakes_and_refuses_at_capacity() {
     let daemon = start_two_projects().await;

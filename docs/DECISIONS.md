@@ -1321,3 +1321,43 @@ completed or active turn, wait for a human rather than replaying it.
 PL-117 owns durable runner start intents, lease-aware recovery and
 process ownership across runner crashes. Adapter recovery alone is not
 permission to enable unattended paid work.
+
+## DN-210 — Explicit drive command
+
+Only `hboard runner run` drives sessions. Bare `hboard runner` remains a
+read-only count check (DN-193); daemon code links neither worker nor adapter.
+
+## DN-211 — Independent role workers
+
+Hold one owner lock, run one worker and queue cursor per role, and share
+the stop flag. A permanent queue refusal ends only that role, even when
+it is busy or capped. The runner never claims; the agent joins via MCP.
+
+## DN-212 — Re-offer after the role's own attempt (PL-118)
+
+After this role's own session ends, or its start fails, a fresh queue read
+with count at least one can offer work even if its version is unchanged.
+Cooldown, the UTC daily cap and the failure breaker still apply. Without
+a prior attempt by that role, an unchanged version does not offer work
+(including across a daemon restart with the runner's cursor intact).
+
+## DN-213 — Registry and secret references
+
+Resolve `kind` after validating configuration. OpenCode uses one local
+server per dedicated role directory; its enrolled MCP token comes from
+`secret_env` and must differ from the queue credential. Neither value is
+put in a file, an argument or a journal. The instance URL remains the
+doctor's probe target; the spawned server chooses a local port.
+
+## DN-214 — Observe and stop
+
+Observe sessions on bounded polling cycles. A human wait or failed
+observation does not end a session or authorize a new one. On shutdown
+request interruption, then stop, and seek terminal confirmation within
+the confirmation window, subject to the adapter's own request deadlines.
+
+## DN-215 — Process-local limits
+
+Do not persist counters or runner session intents in this change. PL-117
+owns runner restart reconciliation; the adapter's own recovery remains
+as in DN-203.

@@ -16,12 +16,12 @@ pub(super) struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueueConfig {
-    url: String,
+    pub(super) url: String,
     token_env: String,
 }
 
 impl QueueConfig {
-    fn credential(&self) -> io::Result<String> {
+    pub(super) fn credential(&self) -> io::Result<String> {
         std::env::var(&self.token_env)
             .ok()
             .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic()))

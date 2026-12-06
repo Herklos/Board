@@ -123,20 +123,31 @@ response header without printing either version value.
 
 `hboard runner stop` creates the same owner-local marker as a manual stop
 file, `~/.hboard/runner.stop`. Remove it to permit starts again. A stop
-request is not evidence that a session ended. In PL-83, attempt counters and
-live references are in-memory; recovery across runner restarts requires an
-adapter reconciliation design before real driving is enabled.
+request is not evidence that a session ended. The runner requests interrupt,
+then stop, and polls for terminal confirmation. Attempt counters and live
+references are in-memory; durable runner recovery is PL-117.
 
 The runner cannot claim, submit, approve, or write board content. Its only
 queue interface is a count with a long-poll timeout. The started agent does
 its own work through MCP. Lifecycle output is local to the runner journal.
 
-`hboard runner` (a subcommand, owner-started, foreground or under the owner's own service manager):
+`hboard runner run` (owner-started, foreground or under the owner's own service manager):
 
 1. Reads `~/.hboard/runner.yaml` (owner level, never in a repository): adapter instances with a URL and the **name** of an environment variable for any secret, and a map from `project/role` to adapter, harness program, working directory and limits.
 2. Waits for claimable work per mapped role through a read-only queue endpoint (below). No model runs while it waits.
 3. When work exists and the role has no live driven session and is under its limits, calls `start` with the fixed initial text. The agent joins and works through MCP as today, claims until `claim_next` returns none, and ends.
-4. Watches `status`; records start, end and reason in its own log and, through the daemon, as an event on the session so the Agents view can show it.
+4. Watches `status`; a human wait keeps the session alive without counting as failure. It records sanitized start, end and refusal reasons in the owner-local journal.
+
+The drive registry accepts `fake` (local, no agent subprocess) and `opencode`.
+OpenCode starts the pinned local server from `PATH` in a dedicated directory
+per role. Its `secret_env` names the enrolled agent's MCP token, not a provider
+key or the queue token. The instance URL serves doctor, not the spawned server.
+
+Each role has its own queue cursor. After the role's own attempt fails or its
+session terminates, a fresh positive count can offer work again even with an
+unchanged version, once cooldown has elapsed and within its cap and breaker.
+Without that earlier attempt, an unchanged version still does not offer
+another start. Queue credential refusal ends only the affected role.
 
 **The queue endpoint and its token.** The runner needs "is there claimable work for this role" without being an agent. Proposed: a new token kind `runner`, hash-stored like the others, scoped to read-only counts per (project, role, team) and nothing else: it cannot join, claim, read item content or write. Same eligibility code as `claim_next` and `peek_work` (plan 10), so the three cannot disagree. This adds an auth surface and needs the owner's written go (open question 38).
 
