@@ -19,6 +19,7 @@
   These are upstream feature dependencies, not separate HBoard selections.
 - PL-84 uses `base64` 0.22 directly for the unpadded URL-safe PKCE challenge.
   It reuses the already locked codec instead of hand-writing the encoding.
+- PL-130 names `rustix` (1.1.6, features `fs` and `process`, unix only) as a direct dependency of `hboard` for the `--env-file` check of the MCP shim: `openat`/`statat` with `NOFOLLOW` on a verified parent directory descriptor, and the effective uid. It is already in the lockfile through other crates, so this adds no new package. Rejected: plain `std::fs` metadata checks, which leave a window between the check and the open, and `libc` calls by hand, which need unsafe code.
 - hyper — HTTP/1 accept loop (`half_close`, header cap). Already pulled in by axum; named so the daemon can set the builder (DN-42).
 - hyper-util — `TokioIo` only (`tokio` feature). Not `server-auto` and not `http2` (DN-42).
 - tower-service — call the axum `Router` from that accept loop (DN-42).
