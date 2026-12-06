@@ -27,8 +27,8 @@ export function warmTransport(
       return pending;
     }
     if (warm?.inbox && path.startsWith('/v1/needs-you?')) {
-      const project = new URLSearchParams(path.slice(path.indexOf('?') + 1)).get('project');
-      if (project === warm.project) {
+      const query = new URLSearchParams(path.slice(path.indexOf('?') + 1));
+      if (query.get('project') === warm.project && !query.has('domain')) {
         const pending = warm.inbox;
         warm.inbox = null;
         return pending;
