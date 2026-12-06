@@ -45,6 +45,8 @@ pub struct Instance {
     pub url: String,
     /// Name of the environment variable reserved for the adapter.
     pub secret_env: Option<String>,
+    /// Optional environment variable naming an existing T3 OAuth client ID.
+    pub oauth_client_id_env: Option<String>,
     /// Owner-declared billing mode.
     pub billing: Option<String>,
     /// Adapter implementation; defaults to the instance name.
@@ -199,8 +201,9 @@ impl Instance {
         }
         if instance
             .secret_env
-            .as_deref()
-            .is_some_and(|name| !env_name(name))
+            .iter()
+            .chain(&instance.oauth_client_id_env)
+            .any(|name| !env_name(name))
         {
             return Err("E-RUN-004");
         }

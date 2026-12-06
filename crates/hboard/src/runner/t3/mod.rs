@@ -29,6 +29,8 @@ pub(super) fn build_matches(candidate: &str) -> bool {
 const PINNED_PROTOCOL: &str = "2025-06-18";
 const REVOKE: &str = "E-RUN-136";
 pub(super) const DURATION_LIMIT: &str = "E-RUN-137";
+const CLIENT_REFUSED: &str = "E-RUN-138";
+pub(super) const CLIENT_ENV: &str = "E-RUN-134";
 const REVOKED: &str = "T3 OAuth revocation confirmed";
 
 #[derive(Clone, Copy, Debug)]
@@ -72,9 +74,15 @@ impl Connection {
     ///
     /// # Errors
     /// Returns only fixed authentication or version diagnostic codes.
-    pub fn open(origin: &Url, credential_env: &str, access: Access) -> Result<Self, &'static str> {
+    pub fn open(
+        origin: &Url,
+        credential_env: &str,
+        client_id_env: Option<&str>,
+        access: Access,
+    ) -> Result<Self, &'static str> {
+        let client_id = client_id_env.map(client_id_from_env).transpose()?;
         let code = std::env::var(credential_env).map_err(|_redacted| AUTH)?;
-        let mut connection = pair(origin, &code, access)?;
+        let mut connection = pair(origin, &code, access, client_id.as_deref())?;
         connection.initialize()?;
         Ok(connection)
     }
@@ -295,8 +303,12 @@ struct Decision {
 
 fn decode<T: serde::de::DeserializeOwned>(
     request: reqwest::blocking::RequestBuilder,
+    rejected: &'static str,
 ) -> Result<T, &'static str> {
     let response = request.send().map_err(|_redacted| AUTH)?;
+    if response.status().is_client_error() {
+        return Err(rejected);
+    }
     if !response.status().is_success() {
         return Err(AUTH);
     }
@@ -319,7 +331,19 @@ pub(super) fn is_loopback(origin: &Url) -> bool {
         && origin.fragment().is_none()
 }
 
-fn pair(origin: &Url, code: &str, access: Access) -> Result<Connection, &'static str> {
+pub(super) fn client_id_from_env(name: &str) -> Result<String, &'static str> {
+    match std::env::var(name) {
+        Ok(value) if !value.is_empty() => Ok(value),
+        _ => Err(CLIENT_ENV),
+    }
+}
+
+fn pair(
+    origin: &Url,
+    code: &str,
+    access: Access,
+    client_id: Option<&str>,
+) -> Result<Connection, &'static str> {
     if !is_loopback(origin) || code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_graphic())
     {
         return Err(AUTH);
@@ -334,11 +358,18 @@ fn pair(origin: &Url, code: &str, access: Access) -> Result<Connection, &'static
     let endpoint = |path| origin.join(path).map_err(|_redacted| AUTH);
     let callback = endpoint("/oauth/callback")?;
     let resource = endpoint("/mcp")?;
-    let registration: Registration = decode(
-        client
-            .post(endpoint("/oauth/mcp/register")?)
-            .json(&json!({"client_name": "HBoard runner", "redirect_uris": [callback.as_str()]})),
-    )?;
+    let registration;
+    let (client_id, rejected) = if let Some(client_id) = client_id {
+        (client_id, CLIENT_REFUSED)
+    } else {
+        registration = decode::<Registration>(
+            client.post(endpoint("/oauth/mcp/register")?).json(
+                &json!({"client_name": "HBoard runner", "redirect_uris": [callback.as_str()]}),
+            ),
+            AUTH,
+        )?;
+        (registration.client_id.as_str(), AUTH)
+    };
     let verifier = hex::encode(rand::random::<[u8; 32]>());
     let state = hex::encode(rand::random::<[u8; 32]>());
     let mode = match access {
@@ -351,13 +382,14 @@ fn pair(origin: &Url, code: &str, access: Access) -> Result<Connection, &'static
             .header("Origin", origin.origin().ascii_serialization())
             .json(&json!({
                 "authorization": {
-                    "response_type": "code", "client_id": registration.client_id,
+                    "response_type": "code", "client_id": client_id,
                     "redirect_uri": callback.as_str(), "resource": resource.as_str(),
                     "state": state, "code_challenge": challenge(&verifier),
                     "code_challenge_method": "S256"
                 },
                 "decision": {"_tag": "pairing-code", "access": mode, "code": code}
             })),
+        rejected,
     )?;
     let mut redirect = Url::parse(&decision.redirect).map_err(|_redacted| AUTH)?;
     let (auth_code, returned_state) = {
@@ -378,14 +410,17 @@ fn pair(origin: &Url, code: &str, access: Access) -> Result<Connection, &'static
         return Err(AUTH);
     }
     let started = Instant::now();
-    let grant: Value = decode(client.post(endpoint("/oauth/mcp/token")?).form(&[
-        ("grant_type", "authorization_code"),
-        ("code", &auth_code),
-        ("redirect_uri", callback.as_str()),
-        ("client_id", &registration.client_id),
-        ("code_verifier", &verifier),
-        ("resource", resource.as_str()),
-    ]))?;
+    let grant: Value = decode(
+        client.post(endpoint("/oauth/mcp/token")?).form(&[
+            ("grant_type", "authorization_code"),
+            ("code", &auth_code),
+            ("redirect_uri", callback.as_str()),
+            ("client_id", client_id),
+            ("code_verifier", &verifier),
+            ("resource", resource.as_str()),
+        ]),
+        rejected,
+    )?;
     connection_from_grant(client, resource, access, started, &grant)
 }
 

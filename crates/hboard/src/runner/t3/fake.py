@@ -17,6 +17,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "revokes": self.server.revokes,
                 "probes": self.server.probes,
             })
+        elif self.path == "/fixture/registrations":
+            self.reply(200, self.server.registrations)
         elif self.path == "/fixture/threads":
             self.reply(200, {
                 "launches": self.server.launches,
@@ -43,11 +45,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         fault = os.environ.get("HBOARD_TEST_T3_FAULT")
         if self.path == "/oauth/mcp/register":
+            self.server.registrations += 1
             self.reply(201, {"client_id": "fake-client"})
         elif self.path == "/oauth/mcp/decision":
             body = json.loads(raw)
             auth = body["authorization"]
             decision = body["decision"]
+            client_id = (
+                "fixture-existing-client-canary"
+                if fault in {"reuse", "refuse-client-token"} else "fake-client"
+            )
+            if (auth["client_id"] != client_id or fault == "refuse-client"
+                    or auth["code_challenge_method"] != "S256"):
+                self.reply(400, {"error": "invalid_client", "detail": auth["client_id"]})
+                return
+            self.server.client_id = client_id
             if self.server.used or decision["code"] != os.environ["HBOARD_TEST_T3_PAIRING"]:
                 self.reply(403, {"redacted_by_client": decision["code"]})
                 return
@@ -66,7 +78,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             verifier = form["code_verifier"][0]
             digest = hashlib.sha256(verifier.encode()).digest()
             challenge = base64.urlsafe_b64encode(digest).decode().rstrip("=")
-            if challenge != self.server.challenge or self.server.refuse:
+            if fault == "refuse-client-token":
+                self.reply(401, {"error": "invalid_client", "detail": form.get("client_id")})
+            elif (challenge != self.server.challenge or self.server.refuse
+                    or form.get("client_id") != [self.server.client_id]):
                 self.reply(401, {"redacted_by_client": verifier})
             else:
                 self.server.valid = True
@@ -170,6 +185,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+    server.registrations = 0
     server.launches = 0
     server.interrupts = 0
     server.refuse = os.environ.get("HBOARD_TEST_T3_REFUSE") == "yes"

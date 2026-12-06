@@ -1,5 +1,13 @@
 # KNOWN GAPS — review findings, all open at start of fix plan
 
+## T3 OAuth client lifecycle
+
+Each runner run that pairs without `oauth_client_id_env` registers a client
+that remains inert after session revocation. No supported deletion was
+verified on the pinned build. Operators can supply an existing client by
+environment variable (DN-289). Automatic persistence between runs is an
+improvement to decide separately and is not implemented.
+
 ## Runner integration-test timing
 
 `c8_projects.rs` still uses fixed observation windows for negative assertions:

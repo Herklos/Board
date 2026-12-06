@@ -473,7 +473,13 @@ fn t3_adapter(
         }
         let url = reqwest::Url::parse(&instance.url).map_err(|_redacted| error("E-RUN-131"))?;
         let connection = Arc::new(Mutex::new(
-            super::t3::Connection::open(&url, key, super::t3::Access::Operate).map_err(error)?,
+            super::t3::Connection::open(
+                &url,
+                key,
+                instance.oauth_client_id_env.as_deref(),
+                super::t3::Access::Operate,
+            )
+            .map_err(error)?,
         ));
         connections.insert(name.to_owned(), Arc::clone(&connection));
         connection

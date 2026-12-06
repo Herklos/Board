@@ -1,7 +1,13 @@
-PL-112 phase A rerun 6 did not stage a live MCP entry: the runner
-registers a separate OAuth client that would remain after revocation (DN-288).
-Writer session revocation is distinct from OAuth client removal; the
-latter was not verified on the pinned build.
+PL-112 phase A rerun 6 did not stage a live MCP entry because the runner
+would register a separate OAuth client that remains after revocation (DN-288).
+For rerun 7, export the existing writer client ID and set
+`oauth_client_id_env: VAR_NAME` on the T3 adapter instance, using the
+variable name only. The runner reuses that ID for PKCE S256 (DN-289).
+Doctor checks the variable locally without contacting the server. An
+absent or empty configured value fails with `E-RUN-134`; a rejected
+authorization or token request fails with `E-RUN-138` without registering
+another client. Omitting the option retains dynamic registration.
+Live qualification is still pending.
 
 # 11. Session adapters: `attach` (default) and `drive`
 

@@ -124,7 +124,7 @@ URLs, or parser details.
 | E-RUN-001 | Owner home, runner configuration, or stop marker is inaccessible. |
 | E-RUN-002 | Runner YAML does not match the closed configuration schema. |
 | E-RUN-003 | Adapter or queue URL is not a bare HTTP(S) origin. Put no credentials, query, fragment, or path in it. |
-| E-RUN-004 | Secret reference is not an environment variable name. |
+| E-RUN-004 | An adapter secret or OAuth client ID reference is not an environment variable name. |
 | E-RUN-005 | Mapping has an unknown adapter, invalid identifier, or non-absolute working directory. |
 | E-RUN-006 | A role limit is zero. |
 | E-RUN-007 | The working directory's role declaration is unreadable, malformed, or missing the mapped role. |
@@ -193,7 +193,8 @@ URLs, or parser details.
 | E-RUN-131 | The T3 target is missing or invalid. Configure a T3 project ID, explicit provider and model, and a matching role harness. |
 | E-RUN-132 | T3 did not return a usable thread reference or observation. The runner does not infer a stopped thread from a failed read. |
 | E-RUN-133 | T3 stop is unsupported. An interrupt acknowledgement is not proof of stop. |
-| E-RUN-134 | T3 doctor could not resolve a usable pairing credential from the configured environment variable. |
+| E-RUN-134 | T3 doctor could not resolve a usable pairing credential or a non-empty OAuth client ID from the configured environment variable. Pairing also fails with this code if the configured client ID variable is missing, empty, or not valid UTF-8. |
 | E-RUN-135 | T3 doctor did not verify the server build, authenticated MCP reachability, or OAuth scopes (warning). |
 | E-RUN-136 | T3 OAuth revocation failed or a single same-bearer MCP probe did not return HTTP `401` (warning). The runner preserves its original exit result and does not retry. The owner can follow PL-113 for manual cleanup. |
 | E-RUN-137 | The T3 session reached its local duration limit (warning). The runner requests interruption and ends the session locally without confirming or recording a stop. Later work must launch a new thread. |
+| E-RUN-138 | T3 rejected an OAuth authorization or token request using the configured client. Check the client registration, redirect URI, and pairing credential. The runner does not register a replacement. |

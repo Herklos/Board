@@ -237,6 +237,16 @@ fn t3_checks(instance: &config::Instance, checks: &mut Vec<Check>) {
             "E-RUN-134: T3 pairing environment variable missing or unusable",
         ));
     }
+    if instance
+        .oauth_client_id_env
+        .as_deref()
+        .is_some_and(|name| t3::client_id_from_env(name).is_err())
+    {
+        checks.push(check(
+            Level::Fail,
+            "E-RUN-134: T3 OAuth client ID environment variable missing or unusable",
+        ));
+    }
     checks.push(check(
         Level::Warn,
         "E-RUN-135: T3 server build, MCP reachability and OAuth scopes not verified",
@@ -385,6 +395,7 @@ mod tests {
             .env(MARKER, test)
             .env(T3_PAIRING_ENV, T3_CANARY)
             .env(T3_INVALID_ENV, T3_INVALID_CANARY)
+            .env("HBOARD_TEST_DOCTOR_EMPTY_CLIENT", "")
             .output()
             .unwrap();
         assert!(
@@ -416,6 +427,33 @@ mod tests {
             .map(Check::line)
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[tokio::test]
+    async fn t3_checks_oauth_client_environment_locally() {
+        if !in_t3_fixture_process(concat!(
+            module_path!(),
+            "::t3_checks_oauth_client_environment_locally"
+        )) {
+            return;
+        }
+        for (env, empty) in [
+            (T3_PAIRING_ENV, false),
+            ("HBOARD_TEST_DOCTOR_EMPTY_CLIENT", true),
+        ] {
+            let checks = t3_report(
+                T3_ORIGIN,
+                T3_TARGET,
+                t3::PINNED_BUILD,
+                T3_PAIRING_ENV,
+                &format!(", billing: local, oauth_client_id_env: {env}"),
+            )
+            .await;
+            assert_eq!(checks.iter().any(|c| c.level == Level::Fail), empty);
+            let text = report_text(&checks);
+            assert_eq!(text.contains("E-RUN-134: T3 OAuth client ID"), empty);
+            assert_eq!(text.matches(T3_CANARY).count(), 0);
+        }
     }
 
     #[tokio::test]

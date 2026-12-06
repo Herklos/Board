@@ -1,3 +1,12 @@
+## DN-289 — Reuse an existing OAuth client for runner pairing
+
+An adapter instance may name an environment variable with
+`oauth_client_id_env`. The runner reads the existing public client ID
+from that variable and uses it for the same PKCE S256 flow without
+registering a client. A rejected request does not trigger registration.
+Omitting the option preserves dynamic registration. The runner does
+not persist the ID across runs. Live qualification remains open.
+
 ## DN-288 — PL-112 rerun 6 stopped at runner client preflight
 
 The pinned runner registers a separate OAuth client when pairing for

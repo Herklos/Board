@@ -2,13 +2,14 @@ use std::io::{BufRead, BufReader, Write as _};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use super::{pair, Access, Connection, Target, AUTH, BUILD, CONTROL, LOST, PROTOCOL, T3};
+use super::{pair, Access, Target, AUTH, BUILD, CONTROL, LOST, PROTOCOL, T3};
 use crate::runner::{
     durable, Adapter, Billing, Clock, Failure, Limits, OwnerRun, QueueKey, QueueSource, RoleRunner,
     StartSpec, Status,
 };
 
 const CANARY: &str = "pl84-pairing-canary-not-a-credential";
+const CLIENT_CANARY: &str = "fixture-existing-client-canary";
 
 struct Fake(Child);
 
@@ -54,7 +55,7 @@ fn pairing_negotiates_both_access_levels() {
     for access in [Access::Read, Access::Operate] {
         let (_server, origin) = server(false, "");
         assert_eq!(
-            pair(&origin, CANARY, access).and_then(|mut connection| connection.initialize()),
+            pair(&origin, CANARY, access, None).and_then(|mut connection| connection.initialize()),
             Ok(())
         );
     }
@@ -63,7 +64,7 @@ fn pairing_negotiates_both_access_levels() {
 #[test]
 fn initialize_accepts_event_stream_response() {
     let (_server, origin) = server(false, "sse");
-    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
+    let mut connection = pair(&origin, CANARY, Access::Read, None).unwrap();
     assert_eq!(connection.initialize(), Ok(()));
 }
 
@@ -71,7 +72,7 @@ fn initialize_accepts_event_stream_response() {
 fn pairing_refusal_does_not_echo_code() {
     let (_server, origin) = server(false, "");
     assert!(matches!(
-        pair(&origin, "wrong-canary", Access::Read),
+        pair(&origin, "wrong-canary", Access::Read, None),
         Err(AUTH)
     ));
 }
@@ -79,18 +80,26 @@ fn pairing_refusal_does_not_echo_code() {
 #[test]
 fn pairing_refuses_non_loopback_origin_before_transport() {
     let remote = reqwest::Url::parse("http://192.0.2.1:12345").unwrap();
-    assert!(matches!(pair(&remote, CANARY, Access::Read), Err(AUTH)));
+    assert!(matches!(
+        pair(&remote, CANARY, Access::Read, None),
+        Err(AUTH)
+    ));
 }
 
 #[test]
 fn token_exchange_refusal_does_not_echo_verifier() {
     let (_server, origin) = server(true, "");
-    assert!(matches!(pair(&origin, CANARY, Access::Operate), Err(AUTH)));
+    assert!(matches!(
+        pair(&origin, CANARY, Access::Operate, None),
+        Err(AUTH)
+    ));
 }
 
 fn initialize_with_build_fault(fault: &str) -> Result<(), &'static str> {
     let (_server, origin) = server(false, fault);
-    pair(&origin, CANARY, Access::Read).unwrap().initialize()
+    pair(&origin, CANARY, Access::Read, None)
+        .unwrap()
+        .initialize()
 }
 
 #[test]
@@ -133,33 +142,39 @@ fn refused_server_build_is_not_disclosed() {
 #[test]
 fn unexpected_protocol_is_refused() {
     let (_server, origin) = server(false, "protocol");
-    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
+    let mut connection = pair(&origin, CANARY, Access::Read, None).unwrap();
     assert_eq!(connection.initialize(), Err(PROTOCOL));
 }
 
 #[test]
 fn mismatched_oauth_state_is_refused() {
     let (_server, origin) = server(false, "state");
-    assert!(matches!(pair(&origin, CANARY, Access::Read), Err(AUTH)));
+    assert!(matches!(
+        pair(&origin, CANARY, Access::Read, None),
+        Err(AUTH)
+    ));
 }
 
 #[test]
 fn insufficient_scope_is_refused() {
     let (_server, origin) = server(false, "scope");
-    assert!(matches!(pair(&origin, CANARY, Access::Operate), Err(AUTH)));
+    assert!(matches!(
+        pair(&origin, CANARY, Access::Operate, None),
+        Err(AUTH)
+    ));
 }
 
 #[test]
 fn refused_mcp_bearer_is_not_replaced() {
     let (_server, origin) = server(false, "bearer");
-    let mut connection = pair(&origin, CANARY, Access::Operate).unwrap();
+    let mut connection = pair(&origin, CANARY, Access::Operate, None).unwrap();
     assert_eq!(connection.initialize(), Err(AUTH));
 }
 
 #[test]
 fn supervised_interrupt_acknowledgement_is_distinct_from_missing_thread() {
     let (_server, origin) = server(false, "");
-    let mut connection = pair(&origin, CANARY, Access::Operate).unwrap();
+    let mut connection = pair(&origin, CANARY, Access::Operate, None).unwrap();
     connection.initialize().unwrap();
     assert_eq!(connection.request_interrupt("fake-thread"), Ok(()));
     assert_eq!(connection.request_interrupt("missing-thread"), Err(CONTROL));
@@ -168,7 +183,7 @@ fn supervised_interrupt_acknowledgement_is_distinct_from_missing_thread() {
 #[test]
 fn read_only_connection_refuses_interrupt() {
     let (_server, origin) = server(false, "");
-    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
+    let mut connection = pair(&origin, CANARY, Access::Read, None).unwrap();
     connection.initialize().unwrap();
     assert_eq!(connection.request_interrupt("fake-thread"), Err(CONTROL));
 }
@@ -176,7 +191,7 @@ fn read_only_connection_refuses_interrupt() {
 #[test]
 fn invalidated_mcp_session_is_not_reopened() {
     let (_server, origin) = server(false, "lost");
-    let mut connection = pair(&origin, CANARY, Access::Operate).unwrap();
+    let mut connection = pair(&origin, CANARY, Access::Operate, None).unwrap();
     connection.initialize().unwrap();
     assert_eq!(connection.request_interrupt("fake-thread"), Err(LOST));
     assert_eq!(connection.request_interrupt("fake-thread"), Err(LOST));
@@ -187,7 +202,7 @@ fn adapter(origin: &reqwest::Url) -> T3 {
 }
 
 fn adapter_with_limit(origin: &reqwest::Url, seconds: u64) -> T3 {
-    let mut connection = pair(origin, CANARY, Access::Operate).unwrap();
+    let mut connection = pair(origin, CANARY, Access::Operate, None).unwrap();
     connection.initialize().unwrap();
     let target: Target = serde_json::from_value(serde_json::json!({
         "project_id": "00000000-0000-0000-0000-000000000002",
@@ -420,33 +435,60 @@ fn owner_cycle_reuses_durable_intent_and_redacts_credentials() {
 
 #[test]
 fn named_environment_credential_is_not_printed() {
-    let (_server, origin) = server(false, "");
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "runner::t3::tests::pair_from_child_environment",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env("HBOARD_TEST_T3_ORIGIN", origin.as_str())
-        .env("HBOARD_TEST_T3_PAIRING", CANARY)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-    for output in [&output.stdout, &output.stderr] {
-        let output = String::from_utf8_lossy(output);
-        assert!(!output.contains(CANARY));
-        assert!(!output.contains("fake-oauth-bearer"));
+    client_fixture("", None, "runner-ok", 1);
+}
+
+#[test]
+fn configured_oauth_client_is_reused() {
+    client_fixture("reuse", Some(CLIENT_CANARY), "runner-ok", 0);
+}
+
+#[test]
+fn refused_oauth_client_does_not_register() {
+    for fault in ["refuse-client", "refuse-client-token"] {
+        client_fixture(fault, Some(CLIENT_CANARY), "E-RUN-138", 0);
     }
 }
 
 #[test]
-#[ignore = "spawned by named_environment_credential_is_not_printed with a fake loopback server"]
-fn pair_from_child_environment() {
-    let origin = reqwest::Url::parse(&std::env::var("HBOARD_TEST_T3_ORIGIN").unwrap()).unwrap();
-    let connection = Connection::open(&origin, "HBOARD_TEST_T3_PAIRING", Access::Read).unwrap();
-    assert!(!format!("{connection:?}").contains("fake-oauth-bearer"));
+fn empty_oauth_client_environment_does_not_register() {
+    client_fixture("empty", Some(""), "E-RUN-134", 0);
+}
+
+fn client_fixture(fault: &str, id: Option<&str>, expected: &str, registrations: u64) {
+    let (_server, origin) = server(false, fault);
+    let output = cleanup_child(&origin, "", id);
+    for output in [&output.stdout, &output.stderr] {
+        let output = String::from_utf8_lossy(output);
+        assert_eq!(output.matches(CLIENT_CANARY).count(), 0);
+        assert!(!output.contains(CANARY));
+        assert!(!output.contains("fake-oauth-bearer"));
+    }
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("1 passed"));
+    assert!(stdout.lines().any(|line| line == expected), "{stdout}");
+    let count: u64 = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .unwrap()
+        .get(origin.join("/fixture/registrations").unwrap())
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(count, registrations);
+    if expected == "runner-ok" {
+        assert_counts(&origin, 0, 1, 1);
+    } else {
+        assert_counts(&origin, 0, 0, 0);
+    }
 }
 
 fn assert_counts(origin: &reqwest::Url, valid: u64, revokes: u64, probes: u64) {
@@ -469,7 +511,7 @@ fn assert_counts(origin: &reqwest::Url, valid: u64, revokes: u64, probes: u64) {
 #[test]
 fn normal_stop_revokes_and_is_idempotent() {
     let (_server, origin) = server(false, "");
-    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
+    let mut connection = pair(&origin, CANARY, Access::Read, None).unwrap();
     connection.initialize().unwrap();
     assert_counts(&origin, 1, 0, 0);
     connection.revoke();
@@ -478,10 +520,20 @@ fn normal_stop_revokes_and_is_idempotent() {
     assert_counts(&origin, 0, 1, 1);
 }
 
-fn cleanup_child(origin: &reqwest::Url, signal: &str) -> std::process::Output {
+fn cleanup_child(
+    origin: &reqwest::Url,
+    signal: &str,
+    client_id: Option<&str>,
+) -> std::process::Output {
     let home =
         Directory(std::env::temp_dir().join(format!("t3-cleanup-{:016x}", rand::random::<u64>())));
-    let output = Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    if let Some(client_id) = client_id {
+        child.env("HBOARD_TEST_T3_CLIENT_ID", client_id);
+    } else {
+        child.env_remove("HBOARD_TEST_T3_CLIENT_ID");
+    }
+    let output = child
         .args([
             "--exact",
             "runner::t3::tests::cleanup_in_child",
@@ -507,6 +559,7 @@ fn assert_no_credentials_on_disk(path: &std::path::Path) {
         } else {
             let contents = std::fs::read(entry.path()).unwrap();
             let contents = String::from_utf8_lossy(&contents);
+            assert_eq!(contents.matches(CLIENT_CANARY).count(), 0);
             assert!(!contents.contains(CANARY));
             assert!(!contents.contains("fake-oauth-bearer"));
         }
@@ -516,7 +569,7 @@ fn assert_no_credentials_on_disk(path: &std::path::Path) {
 #[test]
 fn owner_stop_revokes() {
     let (_server, origin) = server(false, "");
-    let output = cleanup_child(&origin, "");
+    let output = cleanup_child(&origin, "", None);
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("runner-ok"));
     assert_eq!(
@@ -534,7 +587,7 @@ fn initialization_failures_revoke() {
         ("init-transport", AUTH),
     ] {
         let (_server, origin) = server(false, fault);
-        let output = cleanup_child(&origin, "");
+        let output = cleanup_child(&origin, "", None);
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains(code));
         assert_counts(&origin, 0, 1, 1);
@@ -544,7 +597,10 @@ fn initialization_failures_revoke() {
 #[test]
 fn pairing_failure_does_not_revoke() {
     let (_server, origin) = server(true, "");
-    assert!(matches!(pair(&origin, CANARY, Access::Read), Err(AUTH)));
+    assert!(matches!(
+        pair(&origin, CANARY, Access::Read, None),
+        Err(AUTH)
+    ));
     assert_counts(&origin, 0, 0, 0);
 }
 
@@ -552,7 +608,7 @@ fn pairing_failure_does_not_revoke() {
 fn revoke_failures_warn_without_canaries() {
     for fault in ["ignore-revoke", "revoke-error"] {
         let (_server, origin) = server(false, fault);
-        let output = cleanup_child(&origin, "");
+        let output = cleanup_child(&origin, "", None);
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains("runner-ok"));
         assert_eq!(
@@ -572,7 +628,7 @@ fn revoke_failures_warn_without_canaries() {
 fn local_deadline_revokes_while_connection_is_live() {
     use std::time::{Duration, Instant};
     let (_server, origin) = server(false, "deadline");
-    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
+    let mut connection = pair(&origin, CANARY, Access::Read, None).unwrap();
     connection.initialize().unwrap();
     std::thread::sleep(
         connection
@@ -591,7 +647,7 @@ fn local_deadline_revokes_while_connection_is_live() {
 fn shutdown_signals_revoke() {
     for signal in ["TERM", "INT"] {
         let (_server, origin) = server(false, "");
-        let output = cleanup_child(&origin, signal);
+        let output = cleanup_child(&origin, signal, None);
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains("runner-ok"));
         assert_counts(&origin, 0, 1, 1);
@@ -604,6 +660,11 @@ fn cleanup_in_child() {
     let origin = reqwest::Url::parse(&std::env::var("HBOARD_TEST_T3_ORIGIN").unwrap()).unwrap();
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     let root = home.join(".hboard");
+    let client = if std::env::var_os("HBOARD_TEST_T3_CLIENT_ID").is_some() {
+        "oauth_client_id_env: HBOARD_TEST_T3_CLIENT_ID, "
+    } else {
+        ""
+    };
     let plan = crate::runner::config::Plan {
         queue: Some(
             serde_yaml::from_str(&format!("url: '{origin}'\ntoken_env: HBOARD_TEST_T3_QUEUE"))
@@ -611,7 +672,7 @@ fn cleanup_in_child() {
         ),
         adapters: serde_yaml::from_str(&format!(
             "t3: {{url: '{origin}', billing: local, secret_env: HBOARD_TEST_T3_PAIRING, \
-             t3_target: {{project_id: fixture, provider: fixture, model: fixture}}}}"
+             {client}t3_target: {{project_id: fixture, provider: fixture, model: fixture}}}}"
         ))
         .unwrap(),
         roles: vec![(

@@ -1,6 +1,8 @@
-PL-112 rerun 6 stopped before staging: the runner registers a separate
-OAuth client, exceeding the approved residual-client budget (DN-288).
-Live qualification and PL-113 remain open.
+PL-112 rerun 6 stopped before staging because a separate runner OAuth
+client would exceed the approved residual-client budget (DN-288).
+PL-132 adds `oauth_client_id_env` so rerun 7 can use one registered
+client for the writes and the runner (DN-289). Live qualification
+and PL-113 remain open.
 
 # 06. Tasks
 
