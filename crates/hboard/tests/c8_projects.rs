@@ -781,11 +781,49 @@ async fn runner_recovers_only_a_unique_fenced_opencode() {
 async fn runner_run_fake_holds_cap_and_exits_on_revocation() {
     let daemon = start_two_projects().await;
     let mut fixture = DriveFixture::new(&daemon, "fake", 1);
+    let config = fixture.home.join(".hboard/runner.yaml");
+    let yaml = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        config,
+        yaml.replace(
+            "adapter: instance",
+            "adapter: instance, metadata_token_env: PL120_MCP",
+        ),
+    )
+    .unwrap();
+    daemon
+        .stores
+        .first()
+        .unwrap()
+        .create_agent(&agent("drive-role", "builder", &fixture.mcp_token, "alpha"))
+        .unwrap();
     fixture.start();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(fixture.log(), "");
     drive_work(&daemon);
     fixture.until("ended done").await;
+    let directory = reqwest::Client::new()
+        .get(format!("{}/v1/agents?project=alpha", daemon.base))
+        .header("Cookie", format!("hboard_ui={}", daemon.ui_secret))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert!(directory
+        .json_field("roles")
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| {
+            let runner = row.json_field("runner");
+            runner.json_field("adapter") == "fake"
+                && runner.json_field("adapter_instance") == "instance"
+                && runner.json_field("limits").json_field("daily_starts") == 1
+        }));
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(fixture.log().matches(" started").count(), 1);
     assert!(daemon
@@ -804,7 +842,8 @@ async fn runner_run_fake_holds_cap_and_exits_on_revocation() {
         .lock()
         .unwrap()
         .iter()
-        .all(|(method, path)| *method == axum::http::Method::GET && path == "/v1/runner/queue"));
+        .all(|(method, path)| *method == axum::http::Method::GET
+            && matches!(path.as_str(), "/v1/runner/queue" | "/v1/agents")));
 }
 
 #[cfg(unix)]
@@ -1579,6 +1618,129 @@ async fn runner_queue_uses_join_family_resolution_and_rejects_revoked_tokens() {
     assert!(!response.text().await.unwrap().contains(token));
 }
 
+async fn reported_runner(request: reqwest::RequestBuilder) -> serde_json::Value {
+    request
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap()
+        .json_field("roles")
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row.json_field("name") == "builder")
+        .unwrap()
+        .json_field("runner")
+        .clone()
+}
+
+#[tokio::test]
+async fn runner_metadata_is_scoped_and_advisory() {
+    let daemon = start_two_projects().await;
+    let token = "hb-runner-fixture-metadata";
+    let store = daemon.stores.first().unwrap();
+    store
+        .create_agent(&agent("runner-fixture", "runner", token, "alpha"))
+        .unwrap();
+    store
+        .set_agent_domains("runner-fixture", &["code".into()])
+        .unwrap();
+    let client = reqwest::Client::new();
+    let directory = |project| {
+        client
+            .get(format!("{}/v1/agents?project={project}", daemon.base))
+            .header("Cookie", format!("hboard_ui={}", daemon.ui_secret))
+    };
+    let poll = |adapter: &str, instance: &str| {
+        client
+            .get(format!(
+        "{}/v1/runner/queue?project=alpha&role=builder&team=main&domains=code&model_family=fixture",
+        daemon.base
+    ))
+            .bearer_auth(token)
+            .header("x-hboard-runner-adapter", adapter)
+            .header("x-hboard-runner-instance", instance)
+            .header("x-hboard-runner-daily-starts", "2")
+            .header("x-hboard-runner-cooldown-seconds", "300")
+            .header("x-hboard-runner-consecutive-failures", "3")
+    };
+    assert!(reported_runner(directory("alpha")).await.is_null());
+    let valid = || poll("fake", "fixture");
+    let legacy = valid()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    valid()
+        .header("x-hboard-runner-role-token", "b-tok")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    valid()
+        .header("x-hboard-runner-role-token", "a-tok")
+        .header("x-hboard-runner-daily-tokens", "0")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(reported_runner(directory("alpha")).await.is_null());
+    for (adapter, instance) in [("unknown", "fixture"), ("fake", "unexpected/instance")] {
+        poll(adapter, instance)
+            .header("x-hboard-runner-role-token", "a-tok")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(reported_runner(directory("alpha")).await.is_null());
+    }
+    let accepted = valid()
+        .header("x-hboard-runner-role-token", "a-tok")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(accepted, legacy);
+    let active = reported_runner(directory("alpha")).await;
+    assert_eq!(active.json_field("mode"), "driven");
+    assert_eq!(active.json_field("state"), "active");
+    assert_eq!(active.json_field("adapter_instance"), "fixture");
+    assert_eq!(active.json_field("limits").json_field("daily_starts"), 2);
+    assert!(reported_runner(directory("beta")).await.is_null());
+    valid()
+        .header("x-hboard-runner-role-token", "a-tok")
+        .header("x-hboard-runner-daily-starts", "0")
+        .query(&[("wait", 60)])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(reported_runner(directory("alpha")).await, active);
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(
+        reported_runner(directory("alpha"))
+            .await
+            .json_field("state"),
+        "stopped"
+    );
+}
+
 async fn start_projects(three: bool) -> Daemon {
     let clock = Arc::new(FakeClock::new(1_700_000_000));
     let store_a = Arc::new(SqliteStore::in_memory().unwrap());
@@ -1648,6 +1810,7 @@ async fn start_projects(three: bool) -> Daemon {
         daemon_config: hboard_core::config::DaemonConfig::default(),
         work_wake: hboard::work_wait::new_wake(),
         runner_waits: tokio::sync::Semaphore::new(32),
+        runner_metadata: hboard::api::RunnerMetadata::default(),
         stopping: hboard::work_wait::new_stopping(),
     };
     let state = Arc::new(state);

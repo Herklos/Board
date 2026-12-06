@@ -181,15 +181,22 @@ pub(super) async fn queue(
             "The token is not recognized.",
         );
     };
-    let deadline =
-        tokio::time::Instant::now() + Duration::from_secs(query.wait.unwrap_or(0).min(60));
+    let wait = query.wait.unwrap_or(0).min(60);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
     let mut permit = None;
+    let mut observed = false;
     loop {
         let wake = state.work_wake.notified();
         let (count, version) = match snapshot(engine, &hash, &query, agent_hash.as_deref()) {
             Ok(snapshot) => snapshot,
             Err(error) => return *error,
         };
+        if !observed {
+            state
+                .runner_metadata
+                .observe(engine, &query.role, &headers, wait);
+            observed = true;
+        }
         let now = tokio::time::Instant::now();
         if query.since.as_deref() != Some(version.as_str())
             || now >= deadline

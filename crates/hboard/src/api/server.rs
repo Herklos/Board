@@ -83,6 +83,8 @@ pub struct ApiState {
     pub work_wake: Arc<tokio::sync::Notify>,
     /// Bounds concurrent runner queue waits across projects.
     pub runner_waits: tokio::sync::Semaphore,
+    /// Advisory runner observations, never persisted.
+    pub runner_metadata: super::RunnerMetadata,
     /// Set when the daemon is shutting down so a wait returns promptly.
     pub stopping: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -142,6 +144,7 @@ impl ApiState {
             daemon_config: hboard_core::config::daemon::DaemonConfig::default(),
             work_wake: crate::work_wait::new_wake(),
             runner_waits: tokio::sync::Semaphore::new(32),
+            runner_metadata: super::RunnerMetadata::default(),
             stopping: crate::work_wait::new_stopping(),
         }
     }
