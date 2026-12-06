@@ -258,7 +258,8 @@ Owner decision of 2026-12-05: all three adapters are built in this order: `t3` f
 Phase A rerun 4 did not qualify the live writer or the runner. Before
 staging the disposable project entry, establish a separate operator MCP
 session with the required access, bounded lifetime and verifiable
-revocation under unchanged client settings (DN-283).
+revocation under unchanged client settings (DN-283). Fresh-client OAuth
+consent refused `full-access` with the two orchestration scopes (DN-284).
 
 [PL-119 evidence](../notes/PL-119-t3-code-3.md) verifies a headless loopback OAuth exchange: scoped host pairing credential → consent decision → S256 authorization-code exchange → bearer accepted by `/mcp`. The bearer advertises 30 days; a host session bearer is not interchangeable. This build negotiated MCP `2025-06-18`. Read-only and Supervised list the same interrupt tool, but only the latter passed authorization on a nonexistent thread. Host CLI start/read remain candidates based on PL-80; MCP is the candidate for control, not a verified stop implementation.
 

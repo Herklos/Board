@@ -1,4 +1,22 @@
-# Phase A, rerun 4 — stopped at the operator credential gate
+# Phase A, rerun 4 — live OAuth writer consent refused
+
+The follow-up used a fresh MCP OAuth client (registration HTTP `201`),
+PKCE S256 and a five-minute pairing code scoped to `orchestration:read`
+and `orchestration:operate`. Consent with `access: "full-access"` returned
+HTTP `400`: “That pairing code cannot grant this access. It has not been
+used, so choose an access level it grants, or create a code with the
+standard scopes.” The response did not explicitly require
+`settings:write`. Per the stop rule, no broader scope or second route
+was attempted.
+
+The unused pairing code was revoked (exit `0`); the final pairing list
+was empty. No bearer was issued, so no same-bearer `401` was applicable.
+Session snapshots had 15 entries each, with no added or removed IDs.
+The unused OAuth client registration was not deleted; no supported
+deletion route was verified. No paid turn, project or MCP entry was
+created, and there was no post-add session checkpoint.
+
+## Initial operator credential assessment
 
 Base: `78db85c7`. Live CLI: `0.1.14-nightly.20261205.5748`.
 The operator authorized a fresh, short-lived full-access credential for
