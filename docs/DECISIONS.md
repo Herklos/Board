@@ -1,3 +1,13 @@
+## DN-358 — Publish the OpenCode owner guide with qualification limits (PL-95)
+
+Use the [OpenCode owner guide](OPENCODE_GETTING_STARTED.md) for a first
+driven session. Separate the queue, MCP role and provider credentials.
+Require an enforcing provider-side cap for paid work: runner limits are
+not spend limits, and the PL-94 proxy is an optional additional fence.
+Use PL-94 and PL-94b as evidence for the observed lifecycle, without
+claiming provider-side cancellation or automatic continuation after
+reattachment. The queue-aware `session.idle` attach plugin is non vérifié.
+
 ## DN-342 — PL-94b qualifies a proxied OpenCode submission and runner guards
 
 The [paid trial](notes/PL-94b-opencode-real.md) submitted passing local
