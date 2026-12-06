@@ -1,4 +1,4 @@
-use super::{Failure, QueueKey, QueueSource};
+use super::{Failure, Limits, QueueKey, QueueSource};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
@@ -9,6 +9,7 @@ pub struct HttpQueue {
     url: reqwest::Url,
     token: String,
     agent_token: Option<String>,
+    declaration: reqwest::header::HeaderMap,
     version: Option<String>,
     retry_at: Option<Instant>,
     delay: Duration,
@@ -51,6 +52,7 @@ impl HttpQueue {
                 .map_err(|_redacted| error())?,
             token,
             agent_token: None,
+            declaration: reqwest::header::HeaderMap::new(),
             version: None,
             retry_at: None,
             delay: Duration::from_secs(1),
@@ -59,6 +61,42 @@ impl HttpQueue {
 
     pub(super) fn check_agent_scope(&mut self, token: String) {
         self.agent_token = Some(token);
+    }
+
+    pub(super) fn declare(&mut self, adapter: &str, instance: &str, limits: &Limits) {
+        for (name, value) in [
+            ("x-hboard-runner-adapter", adapter.to_owned()),
+            ("x-hboard-runner-instance", instance.to_owned()),
+            (
+                "x-hboard-runner-daily-starts",
+                limits.daily_starts.to_string(),
+            ),
+            (
+                "x-hboard-runner-cooldown-seconds",
+                limits.cooldown_seconds.to_string(),
+            ),
+            (
+                "x-hboard-runner-consecutive-failures",
+                limits.consecutive_failures.to_string(),
+            ),
+        ]
+        .into_iter()
+        .chain(
+            limits
+                .daily_tokens
+                .map(|n| ("x-hboard-runner-daily-tokens", n.to_string())),
+        ) {
+            if let Ok(value) = reqwest::header::HeaderValue::from_str(&value) {
+                self.declaration.insert(name, value);
+            }
+        }
+    }
+
+    pub(super) fn declare_role_token(&mut self, token: &str) {
+        if let Ok(mut value) = reqwest::header::HeaderValue::from_str(token) {
+            value.set_sensitive(true);
+            self.declaration.insert("x-hboard-runner-role-token", value);
+        }
     }
 
     async fn poll(&self, key: &QueueKey, wait: u64) -> Result<Snapshot, Failure> {
@@ -81,6 +119,7 @@ impl HttpQueue {
             .client
             .get(url)
             .bearer_auth(&self.token)
+            .headers(self.declaration.clone())
             .timeout(Duration::from_secs(wait + 5));
         if let Some(token) = &self.agent_token {
             let mut value = reqwest::header::HeaderValue::from_str(token)

@@ -2157,9 +2157,9 @@ component AgentStatus
     statusKey: string
     status: string
   view
-    row gap=6 align-items="center" align-self="start" flex-shrink=0 padding-left=10 padding-right=10 padding-top=4 padding-bottom=4 border-radius=999 background-color=(statusKey == "active" ? "accent-wash" : statusKey == "quiet" ? "amber-wash" : statusKey == "at_risk" ? "red-wash" : "ground")
+    row gap=6 align-items="center" align-self="start" flex-shrink=0 max-width="100%" box-sizing="border-box" padding-left=10 padding-right=10 padding-top=4 padding-bottom=4 border-radius=999 background-color=(statusKey == "active" ? "accent-wash" : statusKey == "quiet" ? "amber-wash" : statusKey == "at_risk" ? "red-wash" : "ground")
       box width=8 height=8 border-radius=4 box-sizing="border-box" flex-shrink=0 background-color=(statusKey == "active" ? "accent" : statusKey == "quiet" ? "amber-ink" : statusKey == "at_risk" ? "danger" : "surface") border-width=2 border-style="solid" border-color=(statusKey == "active" ? "accent" : statusKey == "quiet" ? "amber-ink" : statusKey == "at_risk" ? "danger" : "muted") aria-hidden="true"
-      text status font-size=13 font-weight=600 color=(statusKey == "active" ? "accent-ink" : statusKey == "quiet" ? "amber-ink" : statusKey == "at_risk" ? "red-ink" : "ink-2")
+      text status font-size=13 font-weight=600 overflow-wrap="anywhere" min-width=0 color=(statusKey == "active" ? "accent-ink" : statusKey == "quiet" ? "amber-ink" : statusKey == "at_risk" ? "red-ink" : "ink-2")
 
 component AgentStat
   props

@@ -373,7 +373,12 @@ pub(super) async fn agents(
     let engine = state.resolve_query(query.get("project").map(String::as_str));
     let overrides = super::roles::role_overrides(&state);
     match agent_directory(&engine, state.clock.now_epoch(), true, &overrides) {
-        Ok(directory) => Json(directory).into_response(),
+        Ok(mut directory) => {
+            state
+                .runner_metadata
+                .annotate(directory.project, &mut directory.roles);
+            Json(directory).into_response()
+        }
         Err(_) => page_store_error(),
     }
 }

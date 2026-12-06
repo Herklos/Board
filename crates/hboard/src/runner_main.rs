@@ -48,10 +48,19 @@ fn main() -> Result<(), io::Error> {
     }
     let queue = plan.queue.ok_or_else(|| io::Error::other("E-RUN-011"))?;
     let mut counts = Vec::new();
-    for (_, role) in plan.roles {
+    for (name, role) in plan.roles {
+        let instance = plan
+            .adapters
+            .get(&name)
+            .ok_or_else(|| io::Error::other("E-RUN-005"))?;
+        let mut source = queue.source()?;
+        role.declare_queue(
+            &mut source,
+            instance.kind.as_deref().unwrap_or(&name),
+            &name,
+        );
         let key = role.queue_key();
-        let count = queue
-            .source()?
+        let count = source
             .claimable(key, Duration::ZERO)
             .map_err(|reason| io::Error::other(reason.queue_code()))?;
         counts.push((key.project.clone(), key.role.clone(), count));

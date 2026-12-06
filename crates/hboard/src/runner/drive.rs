@@ -291,6 +291,7 @@ fn run_until_stopped(root: PathBuf, plan: config::Plan, stop: &AtomicBool) -> io
         }
         let mut source = queue.source()?;
         let kind = instance.kind.as_deref().unwrap_or(&name);
+        role.declare_queue(&mut source, kind, &name);
         let mut adapter: opencode::DrivenAdapter = if kind == "t3" {
             t3_adapter(&mut t3_connections, &name, instance, &queue_secret)?
         } else if kind == "fake" {
@@ -316,6 +317,9 @@ fn run_until_stopped(root: PathBuf, plan: config::Plan, stop: &AtomicBool) -> io
             let binary = std::env::current_exe().map_err(|_redacted| error("E-RUN-055"))?;
             if instance.domains.is_some() {
                 source.check_agent_scope(token.clone());
+            }
+            if role.metadata_token_env.is_none() && instance.domains.is_none() {
+                source.declare_role_token(&token);
             }
             let state_path = opencode::state::path(
                 &owner.root,

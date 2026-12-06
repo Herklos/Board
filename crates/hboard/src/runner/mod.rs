@@ -234,6 +234,7 @@ pub struct RoleRunner {
     initial_text: String,
     limits: Limits,
     declared_billing: Option<Billing>,
+    metadata_token_env: Option<String>,
     granted_tools: Vec<String>,
     live: Option<SessionRef>,
     day: u64,
@@ -327,6 +328,18 @@ pub enum Event {
 }
 
 impl RoleRunner {
+    /// Add the configured declaration to every request made by this source.
+    pub fn declare_queue(&self, source: &mut http::HttpQueue, kind: &str, instance: &str) {
+        source.declare(kind, instance, &self.limits);
+        if let Some(token) = self
+            .metadata_token_env
+            .as_ref()
+            .and_then(|key| std::env::var(key).ok())
+        {
+            source.declare_role_token(&token);
+        }
+    }
+
     /// Construct a role from owner-local configuration.
     #[must_use]
     pub fn new(key: QueueKey, cwd: PathBuf, initial_text: String, limits: Limits) -> Self {
@@ -337,6 +350,7 @@ impl RoleRunner {
             limits,
             declared_billing: None,
             granted_tools: Vec::new(),
+            metadata_token_env: None,
             live: None,
             day: 0,
             starts: 0,

@@ -238,6 +238,7 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
         ['daily_starts', 'starts/day'],
         ['cooldown_seconds', 'seconds cooldown'],
         ['consecutive_failures', 'consecutive failures'],
+        ['daily_tokens', 'tokens/day'],
       ].flatMap(([key, label]) => whole(caps[key]) ? [`${caps[key]} ${label}`] : []).join(' · ') : '',
       startCommand: driven ? 'hboard runner run' : '',
       name: text(role.name) || 'unknown',

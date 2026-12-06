@@ -2522,6 +2522,7 @@ async fn run_daemon(
         daemon_config: file_config,
         work_wake,
         runner_waits: tokio::sync::Semaphore::new(32),
+        runner_metadata: hboard::api::RunnerMetadata::default(),
         stopping,
     });
     let app = api::server::router(state);

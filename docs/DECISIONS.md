@@ -2054,3 +2054,23 @@ file or directory.
 The Usage route selects a domain by path and a UTC date or the 30-day
 total by query parameter. It displays the selected metrics object directly
 from the PL-109 endpoint. See the [Usage verification notes](notes/PL-109-ui.md).
+
+## DN-347 — Runner declarations ride the existing queue read
+
+The queue bearer authorizes the project read, not a particular role. A
+matching project/role credential is required to record the declaration.
+Missing or invalid declarations do not change queue behavior. No new route,
+permission, quota, or database field is introduced.
+
+## DN-348 — Runner state is a volatile observation
+
+Keep the latest valid declaration per configured project and role. A poll
+is active for twice its effective wait plus five seconds, using monotonic
+elapsed time. After that it is stopped; after daemon restart it is unknown
+until another valid declaration arrives. This is not process health.
+
+## DN-349 — Verify the Agents runner view against the native daemon
+
+The browser check uses a disposable daemon and its unmodified HTTP
+responses, and verifies that the metadata disappears after restart.
+See [PL-135](notes/PL-135-runner-metadata.md).

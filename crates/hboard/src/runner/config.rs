@@ -118,6 +118,7 @@ pub struct Plan {
 #[serde(deny_unknown_fields)]
 struct Mapping {
     adapter: String,
+    metadata_token_env: Option<String>,
     harness: String,
     cwd: PathBuf,
     team: String,
@@ -252,6 +253,10 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
                 || !identifier(&mapping.harness)
                 || !identifier(&mapping.team)
                 || !mapping.cwd.is_absolute()
+                || mapping
+                    .metadata_token_env
+                    .as_deref()
+                    .is_some_and(|name| !env_name(name))
             {
                 return Err("E-RUN-005");
             }
@@ -290,6 +295,7 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
                 mapping.limits,
             );
             runner.declared_billing = Some(mode);
+            runner.metadata_token_env = mapping.metadata_token_env;
             runner.granted_tools = tools;
             roles.push((mapping.adapter, runner));
         }
