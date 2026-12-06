@@ -231,10 +231,14 @@ export function createApi(transport: Transport) {
     status: () => send<Status>('/v1/status'),
     login: (secret: string) => post<{ ok: boolean }>('/login', { secret }),
     logout: () => post<{ ok: boolean }>('/logout'),
-    needsYou: (project: string) => send<Inbox>(scoped('/v1/needs-you', project)),
+    domainCatalog: (project: string) =>
+      send<{ domains: { name: string; title: string }[] }>(scoped('/v1/domains', project)),
+    needsYou: (project: string, domain = '') =>
+      send<Inbox>(scoped('/v1/needs-you', project, domain ? { domain } : undefined)),
     needsYouAll: () => send<{ projects?: unknown; totals?: unknown }>('/v1/needs-you/all'),
-    board: (project: string, page?: Pagination) =>
-      send<{ records: BoardRecord[]; next_after?: string | null }>(scoped('/v1/board', project, pageQuery(page))),
+    board: (project: string, page?: Pagination, domain = '') =>
+      send<{ records: BoardRecord[]; next_after?: string | null }>(
+        scoped('/v1/board', project, { ...pageQuery(page), ...(domain && { domain }) })),
     record: (project: string, id: string) =>
       send<{ record: BoardRecord; inherited_by?: unknown; verdicts: Verdict[]; steps?: Step[]; questions?: unknown[] }>(scoped('/v1/records/' + encodeURIComponent(id), project)),
     events: (project: string, since: number, page?: Pagination) =>
@@ -249,8 +253,10 @@ export function createApi(transport: Transport) {
     withdraw: (project: string, target: string, reason: string) => hold(project, target, 'withdraw', { reason }),
     createRecord: (project: string, input: RecordInput, key: string) =>
       post<JsonObject>(scoped('/v1/records', project), input, { 'Idempotency-Key': key }),
-    roadmap: (project: string) => send<JsonObject>(scoped('/v1/roadmap', project)),
-    releases: (project: string) => send<JsonObject>(scoped('/v1/releases', project)),
+    roadmap: (project: string, domain = '') =>
+      send<JsonObject>(scoped('/v1/roadmap', project, domain ? { domain } : undefined)),
+    releases: (project: string, domain = '') =>
+      send<JsonObject>(scoped('/v1/releases', project, domain ? { domain } : undefined)),
     releasePage: (project: string, id: string) =>
       send<JsonObject>(scoped('/v1/releases/' + encodeURIComponent(id), project)),
     documents: (project: string) => send<JsonObject>(scoped('/v1/documents', project)),

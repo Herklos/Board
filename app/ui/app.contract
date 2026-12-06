@@ -904,6 +904,14 @@ shape ValidatorUsage
   periods: ValidatorPeriod[]
   rows: ValidatorRow[]
 
+shape DomainOption
+  name: string
+  label: string
+
+shape DomainFilter
+  ok: bool
+  options: DomainOption[]
+
 component Ui
   derive current = top(nav)
   derive requestedProject = searchParam(current, "project")
@@ -925,6 +933,11 @@ component Ui
   derive navPage = (inboxRoute ? "needs" : settingsRoute ? "settings" : domainsRoute or current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" or current.name == "product" ? "domains" : current.name == "record" or current.name == "newItem" or current.name == "board" or current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "pmNew" or current.name == "pmEdit" ? "project" : current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" ? "product" : agentsRoute ? "agents" : current.name)
   derive planningPoll = current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "product" or current.name == "productPage"
   derive allProjects = current.name == "home" and session.projects.length > 1 and searchParam(current, "inbox") == "all"
+  derive domainRoute = (inboxRoute and not allProjects) or current.name == "board" or current.name == "roadmap"
+  derive domain = (domainRoute ? searchParam(current, "domain") : "")
+  derive filterQuery = projectQuery + (domain == "" ? "" : `&domain=${encodeURIComponent(domain)}`)
+  resource domainOptions = domainFilter((session.signedIn and domainRoute ? session.project : "")) as shape DomainFilter
+  derive listedDomain = domainOptions.options.filter(entry => entry.name == domain).length > 0
   derive watchEvents = (inboxRoute and not allProjects) or planningPoll
   derive pmForm = current.name == "pmNew" or current.name == "pmEdit"
   derive productForm = current.name == "productNew" or current.name == "productEdit"
@@ -936,7 +949,7 @@ component Ui
   derive releaseForm = proposalKind == "release" or planningDraft.kind == "release"
   derive proposalCaption = (editing ? (productForm and documentData.immutable ? "Propose a replacement" : "Propose changes") : productForm ? "Propose a document" : releaseForm ? "Propose a release" : "Propose a planning item")
   derive proposalBack = (productForm ? (editing ? path("productPage", current.params.id) : path("product")) : releaseForm ? (editing ? path("release", current.params.id) : path("releases")) : editing ? path("record", current.params.id) : path("roadmap"))
-  resource roadmapData = roadmapView((session.signedIn and current.name == "roadmap" ? session.project : "")) as shape Roadmap
+  resource roadmapData = roadmapView((session.signedIn and current.name == "roadmap" ? session.project : ""), domain) as shape Roadmap
   resource releasesData = releasesView((session.signedIn and current.name == "releases" ? session.project : "")) as shape Releases
   resource releaseData = releaseView((session.signedIn and current.name == "release" ? session.project : ""), current.params.id) as shape ReleaseDetail
   resource documentsData = documentsView((session.signedIn and current.name == "product" ? session.project : "")) as shape Documents
@@ -944,7 +957,7 @@ component Ui
   resource themeData = themeView((session.signedIn and current.name == "theme" ? session.project : ""), current.params.id) as shape Theme
   resource planningDraft = pmDraft((session.signedIn and current.name == "pmEdit" ? session.project : ""), current.params.id) as shape PlanningDraft
   state boardLimit = 200
-  resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit) as shape Board
+  resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit, domain) as shape Board
   resource settingsData = settingsView((session.signedIn and settingsRoute ? "load" : "")) as shape SettingsView
   derive domainId = (current.name == "domains" ? "" : current.params.id)
   derive domainTabName = (current.name == "domainTab" ? current.params.tab : "overview")
@@ -953,7 +966,7 @@ component Ui
   resource agentsData = agentsView((session.signedIn and agentsRoute ? session.project : "")) as shape AgentsView
   resource recordData = record((session.signedIn and current.name == "record" ? session.project : ""), current.params.id) as shape RecordDetails
   derive selected = (current.name == "needsItem" ? current.params.id : "")
-  resource inbox = inbox((session.signedIn and inboxRoute ? session.project : ""), allProjects) as shape Inbox
+  resource inbox = inbox((session.signedIn and inboxRoute ? session.project : ""), allProjects, domain) as shape Inbox
   derive selectedRow = first(inbox.items.filter(item => item.key == selected))
   derive recordId = match selectedRow { case some(item) => item.recordId, case none => "" }
   mutation decision as shape Decision then afterDecision
@@ -1123,6 +1136,11 @@ component Ui
       send auth = logout()
   action selectProject(project: string)
     nav = replace(nav, pathOnly + `?project=${encodeURIComponent(project)}`)
+  action selectDomain(name: string)
+    boardLimit = 200
+    nav = replace(nav, (inboxRoute ? path("home") : pathOnly) + projectQuery + (name == "" ? "" : `&domain=${encodeURIComponent(name)}`))
+  action retryDomainOptions
+    refresh domainOptions
   action retry
     refresh session
 
@@ -1160,8 +1178,21 @@ component Ui
               for name in session.projects key=name
                 option name value=name
             if wide
-              Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
+              Navigation(labels=labels, projectQuery=projectQuery, filterQuery=filterQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
           column flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
+            if domainRoute
+              column gap=4 min-width=0
+                text "Domain" font-weight=600
+                select class=Field aria-label="Domain" value=domain change=selectDomain width="100%" max-width="320px" min-width=0 testId="domain-filter"
+                  option "All domains" value=""
+                  if domain != "" and not listedDomain
+                    option "Current domain (not listed)" value=domain
+                  for entry in domainOptions.options key=entry.name
+                    option entry.label value=entry.name
+                if not pending(domainOptions) and not domainOptions.ok
+                  text "Could not load domains." role="status"
+                  button class=NavLink press=retryDomainOptions align-self="start"
+                    text "Retry domains"
             if inboxRoute
               row align-items="center" justify-content="space-between" gap=12 flex-wrap="wrap"
                 column gap=4 min-width=0
@@ -1171,7 +1202,7 @@ component Ui
                   text labels.newItem
               if session.projects.length > 1 and current.name == "home"
                 row gap=8 flex-wrap="wrap"
-                  link class=NavLink href=(path("home") + projectQuery) aria-current=(allProjects ? "false" : "page") background-color=(allProjects ? "surface" : "ink") color=(allProjects ? "ink" : "surface") font-weight=600
+                  link class=NavLink href=(path("home") + filterQuery) aria-current=(allProjects ? "false" : "page") background-color=(allProjects ? "surface" : "ink") color=(allProjects ? "ink" : "surface") font-weight=600
                     text labels.thisProject
                   link class=NavLink href=(path("home") + projectQuery + "&inbox=all") aria-current=(allProjects ? "page" : "false") background-color=(allProjects ? "ink" : "surface") color=(allProjects ? "surface" : "ink") font-weight=600 testId="inbox-all-link"
                     text (allProjects and inbox.aggregate ? `${labels.allProjects} ${inbox.totalCount}` : labels.allProjects)
@@ -1194,7 +1225,7 @@ component Ui
               else
                 if inbox.fallback
                   text labels.inboxAllUnavailable role="status" overflow-wrap="anywhere" testId="inbox-all-fallback"
-                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, project=session.project, projectQuery=projectQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision, retryInbox=retryInbox, lostSession=retry)
+                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, project=session.project, projectQuery=filterQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision, retryInbox=retryInbox, lostSession=retry)
             else if current.name == "record"
               link class=NavLink href=(path("board") + projectQuery) align-self="start"
                 text labels.backToBoard
@@ -1207,18 +1238,18 @@ component Ui
                   text labels.boardSubtitle color="ink-3" font-size=15 overflow-wrap="anywhere"
                 link class=Primary href=(path("newItem") + projectQuery) display="flex" align-items="center" align-self="start" testId="new-item"
                   text labels.newItem
-              ProjectNav(projectQuery=projectQuery, current="board")
+              ProjectNav(projectQuery=projectQuery, filterQuery=filterQuery, current="board")
               BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard, limit=boardLimit, more=showMoreBoard, highlight=highlightId, created=showCreated)
             else if current.name == "newItem"
               PlanningHeading(title=labels.newItem, subtitle=labels.newItemSubtitle, href="", actionLabel="")
               NewItem(project=session.project, labels=labels, projectQuery=projectQuery, epochAtZero=time.epochAtZero, lostSession=retry, openBoard=openBoard)
             else if current.name == "roadmap"
               PlanningHeading(title="Roadmap", subtitle=labels.roadmapSubtitle, href=(path("pmNew") + projectQuery), actionLabel="Propose an item")
-              ProjectNav(projectQuery=projectQuery, current="roadmap")
-              RoadmapScreen(data=roadmapData, loading=pending(roadmapData), projectQuery=projectQuery, wide=wide, retry=retryPlanning)
+              ProjectNav(projectQuery=projectQuery, filterQuery=filterQuery, current="roadmap")
+              RoadmapScreen(data=roadmapData, loading=pending(roadmapData), projectQuery=projectQuery, filterQuery=filterQuery, wide=wide, retry=retryPlanning)
             else if current.name == "releases"
               PlanningHeading(title="Releases", subtitle=labels.releasesSubtitle, href=(path("pmNew") + projectQuery + "&kind=release"), actionLabel="Propose a release")
-              ProjectNav(projectQuery=projectQuery, current="releases")
+              ProjectNav(projectQuery=projectQuery, filterQuery=projectQuery, current="releases")
               ReleaseListScreen(data=releasesData, loading=pending(releasesData), projectQuery=projectQuery, retry=retryPlanning)
             else if current.name == "release"
               link class=NavLink align-self="start" href=(path("releases") + projectQuery)
@@ -1278,7 +1309,7 @@ component Ui
               else if current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsAbout"
                 SettingsBody(data=settingsData, labels=labels, loading=pending(settingsData), section=(current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : "about"), retry=retrySettings)
           if not wide
-            Navigation(labels=labels, projectQuery=projectQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
+            Navigation(labels=labels, projectQuery=projectQuery, filterQuery=filterQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
       else
         column padding=24 gap=12
           text labels.brand class=PageTitle role="heading" aria-level=1
@@ -1293,13 +1324,14 @@ component Navigation
   props
     labels: Labels
     projectQuery: string
+    filterQuery: string
     agents: bool
     wide: bool
     current: string
     count: number
     countKnown: bool
-  derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="project", label="Board", href=path("board") + projectQuery), NavEntry(id="domains", label="Domains", href=path("domains") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
-  derive tabs = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + projectQuery), NavEntry(id="project", label="Board", href=path("board") + projectQuery), NavEntry(id="domains", label="Domains", href=path("domains") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery)].filter(entry => entry.id != "agents" or agents)
+  derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + filterQuery), NavEntry(id="project", label="Board", href=path("board") + filterQuery), NavEntry(id="domains", label="Domains", href=path("domains") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
+  derive tabs = entries.filter(entry => entry.id != "settings")
   derive moreCurrent = current == "settings"
   state more = false
   action toggleMore
@@ -2098,8 +2130,9 @@ component SettingsNav
 component ProjectNav
   props
     projectQuery: string
+    filterQuery: string
     current: string
-  derive entries = [NavEntry(id="board", label="Board", href=path("board") + projectQuery), NavEntry(id="roadmap", label="Roadmap", href=path("roadmap") + projectQuery), NavEntry(id="releases", label="Releases", href=path("releases") + projectQuery)]
+  derive entries = [NavEntry(id="board", label="Board", href=path("board") + filterQuery), NavEntry(id="roadmap", label="Roadmap", href=path("roadmap") + filterQuery), NavEntry(id="releases", label="Releases", href=path("releases") + projectQuery)]
   view
     row role="navigation" aria-label="Project" flex-wrap="wrap" gap=4 min-width=0 testId="project-tabs"
       for entry in entries key=entry.id
@@ -2645,14 +2678,15 @@ component RoadmapScreen
     data: Roadmap
     loading: bool
     projectQuery: string
+    filterQuery: string
     wide: bool
     retry: action
   state selectedRelease = ""
   state releaseProject = ""
-  derive releaseId = (releaseProject == projectQuery ? selectedRelease : "")
+  derive releaseId = (releaseProject == filterQuery ? selectedRelease : "")
   action selectRelease(id: string)
     selectedRelease = id
-    releaseProject = projectQuery
+    releaseProject = filterQuery
   view
     column gap=16 min-width=0
       if (loading and data.horizons.length == 0) or not data.ok

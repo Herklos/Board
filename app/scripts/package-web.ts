@@ -8,13 +8,14 @@ import { mountShell } from './mount-web';
 const warmSource = `/* hboard-warm */
 (() => {
   if (globalThis.__hboardWarm) return;
-  const requested = new URLSearchParams(location.search).get('project');
+  const query = new URLSearchParams(location.search);
+  const requested = query.get('project');
   const project = requested && requested.trim() ? requested : 'default';
   const init = { credentials: 'same-origin', cache: 'no-store' };
   const status = fetch('/v1/status', init);
-  const inbox = fetch('/v1/needs-you?project=' + encodeURIComponent(project), init);
+  const inbox = query.get('domain') ? null : fetch('/v1/needs-you?project=' + encodeURIComponent(project), init);
   status.catch(() => {});
-  inbox.catch(() => {});
+  inbox?.catch(() => {});
   globalThis.__hboardWarm = { project, status, inbox };
 })();
 `;

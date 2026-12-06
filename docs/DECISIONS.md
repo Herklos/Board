@@ -2083,3 +2083,24 @@ memberships overlap and some records are not visible in lists. Usage totals
 come from the existing 30-UTC-day usage response. The domain section never
 writes to the daemon or changes filtering on other screens. See the
 [Domains verification notes](notes/PL-103-domains-real.md).
+
+## DN-351 — Project list filters use the domain query parameter
+
+Board, Roadmap and project Needs you share `domain` in their URLs and pass
+it to the owner API. All domains omits the parameter. The choice follows
+links between these views and within Needs you, but does not follow a
+project change, Releases, or the all-project inbox.
+
+## DN-352 — Filtered counts come from filtered reads
+
+Board reads each matching page before counting columns; card reveal limits
+still apply. Roadmap progress is returned by the API, and Needs you counts
+its filtered sections using the existing inbox counting rules. A filtered
+inbox never consumes the unfiltered startup response.
+
+## DN-353 — A failed domain read does not broaden the view
+
+Unknown domains and read failures keep the URL selection and surface the
+read error. The owner can retry or choose All domains explicitly. Empty
+successful responses use the existing empty states. Catalog labels are
+rendered as text.

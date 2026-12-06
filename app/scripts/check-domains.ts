@@ -55,6 +55,7 @@ await withWorld('empty', async world => {
   const server = await chromium.launchServer({ executablePath: process.env.CHROME, headless: true });
   const methods = new Set<string>();
   const reads = new Set<string>();
+    const inboxRequests: string[] = [];
   try {
     console.log({ chromePid: server.process().pid, controlPort: new URL(server.wsEndpoint()).port });
     const browser = await chromium.connect(server.wsEndpoint());
@@ -70,6 +71,7 @@ await withWorld('empty', async world => {
       if (url.origin !== world.url) return;
       methods.add(request.method());
       if (url.pathname.startsWith('/v1/')) reads.add(url.pathname + url.search);
+      if (url.pathname === '/v1/needs-you') inboxRequests.push(url.search);
       if (url.pathname === '/domain-canary') canaryRequests++;
     });
     const open = (path = '') => page.goto(`${world.url}/app/domains${path}?project=default`);
@@ -152,10 +154,126 @@ await withWorld('empty', async world => {
     await page.unroute(boardFailure);
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await page.getByText(hostileTask, { exact: true }).waitFor();
+
+    await file('code', 'Code phase', 'phase');
+    await file('code', 'Code epic', 'epic');
+    const filter = page.getByRole('combobox', { name: 'Domain', exact: true });
+    const filteredPath = (screen: string, domain: string) =>
+      `/app/${screen}?project=default${domain ? `&domain=${domain}` : ''}`;
+    const visit = async (screen: string, domain: string) => {
+      await page.goto(world.url + filteredPath(screen, domain));
+      await filter.locator('option[value="code"]').waitFor({ state: 'attached' });
+      assert.equal(await filter.inputValue(), domain);
+    };
+    for (const width of [320, 768, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const domain of ['', ...names]) {
+        const params = new URLSearchParams({ project: 'default', ...(domain && { domain }) });
+        const [board, roadmap, inbox] = await Promise.all(['board', 'roadmap', 'needs-you'].map(
+          endpoint => world.owner(`/v1/${endpoint}?${params}`),
+        ));
+        await visit('board', domain);
+        const groups = page.getByTestId('board-groups');
+        await groups.waitFor();
+        const labels = await groups.getByRole('heading', { level: 2 }).evaluateAll(
+          nodes => nodes.map(node => Number(node.getAttribute('aria-label')?.split(' ').at(-1))),
+        );
+        assert.equal(labels.reduce((sum, value) => sum + value, 0), board.records.length);
+        assert.deepEqual(new Set(await groups.getByTestId(/^board-record-/).evaluateAll(
+          nodes => nodes.map(node => node.getAttribute('data-testid')?.slice('board-record-'.length)),
+        )), new Set(board.records.map((record: { id: string }) => record.id)));
+        await noOverflow();
+
+        await page.getByRole('link', { name: 'Roadmap', exact: true }).click();
+        await page.waitForURL(world.url + filteredPath('roadmap', domain));
+        await page.getByRole('heading', { name: 'Milestones', exact: true }).waitFor();
+        const phases = [...roadmap.now, ...roadmap.next, ...roadmap.later];
+        if (phases.length) await page.getByRole('heading', { level: 3 }).first().waitFor();
+        assert.equal(await page.getByRole('heading', { level: 3 }).count(), phases.length);
+        if (!phases.length) await page.getByText('No phases or epics yet.').waitFor();
+        for (const phase of phases) {
+          for (const epic of phase.epics) {
+            const link = page.locator(`a[href^="/app/board/${encodeURIComponent(epic.id)}?"]`);
+            await link.waitFor();
+            const counts = (await link.locator('..').textContent()) ?? '';
+            assert(counts.includes(`${epic.progress.done}/${epic.progress.total} tasks complete`), counts);
+          }
+        }
+        assert.equal(await filter.inputValue(), domain);
+        await noOverflow();
+
+        const total = ['approvals', 'holds', 'questions', 'stuck_sessions']
+          .reduce((sum, key) => sum + (inbox[key]?.length ?? 0), 0);
+        await page.getByRole('navigation').getByRole('link', { name: /^Needs you(?: \d+)?$/ }).click();
+        await page.waitForURL(world.url + filteredPath('', domain));
+        for (const [label, expected] of [['All', total], ['Approvals', inbox.approvals.length], ['Holds', inbox.holds.length]]) {
+          await page.getByRole('button', { name: `${label} ${expected}`, exact: true }).waitFor();
+        }
+        const requestStart = inboxRequests.length;
+        await page.reload();
+        await filter.locator('option[value="code"]').waitFor({ state: 'attached' });
+        await page.getByRole('button', { name: `All ${total}`, exact: true }).waitFor();
+        assert.equal(await filter.inputValue(), domain);
+        const reloaded = inboxRequests.slice(requestStart);
+        assert(reloaded.length > 0);
+        assert(reloaded.every(search => (new URLSearchParams(search).get('domain') ?? '') === domain));
+        await noOverflow();
+      }
+      console.log({ width, comparison: 'Board, Roadmap and Needs you UI/API, including omitted domain and empty results' });
+    }
+
+    await visit('board', '');
+    assert.equal(await filter.locator('option[value="code"]').textContent(), hostile);
+    await page.getByTestId('project').focus();
+    for (let tab = 0; tab < 12 && !(await filter.evaluate(node => document.activeElement === node)); tab++) {
+      await page.keyboard.press('Tab');
+    }
+    assert(await filter.evaluate(node => document.activeElement === node), 'Domain picker is not reachable by Tab');
+    await page.keyboard.press('p');
+    await page.waitForURL(world.url + filteredPath('board', 'product'));
+    await filter.selectOption('');
+    await page.waitForURL(world.url + filteredPath('board', ''));
+    await visit('roadmap', 'code');
+    await page.getByRole('link', { name: 'Releases', exact: true }).click();
+    await page.waitForURL(world.url + filteredPath('releases', ''));
+    assert.equal(await filter.count(), 0);
+
+    const catalog = '**/v1/domains?project=default';
+    const unavailable = (route: { fulfill: (options: { status: number; json: object }) => Promise<void> }) =>
+      route.fulfill({ status: 503, json: { ok: false } });
+    for (const [screen, endpoint, recovered] of [
+      ['board', 'board', hostileTask],
+      ['roadmap', 'roadmap', 'Code phase'],
+      ['', 'needs-you', 'All 0'],
+    ]) {
+      await page.goto(world.url + filteredPath(screen, 'unknown'));
+      await page.getByText('Unknown domain.', { exact: false }).waitFor();
+      assert.equal(await filter.inputValue(), 'unknown');
+      await filter.selectOption('');
+      await page.waitForURL(world.url + filteredPath(screen, ''));
+
+      const filtered = (url: URL) => url.pathname === `/v1/${endpoint}` && url.searchParams.get('domain') === 'code';
+      await page.route(filtered, unavailable);
+      await page.route(catalog, unavailable);
+      await page.goto(world.url + filteredPath(screen, 'code'));
+      await page.getByText('Could not load domains.').waitFor();
+      assert.equal(await filter.inputValue(), 'code');
+      const retry = page.getByRole('button', { name: 'Retry', exact: true });
+      await retry.waitFor();
+      await page.unroute(filtered);
+      await page.unroute(catalog);
+      await page.getByRole('button', { name: 'Retry domains', exact: true }).click();
+      await retry.click();
+      await page.getByText(recovered, { exact: true }).waitFor();
+    }
+
     assert.equal(dialogs, 0);
     assert.equal(canaryRequests, 0);
     assert.equal(await page.locator('img[src="/domain-canary"]').count(), 0);
     assert.deepEqual([...methods], ['GET']);
+    for (const domain of names) {
+      assert(reads.has(`/v1/board?project=default&limit=200&domain=${domain}`));
+    }
     for (const domain of names) {
       for (const path of ['board', 'roadmap', 'releases', 'domains/usage', 'needs-you']) {
         assert(reads.has(`/v1/${path}?${query(domain)}`), `Missing filtered GET: ${path}, ${domain}`);

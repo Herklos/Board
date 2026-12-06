@@ -94,6 +94,7 @@ test('the first status and needs-you reads reuse the entry-script promises', asy
   const transport = warmTransport(warm, async () => new Response('network'));
   expect(await (await transport('/v1/status', {})).text()).toBe('status');
   expect(await (await transport('/v1/status', {})).text()).toBe('network');
+  expect(await (await transport('/v1/needs-you?project=default&domain=code', {})).text()).toBe('network');
   expect(await (await transport('/v1/needs-you?project=default', {})).text()).toBe('inbox');
   expect(await (await transport('/v1/needs-you?project=default', {})).text()).toBe('network');
   expect(await (await transport('/v1/needs-you?project=other', {})).text()).toBe('network');

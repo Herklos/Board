@@ -36,9 +36,9 @@ const emptyInbox = {
   questions: [], allCount: 0, approvalCount: 0, holdCount: 0,
 };
 
-async function readBoard(project: string, limit = Infinity) {
+async function readBoard(project: string, limit = Infinity, domain = '') {
   return collectPages<BoardRecord>(async page => {
-    const reply = await api.board(project, page);
+    const reply = await api.board(project, page, domain);
     return reply.ok
       ? { ok: true, data: { rows: reply.data.records ?? [], next_after: reply.data.next_after } }
       : reply;
@@ -65,6 +65,16 @@ function invalidProposal(rule: string) {
 
 const sources: Sources = {
   labels: () => strings,
+  domainFilter: async ([project]) => {
+    if (!project) return { ok: true, options: [] };
+    const reply = await api.domainCatalog(project);
+    return {
+      ok: reply.ok,
+      options: reply.ok ? reply.data.domains.map(({ name, title }) => ({
+        name, label: sanitizeText(title || name),
+      })) : [],
+    };
+  },
   deviceRows: async () => {
     const reply = await api.devices();
     if (!reply.ok) return {
@@ -109,9 +119,11 @@ const sources: Sources = {
       ? { ok: true, rule: '', next: '', unauthorized: false, recordId }
       : { ok: false, ...errorCopy(reply.error), unauthorized: requiresSignIn(reply.error), recordId: '' };
   },
-  roadmapView: async ([project]) => {
+  roadmapView: async ([project, domain]) => {
     if (!project) return { ...presentRoadmap(), contextError: '', releasesError: '' };
-    const [roadmap, board, releases] = await Promise.all([api.roadmap(project), readBoard(project), api.releases(project)]);
+    const [roadmap, board, releases] = await Promise.all([
+      api.roadmap(project, domain), readBoard(project, Infinity, domain), api.releases(project, domain),
+    ]);
     const view = presentRoadmap(roadmap, board.ok ? board.data.rows : [], releases);
     return {
       ...view,
@@ -169,16 +181,18 @@ const sources: Sources = {
       ...input, title: title.trim(), criterion: criterion.trim(), links, workflow: workflow.trim(),
     }, key));
   },
-  board: async ([project, limit]) => {
+  board: async ([project, limit, domain]) => {
     const empty = { hasMore: false, groups: [] };
     if (!project) return { ok: true, unauthorized: false, rule: '', next: '', ...empty };
-    const result = await readBoard(project, limit);
+    // Keep filtered column counts independent of the number of cards revealed.
+    const result = await readBoard(project, domain ? Infinity : limit, domain);
     if (!result.ok) return {
       ok: false, unauthorized: requiresSignIn(result.error), ...errorCopy(result.error), ...empty,
     };
     return {
       ok: true, unauthorized: false, rule: '', next: '',
-      hasMore: result.data.hasMore, groups: presentBoard(result.data.rows),
+      hasMore: domain ? result.data.rows.length > limit : result.data.hasMore,
+      groups: presentBoard(result.data.rows),
     };
   },
   record: async ([project, id]) => {
@@ -204,7 +218,7 @@ const sources: Sources = {
     const latest = (reply.data.verdicts ?? []).slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
     return latest ? { decision: sanitizeText(latest.decision), note: sanitizeText(latest.note ?? '') } : empty;
   },
-  inbox: async ([project, allProjects]) => {
+  inbox: async ([project, allProjects, domain]) => {
     if (!project) return emptyInbox;
     if (allProjects && !aggregateUnavailable) {
       const all = await api.needsYouAll();
@@ -214,13 +228,13 @@ const sources: Sources = {
       };
       aggregateUnavailable = true;
     }
-    const reply = await api.needsYou(project);
+    const reply = await api.needsYou(project, domain);
     if (!reply.ok) return {
       ...emptyInbox, ok: false, unauthorized: requiresSignIn(reply.error), ...errorCopy(reply.error),
     };
     const titles = new Map<string, string>();
     if (reply.data.holds?.some(hold => !hold.record && hold.target.startsWith(project + '#'))) {
-      const board = await api.board(project);
+      const board = await api.board(project, undefined, domain);
       if (board.ok) for (const row of board.data.records ?? []) titles.set(row.id, recordTitle(row));
     }
     return { ...emptyInbox, fallback: allProjects && aggregateUnavailable, ...presentInbox(reply.data, project, titles), loadedAt: Date.now() };
