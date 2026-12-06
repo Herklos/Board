@@ -1,0 +1,129 @@
+import base64
+import hashlib
+import http.server
+import json
+import os
+import urllib.parse
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, value, session=False):
+        body = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        if session:
+            self.send_header("Mcp-Session-Id", "fake-mcp-session")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        fault = os.environ.get("HBOARD_TEST_T3_FAULT")
+        if self.path == "/oauth/mcp/register":
+            self.reply(201, {"client_id": "fake-client"})
+        elif self.path == "/oauth/mcp/decision":
+            body = json.loads(raw)
+            auth = body["authorization"]
+            decision = body["decision"]
+            if self.server.used or decision["code"] != os.environ["HBOARD_TEST_T3_PAIRING"]:
+                self.reply(403, {"redacted_by_client": decision["code"]})
+                return
+            self.server.used = True
+            self.server.challenge = auth["code_challenge"]
+            self.server.scope = (
+                "orchestration:read orchestration:operate"
+                if decision["access"] == "approval-required" else "orchestration:read"
+            )
+            query = urllib.parse.urlencode(dict(
+                code="fake-auth-code", state="bad" if fault == "state" else auth["state"],
+            ))
+            self.reply(200, {"redirectTo": auth["redirect_uri"] + "?" + query})
+        elif self.path == "/oauth/mcp/token":
+            form = urllib.parse.parse_qs(raw.decode())
+            verifier = form["code_verifier"][0]
+            digest = hashlib.sha256(verifier.encode()).digest()
+            challenge = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+            if challenge != self.server.challenge or self.server.refuse:
+                self.reply(401, {"redacted_by_client": verifier})
+            else:
+                self.reply(200, {
+                    "access_token": "fake-oauth-bearer", "token_type": "Bearer",
+                    "scope": "orchestration:read" if fault == "scope" else self.server.scope,
+                    "expires_in": 60,
+                })
+        elif self.path == "/mcp":
+            body = json.loads(raw)
+            if fault == "bearer" or self.headers.get("Authorization") != "Bearer fake-oauth-bearer":
+                self.reply(401, {})
+            elif body["method"] == "initialize":
+                result = {
+                    "jsonrpc": "2.0", "id": body["id"], "result": {
+                        "protocolVersion": "bad" if fault == "protocol" else "2025-06-18",
+                        "serverInfo": {
+                            "version": "bad" if fault == "build" else "v0.1.14-nightly.20261205.5748",
+                        },
+                    },
+                }
+                if fault == "sse":
+                    event = ("event: message\r\ndata: " + json.dumps(result) + "\r\n\r\n").encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Content-Length", str(len(event)))
+                    self.end_headers()
+                    self.wfile.write(event)
+                else:
+                    self.reply(200, result, session=True)
+            elif body["method"] == "notifications/initialized":
+                self.reply(202, {})
+            elif body["method"] == "tools/call" and body["params"]["name"] == "t3_thread_launch":
+                args = body["params"]["arguments"]
+                if (self.server.launched or args["runtimeMode"] != "approval-required"
+                        or os.environ["HBOARD_TEST_T3_PAIRING"] in json.dumps(args)
+                        or "fake-oauth-bearer" in json.dumps(args)):
+                    self.reply(400, {})
+                    return
+                self.server.launched = True
+                self.reply(200, {"jsonrpc": "2.0", "id": body["id"], "result": {
+                    "structuredContent": {"threadId": os.environ["HBOARD_TEST_T3_PAIRING"] if fault == "bad-reference"
+                                          else "mcp:00000000-0000-0000-0000-000000000001"},
+                }})
+            elif body["method"] == "tools/call" and body["params"]["name"] == "t3_thread_read":
+                if fault == "restart":
+                    self.server.launched = False
+                    self.reply(404, {})
+                    return
+                if not self.server.launched:
+                    self.reply(400, {})
+                    return
+                self.reply(200, {"jsonrpc": "2.0", "id": body["id"], "result": {
+                    "structuredContent": {"thread": {"status": "waiting" if fault == "approval" else "running"}},
+                }})
+            elif body["method"] == "tools/call" and body["params"]["name"] == "t3_thread_interrupt":
+                if fault == "lost" and not self.server.lost_once:
+                    self.server.lost_once = True
+                    self.reply(404, {})
+                else:
+                    thread = body["params"]["arguments"]["threadId"]
+                    known = thread in {"fake-thread", "mcp:00000000-0000-0000-0000-000000000001"}
+                    self.reply(200, {"jsonrpc": "2.0", "id": body["id"], "result": {
+                        "isError": not known,
+                        "content": [{"type": "text", "text": "ack" if known
+                                     else "thread_not_found"}],
+                    }})
+            else:
+                self.reply(400, {})
+        else:
+            self.reply(404, {})
+
+
+with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+    server.refuse = os.environ.get("HBOARD_TEST_T3_REFUSE") == "yes"
+    server.used = False
+    server.lost_once = False
+    server.launched = False
+    print(server.server_port, flush=True)
+    server.serve_forever()

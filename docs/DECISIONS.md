@@ -1659,3 +1659,18 @@ Require an isolated, authenticated Cursor provider to verify approval and
 timeout, state transitions, restart recovery, and a valid HBoard agent
 token round trip without leakage. See [PL-119](notes/PL-119-t3-code-3.md).
 
+## DN-265 — Keep T3 pairing and OAuth material out of runner state
+
+Resolve the pairing credential by environment variable name. Exchange it
+over an explicit IPv4 loopback endpoint with S256 and state verification,
+without using a proxy or following redirects. Keep the bearer in memory
+only, and stop using it at the earlier of its advertised expiry and a
+15-minute local deadline. The local deadline does not shorten the bearer
+lifetime at the server. Do not retry pairing, reuse a host bearer, or
+persist a token to recover a session.
+
+The fake server exercises separate build and protocol refusals. Its
+`serverInfo.version` is a fixture contract, not evidence that the pinned
+T3 server advertises its build there. Verify the source of the server
+build in PL-112 before relying on it for live driving.
+

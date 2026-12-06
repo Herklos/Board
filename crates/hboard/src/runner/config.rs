@@ -53,6 +53,8 @@ pub struct Instance {
     pub version_pin: Option<String>,
     /// Optional domain narrowing shared by this instance's mappings.
     pub domains: Option<Vec<String>>,
+    /// Explicit T3 project and model for this instance.
+    pub t3_target: Option<super::t3::Target>,
 }
 
 /// Refusal and exact owner-facing opt-in text.
@@ -396,6 +398,24 @@ mod tests {
                 assert_eq!(instance.guard(role), instance.billing_mode());
             }
         }
+    }
+
+    #[test]
+    fn t3_claude_subscription_requires_both_role_declarations() {
+        let mut config: Config =
+            serde_yaml::from_str(&mapping(&std::env::temp_dir(), "fake", 1)).unwrap();
+        let instance = config.adapters.get_mut("fake").unwrap();
+        instance.kind = Some("t3".into());
+        instance.billing = Some("subscription".into());
+        let role = config.projects.get_mut("p").unwrap().get_mut("r").unwrap();
+        role.model_family = "claude-sonnet".into();
+        role.acknowledged_untested = true;
+        assert_eq!(instance.guard(role), Err(SUBSCRIPTION_REFUSAL));
+        role.subscription_optin = true;
+        role.acknowledged_untested = false;
+        assert_eq!(instance.guard(role), Err("E-RUN-023"));
+        role.acknowledged_untested = true;
+        assert_eq!(instance.guard(role), Ok(Billing::Subscription));
     }
 
     fn mapping(cwd: &Path, adapter: &str, cap: u64) -> String {

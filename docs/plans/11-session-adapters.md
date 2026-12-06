@@ -257,6 +257,30 @@ Owner decision of 2026-12-05: all three adapters are built in this order: `t3` f
 
 [PL-119 evidence](../notes/PL-119-t3-code-3.md) verifies a headless loopback OAuth exchange: scoped host pairing credential → consent decision → S256 authorization-code exchange → bearer accepted by `/mcp`. The bearer advertises 30 days; a host session bearer is not interchangeable. This build negotiated MCP `2025-06-18`. Read-only and Supervised list the same interrupt tool, but only the latter passed authorization on a nonexistent thread. Host CLI start/read remain candidates based on PL-80; MCP is the candidate for control, not a verified stop implementation.
 
+PL-84 adds `kind: t3` to `drive`. Set `url` to an explicit IPv4 loopback
+origin, `secret_env` to the pairing code variable name, and `t3_target` to
+`{project_id: ..., provider: ..., model: ...}`. Use a matching role harness
+(`claude`, `codex`, or `cursor`) and point its `cwd` at an existing worktree
+of that T3 project. Provision the HBoard agent MCP connection in the
+target harness in advance; the runner never sends that credential to T3.
+The runner observes `HttpQueue`, and the harness still joins and claims
+for itself. Billing declarations and per-role opt-ins are unchanged.
+
+The loopback client keeps its bearer in memory and checks build and
+protocol separately. Launch requests Supervised mode; the fixture
+exercises active and approval-waiting observations. Interrupt is a request,
+not proof that work stopped. Stop is unsupported; at `t3_target.max_seconds`
+(1–600, default 600) or shortly before local OAuth expiry, the adapter
+requests interruption once and keeps the role occupied unless it can
+observe completion or loss. A rejected MCP session ID invalidates the
+connection without replay. A missing thread does not establish stop.
+
+PL-111 (`doctor`) is not implemented. PL-112 must qualify the actual build
+field, scoped launch and read wire formats, agent enrollment and claim
+without credential leakage, Supervised approval and timeout behavior,
+interrupt and stop effects, restart behavior with and without a transport
+session ID, and the runner limits on a disposable project.
+
 The disposable profile had no active, authenticated Cursor provider, so no thread was created. Supervised approval delivery, response and timeout, live state transitions, actual interrupt/stop, restart/recovery, and HBoard `join`/`claim_next` with a valid token remain unverified. Keep these as live acceptance gates and do not infer them from schema discovery, a mode name, or a CLI exit code.
 
 ## Things I could not verify
