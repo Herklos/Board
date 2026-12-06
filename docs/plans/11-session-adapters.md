@@ -259,6 +259,14 @@ Owner decision of 2026-12-05: all three adapters are built in this order: `t3` f
 
 The rerun enabled Cursor in disposable settings and allowed normal login lookup with the real HOME. Three threads were created, but the SDK rejected setup before any model call was observed: it required Grok Build sign-in or a configured Cursor API key. CLI reads observed `starting → failed`. An OAuth bearer read a real failed thread before and after restart, then returned `401` after revocation. This verifies readback, not in-flight recovery or token delivery to the harness. Supervised approval delivery, response and timeout, active/normal state transitions, actual interrupt/stop, in-flight recovery, and HBoard `join`/`claim_next` with a valid token remain live acceptance gates.
 
+PL-119c confirms that Cursor can complete Supervised turns on the already
+authenticated server. Agent-originated command requests were declined by
+Cursor before any approval appeared. The interrupt call on a real run
+returned `completed`, which did not distinguish interruption from normal
+completion. OAuth revocation returned `200`, followed by `401` on reuse.
+No supported per-launch secret injection was verified. See the
+[live evidence](../notes/PL-119-t3-code-3.md#pl-119c--serveur-du-propriétaire-sans-redémarrage-2026-12-06).
+
 PL-84 adds `kind: t3` to `drive`. Set `url` to an explicit IPv4 loopback
 origin, `secret_env` to the pairing code variable name, and `t3_target` to
 `{project_id: ..., provider: ..., model: ...}`. Use a matching role harness
