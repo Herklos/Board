@@ -1,3 +1,65 @@
+## Phases B and C — restart and duration limit (2026-12-06)
+
+Base `50db8ce`, T3 `0.1.14-nightly.20261205.5748`, schema 21. The restart was
+run by the operator outside any T3 thread, once, after the owner's written
+confirmation that the other project loop was paused. Cursor `gpt-6.2-sol`.
+
+**Preconditions.** No T3 thread active in either known project (host CLI
+counts), no cursor SDK worker or CLI thread process, pairing list empty, the
+rerun 8 daemon and runner stopped. A before snapshot recorded the build, time,
+thread status counts, session IDs, pairing list and SHA-256 prefixes of four
+settings files (hashes only, no content).
+
+**Phase B — restart.** Method: graceful application quit (`osascript`
+quit request), then relaunch with `open -a`; no settings write, no launchd
+command. Quit requested 21:34:04, application gone 21:34:12 (Paris), relaunch
+21:34:12, the T3 port listening again 21:34:13, CLI answering by about
+21:34:25: roughly nine seconds of server downtime. After: same build string,
+all four settings hashes identical, thread counts identical and none active,
+pairing list empty. Session IDs: the desktop application's own session was
+replaced by a new one; the eight other sessions were unchanged. This
+verifies that a restart with no active thread leaves stored threads, sessions
+and settings intact. Restart with an active thread was not tested.
+
+**Phase B — leased fixture.** The retained rerun 8 database was copied and a
+test daemon was started on the copy after the restart. The leased step
+(lease not yet expired) was moved to `needs_check` by the sweeper on
+daemon start (`moved_to_needs_check: 1`). A new builder session's
+`claim_next`, with or without the record ID, returned `step_id: null`. A
+leased step is therefore not resumable by claim after a daemon restart; it
+surfaces for the owner. This is a daemon-restart effect observed after, not
+caused by, the T3 restart. No MCP entry and no paid turn were used.
+
+**Phase C — MCP entry and the duration limit.** A new disposable project, the
+third public client from rerun 8 (no new client; total remains three), one
+four-scope five-minute pairing for the add and another for the remove, each
+with its own bearer. Add: entry acknowledged and read back, revoke `200`,
+same bearer `401`, no session delta. The runner (`oauth_client_id_env` set to
+the same client, `max_seconds: 20`, `daily_starts: 1`) paired with an ordinary
+approval-required code; this time the runner accepted that client, since it
+was registered with the runner's callback.
+
+Turn 5 (paid turn five of six; usage not exposed) started 21:37:00 for a
+fixture step instructing a long shell sleep. Independent host reads every four
+seconds showed `running` until 21:37:13 and `interrupted` from 21:37:17.8
+(approval-required mode throughout). The runner journal recorded `started`
+and, 20 seconds later, `E-RUN-137`. HBoard calls seen by the daemon:
+`join` 21:37:09, `claim_next` :11, `list_items` :14, `join` :17. The step
+ended `queued` with no lease owner. The sleep command was never observed
+to run, so whether the model stopped is unverified; `interrupted` is the host
+state after the runner's single interrupt request. At +1 minute and +3
+minutes the host still showed one thread, `interrupted` (its update time moved
+once, to 21:39:17, without a status change). No second thread started: the
+one-start cap held. Stopping the runner printed the OAuth revocation
+confirmation (revoke and same-bearer `401`).
+
+Remove: fresh four-scope pairing and bearer, entry removed (readback shows no
+entry), revoke `200`, same bearer `401`, no session delta. The disposable
+project was deleted with its thread. Final state: pairing list empty,
+session IDs equal to the post-restart set, settings hashes equal to the
+start, no daemon or runner left. No canary was injected, so no log scan
+applies.
+
 ## Phase A rerun 8 — supervised delivery and client reuse
 
 Base `93d639aa`, schema 21, T3 `0.1.14-nightly.20261205.5748`. Both

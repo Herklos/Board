@@ -1,3 +1,20 @@
+## DN-314 — PL-112 verifies the runner duration limit against the host
+
+At `max_seconds` the runner requests one interrupt and ends the session
+with `E-RUN-137`; the host independently reported the thread `interrupted`
+at the same moment and kept it so for three minutes. This verifies the
+limit and the host-side interruption state. It does not show that the model
+stopped acting, and the host later touched the thread record once without
+changing its status. Treat `interrupted` as the host's state after a request.
+
+## DN-313 — A leased step becomes `needs_check` when the daemon restarts
+
+A daemon started on a database holding an unexpired lease moves that step to
+`needs_check`, and `claim_next` does not return it. A runner or agent cannot
+resume such a step by claiming; the owner must resolve it. A restart of the
+T3 host with no active thread left threads, sessions and settings unchanged
+(about nine seconds of downtime). Restart with an active thread remains untested.
+
 ## DN-312 — PL-112 verifies queue re-offer separately from interruption
 
 The same live runner connection served the same role queue a second

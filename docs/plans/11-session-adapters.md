@@ -1,3 +1,5 @@
+PL-112 phases B and C verified a restart with no active thread (threads, sessions and settings unchanged) and the runner's 20-second limit against the host (`interrupted`, `E-RUN-137`). A leased step is not claimable after a daemon restart (`needs_check`). Restart during an active thread, and whether the model stops after an interrupt request, are still unverified.
+
 PL-112 phase A rerun 8 verified `oauth_client_id_env` on the live runner:
 it rejected the old writer client with `E-RUN-138` against an empty
 queue. A replacement client registered with the runner callback served
