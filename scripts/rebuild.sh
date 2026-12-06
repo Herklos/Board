@@ -45,7 +45,9 @@ prefix=$(expand_prefix "$prefix")
 cd "$ROOT"
 unset HBOARD_URL HBOARD_APP_DIR
 bin="$prefix/bin/hboard"
+runner="$prefix/bin/hboard-runner"
 built="$ROOT/target/release/hboard"
+built_runner="$ROOT/target/release/hboard-runner"
 if [[ "$mode" != rollback ]]; then
     if [[ -z "${BUN:-}" ]]; then
         BUN="$HOME/.bun-1.4.2/bin/bun"
@@ -63,21 +65,21 @@ if [[ "$mode" != sandbox ]]; then
         echo "rebuild: PATH resolves hboard to $shadow; using $bin explicitly" >&2
     fi
     if [[ "$mode" == rollback ]]; then
-        [[ -x "$bin.prev" ]] || die "rebuild: no executable $bin.prev"
+        [[ -x "$bin.prev" && -x "$runner.prev" ]] || die "rebuild: no complete rollback pair"
     elif [[ -d "$HOME/.hboard" && ! -x "$bin" ]]; then
         die "rebuild: no executable $bin; pass --prefix for the installed daemon"
     fi
 fi
 if $dry; then
     case "$mode" in
-        rollback) printf 'Would rename %s.prev over %s, restart, and verify\n' "$bin" "$bin" ;;
+        rollback) printf 'Would restore %s.prev and %s.prev, restart, and verify\n' "$bin" "$runner" ;;
         *)
             printf '%s\n' 'Would check Exact pin and UI inputs, set up and build UI as needed' \
-                'Would cargo build --release --locked --offline and prove the embedded UI'
+                'Would cargo build --release --locked --offline -p hboard --bins and prove the embedded UI'
             if [[ "$mode" == sandbox ]]; then
                 echo 'Would start a demo in a temporary HOME on port 0 and clean it up'
             else
-                printf 'Would back up the daemon stores, retain five sets, swap %s by rename, restart if running, and verify\n' "$bin"
+                printf 'Would back up the daemon stores, retain five sets, swap %s and its runner sibling by rename, restart if running, and verify\n' "$bin"
             fi ;;
     esac
     exit 0
@@ -111,11 +113,12 @@ if [[ "$mode" != rollback ]]; then
     fi
     HBOARD_REBUILD_GIT=$( { git rev-parse HEAD; git status --porcelain; } | sum )
     export HBOARD_REBUILD_GIT
-    cargo build --release --locked --offline
+    cargo build --release --locked --offline -p hboard --bins
     prove_embedded "$built"
 fi
 
 if [[ "$mode" == sandbox ]]; then
+    verify_binary_pair "$built" "$built_runner"
     work=$(mktemp -d "${TMPDIR:-/tmp}/hboard-rehearsal-XXXXXX")
     export HOME="$work/home" PATH="$ROOT/target/release:$PATH"
     unset HBOARD_TOKEN
@@ -160,6 +163,8 @@ sets() {
 }
 backup=none
 if [[ "$mode" == rollback ]]; then
+    verify_binary_pair "$bin.prev" "$runner.prev"
+    mv -f "$runner.prev" "$runner"
     mv -f "$bin.prev" "$bin"
     if ! "$bin" restart; then
         latest=$(sets | LC_ALL=C sort | tail -n 1)
@@ -183,13 +188,22 @@ else
         echo "No daemon home; backup skipped"
     fi
     mkdir -p "$prefix/bin"
+    verify_binary_pair "$built" "$built_runner"
     [[ ! -e "$bin.new" && ! -L "$bin.new" ]] || die "rebuild: remove stale $bin.new first"
+    for pending in "$runner.new" "$bin.prev.new" "$runner.prev.new"; do
+        [[ ! -e "$pending" && ! -L "$pending" ]] || die "rebuild: remove stale $pending first"
+    done
+    cp -p "$built_runner" "$runner.new"
     cp -p "$built" "$bin.new"
-    if [[ -f "$bin" ]]; then
-        [[ ! -e "$bin.prev.new" && ! -L "$bin.prev.new" ]] || die "rebuild: remove stale $bin.prev.new first"
+    if [[ -x "$bin" && -x "$runner" ]]; then
+        cp -p "$runner" "$runner.prev.new"
         cp -p "$bin" "$bin.prev.new"
+        mv -f "$runner.prev.new" "$runner.prev"
         mv -f "$bin.prev.new" "$bin.prev"
+    else
+        rm -f "$bin.prev" "$runner.prev"
     fi
+    mv -f "$runner.new" "$runner"
     mv -f "$bin.new" "$bin"
     printf 'Rollback: '; printf '%q ' "${rollback[@]}"; printf '\n'
     if $running || $start; then
@@ -199,6 +213,7 @@ else
     fi
 fi
 
+verify_binary_pair "$bin" "$runner"
 version=$("$bin" --version)
 printf '\nRebuild summary\nInstalled: %s\nBackup: %s\n' "$version" "$backup"
 if [[ "$mode" == rollback ]] || $running || $start; then

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Host-only release archive. Does not tag, push, or publish.
-# Test hooks: --check-status (JSON on stdin), --prove-binary PATH, --print-name.
+# Test hooks: --check-status (JSON on stdin), --prove-binary PATH, --print-name, --stage BIN_DIR OUTPUT_DIR.
 set -euo pipefail
 unset HBOARD_URL || true
 
@@ -14,10 +14,10 @@ stage_release() {
     version=$(package_version "$root/crates/hboard/Cargo.toml")
     base=$(artifact_base "$version")
     stage="$dest_parent/$base"
+    verify_binary_pair "$bin/hboard" "$bin/hboard-runner" "$version"
     rm -rf "$stage"
-    mkdir -p "$stage/packaging"
-    cp "$bin" "$stage/hboard"
-    chmod 755 "$stage/hboard"
+    mkdir -p "$stage/packaging" "$stage/bin"
+    install -m 755 "$bin/hboard" "$bin/hboard-runner" "$stage/bin/"
     cp "$root/README.md" "$stage/README.md"
     cp "$root/docs/RELEASE.md" "$stage/RELEASE.md"
     cp "$root/packaging/hboard.service" "$stage/packaging/hboard.service"
@@ -48,6 +48,11 @@ case "$mode" in
         prove_embedded "$2"
         exit 0
         ;;
+    --stage)
+        [[ $# -eq 3 ]] || die "release: --stage needs a binary directory and output directory"
+        stage_release "$ROOT" "$2" "$3"
+        exit 0
+        ;;
     --print-name)
         version=$(package_version "$ROOT/crates/hboard/Cargo.toml")
         artifact_base "$version"
@@ -69,8 +74,8 @@ bash "$ROOT/app/scripts/build.sh"
 if [[ ! -f "$ROOT/app/dist/index.html" ]]; then
     die "release: app/dist/index.html is missing. Build the UI with bash app/scripts/setup.sh and bash app/scripts/build.sh."
 fi
-(cd "$ROOT" && cargo build --release --locked)
+(cd "$ROOT" && cargo build --release --locked -p hboard --bins)
 prove_embedded "$ROOT/target/release/hboard"
 bash "$ROOT/scripts/verify.sh"
 mkdir -p "$ROOT/dist-release"
-stage_release "$ROOT" "$ROOT/target/release/hboard" "$ROOT/dist-release"
+stage_release "$ROOT" "$ROOT/target/release" "$ROOT/dist-release"

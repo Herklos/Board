@@ -8,9 +8,16 @@ use std::time::Duration;
 use runner::QueueSource as _;
 
 fn main() -> Result<(), io::Error> {
+    let action = std::env::args_os().nth(1);
+    if action.as_deref().is_some_and(|arg| arg == "--version") {
+        return writeln!(
+            io::stdout().lock(),
+            "hboard-runner {}",
+            hboard::VERSION_STRING
+        );
+    }
     let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("E-RUN-001"))?;
     let root = std::path::PathBuf::from(home).join(".hboard");
-    let action = std::env::args_os().nth(1);
     if action.as_deref().is_some_and(|arg| arg == "doctor") {
         let checks = tokio::runtime::Builder::new_current_thread()
             .enable_all()

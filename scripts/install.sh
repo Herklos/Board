@@ -65,11 +65,13 @@ done
 [[ -n "$release" ]] || die "install: pass an unpacked release directory or a .tar.gz archive"
 
 extract_tmp=""
+stage=""
 cleanup() {
     status=$?
     if [[ -n "$extract_tmp" && -d "$extract_tmp" ]]; then
         rm -rf "$extract_tmp"
     fi
+    if [[ -n "$stage" && -d "$stage" ]]; then rm -rf "$stage"; fi
     exit "$status"
 }
 trap cleanup EXIT
@@ -95,10 +97,10 @@ elif [[ -f "$release" ]]; then
     unpacked=""
     while IFS= read -r packed; do
         if [[ -n "$packed" ]]; then
-            unpacked=$(cd "$(dirname "$packed")" && pwd)
+            unpacked=$(cd "$(dirname "$(dirname "$packed")")" && pwd)
             break
         fi
-    done < <(find "$extract_tmp" -type f -name hboard)
+    done < <(find "$extract_tmp" -type f -path "*/bin/hboard")
     [[ -n "$unpacked" ]] || die "install: archive has no hboard binary"
     require_sums "$unpacked/SHA256SUMS" "inside the archive"
     release=$unpacked
@@ -106,7 +108,13 @@ else
     die "install: release not found: $release"
 fi
 
-[[ -f "$release/hboard" ]] || die "install: no hboard binary in $release"
+for executable in "$release/bin/hboard" "$release/bin/hboard-runner"; do
+    [[ -f "$executable" && -x "$executable" ]] || die "install: missing executable $executable"
+    # The verified tree manifest must actually list both executables.
+    awk -v file="bin/${executable##*/}" '$2 == file || $2 == "./" file { found=1 } END { exit !found }' \
+        "$release/SHA256SUMS" || die "install: checksum missing for $executable"
+done
+verify_binary_pair "$release/bin/hboard" "$release/bin/hboard-runner"
 
 project=$(abs_existing_dir "$project")
 if is_daemon_home_dir "$project"; then
@@ -120,8 +128,14 @@ reject_odd_path home "${HOME:?}"
 
 # Writes start here. Checksums and the daemon-home check have already passed.
 mkdir -p "$prefix/bin"
-cp "$release/hboard" "$prefix/bin/hboard"
-chmod 755 "$prefix/bin/hboard"
+for destination in "$prefix/bin/hboard" "$prefix/bin/hboard-runner"; do
+    [[ ! -d "$destination" ]] || die "install: destination is a directory: $destination"
+done
+stage=$(mktemp -d "$prefix/bin/.hboard-install-XXXXXX")
+install -m 755 "$release/bin/hboard" "$release/bin/hboard-runner" "$stage/"
+mv -f "$stage/hboard-runner" "$prefix/bin/hboard-runner"
+mv -f "$stage/hboard" "$prefix/bin/hboard"
+rmdir "$stage"
 
 dest=$(unit_dest "$HOME")
 mkdir -p "$(dirname "$dest")"

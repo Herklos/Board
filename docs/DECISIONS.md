@@ -1361,3 +1361,24 @@ the confirmation window, subject to the adapter's own request deadlines.
 Do not persist counters or runner session intents in this change. PL-117
 owns runner restart reconciliation; the adapter's own recovery remains
 as in DN-203.
+
+
+## DN-225 — Ship both executables
+
+PL-115 explicitly builds both `hboard` targets. The archive puts `hboard` and `hboard-runner` together in `bin/`, both mode 0755. The inner manifest seals both; the outer manifest seals the complete archive.
+
+## DN-226 — Verify build identity before updates
+
+`hboard-runner --version` uses the daemon's version metadata and exits before reading owner config. Install verifies the checksummed pair before replacing either executable. The daemon remains the only supervised service; its launchd label is unchanged.
+
+## DN-227 — Leave owner files in place
+
+Uninstall removes the two installed executables and the existing daemon service definition. It does not remove `~/.hboard`, `runner.yaml`, or unrelated prefix files.
+
+## DN-228 — Rebuild and restore the pair
+
+Rebuild stages both executables, checks their identity, and keeps a complete previous pair for rollback before restarting the daemon. A daemon-only installation has no pair to roll back to.
+
+## DN-229 — Port-free packaging checks
+
+The static checks cover script references, archive contents, modes and manifest tamper detection without starting the daemon. `n7_packaging` assertions compile but are not run; `scripts/verify.sh` is also not run because port 7878 belongs to the owner's daemon.

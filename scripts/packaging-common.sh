@@ -244,6 +244,18 @@ expand_prefix() {
     esac
 }
 
+# Compare the build identities of bin/hboard and bin/hboard-runner.
+verify_binary_pair() {
+    local board runner identity version
+    board=$("$1" --version) || die "packaging: cannot read version from $1"
+    runner=$("$2" --version) || die "packaging: cannot read version from $2"
+    identity=${board#hboard }
+    version=${identity%% *}
+    [[ "$board" == "hboard $identity" && -n "$version" &&
+       "$runner" == "hboard-runner $identity" && "$version" == "${3:-$version}" ]] ||
+        die "packaging: hboard and hboard-runner versions do not match"
+}
+
 # True when this HOME's daemon.addr answers `hboard status --url`.
 # HBOARD_URL is not consulted. The probe uses only prefix/bin/hboard.
 daemon_for_this_home() {

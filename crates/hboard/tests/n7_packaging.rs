@@ -205,8 +205,18 @@ fn seal(dir: &Path) {
 
 fn write_stub(dir: &Path, body: &str) {
     fs::create_dir_all(dir).unwrap();
+    let dir = dir.join("bin");
+    fs::create_dir_all(&dir).unwrap();
     let bin = dir.join("hboard");
+    let body = body.replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo hboard 0.0.0; exit 0; fi\n",
+        1,
+    );
     fs::write(&bin, body).unwrap();
+    let runner = dir.join("hboard-runner");
+    fs::write(&runner, "#!/bin/sh\necho hboard-runner 0.0.0\n").unwrap();
+    chmod_exec(&runner);
     chmod_exec(&bin);
 }
 
@@ -883,6 +893,7 @@ fn archive_layout_installs_from_its_own_script() {
     );
     assert!(output.status.success(), "{}", blob(&output));
     assert!(prefix.join("bin/hboard").is_file(), "binary missing");
+    assert!(prefix.join("bin/hboard-runner").is_file(), "runner missing");
     let unit = fs::read_to_string(unit_path(&home)).unwrap();
     assert!(
         unit.contains(&project.canonicalize().unwrap().display().to_string()),
@@ -894,6 +905,7 @@ fn archive_layout_installs_from_its_own_script() {
 fn uninstall_keeps_daemon_yaml_and_removes_the_binary() {
     let layout = Layout::new("uninstall");
     let (home, project, prefix) = prepare(&layout);
+    fs::write(home.join(".hboard/runner.yaml"), b"runner-canary").unwrap();
     let release = sealed_release(&layout.root, STUB_DOWN);
     let front = protect(&layout.root);
     let script = repo().join("scripts/install.sh");
@@ -919,6 +931,14 @@ fn uninstall_keeps_daemon_yaml_and_removes_the_binary() {
         .unwrap();
     assert!(output.status.success(), "{}", blob(&output));
     assert!(!prefix.join("bin/hboard").exists(), "binary was kept");
+    assert!(
+        !prefix.join("bin/hboard-runner").exists(),
+        "runner was kept"
+    );
+    assert_eq!(
+        fs::read(home.join(".hboard/runner.yaml")).unwrap(),
+        b"runner-canary"
+    );
     assert_eq!(fs::read(home.join(".hboard/daemon.yaml")).unwrap(), yaml);
     assert!(
         home.join(".hboard/tokens.db").is_file(),
@@ -1016,8 +1036,15 @@ fn a_running_daemon_is_left_running() {
     assert!(secret_text.len() >= 8, "ui secret was empty");
     let release = layout.root.join("release");
     fs::create_dir_all(&release).unwrap();
-    fs::copy(&bin, release.join("hboard")).unwrap();
-    chmod_exec(&release.join("hboard"));
+    fs::create_dir_all(release.join("bin")).unwrap();
+    fs::copy(&bin, release.join("bin/hboard")).unwrap();
+    fs::copy(
+        env!("CARGO_BIN_EXE_hboard-runner"),
+        release.join("bin/hboard-runner"),
+    )
+    .unwrap();
+    chmod_exec(&release.join("bin/hboard"));
+    chmod_exec(&release.join("bin/hboard-runner"));
     seal(&release);
     let front = protect(&layout.root);
     let output = install(
@@ -1102,8 +1129,15 @@ fn launchd_restarts_the_daemon_it_started() {
     let release = layout.root.join("release");
     fs::create_dir_all(&release).unwrap();
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_hboard"));
-    fs::copy(&bin, release.join("hboard")).unwrap();
-    chmod_exec(&release.join("hboard"));
+    fs::create_dir_all(release.join("bin")).unwrap();
+    fs::copy(&bin, release.join("bin/hboard")).unwrap();
+    fs::copy(
+        env!("CARGO_BIN_EXE_hboard-runner"),
+        release.join("bin/hboard-runner"),
+    )
+    .unwrap();
+    chmod_exec(&release.join("bin/hboard"));
+    chmod_exec(&release.join("bin/hboard-runner"));
     seal(&release);
     let output = install(
         &home,
@@ -1123,6 +1157,16 @@ fn launchd_restarts_the_daemon_it_started() {
     );
     let addr = wait_addr(&home, None);
     let installed = prefix.join("bin/hboard");
+    let version = Command::new(prefix.join("bin/hboard-runner"))
+        .arg("--version")
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(version.status.success(), "{}", blob(&version));
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout).trim(),
+        format!("hboard-runner {}", hboard::VERSION_STRING)
+    );
     let first = status_value(&installed, &home, &addr);
     let old_pid = first
         .get("pid")

@@ -52,5 +52,5 @@ fi
 
 dest=$(unit_dest "$HOME")
 rm -f "$dest"
-rm -f "$prefix/bin/hboard"
-echo "removed $prefix/bin/hboard"
+rm -f "$prefix/bin/hboard" "$prefix/bin/hboard-runner"
+echo "removed $prefix/bin/hboard and $prefix/bin/hboard-runner"
