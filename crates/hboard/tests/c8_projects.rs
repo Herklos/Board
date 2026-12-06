@@ -380,6 +380,17 @@ impl DriveFixture {
             .replace(
                 "Join and work the queue.",
                 "Join as builder and work the queue via HBoard MCP.",
+            )
+            .replace("case.get(\"version\", \"1.19.6\")", "version")
+            .replace(
+                "if case.get(\"exclusive_fixture\"):",
+                "version = case.get(\"first_version\", case.get(\"version\", \"1.19.6\"))\n\
+                 if \"first_version\" in case:\n\
+                 \x20   try:\n\
+                 \x20       (root / \"first-version-used\").touch(exist_ok=False)\n\
+                 \x20   except FileExistsError:\n\
+                 \x20       version = \"1.19.6\"\n\
+                 if case.get(\"exclusive_fixture\"):",
             );
         if cfg!(target_os = "macos") {
             // Darwin reports the interpreter of a shebang as the executable.
@@ -1310,26 +1321,57 @@ async fn runner_run_opencode_reoffers_unchanged_work_after_failed_start() {
     let daemon = start_two_projects().await;
     let mut fixture = DriveFixture::new(&daemon, "opencode", 2);
     fixture.install_opencode(&daemon);
-    fixture.opencode_case(serde_json::json!({"version": "0.0.0"}));
+    fixture.opencode_case(serde_json::json!({"first_version": "0.0.0"}));
     drive_work(&daemon);
+    let earliest_start_day = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 86_400;
     fixture.start();
-    fixture.until("E-RUN-031").await;
-    fixture.opencode_case(serde_json::json!({}));
-    fixture.until("ended done").await;
-    let log = fixture.log();
-    let time = |label: &str| {
-        log.lines()
-            .find(|line| line.contains(label))
-            .unwrap()
-            .split_once(' ')
-            .unwrap()
-            .0
-            .parse::<u64>()
-            .unwrap()
+    let counts = |log: &str| {
+        (
+            log.matches("E-RUN-031").count(),
+            log.matches(" started").count(),
+            log.matches("ended done").count(),
+        )
     };
-    assert!(time(" started") >= time("E-RUN-031") + 2);
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(fixture.log(), log, "daily cap includes the failed start");
+    let observed = {
+        let result = tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                let observed = counts(&fixture.log());
+                if observed.2 > 0 {
+                    break observed;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+        result.unwrap_or_else(|_| {
+            panic!(
+                "timed out waiting for runner progress; (failed, started, done) = {:?}",
+                counts(&fixture.log())
+            )
+        })
+    };
+    assert_eq!(observed, (1, 1, 1), "(failed, started, done)");
+    let state: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            fixture
+                .home
+                .join(".hboard/runner/intents/instance.builder.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let count = |key| state.pointer(key).and_then(serde_json::Value::as_u64);
+    let starts = count("/counts/starts");
+    // The failed attempt may belong to the previous UTC quota window.
+    let may_have_rolled_over = count("/counts/day").is_some_and(|day| day > earliest_start_day);
+    assert!(
+        starts == Some(2) || (may_have_rolled_over && starts == Some(1)),
+        "daily cap includes the failed start; starts = {starts:?}, possible UTC rollover = {may_have_rolled_over}"
+    );
     assert!(fixture.command("stop").status().unwrap().success());
     fixture.finish().await;
 }

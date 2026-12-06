@@ -1,5 +1,18 @@
 # KNOWN GAPS — review findings, all open at start of fix plan
 
+## Runner integration-test timing
+
+`c8_projects.rs` still uses fixed observation windows for negative assertions:
+idle work must not start, completed work must not restart, invalid durable state
+must not start work, and a session waiting for human input must not restart.
+These windows can miss a late transition on a slow host. Replacing them requires
+a positive signal that the runner evaluated the relevant state. Existing bounded
+polls elsewhere in the file also retain fixture-specific deadlines.
+
+Other real-time dependencies include sleeps around uptime interval boundaries
+in `wo37_daemon.rs` and a fixed delay before signaling shutdown in
+`wo22_work_loop.rs`, which assumes the wait request has reached the daemon.
+
 | # | Finding | Status | Closed by |
 |---|---|---|---|
 | 1 | Person-only approval boundary has no HTTP/shim-level test | closed | 1b72c57 |
