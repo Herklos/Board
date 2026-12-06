@@ -1,6 +1,12 @@
 # PL-112 — Live T3 qualification, phase A (2026-12-06)
 
-**Rerun blocked before pairing; 0/5 phase-A paid Cursor turns (0/6 overall). Do not restart.**
+**Historical rerun stopped before pairing; 0/5 phase-A paid Cursor turns (0/6 overall). Live qualification remains pending.**
+
+DN-271 adds one-shot runner revocation and same-bearer `401` verification,
+tested only against the fake server. After merge, the owner can rerun
+phase A with the full budget (five phase-A turns plus one reserved turn).
+Keep restart for a later slot with no active thread. SIGKILL cannot run
+cleanup; use the manual cleanup documented for PL-113 if needed.
 
 ## Phase A rerun at `e8f0be21`
 
@@ -9,7 +15,7 @@
 | 1 — Build | `cargo build --locked -p hboard --bin hboard --bin hboard-runner` succeeded with an isolated target directory. Both binaries reported `0.1.0 (e8f0be21, schema 21)`. CLI: `v0.1.14-nightly.20261205.5748`; canonical source pin: `0.1.14-nightly.20261205.5748`; MCP pin: `2025-06-18`. The live wire values were not re-measured. Planned Cursor: `gpt-6.2-sol`, reasoning `low`; not invoked. |
 | 2 — Setup | Disposable directory and test HOME prepared. No live project, role, or daemon was instantiated after the preflight found the cleanup blocker. |
 | 3 — Project MCP | PL-80 showed config loading, not delivery of a valid agent token. This rerun did not test project-local delivery and did not change global settings. |
-| 4 — Pair and drive | Not attempted. The runner exchanges the pairing code internally, stores the bearer privately, then initializes MCP. It has no bearer revocation or same-bearer `401` verification path, including if initialization fails after exchange. The local 15-minute deadline is not server-side revocation. A CLI session revoke alone would not demonstrate the required same-bearer `401`. |
+| 4 — Pair and drive | Not attempted at this revision. The runner could exchange the pairing code and initialize MCP but had no bearer revocation or same-bearer `401` verification path. A CLI session revoke alone would not demonstrate the required same-bearer `401`. |
 | 5 — Idle and re-prompt | Not reached; no join, claim, submit, idle, or re-prompt was observed. |
 | 6 — Limit and stop | Not reached; no runner exit diagnostic, live interruption, or stop was observed. |
 

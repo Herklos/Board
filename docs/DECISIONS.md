@@ -1723,3 +1723,22 @@ deadline does not revoke the server credential. Qualify an in-memory
 revoke-and-verify path before another live runner attempt under this
 cleanup requirement; do not log or persist the bearer to enable the check.
 See the [run report](notes/PL-112-t3-run.md).
+
+## DN-271 — Revoke the runner bearer and verify with the same credential
+
+After exchange, own cleanup for the lifetime of the in-memory bearer,
+including failed grant validation and MCP initialization. On normal
+shutdown, Unix SIGTERM/SIGINT, or the earlier of advertised expiry and
+the 15-minute local deadline, send one form-encoded
+`POST /oauth/mcp/revoke` with `token` and `token_type_hint=access_token`.
+Then send one MCP `initialize` with the same bearer and no session ID,
+as documented in [PL-119](notes/PL-119-t3-code-3.md). Only HTTP `401`
+verifies refusal. This probe does not send an initialized notification
+or invoke a tool. Neither request is retried and each has a one-second
+timeout. Failure emits only `E-RUN-136` and preserves the runner result.
+No bearer obtained means no cleanup attempt.
+
+SIGKILL and abrupt process loss cannot run cleanup; the token may remain
+valid until server expiry (advertised as 30 days). See PL-113 for manual
+revocation by the owner. Fake-server checks do not replace the live
+qualification gate.

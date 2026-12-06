@@ -118,7 +118,7 @@ impl Adapter for T3 {
             .get("threadId")
             .and_then(Value::as_str)
             .ok_or(RESPONSE)?;
-        if !thread_id(id) || id == connection.token {
+        if !thread_id(id) || id == connection.token.as_ref() {
             return Err(RESPONSE);
         }
         self.uncertain_start = false;

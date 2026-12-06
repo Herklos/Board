@@ -170,11 +170,44 @@ fn error(code: &'static str) -> io::Error {
 ///
 /// # Errors
 /// Returns only fixed configuration, lifecycle or runtime diagnostics.
+pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
+    let stop = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    let _signals = shutdown_signals(Arc::clone(&stop))?;
+    run_until_stopped(root, plan, &stop)
+}
+
+#[cfg(unix)]
+fn shutdown_signals(stop: Arc<AtomicBool>) -> io::Result<tokio::runtime::Runtime> {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .map_err(|_redacted| error("E-RUN-056"))?;
+    let (mut terminate, mut interrupt) = {
+        let _entered = runtime.enter();
+        (
+            signal(SignalKind::terminate()).map_err(|_redacted| error("E-RUN-056"))?,
+            signal(SignalKind::interrupt()).map_err(|_redacted| error("E-RUN-056"))?,
+        )
+    };
+    runtime.spawn(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    Ok(runtime)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Prepare all roles before spawning any workers"
 )]
-pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
+fn run_until_stopped(root: PathBuf, plan: config::Plan, stop: &AtomicBool) -> io::Result<()> {
     let owner = OwnerRun::acquire(root).map_err(|_redacted| error("E-RUN-052"))?;
     let runtime = owner.root.join("runner");
     let intents = runtime.join("intents");
@@ -195,6 +228,9 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
     let mut t3_connections = BTreeMap::new();
     let lifecycle = opencode::Lifecycle::from_env();
     for (name, mut role) in plan.roles {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         let instance = plan.adapters.get(&name).ok_or_else(|| error("E-RUN-050"))?;
         let store = super::durable::Store::for_role(
             &intents,
@@ -375,12 +411,11 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
             adapter,
         });
     }
-    let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let mut threads = Vec::new();
         let mut result = Ok(());
         for mut worker in workers {
-            let (owner, stop) = (&owner, &stop);
+            let owner = &owner;
             if let Ok(thread) =
                 std::thread::Builder::new().spawn_scoped(scope, move || worker.run(owner, stop))
             {

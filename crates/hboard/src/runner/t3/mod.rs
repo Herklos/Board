@@ -1,6 +1,7 @@
 //! Loopback OAuth transport for T3 MCP.
 
-use std::io::{BufRead, BufReader, Read as _};
+use std::io::{BufRead, BufReader, Read as _, Write as _};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use reqwest::{blocking::Client, redirect::Policy, Url};
@@ -26,6 +27,7 @@ pub(super) fn build_matches(candidate: &str) -> bool {
     candidate.strip_prefix('v').unwrap_or(candidate) == PINNED_BUILD
 }
 const PINNED_PROTOCOL: &str = "2025-06-18";
+const REVOKE: &str = "E-RUN-136";
 
 #[derive(Clone, Copy, Debug)]
 /// Requested orchestration authorization.
@@ -40,7 +42,8 @@ pub enum Access {
 pub struct Connection {
     client: Client,
     resource: Url,
-    token: String,
+    token: Arc<str>,
+    cleanup: Option<Cleanup>,
     deadline: Instant,
     session: Option<reqwest::header::HeaderValue>,
     access: Access,
@@ -54,6 +57,15 @@ impl std::fmt::Debug for Connection {
 }
 
 impl Connection {
+    fn revoke(&mut self) {
+        if let Some(cleanup) = self.cleanup.take() {
+            drop(cleanup.stop);
+            if cleanup.worker.join().is_err() {
+                revoke_warning();
+            }
+        }
+    }
+
     /// Pair using a credential named by the owner configuration.
     ///
     /// # Errors
@@ -119,7 +131,7 @@ impl Connection {
         let mut request = self
             .client
             .post(self.resource.clone())
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.as_ref())
             .header("Accept", "application/json, text/event-stream")
             .json(body);
         if let Some(session) = &self.session {
@@ -140,11 +152,7 @@ impl Connection {
     }
 
     fn initialize(&mut self) -> Result<(), &'static str> {
-        let response = self.request(&json!({
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": PINNED_PROTOCOL, "capabilities": {},
-                       "clientInfo": {"name": "HBoard runner", "version": env!("CARGO_PKG_VERSION")}}
-        }))?;
+        let response = self.request(&initialize_request())?;
         self.session = response.headers().get("Mcp-Session-Id").cloned();
         let body = rpc_result(response, 1)?;
         if body.get("id").and_then(Value::as_u64) != Some(1)
@@ -164,6 +172,82 @@ impl Connection {
         }
         self.request(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
         Ok(())
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
+fn initialize_request() -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": PINNED_PROTOCOL, "capabilities": {},
+                   "clientInfo": {"name": "HBoard runner", "version": env!("CARGO_PKG_VERSION")}}
+    })
+}
+
+struct Cleanup {
+    stop: mpsc::Sender<()>,
+    worker: std::thread::JoinHandle<()>,
+}
+
+impl Cleanup {
+    fn start(
+        client: &Client,
+        resource: &Url,
+        token: &Arc<str>,
+        deadline: Instant,
+    ) -> Result<Self, &'static str> {
+        let revoke = resource
+            .join("/oauth/mcp/revoke")
+            .map_err(|_redacted| AUTH)?;
+        let (stop, wait) = mpsc::channel::<()>();
+        let worker = {
+            let (client, resource, token, revoke) = (
+                client.clone(),
+                resource.clone(),
+                Arc::clone(token),
+                revoke.clone(),
+            );
+            std::thread::Builder::new().spawn(move || {
+                let _ = wait.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+                revoke_once(&client, &revoke, &resource, &token);
+            })
+        };
+        if let Ok(worker) = worker {
+            Ok(Self { stop, worker })
+        } else {
+            revoke_once(client, &revoke, resource, token);
+            Err(AUTH)
+        }
+    }
+}
+
+fn revoke_warning() {
+    let _ = writeln!(std::io::stderr().lock(), "{REVOKE}");
+}
+
+fn revoke_once(client: &Client, revoke: &Url, resource: &Url, token: &str) {
+    let timeout = Duration::from_secs(1);
+    let revoked = client
+        .post(revoke.clone())
+        .timeout(timeout)
+        .form(&[("token", token), ("token_type_hint", "access_token")])
+        .send()
+        .is_ok_and(|response| response.status().is_success());
+    let refused = client
+        .post(resource.clone())
+        .timeout(timeout)
+        .bearer_auth(token)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&initialize_request())
+        .send()
+        .is_ok_and(|response| response.status() == reqwest::StatusCode::UNAUTHORIZED);
+    if !revoked || !refused {
+        revoke_warning();
     }
 }
 
@@ -203,14 +287,6 @@ struct Registration {
 struct Decision {
     #[serde(rename = "redirectTo")]
     redirect: String,
-}
-
-#[derive(Deserialize)]
-struct Grant {
-    access_token: String,
-    token_type: String,
-    scope: String,
-    expires_in: u64,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(
@@ -298,7 +374,7 @@ fn pair(origin: &Url, code: &str, access: Access) -> Result<Connection, &'static
         return Err(AUTH);
     }
     let started = Instant::now();
-    let token: Grant = decode(client.post(endpoint("/oauth/mcp/token")?).form(&[
+    let grant: Value = decode(client.post(endpoint("/oauth/mcp/token")?).form(&[
         ("grant_type", "authorization_code"),
         ("code", &auth_code),
         ("redirect_uri", callback.as_str()),
@@ -306,9 +382,46 @@ fn pair(origin: &Url, code: &str, access: Access) -> Result<Connection, &'static
         ("code_verifier", &verifier),
         ("resource", resource.as_str()),
     ]))?;
+    connection_from_grant(client, resource, access, started, &grant)
+}
+
+fn connection_from_grant(
+    client: Client,
+    resource: Url,
+    access: Access,
+    started: Instant,
+    grant: &Value,
+) -> Result<Connection, &'static str> {
+    let token: Arc<str> = grant
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())
+        .ok_or(AUTH)?
+        .into();
+    let expires_in = grant
+        .get("expires_in")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let deadline = started + Duration::from_secs(expires_in.min(900));
+    let cleanup = Some(Cleanup::start(&client, &resource, &token, deadline)?);
+    let connection = Connection {
+        client,
+        resource,
+        token,
+        cleanup,
+        deadline,
+        session: None,
+        access,
+        lost: false,
+    };
     let mut read = false;
     let mut operate = false;
-    for scope in token.scope.split_ascii_whitespace() {
+    for scope in grant
+        .get("scope")
+        .and_then(Value::as_str)
+        .ok_or(AUTH)?
+        .split_ascii_whitespace()
+    {
         match scope {
             "orchestration:read" => read = true,
             "orchestration:operate" => operate = true,
@@ -317,23 +430,14 @@ fn pair(origin: &Url, code: &str, access: Access) -> Result<Connection, &'static
     }
     if !read
         || operate != matches!(access, Access::Operate)
-        || !token.token_type.eq_ignore_ascii_case("bearer")
-        || token.access_token.is_empty()
-        || !token
-            .access_token
-            .bytes()
-            .all(|byte| byte.is_ascii_graphic())
-        || token.expires_in == 0
+        || !grant
+            .get("token_type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("bearer"))
+        || !connection.token.bytes().all(|byte| byte.is_ascii_graphic())
+        || expires_in == 0
     {
         return Err(AUTH);
     }
-    Ok(Connection {
-        client,
-        resource,
-        token: token.access_token,
-        deadline: started + Duration::from_secs(token.expires_in.min(900)),
-        session: None,
-        access,
-        lost: false,
-    })
+    Ok(connection)
 }

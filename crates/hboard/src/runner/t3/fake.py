@@ -10,6 +10,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def do_GET(self):
+        if self.path == "/fixture/counts":
+            self.reply(200, {
+                "valid": int(self.server.valid),
+                "revokes": self.server.revokes,
+                "probes": self.server.probes,
+            })
+        elif self.path == "/fixture/ready":
+            self.reply(200 if self.server.initialized else 503, {})
+        elif self.path.startswith("/v1/runner/queue?"):
+            self.reply(200, {"count": 0, "version": "fixture"})
+        else:
+            self.reply(404, {})
+
     def reply(self, status, value, session=False):
         body = json.dumps(value).encode()
         self.send_response(status)
@@ -50,15 +64,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if challenge != self.server.challenge or self.server.refuse:
                 self.reply(401, {"redacted_by_client": verifier})
             else:
+                self.server.valid = True
                 self.reply(200, {
                     "access_token": "fake-oauth-bearer", "token_type": "Bearer",
                     "scope": "orchestration:read" if fault == "scope" else self.server.scope,
-                    "expires_in": 60,
+                    "expires_in": 1 if fault == "deadline" else 60,
                 })
+        elif self.path == "/oauth/mcp/revoke":
+            self.server.revokes += 1
+            if urllib.parse.parse_qs(raw.decode()) != {
+                "token": ["fake-oauth-bearer"], "token_type_hint": ["access_token"],
+            }:
+                self.reply(400, {})
+            elif fault == "revoke-error":
+                self.reply(500, {"error": "fake-oauth-bearer"})
+            else:
+                if fault != "ignore-revoke":
+                    self.server.valid = False
+                self.reply(200, {})
         elif self.path == "/mcp":
             body = json.loads(raw)
-            if fault == "bearer" or self.headers.get("Authorization") != "Bearer fake-oauth-bearer":
+            same_bearer = self.headers.get("Authorization") == "Bearer fake-oauth-bearer"
+            if self.server.revokes and same_bearer and body["method"] == "initialize":
+                self.server.probes += 1
+            if not self.server.valid or fault == "bearer" or not same_bearer:
                 self.reply(401, {})
+            elif fault == "init-transport" and not self.server.revokes:
+                self.close_connection = True
             elif body["method"] == "initialize":
                 result = {
                     "jsonrpc": "2.0", "id": body["id"], "result": {
@@ -85,6 +117,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 else:
                     self.reply(200, result, session=True)
             elif body["method"] == "notifications/initialized":
+                self.server.initialized = True
                 self.reply(202, {})
             elif body["method"] == "tools/call" and body["params"]["name"] == "t3_thread_launch":
                 args = body["params"]["arguments"]
@@ -132,5 +165,9 @@ with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
     server.used = False
     server.lost_once = False
     server.launched = False
+    server.initialized = False
+    server.valid = False
+    server.revokes = 0
+    server.probes = 0
     print(server.server_port, flush=True)
     server.serve_forever()

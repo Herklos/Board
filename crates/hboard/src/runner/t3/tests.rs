@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write as _};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -11,6 +11,14 @@ use crate::runner::{
 const CANARY: &str = "pl84-pairing-canary-not-a-credential";
 
 struct Fake(Child);
+
+struct Directory(std::path::PathBuf);
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _redacted = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 impl Drop for Fake {
     fn drop(&mut self) {
@@ -278,12 +286,6 @@ fn owner_cycle_reuses_durable_intent_and_redacts_credentials() {
             128
         }
     }
-    struct Directory(std::path::PathBuf);
-    impl Drop for Directory {
-        fn drop(&mut self) {
-            let _redacted = std::fs::remove_dir_all(&self.0);
-        }
-    }
     let (_server, origin) = server(false, "restart");
     let mut adapter = adapter(&origin);
     let dir = Directory(std::env::temp_dir().join(format!("pl84-{:016x}", rand::random::<u64>())));
@@ -342,6 +344,8 @@ fn owner_cycle_reuses_durable_intent_and_redacts_credentials() {
     }
     assert!(!log.contains(CANARY));
     assert!(!log.contains("fake-oauth-bearer"));
+    drop(adapter);
+    assert_counts(&origin, 0, 1, 1);
 }
 
 #[test]
@@ -373,4 +377,232 @@ fn pair_from_child_environment() {
     let origin = reqwest::Url::parse(&std::env::var("HBOARD_TEST_T3_ORIGIN").unwrap()).unwrap();
     let connection = Connection::open(&origin, "HBOARD_TEST_T3_PAIRING", Access::Read).unwrap();
     assert!(!format!("{connection:?}").contains("fake-oauth-bearer"));
+}
+
+fn assert_counts(origin: &reqwest::Url, valid: u64, revokes: u64, probes: u64) {
+    let counts: serde_json::Value = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .unwrap()
+        .get(origin.join("/fixture/counts").unwrap())
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(
+        counts,
+        serde_json::json!({"valid": valid, "revokes": revokes, "probes": probes})
+    );
+}
+
+#[test]
+fn normal_stop_revokes_and_is_idempotent() {
+    let (_server, origin) = server(false, "");
+    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
+    connection.initialize().unwrap();
+    assert_counts(&origin, 1, 0, 0);
+    connection.revoke();
+    connection.revoke();
+    drop(connection);
+    assert_counts(&origin, 0, 1, 1);
+}
+
+fn cleanup_child(origin: &reqwest::Url, signal: &str) -> std::process::Output {
+    let home =
+        Directory(std::env::temp_dir().join(format!("t3-cleanup-{:016x}", rand::random::<u64>())));
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "runner::t3::tests::cleanup_in_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("HBOARD_TEST_T3_ORIGIN", origin.as_str())
+        .env("HBOARD_TEST_T3_PAIRING", CANARY)
+        .env("HBOARD_TEST_T3_QUEUE", "fixture-queue")
+        .env("HBOARD_TEST_T3_SIGNAL", signal)
+        .env("HOME", &home.0)
+        .output()
+        .unwrap();
+    assert_no_credentials_on_disk(&home.0);
+    output
+}
+
+fn assert_no_credentials_on_disk(path: &std::path::Path) {
+    for entry in std::fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            assert_no_credentials_on_disk(&entry.path());
+        } else {
+            let contents = std::fs::read(entry.path()).unwrap();
+            let contents = String::from_utf8_lossy(&contents);
+            assert!(!contents.contains(CANARY));
+            assert!(!contents.contains("fake-oauth-bearer"));
+        }
+    }
+}
+
+#[test]
+fn owner_stop_revokes() {
+    let (_server, origin) = server(false, "");
+    let output = cleanup_child(&origin, "");
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("runner-ok"));
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_counts(&origin, 0, 1, 1);
+}
+
+#[test]
+fn initialization_failures_revoke() {
+    for (fault, code) in [
+        ("build", BUILD),
+        ("protocol", PROTOCOL),
+        ("init-transport", AUTH),
+    ] {
+        let (_server, origin) = server(false, fault);
+        let output = cleanup_child(&origin, "");
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains(code));
+        assert_counts(&origin, 0, 1, 1);
+    }
+}
+
+#[test]
+fn pairing_failure_does_not_revoke() {
+    let (_server, origin) = server(true, "");
+    assert!(matches!(pair(&origin, CANARY, Access::Read), Err(AUTH)));
+    assert_counts(&origin, 0, 0, 0);
+}
+
+#[test]
+fn revoke_failures_warn_without_canaries() {
+    for fault in ["ignore-revoke", "revoke-error"] {
+        let (_server, origin) = server(false, fault);
+        let output = cleanup_child(&origin, "");
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("runner-ok"));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            super::REVOKE
+        );
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains(CANARY));
+            assert!(!text.contains("fake-oauth-bearer"));
+        }
+        assert_counts(&origin, 1, 1, 1);
+    }
+}
+
+#[test]
+fn local_deadline_revokes_while_connection_is_live() {
+    use std::time::{Duration, Instant};
+    let (_server, origin) = server(false, "deadline");
+    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
+    connection.initialize().unwrap();
+    std::thread::sleep(
+        connection
+            .deadline
+            .saturating_duration_since(Instant::now())
+            + Duration::from_secs(2),
+    );
+    assert_counts(&origin, 0, 1, 1);
+    assert_eq!(connection.initialize(), Err(AUTH));
+    drop(connection);
+    assert_counts(&origin, 0, 1, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn shutdown_signals_revoke() {
+    for signal in ["TERM", "INT"] {
+        let (_server, origin) = server(false, "");
+        let output = cleanup_child(&origin, signal);
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("runner-ok"));
+        assert_counts(&origin, 0, 1, 1);
+    }
+}
+
+#[test]
+#[ignore = "spawned by cleanup tests with a fake loopback server"]
+fn cleanup_in_child() {
+    let origin = reqwest::Url::parse(&std::env::var("HBOARD_TEST_T3_ORIGIN").unwrap()).unwrap();
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let root = home.join(".hboard");
+    let plan = crate::runner::config::Plan {
+        queue: Some(
+            serde_yaml::from_str(&format!("url: '{origin}'\ntoken_env: HBOARD_TEST_T3_QUEUE"))
+                .unwrap(),
+        ),
+        adapters: serde_yaml::from_str(&format!(
+            "t3: {{url: '{origin}', billing: local, secret_env: HBOARD_TEST_T3_PAIRING, \
+             t3_target: {{project_id: fixture, provider: fixture, model: fixture}}}}"
+        ))
+        .unwrap(),
+        roles: vec![(
+            "t3".into(),
+            RoleRunner::new(
+                QueueKey {
+                    project: "fixture".into(),
+                    role: "builder".into(),
+                    team: "fixture".into(),
+                    domains: Vec::new(),
+                    harness: "cursor".into(),
+                    model_family: "fixture".into(),
+                },
+                home,
+                "fixture".into(),
+                Limits::default(),
+            ),
+        )],
+    };
+    let signal = std::env::var("HBOARD_TEST_T3_SIGNAL").unwrap();
+    if signal.is_empty() {
+        crate::runner::request_stop(&root).unwrap();
+    }
+    #[cfg(unix)]
+    let trigger = (!signal.is_empty())
+        .then(|| std::thread::spawn(move || signal_when_ready(&origin, &signal)));
+    match crate::runner::drive::run(root, plan) {
+        Ok(()) => writeln!(std::io::stdout().lock(), "runner-ok").unwrap(),
+        Err(error) => writeln!(std::io::stdout().lock(), "{error}").unwrap(),
+    }
+    #[cfg(unix)]
+    if let Some(trigger) = trigger {
+        trigger.join().unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn signal_when_ready(origin: &reqwest::Url, signal: &str) {
+    use std::time::{Duration, Instant};
+
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(1))
+        .build()
+        .unwrap();
+    let ready = origin.join("/fixture/ready").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let initialized = loop {
+        if client
+            .get(ready.clone())
+            .send()
+            .is_ok_and(|response| response.status().is_success())
+        {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(Command::new("kill")
+        .args([format!("-{signal}"), std::process::id().to_string()])
+        .status()
+        .unwrap()
+        .success());
+    assert!(initialized);
 }
