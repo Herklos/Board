@@ -1306,6 +1306,8 @@ that wiring belongs to PL-121. The HBoard MCP environment keeps only the two
 existing environment references.
 
 The runner can compute the listing before launch from the working directory's `.hboard/roles.yaml`
+
+The runner can compute the listing before launch from the project's `.hboard/roles.yaml`
 (it already reads it, E-RUN-007); that wiring belongs to PL-91. The HBoard MCP
 environment keeps only the two existing environment references.
 
