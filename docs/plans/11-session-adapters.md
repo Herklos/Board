@@ -90,11 +90,13 @@ Hard parts, none solved yet:
 
 The PL-83 skeleton is built with `cargo build -p hboard --bins`. Keep the
 `hboard-runner` executable next to `hboard`; `hboard runner` dispatches to it
-without linking the driving module into the daemon. Until PL-114 and a real
-adapter land, the command validates the owner configuration and exits without
-starting a session. The standalone stop command already works.
+without linking the driving module into the daemon. The command validates
+the owner configuration, checks queue access, and prints one count per
+project/role without starting a session. The standalone stop command works.
 
 The owner config maps `adapters.<name>` to `url` and optional `secret_env`.
+The separate `queue: {url: ..., token_env: ...}` section gives the daemon
+origin and the name of the environment variable holding the runner token.
 `projects.<project>.<role>` supplies `adapter`, `harness`, absolute `cwd`,
 `team`, `model_family`, optional `domains`, and optional `limits` with
 `daily_starts`, `cooldown_seconds`, and `consecutive_failures` (20, 300, and 3
