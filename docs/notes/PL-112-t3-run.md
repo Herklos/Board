@@ -1,3 +1,20 @@
+## Phase A rerun 5 — stopped at cleanup preflight
+
+Base `f5ffcb72`; installed T3 CLI `0.1.14-nightly.20261205.5748`.
+The four-scope pairing recipe addresses the previous consent refusal, but
+does not provide OAuth client deletion. `t3 auth --help` exposes pairing,
+session and device management, not OAuth client removal. Neither PL-119
+nor PL-131 verifies a supported way to delete a registered client.
+Session revocation and a subsequent `401` would not verify client deletion.
+
+No client, pairing code, bearer, project, thread, MCP entry, daemon or
+environment file was created. No removal or revocation readback was needed
+for this attempt, and no session baseline or canary scan was collected.
+Paid turns: 0/4. Tool visibility, join/claim/submit, re-offer, duration
+limit and runner revocation were not exercised. T3 was not restarted.
+Resume once client deletion can be verified, or use PL-131 §3 with
+separate owner authorization for local staging.
+
 # Phase A, rerun 4 — live OAuth writer consent refused
 
 The follow-up used a fresh MCP OAuth client (registration HTTP `201`),

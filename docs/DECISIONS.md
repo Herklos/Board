@@ -1,3 +1,11 @@
+## DN-287 — PL-112 widened A stopped before OAuth registration
+
+The owner authorized two project-local writes using separate full-access
+sessions, with client deletion after each write. No supported client
+deletion route was verified on the live CLI build. Do not equate revoking
+a session or verifying its `401` with deleting its OAuth client. No live
+write or paid turn took place; PL-112 and PL-113 remain open.
+
 # DECISIONS
 
 Choices made where the spec was silent:

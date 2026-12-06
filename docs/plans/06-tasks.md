@@ -1,3 +1,6 @@
+PL-112 rerun 5 stopped before staging: OAuth client deletion was not verified
+(DN-287). Live qualification and PL-113 remain open.
+
 # 06. Tasks
 
 Status: planned. Task ids here are `PL-nn` so they never collide with work-order numbers (WO), UI orders, N items or DN entries. Whoever lands one takes the next free WO or UI order number and writes it next to the id.

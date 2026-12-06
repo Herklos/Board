@@ -1,3 +1,7 @@
+PL-112 phase A rerun 5 did not stage a live MCP entry (DN-287).
+Writer session revocation is distinct from OAuth client removal; the
+latter was not verified on the pinned build.
+
 # 11. Session adapters: `attach` (default) and `drive`
 
 Status: planned. Rust agents only. Written on 2026-12-03 after the owner asked (a) to rename the current default to `attach` and leave room for several adapters, and (b) to study T3 Code instead of OpenCode as the first driving adapter. Only PL-81 (the naming) is approved. The owner's real goal is that nobody has to relaunch sessions by hand; the section "Before building a runner" lists what Claude Code already offers for that, and the runner stays on hold until those have been tried.
