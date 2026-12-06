@@ -340,7 +340,7 @@ impl DriveFixture {
     }
 
     fn command(&self, action: &str) -> std::process::Command {
-        let mut command = if matches!(action, "doctor" | "direct-run") {
+        let mut command = if action == "doctor" {
             std::process::Command::new(env!("CARGO_BIN_EXE_hboard-runner"))
         } else {
             let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"));
@@ -353,11 +353,7 @@ impl DriveFixture {
         )
         .unwrap();
         command
-            .arg(if action == "direct-run" {
-                "run"
-            } else {
-                action
-            })
+            .arg(action)
             .env("HOME", &self.home)
             .env("PL120_QUEUE", &self.queue_token)
             .env("PL120_MCP", &self.mcp_token)
@@ -430,11 +426,27 @@ impl DriveFixture {
     }
 
     fn check_files(&self, directory: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let runtime = self.home.join(".hboard/runner");
+        if directory.starts_with(&runtime) {
+            assert_eq!(
+                directory.metadata().unwrap().permissions().mode() & 0o777,
+                0o700,
+                "runtime directories must be private"
+            );
+        }
         for entry in std::fs::read_dir(directory).unwrap() {
             let entry = entry.unwrap();
             if entry.file_type().unwrap().is_dir() {
                 self.check_files(&entry.path());
             } else if entry.file_type().unwrap().is_file() {
+                if directory.starts_with(&runtime) {
+                    assert_eq!(
+                        entry.metadata().unwrap().permissions().mode() & 0o777,
+                        0o600,
+                        "runtime files must be private"
+                    );
+                }
                 let bytes = std::fs::read(entry.path()).unwrap();
                 for token in [&self.queue_token, &self.mcp_token] {
                     assert!(
@@ -818,7 +830,7 @@ async fn runner_charges_uncertain_intent_and_refuses_corrupt_quota() {
         Some(1)
     );
     assert_eq!(
-        state.get("outcome").and_then(serde_json::Value::as_str),
+        state.get("reason").and_then(serde_json::Value::as_str),
         Some("unknown")
     );
     assert!(fixture.command("stop").status().unwrap().success());
@@ -845,16 +857,9 @@ async fn runner_adopts_open_code_after_sigkill_without_replay() {
     let daemon = start_two_projects().await;
     let mut fixture = DriveFixture::new(&daemon, "opencode", 1);
     fixture.install_opencode(&daemon);
-    fixture.opencode_case(serde_json::json!({"events": "silent"}));
+    fixture.opencode_case(serde_json::json!({"events": "silent", "busy": true}));
     drive_work(&daemon);
-    fixture.child = Some(
-        fixture
-            .command("direct-run")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
+    fixture.start();
     fixture.until(" started").await;
     let state = fixture
         .home
@@ -903,6 +908,123 @@ async fn runner_adopts_open_code_after_sigkill_without_replay() {
     );
     assert!(fixture.command("stop").status().unwrap().success());
     fixture.finish().await;
+    let intent = fixture
+        .home
+        .join(".hboard/runner/intents/instance.builder.json");
+    let body = std::fs::read_to_string(intent).unwrap();
+    assert!(body.contains("\"state\":\"ended\""));
+    assert!(body.contains("\"outcome\":\"stopped\""));
+}
+
+#[cfg(all(unix, feature = "failpoints"))]
+#[tokio::test]
+async fn runner_sigkill_between_intent_and_launch_keeps_daily_charge() {
+    let daemon = start_two_projects().await;
+    let mut fixture = DriveFixture::new(&daemon, "opencode", 1);
+    fixture.install_opencode(&daemon);
+    fixture.opencode_case(serde_json::json!({}));
+    drive_work(&daemon);
+    fixture.child = Some(
+        fixture
+            .command("run")
+            .env("HBOARD_FAILPOINT", "runner_after_starting")
+            .spawn()
+            .unwrap(),
+    );
+    let path = fixture
+        .home
+        .join(".hboard/runner/intents/instance.builder.json");
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let body = std::fs::read_to_string(&path).unwrap();
+    assert!(body.contains("\"state\":\"starting\""));
+    let mut crashed = fixture.child.take().unwrap();
+    crashed.kill().unwrap();
+    assert!(!crashed.wait().unwrap().success());
+    fixture.start();
+    fixture.until("E-RUN-104").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!fixture.home.join("requests").exists());
+    assert!(!fixture.log().contains(" started"));
+    assert!(fixture.command("stop").status().unwrap().success());
+    fixture.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_counts_lost_session_without_signalling_foreign_pid() {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    struct Foreign(std::process::Child);
+    impl Drop for Foreign {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let daemon = start_two_projects().await;
+    let mut fixture = DriveFixture::new(&daemon, "opencode", 1);
+    let runtime = fixture.home.join(".hboard/runner");
+    let intents = runtime.join("intents");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&intents)
+        .unwrap();
+    let mut foreign = Foreign(
+        std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap(),
+    );
+    let pid = foreign.0.id();
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let state = runtime.join("opencode.instance.alpha.builder.json");
+    let intent = intents.join("instance.builder.json");
+    let write = |path: &std::path::Path, value: &str| {
+        std::fs::write(path, value).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write(
+        &state,
+        &serde_json::json!({"pid": pid, "port": 1, "started_at": at, "version": "1.19.6"})
+            .to_string(),
+    );
+    write(&state.with_extension("identity"), "opencode");
+    write(&intent, &serde_json::json!({
+        "version": 1, "id": 42, "at": at, "state": "started", "session": "ses_fake",
+        "server": [pid, 1], "counts": {"day": at / 86400, "starts": 1, "failures": 0, "retry_at": 0, "last_start": at}
+    }).to_string());
+    fixture.start();
+    fixture.until("E-RUN-107").await;
+    assert!(fixture.command("stop").status().unwrap().success());
+    fixture.finish().await;
+    assert!(foreign.0.try_wait().unwrap().is_none());
+    assert!(!state.exists());
+    let recovered: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(intent).unwrap()).unwrap();
+    assert_eq!(
+        recovered
+            .pointer("/counts/failures")
+            .and_then(serde_json::Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(
+        recovered.get("outcome").and_then(serde_json::Value::as_str),
+        Some("failed")
+    );
+    assert_eq!(
+        recovered.get("reason").and_then(serde_json::Value::as_str),
+        Some("lost_after_restart")
+    );
 }
 
 #[cfg(unix)]

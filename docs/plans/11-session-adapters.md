@@ -122,7 +122,7 @@ When `version_pin` is declared, it compares the `X-HBoard-Adapter-Version`
 response header without printing either version value.
 
 `hboard runner stop` creates the same owner-local marker as a manual stop
-file, `~/.hboard/runner.stop`. Remove it to permit starts again. A stop
+file, `~/.hboard/runner/runner.stop`. Remove it to permit starts again. A stop
 request is not evidence that a session ended. The runner requests interrupt,
 then stop, and polls for terminal confirmation. Attempt counters and live
 references are recorded in the runner's private intent file (PL-117).

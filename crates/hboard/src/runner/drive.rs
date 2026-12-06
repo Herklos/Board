@@ -132,9 +132,9 @@ impl Worker {
                 adapter.status(&session),
                 Ok(Status::Done | Status::Failed(_))
             ) {
-                self.role.persist(super::durable::Phase::Ended {
-                    outcome: super::durable::Outcome::Stopped,
-                })?;
+                self.role.persist(super::durable::Phase::ended(
+                    super::durable::Outcome::Stopped,
+                ))?;
                 return logged;
             }
             std::thread::sleep(TICK);
@@ -186,19 +186,14 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
     let lifecycle = opencode::Lifecycle::from_env();
     for (name, mut role) in plan.roles {
         let instance = plan.adapters.get(&name).ok_or_else(|| error("E-RUN-050"))?;
-        let label = if config::identifier(&name) {
-            name.clone()
-        } else {
-            format!("~{}", hex::encode(&name))
-        };
-        let store = super::durable::Store::load(
-            intents.join(format!("{label}.{}.json", role.queue_key().role)),
+        let store = super::durable::Store::for_role(
+            &intents,
+            &name,
+            &role.queue_key().project,
+            &role.queue_key().role,
         )?;
         if let Some(intent) = &store.intent {
-            role.day = intent.counts.day;
-            role.starts = intent.counts.starts;
-            role.failures = intent.counts.failures;
-            role.retry_at = intent.counts.retry_at;
+            role.restore_counts(intent.counts);
             match intent.phase {
                 super::durable::Phase::Starting => {
                     role.retry_at = role
@@ -212,6 +207,10 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
             .intent
             .as_ref()
             .is_some_and(|intent| matches!(intent.phase, super::durable::Phase::Starting));
+        let resume = !store
+            .intent
+            .as_ref()
+            .is_some_and(|intent| matches!(intent.phase, super::durable::Phase::Ended { .. }));
         role.store = Some(store);
         let expected = role
             .store
@@ -231,7 +230,8 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
             )
             .map_err(|_redacted| error("E-RUN-053"))?;
             role.persist(super::durable::Phase::Ended {
-                outcome: super::durable::Outcome::Unknown,
+                outcome: super::durable::Outcome::Failed,
+                reason: Some(super::durable::EndReason::Unknown),
             })?;
         }
         let mut source = queue.source()?;
@@ -286,9 +286,22 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
                         .with_lifecycle(lifecycle.clone()?))
                 })
                 .map_err(|reason| error(reason.queue_code()))?;
-                role.live = adapter
-                    .recover(expected.as_deref())
-                    .map_err(|reason| error(reason.queue_code()))?;
+                match adapter.recover(expected.as_deref(), resume) {
+                    Ok(session) => role.live = session,
+                    Err(reason) => {
+                        super::append_journal(
+                            &runtime.join("runner.log"),
+                            &format!(
+                                "{} recovery deferred for {}/{}\n",
+                                reason.queue_code(),
+                                role.queue_key().project,
+                                role.queue_key().role
+                            ),
+                        )
+                        .map_err(|_redacted| error("E-RUN-053"))?;
+                        continue;
+                    }
+                }
                 opencode::DrivenAdapter::OpenCode(Box::new(adapter))
             };
         if let Some(session) = &role.live {
@@ -313,7 +326,8 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
         } else if expected.is_some() {
             role.failed(WallClock.unix_seconds(), Failure::SessionFailed);
             role.persist(super::durable::Phase::Ended {
-                outcome: super::durable::Outcome::Lost,
+                outcome: super::durable::Outcome::Failed,
+                reason: Some(super::durable::EndReason::LostAfterRestart),
             })?;
             super::append_journal(
                 &runtime.join("runner.log"),

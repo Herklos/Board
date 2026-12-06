@@ -1,7 +1,6 @@
 use super::{routes, Failure, VERSION};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -47,15 +46,9 @@ pub(super) fn read_live(path: &Path) -> Result<Option<State>, Failure> {
     let state: State =
         serde_json::from_slice(&body).map_err(|_redacted| Failure::OpenCode("E-RUN-106"))?;
     let identity = path.with_extension("identity");
-    let expected = match std::fs::read_to_string(&identity) {
-        Ok(expected) => expected,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Failure::OpenCode("E-RUN-106"));
-        }
-        Err(error) => return Err(refused(error)),
-    };
+    let expected = super::super::durable::read_private(&identity).map_err(refused)?;
     if process(state.pid)?.is_some_and(|(started, executable)| {
-        started.abs_diff(state.started_at) <= 2 && executable == expected
+        started.abs_diff(state.started_at) <= 2 && executable.as_bytes() == expected
     }) {
         return Ok(Some(state));
     }
@@ -119,21 +112,7 @@ pub(super) fn publish(path: &Path, pid: u32, port: u16) -> Result<(), Failure> {
         version: VERSION.into(),
     };
     let body = serde_json::to_vec(&state).map_err(|_redacted| Failure::OpenCode("E-RUN-073"))?;
-    let temp = path.with_extension(format!("{}.tmp", rand::random::<u64>()));
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)
-        .map_err(refused)?;
-    let result = output
-        .write_all(&body)
-        .and_then(|()| output.set_permissions(std::fs::Permissions::from_mode(0o600)))
-        .and_then(|()| std::fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(temp);
-    }
-    result.map_err(refused)
+    super::super::durable::atomic(path, &body).map_err(refused)
 }
 
 pub(in crate::runner) enum Health {

@@ -197,6 +197,36 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn restored_quota_rolls_over_at_utc_midnight_with_injected_clock() {
+    let mut f = Fixture::new();
+    let path = f.dir.join("intent.json");
+    let mut store = durable::Store::load(path.clone()).unwrap();
+    store
+        .start(
+            172_798,
+            durable::Counts {
+                day: 1,
+                starts: 2,
+                failures: 1,
+                last_start: 172_798,
+                retry_at: 172_799,
+            },
+        )
+        .unwrap();
+    let store = durable::Store::load(path).unwrap();
+    f.runner
+        .restore_counts(store.intent.as_ref().unwrap().counts);
+    f.runner.store = Some(store);
+    f.time = Time(172_799);
+    assert!(f.tick().is_none());
+    assert_eq!(f.runner.failures, 1);
+    f.time = Time(172_800);
+    assert!(matches!(f.tick(), Some(Event::Started)));
+    assert_eq!(f.runner.day, 2);
+    assert_eq!(f.runner.starts, 1);
+}
+
+#[test]
 fn live_session_and_ignored_stop_never_duplicate() {
     let mut f = Fixture::new();
     assert!(matches!(f.tick(), Some(Event::Started)));

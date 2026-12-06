@@ -162,3 +162,4 @@ URLs, or parser details.
 | E-RUN-105 | Doctor ignored a legacy flat OpenCode state file. |
 | E-RUN-106 | OpenCode process identity or state could not be verified. |
 | E-RUN-107 | The adapter session was lost after restart. The runner counts a failure. |
+| E-RUN-108 | An OpenCode launch may have survived without publishing a verifiable process record. The runner defers that role instead of launching a duplicate. |

@@ -209,16 +209,24 @@ struct Server {
     waiting_for_human: bool,
     slot: Arc<Slot>,
     state_path: Option<PathBuf>,
+    launch_fence: Option<PathBuf>,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
+        let mut reaped = true;
         if let Some(child) = &mut self.child {
             let _ = child.kill();
-            let _ = child.wait();
+            reaped = child.wait().is_ok();
         }
-        if let Some(path) = &self.state_path {
-            let _ = std::fs::remove_file(path);
+        if reaped {
+            if let Some(path) = &self.state_path {
+                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_file(path.with_extension("identity"));
+            }
+            if let Some(path) = &self.launch_fence {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 }
@@ -227,8 +235,23 @@ impl OpenCode {
     pub(super) fn recover(
         &mut self,
         expected: Option<&str>,
+        resume: bool,
     ) -> Result<Option<SessionRef>, Failure> {
+        let fence = self.settings.state_path.with_extension("launching");
+        let provisional = fence.try_exists().map_err(|_redacted| LAUNCH)?;
+        if provisional
+            && !self
+                .settings
+                .state_path
+                .try_exists()
+                .map_err(|_redacted| LAUNCH)?
+        {
+            return Err(Failure::OpenCode("E-RUN-108"));
+        }
         let Some(state) = state::read_live(&self.settings.state_path)? else {
+            if provisional {
+                std::fs::remove_file(fence).map_err(|_redacted| LAUNCH)?;
+            }
             return Ok(None);
         };
         let slot = self.acquire()?;
@@ -255,11 +278,19 @@ impl OpenCode {
             return Err(PROTOCOL);
         }
         self.runtime.block_on(server.connect())?;
-        server.reconcile = session.is_some();
+        if provisional {
+            std::fs::remove_file(fence).map_err(|_redacted| LAUNCH)?;
+        }
+        server.reconcile = resume && session.is_some();
         server.endpoint = Some((state.pid, state.port));
-        self.session.clone_from(&session);
         self.server = Some(server);
-        Ok(session.map(SessionRef))
+        if resume {
+            self.session.clone_from(&session);
+            Ok(session.map(SessionRef))
+        } else {
+            self.idle = session;
+            Ok(None)
+        }
     }
 
     /// Construct an adapter without starting a child or making a request.
@@ -358,6 +389,10 @@ impl OpenCode {
             self.runtime.block_on(server.ready())?;
             if let Some((pid, port)) = server.endpoint {
                 state::publish(&self.settings.state_path, pid, port)?;
+            }
+            if let Some(path) = &server.launch_fence {
+                std::fs::remove_file(path).map_err(|_redacted| LAUNCH)?;
+                server.launch_fence = None;
             }
             self.runtime.block_on(server.connect())?;
             server.reconcile = self.session.is_some();
@@ -665,6 +700,7 @@ impl Server {
             waiting_for_human: false,
             slot,
             state_path: None,
+            launch_fence: None,
         })
     }
 
@@ -673,6 +709,18 @@ impl Server {
         let port = listener.local_addr().map_err(|_redacted| LAUNCH)?.port();
         let mut server = Self::new(port, server_password(settings, port), slot, started_at)?;
         let config = write_config(settings)?;
+        let fence = settings.state_path.with_extension("launching");
+        if fence.try_exists().map_err(|_redacted| LAUNCH)?
+            || settings
+                .state_path
+                .try_exists()
+                .map_err(|_redacted| LAUNCH)?
+        {
+            return Err(Failure::OpenCode("E-RUN-108"));
+        }
+        super::durable::atomic(&fence, b"").map_err(|_redacted| LAUNCH)?;
+        server.launch_fence = Some(fence);
+        server.state_path = Some(settings.state_path.clone());
         drop(listener);
         let mut command = Command::new(&settings.binary);
         if let Some(domains) = &settings.domains {
@@ -700,8 +748,6 @@ impl Server {
         let pid = child.id();
         server.child = Some(child);
         server.endpoint = Some((pid, port));
-        state::publish(&settings.state_path, pid, port)?;
-        server.state_path = Some(settings.state_path.clone());
         Ok(server)
     }
 

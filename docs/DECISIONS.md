@@ -1548,3 +1548,25 @@ trying authenticated adoption. Never signal an adopted PID: this avoids a
 PID reuse race between the check and the signal. Clean stop aborts an
 adopted session through its authenticated API; the process record remains
 available for subsequent adoption.
+
+## DN-254 — Fence an unpublished server launch
+
+Before spawning OpenCode, write a private `.launching` marker. Remove it
+only once the process identity and state are published, or the child has
+been reaped. After a crash, a fence without a state record defers only that
+role: its cooldown still applies, but automatic launch cannot safely
+establish that no server survived. Other configured roles may proceed.
+
+## DN-255 — Signal the runner directly
+
+On Unix, `hboard runner run` replaces the front-end process with the
+runner. Signalling the command's PID cannot leave a hidden runner child
+holding the owner lock. This does not change `runner stop` or doctor.
+
+## DN-256 — Disambiguate shared adapter names
+
+The first project using an instance/role pair owns the flat
+`intents/<instance>.<role>.json` record; a private `.project` sidecar
+remembers its name. Other projects using the same pair get a
+project-qualified record. Removing a mapping does not reassign the
+original project's quota.

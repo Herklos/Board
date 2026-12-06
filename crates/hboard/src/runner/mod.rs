@@ -265,7 +265,6 @@ impl OwnerRun {
             .truncate(false)
             .open(root.join("runner.lock"))?;
         lock.try_lock().map_err(std::io::Error::from)?;
-        durable::directory(&root.join("runner"))?;
         Ok(Self { root, _lock: lock })
     }
 
@@ -281,6 +280,7 @@ impl OwnerRun {
         clock: &impl Clock,
         wait: Duration,
     ) -> std::io::Result<()> {
+        durable::directory(&self.root.join("runner"))?;
         if let Some(event) = role.tick(
             adapter,
             queue,
@@ -343,6 +343,13 @@ impl RoleRunner {
             retry_at: self.retry_at,
             last_start,
         }
+    }
+
+    fn restore_counts(&mut self, counts: durable::Counts) {
+        self.day = counts.day;
+        self.starts = counts.starts;
+        self.failures = counts.failures;
+        self.retry_at = counts.retry_at;
     }
 
     fn persist(&mut self, phase: durable::Phase) -> std::io::Result<()> {
@@ -424,13 +431,11 @@ impl RoleRunner {
                     return Ok(None);
                 }
             };
-            self.persist(durable::Phase::Ended {
-                outcome: if matches!(event, Event::Done) {
-                    durable::Outcome::Done
-                } else {
-                    durable::Outcome::Failed
-                },
-            })?;
+            self.persist(durable::Phase::ended(if matches!(event, Event::Done) {
+                durable::Outcome::Done
+            } else {
+                durable::Outcome::Failed
+            }))?;
             self.live = None;
             return Ok(Some(event));
         }
@@ -463,6 +468,10 @@ impl RoleRunner {
         if let Some(store) = &mut self.store {
             store.start(now, counts)?;
         }
+        #[cfg(feature = "failpoints")]
+        if std::env::var("HBOARD_FAILPOINT").as_deref() == Ok("runner_after_starting") {
+            std::thread::park();
+        }
         if !caps.start
             || !caps.status
             || !caps.interrupt
@@ -473,9 +482,7 @@ impl RoleRunner {
             || !caps.harnesses.contains(&self.key.harness.as_str())
         {
             let event = self.failed(now, Failure::Rejected);
-            self.persist(durable::Phase::Ended {
-                outcome: durable::Outcome::Failed,
-            })?;
+            self.persist(durable::Phase::ended(durable::Outcome::Failed))?;
             return Ok(Some(event));
         }
         Ok(Some(
@@ -493,9 +500,7 @@ impl RoleRunner {
                 }
                 Err(reason) => {
                     let event = self.failed(clock.unix_seconds(), reason);
-                    self.persist(durable::Phase::Ended {
-                        outcome: durable::Outcome::Failed,
-                    })?;
+                    self.persist(durable::Phase::ended(durable::Outcome::Failed))?;
                     event
                 }
             },

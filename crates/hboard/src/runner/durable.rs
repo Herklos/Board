@@ -35,6 +35,14 @@ pub(super) fn atomic(path: &Path, body: &[u8]) -> io::Result<()> {
     result
 }
 
+pub(super) fn read_private(path: &Path) -> io::Result<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.permissions().mode() & 0o777 != 0o600 {
+        return Err(io::Error::other("not a private file"));
+    }
+    std::fs::read(path)
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Counts {
@@ -56,6 +64,8 @@ pub(super) enum Phase {
     },
     Ended {
         outcome: Outcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<EndReason>,
     },
 }
 
@@ -65,8 +75,22 @@ pub(super) enum Outcome {
     Done,
     Failed,
     Stopped,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum EndReason {
     Unknown,
-    Lost,
+    LostAfterRestart,
+}
+
+impl Phase {
+    pub(super) const fn ended(outcome: Outcome) -> Self {
+        Self::Ended {
+            outcome,
+            reason: None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -86,11 +110,47 @@ pub(super) struct Store {
 }
 
 impl Store {
+    pub(super) fn for_role(
+        dir: &Path,
+        instance: &str,
+        project: &str,
+        role: &str,
+    ) -> io::Result<Self> {
+        let label = if super::config::identifier(instance) {
+            std::borrow::Cow::Borrowed(instance)
+        } else {
+            std::borrow::Cow::Owned(format!("~{}", hex::encode(instance)))
+        };
+        let stem = format!("{label}.{role}");
+        let owner = dir.join(format!("{stem}.project"));
+        let refused = |_| io::Error::other("E-RUN-101");
+        let primary = match read_private(&owner) {
+            Ok(existing) => {
+                let existing = std::str::from_utf8(&existing)
+                    .map_err(|_redacted| io::Error::other("E-RUN-101"))?;
+                if !super::config::identifier(existing) {
+                    return Err(io::Error::other("E-RUN-101"));
+                }
+                existing == project
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                atomic(&owner, project.as_bytes()).map_err(refused)?;
+                true
+            }
+            Err(error) => return Err(refused(error)),
+        };
+        let file = if primary {
+            format!("{stem}.json")
+        } else {
+            format!("{stem}.{project}.json")
+        };
+        Self::load(dir.join(file))
+    }
+
     pub(super) fn load(path: PathBuf) -> io::Result<Self> {
         let refused = || io::Error::other("E-RUN-101");
-        let intent = match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() && meta.permissions().mode() & 0o777 == 0o600 => {
-                let body = std::fs::read(&path).map_err(|_redacted| refused())?;
+        let intent = match read_private(&path) {
+            Ok(body) => {
                 let parsed: Intent =
                     serde_json::from_slice(&body).map_err(|_redacted| refused())?;
                 if parsed.version != 1 {
@@ -193,5 +253,18 @@ mod tests {
             "E-RUN-101"
         );
         assert_eq!(std::fs::read(path).unwrap(), b"broken");
+    }
+
+    #[test]
+    fn projects_sharing_an_adapter_and_role_keep_distinct_records() {
+        let temp = Temp::new();
+        let mut first = Store::for_role(&temp.0, "fake", "alpha", "worker").unwrap();
+        let mut second = Store::for_role(&temp.0, "fake", "beta", "worker").unwrap();
+        first.start(10, Counts::default()).unwrap();
+        second.start(20, Counts::default()).unwrap();
+        let second = Store::for_role(&temp.0, "fake", "beta", "worker").unwrap();
+        let first = Store::for_role(&temp.0, "fake", "alpha", "worker").unwrap();
+        assert_eq!(first.intent.unwrap().at, 10);
+        assert_eq!(second.intent.unwrap().at, 20);
     }
 }
