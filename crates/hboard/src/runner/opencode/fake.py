@@ -8,6 +8,7 @@ import os
 import pathlib
 import queue
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 
@@ -107,8 +108,20 @@ class Fixture(BaseHTTPRequestHandler):
                 {"role": "user"} if case.get("unfinished")
                 else {"role": "assistant", "time": {"completed": 1}}
             )
-            self.result([{"info": info}])
+            parts = []
+            if case.get("tokens"):
+                info.update(id="msg_fake", tokens={"input": 3, "output": 1})
+                parts.append({"type": "step-finish", "tokens": {"input": 3, "output": 1},
+                              "cost": 1000000})
+                if (root / "second-step").exists():
+                    parts.append({"type": "step-finish",
+                                  "tokens": {"input": 3, "output": 1, "reasoning": 1,
+                                             "cache": {"read": 1}},
+                                  "cost": 0.25})
+            self.result([{"info": info, "parts": parts}])
         elif self.path == "/permission":
+            if case.get("slow_observation"):
+                time.sleep(5)
             self.result(list(pending))
         elif self.path == "/event":
             subscriber = queue.Queue()

@@ -6,7 +6,7 @@ use super::super::{
     Adapter, Capabilities, Clock, Event, Failure, QueueKey, QueueSource, RoleRunner, SessionRef,
     StartSpec, Status,
 };
-use super::{OpenCode, CAPACITY};
+use super::{Deferral, OpenCode, CAPACITY, TOKEN_LIMIT};
 
 /// Keep `OpenCode` admission out of the generic role's failure and quota accounting.
 pub(in crate::runner) enum DrivenAdapter {
@@ -62,18 +62,32 @@ impl<Q: QueueSource> GatedQueue<'_, '_, Q> {
     fn offer(&mut self, key: &QueueKey, wait: Duration, repeat: bool) -> Result<u64, Failure> {
         // A deferred offer has already moved the queue cursor. Recheck even
         // when the daemon's snapshot has not changed.
-        let count = if repeat || self.adapter.borrow().waiting_for_slot {
+        let count = if repeat || self.adapter.borrow().deferred.is_some() {
             self.queue.reoffer(key, wait)?
         } else {
             self.queue.claimable(key, wait)?
         };
         let mut adapter = self.adapter.borrow_mut();
         if count == 0 {
-            adapter.waiting_for_slot = false;
+            adapter.deferred = None;
             return Ok(0);
         }
+        match adapter.check_budget() {
+            Err(TOKEN_LIMIT) => {
+                if adapter.deferred != Some(Deferral::Budget) {
+                    adapter.log("E-RUN-140 OpenCode daily token limit blocks start");
+                    adapter.deferred = Some(Deferral::Budget);
+                }
+                return Ok(0);
+            }
+            Err(failure) => return Err(failure),
+            Ok(()) => {}
+        }
         match adapter.reserve() {
-            Ok(()) => Ok(count),
+            Ok(()) => {
+                adapter.deferred = None;
+                Ok(count)
+            }
             Err(CAPACITY) => Ok(0),
             Err(failure) => Err(failure),
         }

@@ -85,6 +85,69 @@ fn terminal(adapter: &mut OpenCode, session: &SessionRef) -> Status {
     }
 }
 
+#[test]
+fn active_turn_deadline_aborts() {
+    let fixture = Fixture::new(json!({"events": "silent", "slow_observation": true}));
+    let mut adapter = fixture.adapter();
+    adapter.max_seconds = 1;
+    let session = fixture.start(&mut adapter).unwrap();
+    let before = Instant::now();
+    assert!(matches!(
+        adapter.status(&session),
+        Ok(Status::Failed(Failure::OpenCode("E-RUN-139")))
+    ));
+    assert!(before.elapsed() < Duration::from_secs(4));
+    assert_eq!(fixture.requests("/session/ses_fake/abort"), 1);
+}
+
+#[test]
+fn daily_tokens_abort_and_block_restart() {
+    let fixture = Fixture::new(json!({"events": "silent", "tokens": true}));
+    let mut adapter = fixture.adapter();
+    adapter.daily_tokens = Some(10);
+    let session = fixture.start(&mut adapter).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(adapter.status(&session), Ok(Status::Working)));
+    }
+    fs::write(fixture.root.join("second-step"), "").unwrap();
+    assert!(matches!(
+        adapter.status(&session),
+        Ok(Status::Failed(Failure::OpenCode("E-RUN-140")))
+    ));
+    assert_eq!(fixture.requests("/session/ses_fake/abort"), 1);
+    drop(adapter);
+    let mut restarted = fixture.adapter();
+    restarted.daily_tokens = Some(10);
+    assert!(matches!(
+        fixture.start(&mut restarted),
+        Err(Failure::OpenCode("E-RUN-140"))
+    ));
+    assert_eq!(fixture.requests("/session/ses_fake/prompt_async"), 1);
+    assert!(fs::read_to_string(fixture.root.join("runner.log"))
+        .unwrap()
+        .contains("cost=0.25"));
+}
+
+#[test]
+fn usage_rolls_over_without_recounting_existing_messages() {
+    let fixture = Fixture::new(json!({}));
+    let path = fixture.root.join("usage.json");
+    let history =
+        json!([{"info": {"id": "msg_fake", "role": "assistant", "tokens": {"output": 10}}}]);
+    let mut usage = usage::Usage::load(&path).unwrap();
+    usage.record(&path, 86_399, "ses_fake", &history).unwrap();
+    let mut usage = usage::Usage::load(&path).unwrap();
+    assert_eq!(usage.check(86_399, Some(10)), Err(usage::LIMIT));
+    usage.record(&path, 86_400, "ses_fake", &history).unwrap();
+    assert_eq!(usage.check(86_400, Some(1)), Ok(()));
+    let history =
+        json!([{"info": {"id": "msg_fake", "role": "assistant", "tokens": {"output": 11}}}]);
+    usage.record(&path, 86_400, "ses_fake", &history).unwrap();
+    let usage = usage::Usage::load(&path).unwrap();
+    assert_eq!(usage.check(86_400, Some(1)), Err(usage::LIMIT));
+    assert_eq!(usage.check(86_400, Some(2)), Ok(()));
+}
+
 thread_local! {
     static NOW: std::cell::Cell<Instant> = std::cell::Cell::new(Instant::now());
 }
@@ -149,6 +212,7 @@ fn on_demand_warmup_and_idle_stop_release_capacity() {
         "Join and work the queue.".into(),
         Limits {
             daily_starts: 1,
+            daily_tokens: None,
             cooldown_seconds: 10,
             consecutive_failures: 1,
         },
