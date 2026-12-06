@@ -1,3 +1,20 @@
+## Phase A rerun 7 — stopped before project creation
+
+Base `3bd787b7`. Reused HBoard and runner `0.1.0`, schema 21, and
+checked T3 `0.1.14-nightly.20261205.5748`. The two-client allowance
+resolves DN-288. The next preflight found no way to bind project
+creation to a fixture credential. The CLI and host project tool use
+ambient authorization, and the two writer bearers are reserved for MCP
+entry add and removal. Stopped under the no-ambient-rights rule
+(DN-295).
+
+Baseline and final: 13 sessions, identical IDs, and zero active pairing
+codes. No OAuth clients, bearers, test sessions, projects, threads,
+daemon or MCP entry were created. No removal or bearer `401` applies.
+Steps 3–9, including tool visibility, leases and runner revocation,
+were not exercised. No restart or handoff. Cursor turns: 0/4 here,
+1/6 overall.
+
 ## Phase A rerun 6 — stopped at runner client preflight
 
 Base `c7d5af77`; HBoard `0.1.0`, schema 21; T3

@@ -1,3 +1,6 @@
+PL-112 rerun 7 stopped at project authorization preflight (DN-295). No
+writer or runner session was issued; live revocation remains unverified.
+
 PL-112 phase A rerun 6 did not stage a live MCP entry: the runner
 registers a separate OAuth client that would remain after revocation (DN-288).
 Writer session revocation is distinct from OAuth client removal; the

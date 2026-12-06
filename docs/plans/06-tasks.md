@@ -1,3 +1,6 @@
+PL-112 rerun 7 lifted the client-budget blocker but stopped before disposable
+project creation under the no-ambient-rights rule (DN-295). No live tasks ran.
+
 PL-112 rerun 6 stopped before staging: the runner registers a separate
 OAuth client, exceeding the approved residual-client budget (DN-288).
 Live qualification and PL-113 remain open.

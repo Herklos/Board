@@ -1,3 +1,14 @@
+## DN-295 — PL-112 rerun 7 stopped at project authorization preflight
+
+The two residual public OAuth clients are now permitted, but the
+disposable project must exist before either writer or runner pairing.
+The installed project CLI and host project tool use existing host
+authorization and expose no fixture credential parameter. The operator
+expressly ruled out ambient rights and reserved writer bearers for the
+MCP entry alone. Stop before project creation. Resumption requires
+authorization for scoped host project lifecycle operations or a
+disposable project provisioned separately.
+
 ## DN-288 — PL-112 rerun 6 stopped at runner client preflight
 
 The pinned runner registers a separate OAuth client when pairing for
