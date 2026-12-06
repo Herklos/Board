@@ -28,6 +28,14 @@ test proves each row.
 
 ## Trust boundaries
 
+`hboard mcp --env-file <path>` keeps the credential out of the MCP entry,
+process arguments and inherited environment. The shim verifies Unix ownership
+and exact permissions on the opened file and parent directory and never
+evaluates assignments as shell code. This does not isolate the credential
+from processes running as the same user, privileged users, or the configured
+daemon, which receives the bearer token. Use a short-lived, scoped credential
+and remove the private file after use.
+
 - **Shim to daemon**: the stdio shim carries `HBOARD_TOKEN`; the daemon
   authenticates it per call (`/v1/call`). The shim itself is a thin pipe.
 - **Browser to daemon**: the UI cookie authenticates the person; role tokens

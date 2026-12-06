@@ -226,16 +226,23 @@ pub fn launch_env_path(role: &str) -> PathBuf {
 pub fn private_mode(path: &Path) -> Option<u32> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path)
             .ok()
-            .map(|meta| meta.permissions().mode() & 0o777)
+            .map(|meta| private_mode_bits(&meta) & 0o777)
     }
     #[cfg(not(unix))]
     {
         let _ = path;
         None
     }
+}
+
+/// Unix permission bits, including special bits, from already-checked metadata.
+#[cfg(unix)]
+#[must_use]
+pub fn private_mode_bits(meta: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o7777
 }
 
 /// Create `path` as mode 0700.

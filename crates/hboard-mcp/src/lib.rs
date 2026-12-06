@@ -5,4 +5,4 @@ pub mod session_file;
 pub mod shim;
 pub mod tools;
 
-pub use shim::run_shim;
+pub use shim::{run_shim, run_shim_with_credentials};

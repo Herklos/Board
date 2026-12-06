@@ -533,6 +533,7 @@ dependencies = [
  "hyper-util",
  "rand",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "serde_yaml",

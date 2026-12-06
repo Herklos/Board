@@ -1831,3 +1831,19 @@ by the stdio launcher over a literal token in T3 state or arguments.
 Remove the project override and revoke the credential after qualification.
 No configuration was changed and PL-112/PL-113 remain unqualified. See
 [PL-129](notes/PL-129-t3-mcp-registration.md) for the code path and limits.
+
+## DN-282 — Private MCP shim credential files
+
+`hboard mcp --env-file <path>` reads only `HBOARD_TOKEN` (required),
+`HBOARD_URL`, and `HBOARD_PROJECT` from an absolute path. The file must be
+regular, not a final-component symlink, owned by the effective user, and
+mode 0600; its containing directory must have the same owner and mode 0700.
+The shim parses assignments without sourcing the file, rejects an inherited
+`HBOARD_TOKEN`, and does not autostart a daemon in file mode. The URL still
+defaults to the standard loopback endpoint. Without the flag, the existing
+environment-based shim path is unchanged.
+
+This implements credential delivery from DN-281; it does not qualify or
+authorize a real T3 or Cursor run. The fake-daemon fixtures run without
+privileged ownership changes, so they do not exercise a differently owned
+file or directory.

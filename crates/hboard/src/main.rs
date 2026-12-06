@@ -5,6 +5,7 @@ use hboard::cli::{
     Cli, Commands, DevicesAction, ExportAction, MirrorAction, TokenAction, TokensAction,
 };
 
+mod mcp_env;
 mod questions;
 mod session_cmd;
 use hboard::hlog;
@@ -122,7 +123,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let code = session_cmd::cmd_stop().await?;
             std::process::exit(code);
         }
-        Commands::Mcp => hboard_mcp::run_shim().await?,
+        Commands::Mcp { env_file } => match env_file {
+            Some(path) => mcp_env::run(&path).await?,
+            None => hboard_mcp::run_shim().await?,
+        },
         Commands::Hook { action, harness } => {
             let code = hboard::hook::run(action, &harness).await;
             std::process::exit(code);

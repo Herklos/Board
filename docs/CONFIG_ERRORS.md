@@ -98,6 +98,22 @@ Runner queue errors:
 - `unknown_model` (400): join cannot infer a model family; pass `model_family`.
 - `bad_token` (401): the token is missing, unrecognized for the project, or revoked.
 
+## MCP shim credential file
+
+These startup errors are written to stderr without the path, assignment text,
+or credential values.
+
+| Code | Resolution |
+|---|---|
+| `E-MCP-001` | Remove inherited `HBOARD_TOKEN` before using `--env-file`. |
+| `E-MCP-002` | Supply an absolute path. |
+| `E-MCP-003` | Use an accessible, regular, non-symlink file owned by the effective user with mode `0600`. |
+| `E-MCP-004` | Use an accessible parent directory owned by the effective user with mode `0700`. |
+| `E-MCP-005` | Use readable UTF-8 assignment lines. The shim does not evaluate shell code. |
+| `E-MCP-006` | Use only `HBOARD_TOKEN`, `HBOARD_URL`, and `HBOARD_PROJECT`. |
+| `E-MCP-007` | Provide a nonempty `HBOARD_TOKEN` in the file. |
+| `E-MCP-008` | File mode requires a platform where the shim can verify Unix ownership and permissions. |
+
 ## Owner-local runner
 
 Runner diagnostics disclose only the code, never the source YAML, credentials,

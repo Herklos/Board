@@ -312,10 +312,14 @@ HBoard tool and credential cleanup is verified.
 PL-129 identifies the pinned inline path: a persistent, project-scoped T3
 MCP override feeds the provider session tools independently of Cursor's
 project config gate. Stage it only for a disposable T3 project through an
-owner-authorized writer; the MCP update requires `full-access`/`default`
+writer explicitly authorized by the owner for PL-112 Phase A. Use
+`t3_mcp_server_update` with the disposable project's `projectId`; do not
+register a global entry. The MCP update requires `full-access`/`default`
 for the writer, not for the runner or target thread. Keep the token out of
 T3 settings and argv via a private credential file read by the stdio
-launcher. Remove the override and revoke the credential after qualification.
+launcher (`hboard mcp --env-file <path>`, DN-282). Remove the override and
+revoke the credential after qualification. Real registration and the Phase A
+rerun remain pending owner authorization.
 See DN-281 and [PL-129](../notes/PL-129-t3-mcp-registration.md) for storage,
 rollback and verification limits.
 

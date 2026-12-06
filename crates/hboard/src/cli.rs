@@ -118,7 +118,14 @@ pub enum Commands {
     /// A no-op (exit 0) when nothing is listening.
     Stop,
     /// Run the stdio MCP shim (started by a harness).
-    Mcp,
+    Mcp {
+        /// Read shim credentials from an absolute, owner-only file (0600; parent 0700)
+        ///
+        /// Accepts `HBOARD_TOKEN` (required), `HBOARD_URL`, and `HBOARD_PROJECT`.
+        /// Unset `HBOARD_TOKEN` in the environment before using this option.
+        #[arg(long, value_name = "PATH")]
+        env_file: Option<std::path::PathBuf>,
+    },
     /// Answer a harness Stop or `SessionStart` hook on stdout.
     Hook {
         /// `stop` or `session-start`.

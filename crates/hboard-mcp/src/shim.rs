@@ -288,6 +288,28 @@ pub async fn run_shim() -> Result<(), String> {
     let url = maybe_autostart(&env_url).await.unwrap_or(env_url);
     // C8: optional project selection, sent as X-HBoard-Project.
     let project = std::env::var("HBOARD_PROJECT").ok();
+    shim_loop(&token, &url, project.as_deref(), false).await;
+    Ok(())
+}
+
+/// Run with explicit credentials, without consulting credential environment
+/// variables or starting a daemon.
+pub async fn run_shim_with_credentials(token: &str, url: Option<&str>, project: Option<&str>) {
+    shim_loop(token, url.unwrap_or("http://127.0.0.1:7878"), project, true).await;
+}
+
+fn contains_secret(value: &Value, token: &str) -> bool {
+    match value {
+        Value::String(value) => value.contains(token),
+        Value::Array(values) => values.iter().any(|value| contains_secret(value, token)),
+        Value::Object(entries) => entries
+            .iter()
+            .any(|(key, value)| key.contains(token) || contains_secret(value, token)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+async fn shim_loop(token: &str, url: &str, project: Option<&str>, protect_token: bool) {
     let mut tracer = Tracer::new();
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -301,15 +323,16 @@ pub async fn run_shim() -> Result<(), String> {
         }
         let parsed: Result<Value, _> = serde_json::from_str(&line);
         match &parsed {
-            Ok(v) => tracer.record("in", v),
+            Ok(v) if !protect_token || !contains_secret(v, token) => tracer.record("in", v),
+            Ok(_) => {}
             Err(_) => tracer.record_parse_error("in"),
         }
         let is_notification = match &parsed {
             Ok(v) => v.get("id").is_none(),
             Err(_) => false, // malformed input gets an error reply
         };
-        let resp = match &parsed {
-            Ok(v) => handle(v, &token, &url, project.as_deref()).await,
+        let mut resp = match &parsed {
+            Ok(v) => handle(v, token, url, project).await,
             Err(_) => json!({
                 "jsonrpc": "2.0", "id": Value::Null,
                 "error": { "code": -32700, "message": "parse error: malformed JSON" }
@@ -319,6 +342,13 @@ pub async fn run_shim() -> Result<(), String> {
         if is_notification {
             continue;
         }
+        if protect_token && contains_secret(&resp, token) {
+            let id = resp.get("id").filter(|id| !contains_secret(id, token));
+            resp = json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": { "code": -32603, "message": "response withheld" }
+            });
+        }
         tracer.record("out", &resp);
         let _ = writeln!(
             out,
@@ -327,7 +357,6 @@ pub async fn run_shim() -> Result<(), String> {
         );
         let _ = out.flush();
     }
-    Ok(())
 }
 
 async fn handle(req: &Value, token: &str, url: &str, project: Option<&str>) -> Value {
