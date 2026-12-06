@@ -61,12 +61,15 @@ Not seen, because no key was set: a real provider, how a denied or pending permi
 4. It follows `/event`. While the session is busy it does nothing. On `session.idle` it asks the queue endpoint again: work left means a fixed re-prompt text; no work means the session ends and the idle timer starts.
 5. On `/event` EOF or error it reconnects with backoff, then reconciles against `GET /session/{id}` and the message list before deciding anything. It never assumes the session ended because the stream did.
 6. When the idle timer runs out, the adapter aborts the last session and stops and reaps the server. An active session, including one waiting for a human, does not accrue idle time. When the server cap is full, an eligible role waits without counting a failure; the runner does not evict an active server.
-7. A crashed server is restarted in the same directory; the old session is continued if the daemon still shows its lease, otherwise a new session starts. A lease the runner left behind is released by the daemon's own sweeper.
+7. If the server is gone on runner restart, record a failed session and apply the role's cooldown. The daemon's own sweeper releases any expired lease.
 
-PL-88 implements adoption of a single matching session without replaying
-an ambiguous prompt. PL-117 tracks the durable, lease-aware runner
-recovery needed for step 7. The PL-83 runner executable does not start
-driving work until its queue integration lands.
+### After restart
+
+The runner checks the private OpenCode state under `~/.hboard/runner/`,
+then compares process start time and executable before using the authenticated
+loopback API. PL-88 adoption uses a matching listed session without creating
+one or replaying a prompt. The runner does not have access to daemon leases.
+Doctor warns about the old flat file and never uses it.
 
 ### Permissions
 

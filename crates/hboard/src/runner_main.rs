@@ -40,13 +40,7 @@ fn main() -> Result<(), io::Error> {
         std::process::exit(hboard::doctor::exit_code(&checks));
     }
     if action.as_deref().is_some_and(|arg| arg == "stop") {
-        std::fs::create_dir_all(&root).map_err(|_redacted| io::Error::other("E-RUN-001"))?;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(root.join("runner.stop"))
-            .map_err(|_redacted| io::Error::other("E-RUN-001"))?;
-        return Ok(());
+        return runner::request_stop(&root);
     }
     let plan = runner::config::load(&root.join("runner.yaml"))?;
     if action.as_deref().is_some_and(|arg| arg == "run") {

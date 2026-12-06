@@ -79,7 +79,7 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/global/health" and self.headers.get("Authorization") is None:
             if case.get("check_state"):
-                body = (root / ".hboard/opencode.instance.alpha.builder.json").read_text()
+                body = (root / ".hboard/runner/opencode.instance.alpha.builder.json").read_text()
                 assert password not in body and token not in body
             self.result(status=200 if case.get("no_health_auth") else 401)
             return
@@ -141,6 +141,7 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path == "/session":
             assert json.loads(body)["title"] == session["title"]
             assert not stored.exists(), "must not create a duplicate"
+            record("create_session")
             stored.write_text(json.dumps(session))
             self.result(session)
         elif self.path == "/session/ses_fake/prompt_async":

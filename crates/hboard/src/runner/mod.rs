@@ -121,6 +121,10 @@ pub enum Status {
 
 /// Session lifecycle only; no `HBoard` write authority.
 pub trait Adapter {
+    /// Local server identity, if the adapter owns a server.
+    fn server_endpoint(&self) -> Option<(u32, u16)> {
+        None
+    }
     /// Stable instance identifier.
     fn id(&self) -> &str;
     /// Supported operations and billing mode.
@@ -230,6 +234,17 @@ pub struct RoleRunner {
 
 mod durable;
 
+/// Publish the owner-local stop marker.
+///
+/// # Errors
+/// Returns an error when the private runtime directory or marker cannot be written.
+pub fn request_stop(root: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(root)?;
+    let runtime = root.join("runner");
+    durable::directory(&runtime)?;
+    durable::atomic(&runtime.join("runner.stop"), b"")
+}
+
 /// Exclusive owner-local runtime directory and journal.
 #[derive(Debug)]
 pub struct OwnerRun {
@@ -250,6 +265,7 @@ impl OwnerRun {
             .truncate(false)
             .open(root.join("runner.lock"))?;
         lock.try_lock().map_err(std::io::Error::from)?;
+        durable::directory(&root.join("runner"))?;
         Ok(Self { root, _lock: lock })
     }
 
@@ -265,10 +281,18 @@ impl OwnerRun {
         clock: &impl Clock,
         wait: Duration,
     ) -> std::io::Result<()> {
-        if let Some(event) =
-            role.tick(adapter, queue, clock, &self.root.join("runner.stop"), wait)?
-        {
-            journal(&self.root.join("runner.log"), clock.unix_seconds(), event)?;
+        if let Some(event) = role.tick(
+            adapter,
+            queue,
+            clock,
+            &self.root.join("runner/runner.stop"),
+            wait,
+        )? {
+            journal(
+                &self.root.join("runner/runner.log"),
+                clock.unix_seconds(),
+                event,
+            )?;
         }
         Ok(())
     }
@@ -330,6 +354,16 @@ impl RoleRunner {
         let counts = self.counts(last);
         if let Some(store) = &mut self.store {
             store.update(phase, counts)?;
+        }
+        Ok(())
+    }
+
+    fn persist_started(&mut self, adapter: &(impl Adapter + ?Sized)) -> std::io::Result<()> {
+        if let Some(session) = &self.live {
+            self.persist(durable::Phase::Started {
+                session: session.0.clone(),
+                server: adapter.server_endpoint(),
+            })?;
         }
         Ok(())
     }
@@ -454,11 +488,7 @@ impl RoleRunner {
             }) {
                 Ok(session) => {
                     self.live = Some(session);
-                    if let Some(session) = &self.live {
-                        self.persist(durable::Phase::Started {
-                            session: session.0.clone(),
-                        })?;
-                    }
+                    self.persist_started(adapter)?;
                     Event::Started
                 }
                 Err(reason) => {
@@ -520,9 +550,11 @@ fn journal_for(
 
 fn append_journal(path: &Path, line: &str) -> std::io::Result<()> {
     use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
     let mut output = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(path)?;
     output.write_all(line.as_bytes())
 }

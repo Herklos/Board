@@ -98,7 +98,7 @@ fn queue_refusal_is_journaled_once_and_stops_role() {
     }
     assert_eq!(queue.0, 1);
     assert_eq!(fixture.adapter.starts, 0);
-    let journal = std::fs::read_to_string(fixture.dir.join("runner.log")).unwrap();
+    let journal = std::fs::read_to_string(fixture.dir.join("runner/runner.log")).unwrap();
     assert_eq!(journal.lines().count(), 1);
     assert!(journal.ends_with(" queue stopped E-RUN-016\n"));
 }

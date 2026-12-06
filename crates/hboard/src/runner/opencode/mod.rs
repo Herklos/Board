@@ -9,6 +9,7 @@ mod tests;
 use std::fmt;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 
 use super::{Adapter, Billing, Capabilities, Failure, SessionRef, StartSpec, Status};
 pub(super) use admission::DrivenAdapter;
@@ -197,6 +199,7 @@ impl fmt::Debug for OpenCode {
 
 struct Server {
     child: Option<Child>,
+    endpoint: Option<(u32, u16)>,
     started_at: Instant,
     client: Client,
     base: String,
@@ -223,6 +226,44 @@ impl Drop for Server {
 }
 
 impl OpenCode {
+    pub(super) fn recover(
+        &mut self,
+        expected: Option<&str>,
+    ) -> Result<Option<SessionRef>, Failure> {
+        let Some(state) = state::read_live(&self.settings.state_path)? else {
+            return Ok(None);
+        };
+        let slot = self.acquire()?;
+        let mut server = Server::new(
+            state.port,
+            server_password(&self.settings, state.port),
+            slot,
+            (self.lifecycle.now)(),
+        )?;
+        let listed = self.runtime.block_on(server.get(routes::SESSIONS))?;
+        let mut matching = listed
+            .as_array()
+            .ok_or(PROTOCOL)?
+            .iter()
+            .filter(|item| string(item, "title") == Some("HBoard runner session"));
+        let session = matching.next().map(id_of).transpose()?;
+        if matching.next().is_some() || expected.is_some_and(|id| session.as_deref() != Some(id)) {
+            return Err(RECOVERY);
+        }
+        if session
+            .as_ref()
+            .is_some_and(|id| id.contains(&self.settings.hboard_token))
+        {
+            return Err(PROTOCOL);
+        }
+        self.runtime.block_on(server.connect())?;
+        server.reconcile = session.is_some();
+        server.endpoint = Some((state.pid, state.port));
+        self.session.clone_from(&session);
+        self.server = Some(server);
+        Ok(session.map(SessionRef))
+    }
+
     /// Construct an adapter without starting a child or making a request.
     ///
     /// # Errors
@@ -263,6 +304,7 @@ impl OpenCode {
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
+            .mode(0o600)
             .open(&self.settings.journal)
         {
             let _ = writeln!(file, "{message}");
@@ -323,6 +365,9 @@ impl OpenCode {
             };
             let mut server = Server::launch(&self.settings, slot, (self.lifecycle.now)())?;
             self.runtime.block_on(server.ready())?;
+            if let Some((pid, port)) = server.endpoint {
+                state::publish(&self.settings.state_path, pid, port)?;
+            }
             self.runtime.block_on(server.connect())?;
             server.reconcile = self.session.is_some();
             self.server = Some(server);
@@ -385,6 +430,10 @@ impl OpenCode {
 }
 
 impl Adapter for OpenCode {
+    fn server_endpoint(&self) -> Option<(u32, u16)> {
+        self.server.as_ref()?.endpoint
+    }
+
     fn id(&self) -> &str {
         &self.settings.id
     }
@@ -585,24 +634,17 @@ pub(super) fn render_config(settings: &Settings) -> Result<String, Failure> {
 
 fn write_config(settings: &Settings) -> Result<PathBuf, Failure> {
     let body = render_config(settings)?;
-    let path = settings.cwd.join(".hboard-opencode.json");
-    let temp = settings.cwd.join(format!(
-        ".hboard-opencode-{}.tmp",
-        hex::encode(rand::random::<[u8; 16]>())
-    ));
-    let mut output = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temp)
-        .map_err(|_redacted| CONFIG)?;
-    let result = output
-        .write_all(body.as_bytes())
-        .and_then(|()| std::fs::rename(&temp, &path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(temp);
-        return Err(CONFIG);
-    }
+    let path = settings.state_path.with_extension("config.json");
+    super::durable::atomic(&path, body.as_bytes()).map_err(|_redacted| CONFIG)?;
     Ok(path)
+}
+
+fn server_password(settings: &Settings, port: u16) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"hboard/opencode/local-auth/v1\0");
+    hash.update(port.to_be_bytes());
+    hash.update(settings.hboard_token.as_bytes());
+    hex::encode(hash.finalize())
 }
 
 impl Server {
@@ -620,6 +662,7 @@ impl Server {
             .map_err(|_redacted| TRANSPORT)?;
         Ok(Self {
             child: None,
+            endpoint: None,
             started_at,
             client,
             base: format!("http://127.0.0.1:{port}"),
@@ -637,12 +680,7 @@ impl Server {
     fn launch(settings: &Settings, slot: Arc<Slot>, started_at: Instant) -> Result<Self, Failure> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_redacted| LAUNCH)?;
         let port = listener.local_addr().map_err(|_redacted| LAUNCH)?.port();
-        let mut server = Self::new(
-            port,
-            hex::encode(rand::random::<[u8; 32]>()),
-            slot,
-            started_at,
-        )?;
+        let mut server = Self::new(port, server_password(settings, port), slot, started_at)?;
         let config = write_config(settings)?;
         drop(listener);
         let mut command = Command::new(&settings.binary);
@@ -670,6 +708,7 @@ impl Server {
             .map_err(|_redacted| LAUNCH)?;
         let pid = child.id();
         server.child = Some(child);
+        server.endpoint = Some((pid, port));
         state::publish(&settings.state_path, pid, port)?;
         server.state_path = Some(settings.state_path.clone());
         Ok(server)
@@ -884,6 +923,7 @@ impl Server {
             let mut file = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
+                .mode(0o600)
                 .open(journal)
                 .map_err(|_redacted| JOURNAL)?;
             writeln!(file, "opencode permission denied").map_err(|_redacted| JOURNAL)?;

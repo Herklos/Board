@@ -125,7 +125,13 @@ response header without printing either version value.
 file, `~/.hboard/runner.stop`. Remove it to permit starts again. A stop
 request is not evidence that a session ended. The runner requests interrupt,
 then stop, and polls for terminal confirmation. Attempt counters and live
-references are in-memory; durable runner recovery is PL-117.
+references are recorded in the runner's private intent file (PL-117).
+
+### After restart
+
+The runner reloads each role's UTC quota, breaker and cooldown before queue
+admission. An interrupted launch remains charged. Reconciliation checks the
+adapter session; the queue credential cannot read daemon leases.
 
 The runner cannot claim, submit, approve, or write board content. Its only
 queue interface is a count with a long-poll timeout. The started agent does

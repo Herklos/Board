@@ -155,3 +155,10 @@ URLs, or parser details.
 | E-RUN-070 | Instance domains are empty, malformed, or conflict with mapping domains. |
 | E-RUN-071 | The daemon did not confirm the requested agent scope. |
 | E-RUN-072 | The agent scope was confirmed, but the launcher cannot forward it. |
+| E-RUN-100 | The runner could not establish its private runtime directories. |
+| E-RUN-101 | The durable intent and quota record is unreadable, invalid, or has an unknown version. Quota is not reset. |
+| E-RUN-102 | The runner could not atomically update its durable intent and quota record. |
+| E-RUN-104 | A previous start has an unknown outcome. It remains charged against quota and the role observes its cooldown. |
+| E-RUN-105 | Doctor ignored a legacy flat OpenCode state file. |
+| E-RUN-106 | OpenCode process identity or state could not be verified. |
+| E-RUN-107 | The adapter session was lost after restart. The runner counts a failure. |

@@ -340,7 +340,7 @@ impl DriveFixture {
     }
 
     fn command(&self, action: &str) -> std::process::Command {
-        let mut command = if action == "doctor" {
+        let mut command = if matches!(action, "doctor" | "direct-run") {
             std::process::Command::new(env!("CARGO_BIN_EXE_hboard-runner"))
         } else {
             let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"));
@@ -353,7 +353,11 @@ impl DriveFixture {
         )
         .unwrap();
         command
-            .arg(action)
+            .arg(if action == "direct-run" {
+                "run"
+            } else {
+                action
+            })
             .env("HOME", &self.home)
             .env("PL120_QUEUE", &self.queue_token)
             .env("PL120_MCP", &self.mcp_token)
@@ -397,7 +401,7 @@ impl DriveFixture {
     }
 
     fn log(&self) -> String {
-        std::fs::read_to_string(self.home.join(".hboard/runner.log")).unwrap_or_default()
+        std::fs::read_to_string(self.home.join(".hboard/runner/runner.log")).unwrap_or_default()
     }
 
     async fn until(&self, label: &str) {
@@ -555,7 +559,10 @@ async fn runner_run_opencode_writes_exact_permissions_for_each_role() {
         fixture.start();
         fixture.until("ended done").await;
         let body: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(fixture.home.join(".hboard-opencode.json")).unwrap(),
+            &std::fs::read(fixture.home.join(format!(
+                ".hboard/runner/opencode.instance.alpha.{role}.config.json"
+            )))
+            .unwrap(),
         )
         .unwrap();
         let mut expected = serde_json::Map::new();
@@ -590,7 +597,9 @@ async fn runner_run_opencode_reloads_permissions_after_role_edit() {
     fixture.install_opencode(&daemon);
     fixture.opencode_case(serde_json::json!({}));
     let roles = fixture.home.join(".hboard/roles.yaml");
-    let config = fixture.home.join(".hboard-opencode.json");
+    let config = fixture
+        .home
+        .join(".hboard/runner/opencode.instance.alpha.builder.config.json");
     std::fs::write(
         &roles,
         "roles: {builder: {skill: skills/example, tools: [write]}}",
@@ -669,7 +678,10 @@ async fn runner_run_rejects_agent_scope_before_opencode_and_redacts_canaries() {
         assert!(!String::from_utf8_lossy(&out.stdout).contains(token));
         assert!(!String::from_utf8_lossy(&out.stderr).contains(token));
     }
-    assert!(!fixture.home.join(".hboard-opencode.json").exists());
+    assert!(!fixture
+        .home
+        .join(".hboard/runner/opencode.instance.alpha.builder.config.json")
+        .exists());
     fixture.check_files(&fixture.home);
 }
 
@@ -683,7 +695,8 @@ async fn runner_opencode_domains_state_and_doctor() {
         fixture.install_opencode(&daemon);
         let root = fixture.home.join(".hboard");
         let path = root.join("runner.yaml");
-        let state = root.join("opencode.instance.alpha.builder.json");
+        let runtime = root.join("runner");
+        let state = runtime.join("opencode.instance.alpha.builder.json");
         let config = std::fs::read_to_string(&path)
             .unwrap()
             .replace(
@@ -726,6 +739,10 @@ async fn runner_opencode_domains_state_and_doctor() {
         };
         let before = files();
         doctor(&fixture, 0, &["configuration valid", "server absent"]);
+        let legacy = root.join("opencode.instance.alpha.builder.json");
+        std::fs::write(&legacy, "ignored even when malformed").unwrap();
+        doctor(&fixture, 1, &["E-RUN-105", "server absent"]);
+        std::fs::remove_file(legacy).unwrap();
         let roles = root.join("roles.yaml");
         let declaration = std::fs::read(&roles).unwrap();
         std::fs::write(&roles, "roles: {}").unwrap();
@@ -763,6 +780,120 @@ async fn runner_opencode_domains_state_and_doctor() {
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
         doctor(&fixture, 1, &["E-RUN-085"]);
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_charges_uncertain_intent_and_refuses_corrupt_quota() {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    let daemon = start_two_projects().await;
+    let mut fixture = DriveFixture::new(&daemon, "fake", 1);
+    drive_work(&daemon);
+    let runtime = fixture.home.join(".hboard/runner");
+    let intents = runtime.join("intents");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&intents)
+        .unwrap();
+    let path = intents.join("instance.builder.json");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(&path, serde_json::json!({
+        "version": 1, "id": 42, "at": at, "state": "starting",
+        "counts": {"day": at / 86400, "starts": 1, "failures": 0, "retry_at": 0, "last_start": at}
+    }).to_string()).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    fixture.start();
+    fixture.until("E-RUN-104").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!fixture.log().contains(" started"));
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["counts"]["starts"], 1);
+    assert_eq!(state["outcome"], "unknown");
+    assert!(fixture.command("stop").status().unwrap().success());
+    fixture.finish().await;
+    std::fs::write(&path, "corrupt").unwrap();
+    let output = fixture.command("run").output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E-RUN-101"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "corrupt");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_adopts_open_code_after_sigkill_without_replay() {
+    let daemon = start_two_projects().await;
+    let mut fixture = DriveFixture::new(&daemon, "opencode", 1);
+    fixture.install_opencode(&daemon);
+    fixture.opencode_case(serde_json::json!({"events": "silent"}));
+    drive_work(&daemon);
+    fixture.child = Some(
+        fixture
+            .command("direct-run")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    fixture.until(" started").await;
+    let state = fixture
+        .home
+        .join(".hboard/runner/opencode.instance.alpha.builder.json");
+    let original = std::fs::read(&state).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    struct ServerCleanup(u64);
+    impl Drop for ServerCleanup {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-TERM", &self.0.to_string()])
+                .status();
+        }
+    }
+    let _server = ServerCleanup(value["pid"].as_u64().unwrap());
+    let mut first = fixture.child.take().unwrap();
+    first.kill().unwrap();
+    assert!(!first.wait().unwrap().success());
+    fixture.start();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !fixture.log().contains("OpenCode session adopted") {
+            if fixture
+                .child
+                .as_mut()
+                .unwrap()
+                .try_wait()
+                .unwrap()
+                .is_some()
+            {
+                let result = fixture.child.take().unwrap().wait_with_output().unwrap();
+                panic!("restarted runner exited: {result:?}");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("missing adoption: {}", fixture.log()));
+    assert_eq!(std::fs::read(&state).unwrap(), original);
+    assert_eq!(fixture.log().matches(" started").count(), 1);
+    let requests = std::fs::read_to_string(fixture.home.join("requests")).unwrap();
+    assert_eq!(
+        requests
+            .lines()
+            .filter(|line| *line == "create_session")
+            .count(),
+        1
+    );
+    assert_eq!(
+        requests
+            .lines()
+            .filter(|line| *line == "/session/ses_fake/prompt_async")
+            .count(),
+        1
+    );
+    assert!(fixture.command("stop").status().unwrap().success());
+    fixture.finish().await;
 }
 
 #[cfg(unix)]

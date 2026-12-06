@@ -163,6 +163,15 @@ async fn mapping_checks(
     let name = display_name(instance_name);
     for (project, role, cwd) in config.opencode_roles(instance_name) {
         let state_path = opencode::state::path(root, instance_name, project, role);
+        let legacy = opencode::state::legacy_path(root, instance_name, project, role);
+        if std::fs::symlink_metadata(legacy).is_ok() {
+            checks.push(check(
+                Level::Warn,
+                format!(
+                    "runner {name} {project}/{role}: E-RUN-105: ignoring legacy OpenCode state"
+                ),
+            ));
+        }
         let (level, render) = if example_render(cwd, role, instance, state_path.clone()) {
             (Level::Ok, "OpenCode configuration valid")
         } else {

@@ -1519,3 +1519,32 @@ unreachable health (E-RUN-086), and unexpected status (E-RUN-088).
 The file is informational; an absent file means no discovered server. A
 stale file is reported, not repaired by doctor. It contains neither an
 OpenCode password nor any HBoard token and cannot be used to resume a session.
+
+## DN-250 — Private runner runtime
+
+Runner runtime data lives in `~/.hboard/runner/` (0700). The configuration
+and owner lock stay in `~/.hboard/`. Doctor warns about the old flat OpenCode
+state without using it. The daemon does not read runner runtime files.
+
+## DN-251 — Commit accounting with the start intent
+
+Store per-role quota and breaker state in the same versioned atomic record
+as the start intent. This avoids charging twice, or launching uncharged,
+after a crash between separate writes. The day is the Unix timestamp divided
+by 86400 (UTC). An unreadable record is not a fresh quota.
+
+## DN-252 — Reconcile against adapter state
+
+A `starting` intent is charged already and imposes the role's cooldown.
+The runner credential exposes counts, not leases. Reconciliation therefore
+uses the adapter's listed session, not a purported daemon lease lookup.
+Adoption does not create a session or send a prompt. The loopback password
+is derived from the agent credential and port, and never written to disk.
+
+## DN-253 — No signals to an adopted PID
+
+Compare the executable and process start time (two-second tolerance) before
+trying authenticated adoption. Never signal an adopted PID: this avoids a
+PID reuse race between the check and the signal. Clean stop aborts an
+adopted session through its authenticated API; the process record remains
+available for subsequent adoption.

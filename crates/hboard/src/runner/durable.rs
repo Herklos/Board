@@ -49,8 +49,14 @@ pub(super) struct Counts {
 #[serde(rename_all = "snake_case", tag = "state")]
 pub(super) enum Phase {
     Starting,
-    Started { session: String },
-    Ended { outcome: Outcome },
+    Started {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<(u32, u16)>,
+    },
+    Ended {
+        outcome: Outcome,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -84,8 +90,9 @@ impl Store {
         let refused = || io::Error::other("E-RUN-101");
         let intent = match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() && meta.permissions().mode() & 0o777 == 0o600 => {
-                let body = std::fs::read(&path).map_err(|_| refused())?;
-                let parsed: Intent = serde_json::from_slice(&body).map_err(|_| refused())?;
+                let body = std::fs::read(&path).map_err(|_redacted| refused())?;
+                let parsed: Intent =
+                    serde_json::from_slice(&body).map_err(|_redacted| refused())?;
                 if parsed.version != 1 {
                     return Err(refused());
                 }
@@ -119,8 +126,8 @@ impl Store {
 
     fn save(&self) -> io::Result<()> {
         let refused = || io::Error::other("E-RUN-102");
-        let bytes = serde_json::to_vec(&self.intent).map_err(|_| refused())?;
-        atomic(&self.path, &bytes).map_err(|_| refused())
+        let bytes = serde_json::to_vec(&self.intent).map_err(|_redacted| refused())?;
+        atomic(&self.path, &bytes).map_err(|_redacted| refused())
     }
 }
 

@@ -7,6 +7,15 @@ use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(in crate::runner) fn path(root: &Path, instance: &str, project: &str, role: &str) -> PathBuf {
+    legacy_path(&root.join("runner"), instance, project, role)
+}
+
+pub(in crate::runner) fn legacy_path(
+    root: &Path,
+    instance: &str,
+    project: &str,
+    role: &str,
+) -> PathBuf {
     let instance = if crate::runner::config::identifier(instance) {
         std::borrow::Cow::Borrowed(instance)
     } else {
@@ -17,19 +26,92 @@ pub(in crate::runner) fn path(root: &Path, instance: &str, project: &str, role: 
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct State {
-    pid: u32,
-    port: u16,
+pub(super) struct State {
+    pub(super) pid: u32,
+    pub(super) port: u16,
     started_at: u64,
     version: String,
 }
 
+pub(super) fn read_live(path: &Path) -> Result<Option<State>, Failure> {
+    let refused = |_| Failure::OpenCode("E-RUN-106");
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(refused(error)),
+    };
+    if !meta.is_file() || meta.permissions().mode() & 0o777 != 0o600 {
+        return Err(Failure::OpenCode("E-RUN-106"));
+    }
+    let body = std::fs::read(path).map_err(refused)?;
+    let state: State =
+        serde_json::from_slice(&body).map_err(|_redacted| Failure::OpenCode("E-RUN-106"))?;
+    let identity = path.with_extension("identity");
+    let expected = match std::fs::read_to_string(&identity) {
+        Ok(expected) => expected,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Failure::OpenCode("E-RUN-106"));
+        }
+        Err(error) => return Err(refused(error)),
+    };
+    if process(state.pid)?.is_some_and(|(started, executable)| {
+        started.abs_diff(state.started_at) <= 2 && executable == expected
+    }) {
+        return Ok(Some(state));
+    }
+    std::fs::remove_file(path).map_err(refused)?;
+    std::fs::remove_file(identity).map_err(refused)?;
+    Ok(None)
+}
+
+fn process(pid: u32) -> Result<Option<(u64, String)>, Failure> {
+    let refused = Failure::OpenCode("E-RUN-106");
+    if pid == 0 || pid > i32::MAX.unsigned_abs() {
+        return Ok(None);
+    }
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "etime=", "-o", "comm="])
+        .env_clear()
+        .output()
+        .map_err(|_redacted| refused)?;
+    if !output.status.success() && output.stdout.is_empty() && output.stderr.is_empty() {
+        return Ok(None);
+    }
+    if !output.status.success() {
+        return Err(refused);
+    }
+    let text = std::str::from_utf8(&output.stdout)
+        .map_err(|_redacted| refused)?
+        .trim();
+    let (elapsed, executable) = text.split_once(char::is_whitespace).ok_or(refused)?;
+    let (days, clock) = elapsed.split_once('-').unwrap_or(("0", elapsed));
+    let seconds = clock
+        .split(':')
+        .try_fold(0_u64, |total, part| {
+            let value = part.parse::<u64>().ok()?;
+            total.checked_mul(60)?.checked_add(value)
+        })
+        .ok_or(refused)?;
+    let age = days
+        .parse::<u64>()
+        .map_err(|_redacted| refused)?
+        .saturating_mul(86_400)
+        .saturating_add(seconds);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_redacted| refused)?
+        .as_secs();
+    Ok(Some((
+        now.saturating_sub(age),
+        executable.trim().to_owned(),
+    )))
+}
+
 pub(super) fn publish(path: &Path, pid: u32, port: u16) -> Result<(), Failure> {
     let refused = |_| Failure::OpenCode("E-RUN-073");
-    let started_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_redacted| Failure::OpenCode("E-RUN-073"))?
-        .as_secs();
+    let (started_at, executable) = process(pid)?.ok_or(Failure::OpenCode("E-RUN-073"))?;
+    super::super::durable::atomic(&path.with_extension("identity"), executable.as_bytes())
+        .map_err(refused)?;
     let state = State {
         pid,
         port,
@@ -112,5 +194,31 @@ pub(in crate::runner) async fn probe(
         reqwest::StatusCode::UNAUTHORIZED => Ok(Health::Protected),
         status if status.is_success() => Err("E-RUN-087"),
         _ => Err("E-RUN-088"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mismatched_executable_is_not_signalled() {
+        let path =
+            std::env::temp_dir().join(format!("pl117-state-{:016x}.json", rand::random::<u64>()));
+        let mut unrelated = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let result = publish(&path, unrelated.id(), 49152).and_then(|()| {
+            std::fs::write(path.with_extension("identity"), "different-executable")
+                .map_err(|_redacted| Failure::OpenCode("test fixture write"))?;
+            read_live(&path)
+        });
+        let still_alive = unrelated.try_wait().unwrap().is_none();
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        assert!(result.unwrap().is_none());
+        assert!(still_alive);
+        assert!(!path.exists());
     }
 }

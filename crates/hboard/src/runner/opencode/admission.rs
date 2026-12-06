@@ -95,6 +95,10 @@ impl<Q: QueueSource> QueueSource for GatedQueue<'_, '_, Q> {
 struct View<'a, 'adapter>(&'a RefCell<&'adapter mut OpenCode>);
 
 impl Adapter for View<'_, '_> {
+    fn server_endpoint(&self) -> Option<(u32, u16)> {
+        self.0.borrow().server_endpoint()
+    }
+
     fn id(&self) -> &'static str {
         "opencode"
     }

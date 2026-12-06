@@ -115,6 +115,6 @@ fn runner_stop_command_and_canary_diagnostic() {
     assert!(stopped.status.success());
     assert_eq!(stopped.stderr, empty);
     assert_eq!(stopped.stdout, empty);
-    assert!(config_dir.join("runner.stop").is_file());
+    assert!(config_dir.join("runner/runner.stop").is_file());
     std::fs::remove_dir_all(home).unwrap();
 }
