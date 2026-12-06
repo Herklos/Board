@@ -83,6 +83,141 @@ fn terminal(adapter: &mut OpenCode, session: &SessionRef) -> Status {
     }
 }
 
+thread_local! {
+    static NOW: std::cell::Cell<Instant> = std::cell::Cell::new(Instant::now());
+}
+
+fn lifecycle() -> Lifecycle {
+    Lifecycle {
+        now: || NOW.with(std::cell::Cell::get),
+        ..Lifecycle::default()
+    }
+}
+
+fn advance(seconds: u64) {
+    NOW.with(|now| now.set(now.get() + Duration::from_secs(seconds)));
+}
+
+#[test]
+fn on_demand_warmup_and_idle_stop_release_capacity() {
+    use super::super::{Clock, Event, Limits, QueueKey, QueueSource, RoleRunner};
+
+    #[derive(Default)]
+    struct Offer {
+        count: u64,
+        seen: u64,
+    }
+
+    impl QueueSource for Offer {
+        fn claimable(&mut self, _: &QueueKey, _: Duration) -> Result<u64, Failure> {
+            let seen = std::mem::replace(&mut self.seen, self.count);
+            Ok(if seen == self.count { 0 } else { self.count })
+        }
+
+        fn reoffer(&mut self, _: &QueueKey, _: Duration) -> Result<u64, Failure> {
+            self.seen = self.count;
+            Ok(self.count)
+        }
+    }
+
+    struct Time;
+    impl Clock for Time {
+        fn unix_seconds(&self) -> u64 {
+            1
+        }
+    }
+
+    let policy = lifecycle();
+    let first = Fixture::new(json!({}));
+    let second = Fixture::new(json!({}));
+    let waiting = Fixture::new(json!({}));
+    let mut a = first.adapter().with_lifecycle(policy.clone());
+    let mut b = second.adapter().with_lifecycle(policy.clone());
+    let mut c = DrivenAdapter::OpenCode(Box::new(waiting.adapter().with_lifecycle(policy)));
+    let mut role = RoleRunner::new(
+        QueueKey {
+            project: "fake".into(),
+            role: "executor".into(),
+            team: "fake".into(),
+            domains: vec![],
+            harness: "opencode".into(),
+            model_family: "local".into(),
+        },
+        waiting.root.clone(),
+        "Join and work the queue.".into(),
+        Limits {
+            daily_starts: 1,
+            cooldown_seconds: 10,
+            consecutive_failures: 1,
+        },
+    );
+    let mut queue = Offer::default();
+    let mut cycle = |offer| {
+        queue.count = offer;
+        c.tick(&mut role, &mut queue, &Time, || Ok(false), Duration::ZERO)
+            .unwrap()
+    };
+    a.maintain();
+    assert!(cycle(0).is_none());
+    assert!(!waiting.root.join("requests").exists());
+    let session = first.start(&mut a).unwrap();
+    second.start(&mut b).unwrap();
+    assert!(cycle(1).is_none());
+    assert!(cycle(1).is_none());
+    assert!(!waiting.root.join("requests").exists());
+    let journal = fs::read_to_string(waiting.root.join("runner.log")).unwrap();
+    assert_eq!(journal.lines().count(), 1);
+    assert!(journal.contains("E-RUN-090"));
+    let requests = fs::read_to_string(first.root.join("requests")).unwrap();
+    assert!(requests.contains("/config\n/mcp\n/event\n"));
+    assert!(matches!(terminal(&mut a, &session), Status::Done));
+    a.maintain();
+    advance(29);
+    a.maintain();
+    assert!(!first.root.join("runner.log").exists());
+    advance(1);
+    a.maintain();
+    let journal = fs::read_to_string(first.root.join("runner.log")).unwrap();
+    assert_eq!(journal.matches("rss_kib=").count(), 1);
+    advance(29);
+    a.maintain();
+    assert!(a.server.is_some());
+    advance(1);
+    a.maintain();
+    assert!(a.server.is_none());
+    assert_eq!(first.requests(&routes::abort("ses_fake")), 1);
+    let journal = fs::read_to_string(first.root.join("runner.log")).unwrap();
+    assert_eq!(journal.matches("rss_kib=").count(), 2);
+    assert!(matches!(cycle(1), Some(Event::Started)));
+    assert_eq!(first.start(&mut a).unwrap_err(), CAPACITY);
+    drop(b);
+    assert_eq!(first.start(&mut a).unwrap().0, session.0);
+    assert_eq!(first.requests(routes::CONFIG), 2);
+    for fixture in [&first, &second, &waiting] {
+        for file in fs::read_dir(&fixture.root).unwrap() {
+            let bytes = fs::read(file.unwrap().path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains(&fixture.token));
+        }
+    }
+}
+
+#[test]
+fn human_wait_keeps_server_past_idle_deadline() {
+    let fixture = Fixture::new(json!({"events": "question.asked"}));
+    let mut adapter = fixture.adapter().with_lifecycle(lifecycle());
+    let session = fixture.start(&mut adapter).unwrap();
+    assert!(matches!(
+        terminal(&mut adapter, &session),
+        Status::WaitingForHuman
+    ));
+    advance(600);
+    adapter.maintain();
+    assert!(adapter.server.is_some());
+    let journal = fs::read_to_string(fixture.root.join("runner.log")).unwrap();
+    assert_eq!(journal.matches("rss_kib=").count(), 1);
+    assert_eq!(fixture.requests(&routes::abort("ses_fake")), 0);
+}
+
 #[test]
 fn healthy_server_creates_session_and_requires_prompt_204() {
     let fixture = Fixture::new(json!({}));

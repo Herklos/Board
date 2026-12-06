@@ -1,4 +1,5 @@
 pub(super) const HEALTH: &str = "/global/health";
+pub(super) const CONFIG: &str = "/config";
 pub(super) const MCP: &str = "/mcp";
 pub(super) const SESSIONS: &str = "/session";
 pub(super) const STATUS: &str = "/session/status";

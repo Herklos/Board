@@ -235,6 +235,7 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | Step | Status | Evidence |
 |---|---|---|
 | PL-81 attach session adapter | done | `SessionAdapter` names the current connection mode. `GET /v1/agents` emits `session_adapter: "attach"` immediately after `loop`. DN-111. |
+| PL-91 OpenCode on-demand servers | done | Shared admission cap, no-model warmup and MCP check, monotonic idle stop, human-wait preservation, and rate-limited RSS. Fake-server tests and shared-lock gate passed. DN-240 through DN-244. |
 
 ## Agent telemetry (WO-37)
 

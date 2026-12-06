@@ -521,6 +521,8 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | Aggregate authorization and routing | role_bearer_gets_403, aggregate_does_not_expose_credentials, acting_uses_the_items_own_project | Owner guard, canary scan, wrong-project refusal and fresh removal after approval |
 | Aggregate cost and full daemon probe | five_project_inbox_cost_is_bounded, real_daemon_three_projects_every_kind | 1,500 items under three seconds and a real three-project union |
 | PL-81 session adapter parsing, wire order and storage naming | `session_adapter_round_trips`, `joined_sessions_expose_attach_in_wire_order` | Typed rejection, string serde, two joined harnesses and settings collision guard |
+| PL-91 OpenCode admission, warmup, idle stop and RSS | `on_demand_warmup_and_idle_stop_release_capacity` | No launch without an offer; config before MCP; unchanged offer retries without consuming quota; idle stop aborts and releases a slot; RSS is rate-limited; canary absent from fixture files |
+| PL-91 OpenCode human wait | `human_wait_keeps_server_past_idle_deadline` | Injected time crosses the idle deadline without stopping or aborting the live session |
 
 ## WO-35
 

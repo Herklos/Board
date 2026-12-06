@@ -35,7 +35,7 @@ Not seen, because no key was set: a real provider, how a denied or pending permi
 
 1. **Classic routes only**, behind one module of route names. The `/api/...` surface is not used until its parity is shown (PL-87 recommendation).
 2. **Version pinned exactly** to `1.19.6` at first. `hboard doctor` reports the server version and the adapter refuses another until someone has run the probe against it. A later range `>=1.19.6,<1.20.0` is a candidate, one patch at a time.
-3. **One server per role instance, started on demand and stopped when idle.** Memory per server is too high to keep one per role running all day. The runner starts the server when the queue has work for that role, and stops it after a quiet period (default 10 minutes, configurable). The first request on a new directory can take a minute or more, so the runner warms a directory in the background right after start, and the wait is not counted as a failure.
+3. **One server per role instance, started on demand and stopped when idle.** Memory per server is too high to keep one per role running all day. The runner starts the server when the queue has work for that role, and stops it after a quiet period (default 60 seconds, configurable). The first request on a new directory can take a minute or more, so the role's worker warms the directory before prompting while other workers can proceed independently. Warmup in progress does not count as a failure.
 4. **No unattended `ask`.** The runner renders the role's grants into explicit `allow` and `deny` rules. A pending permission that still appears is denied through `POST /permission/{id}/reply` and recorded.
 5. **Raw HTTP from Rust.** A thin client in the `hboard` crate over the classic OpenAPI. No TypeScript SDK, no new runtime, and, if the existing HTTP and SSE code can be reused, no new crate.
 6. **The runner is where this lives.** The daemon and the web app never start OpenCode. This is unchanged from plans 09 to 11.
@@ -60,7 +60,7 @@ Not seen, because no key was set: a real provider, how a denied or pending permi
 3. It creates a session and sends the fixed initial text (role name, "join and work the queue", nothing else) with `prompt_async`.
 4. It follows `/event`. While the session is busy it does nothing. On `session.idle` it asks the queue endpoint again: work left means a fixed re-prompt text; no work means the session ends and the idle timer starts.
 5. On `/event` EOF or error it reconnects with backoff, then reconciles against `GET /session/{id}` and the message list before deciding anything. It never assumes the session ended because the stream did.
-6. When the idle timer runs out, or the kill switch is set, or a cap is hit, the runner aborts any busy session, stops the server and removes its temporary files.
+6. When the idle timer runs out, the adapter aborts the last session and stops and reaps the server. An active session, including one waiting for a human, does not accrue idle time. When the server cap is full, an eligible role waits without counting a failure; the runner does not evict an active server.
 7. A crashed server is restarted in the same directory; the old session is continued if the daemon still shows its lease, otherwise a new session starts. A lease the runner left behind is released by the daemon's own sweeper.
 
 PL-88 implements adoption of a single matching session without replaying
@@ -89,7 +89,16 @@ driving work until its queue integration lands.
 - OpenAI sign-in through community plugins is not used by HBoard. Not allowed as a configuration.
 - The check must not trust the model name in the request. It uses the provider field OpenCode reports for the session. That field is not yet known (PL-87 question 8).
 
-### Configuration (proposed)
+### Server lifecycle settings
+
+PL-91 reads two owner-local runner environment settings:
+`HBOARD_OPENCODE_IDLE_SECONDS` (default 60, range 5–86400) and
+`HBOARD_OPENCODE_MAX_SERVERS` (default 2, range 1–64). The cap is shared by
+all roles in one runner process. Warmup is `GET /config` followed by
+`GET /mcp`; it sends no prompt. The runner journal records server RSS in
+KiB by PID, at most once per 30 seconds per server.
+
+### Instance configuration (proposed)
 
 In `~/.hboard/runner.yaml`, one entry per instance (a role and the domains it serves):
 
@@ -99,7 +108,6 @@ In `~/.hboard/runner.yaml`, one entry per instance (a role and the domains it se
   adapter: opencode
   billing: api_key          # api_key | subscription | local
   model: anthropic/claude-sonnet-4-5
-  idle_stop_minutes: 10
   max_runs_per_day: 20
 ```
 

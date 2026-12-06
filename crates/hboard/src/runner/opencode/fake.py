@@ -74,6 +74,8 @@ class Fixture(BaseHTTPRequestHandler):
         record(self.path)
         if self.path == "/global/health":
             self.result({"healthy": True, "version": case.get("version", "1.19.6")})
+        elif self.path == "/config":
+            self.result({})
         elif self.path == "/mcp":
             self.result({"hboard": {"status": case.get("mcp", "connected")}})
         elif self.path == "/session":

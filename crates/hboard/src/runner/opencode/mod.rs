@@ -1,5 +1,6 @@
 //! `OpenCode` classic HTTP client and one server per owner-local role instance.
 
+mod admission;
 mod routes;
 #[cfg(test)]
 mod tests;
@@ -9,12 +10,15 @@ use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{json, Value};
 
 use super::{Adapter, Billing, Capabilities, Failure, SessionRef, StartSpec, Status};
+pub(super) use admission::DrivenAdapter;
 
 /// `OpenCode` version verified by the PL-87 probe.
 pub const VERSION: &str = "1.19.6";
@@ -30,6 +34,72 @@ const JOURNAL: Failure = Failure::OpenCode("E-RUN-036 OpenCode permission journa
 const RECOVERY: Failure = Failure::OpenCode("E-RUN-037 OpenCode session recovery is ambiguous");
 const TIMEOUT: Duration = Duration::from_secs(120);
 const TICK: Duration = Duration::from_millis(100);
+const CAPACITY: Failure = Failure::OpenCode("E-RUN-090 OpenCode waiting for server capacity");
+const LIFECYCLE_CONFIG: Failure =
+    Failure::OpenCode("E-RUN-091 OpenCode lifecycle configuration invalid");
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+pub(super) struct Lifecycle {
+    count: Arc<AtomicU32>,
+    limit: u32,
+    idle: Duration,
+    now: fn() -> Instant,
+}
+
+impl Default for Lifecycle {
+    fn default() -> Self {
+        Self {
+            count: Arc::default(),
+            limit: 2,
+            idle: Duration::from_secs(60),
+            now: Instant::now,
+        }
+    }
+}
+
+impl Lifecycle {
+    pub(super) fn from_env() -> Result<Self, Failure> {
+        fn bounded(key: &str, default: u32, min: u32, max: u32) -> Result<u32, Failure> {
+            match std::env::var(key) {
+                Ok(value) => value
+                    .parse()
+                    .ok()
+                    .filter(|n| (min..=max).contains(n))
+                    .ok_or(LIFECYCLE_CONFIG),
+                Err(std::env::VarError::NotPresent) => Ok(default),
+                Err(_) => Err(LIFECYCLE_CONFIG),
+            }
+        }
+        Ok(Self {
+            limit: bounded("HBOARD_OPENCODE_MAX_SERVERS", 2, 1, 64)?,
+            idle: Duration::from_secs(u64::from(bounded(
+                "HBOARD_OPENCODE_IDLE_SECONDS",
+                60,
+                5,
+                86400,
+            )?)),
+            ..Self::default()
+        })
+    }
+
+    fn acquire(&self) -> Result<Slot, Failure> {
+        self.count
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < self.limit).then_some(n + 1)
+            })
+            .map_err(|_occupied| CAPACITY)?;
+        Ok(Slot(Arc::clone(&self.count)))
+    }
+}
+
+struct Slot(Arc<AtomicU32>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// An already-rendered, ordered rule. Later `OpenCode` rules take precedence.
 #[derive(Clone, Copy, Debug)]
@@ -106,6 +176,11 @@ pub struct OpenCode {
     session: Option<String>,
     idle: Option<String>,
     stopped: bool,
+    lifecycle: Lifecycle,
+    idle_since: Option<Instant>,
+    sampled_at: Option<Instant>,
+    waiting_for_slot: bool,
+    reserved: Option<Arc<Slot>>,
 }
 
 impl fmt::Debug for OpenCode {
@@ -116,6 +191,7 @@ impl fmt::Debug for OpenCode {
 
 struct Server {
     child: Option<Child>,
+    started_at: Instant,
     client: Client,
     base: String,
     password: String,
@@ -124,6 +200,7 @@ struct Server {
     reconnect_at: Instant,
     reconcile: bool,
     waiting_for_human: bool,
+    slot: Arc<Slot>,
 }
 
 impl Drop for Server {
@@ -158,7 +235,68 @@ impl OpenCode {
             session: None,
             idle: None,
             stopped: false,
+            lifecycle: Lifecycle::default(),
+            idle_since: None,
+            sampled_at: None,
+            waiting_for_slot: false,
+            reserved: None,
         })
+    }
+
+    pub(super) fn with_lifecycle(mut self, lifecycle: Lifecycle) -> Self {
+        self.lifecycle = lifecycle;
+        self
+    }
+
+    fn log(&self, message: &str) {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.settings.journal)
+        {
+            let _ = writeln!(file, "{message}");
+        }
+    }
+
+    fn acquire(&mut self) -> Result<Arc<Slot>, Failure> {
+        match self.lifecycle.acquire() {
+            Ok(slot) => {
+                self.waiting_for_slot = false;
+                Ok(Arc::new(slot))
+            }
+            Err(reason) => {
+                if !self.waiting_for_slot {
+                    let id = &self.settings.id;
+                    let role = if !id.contains(&self.settings.hboard_token)
+                        && id.len() <= 128
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    {
+                        id.as_str()
+                    } else {
+                        "[redacted]"
+                    };
+                    self.log(&format!(
+                        "E-RUN-090 OpenCode waiting for server capacity role={role}"
+                    ));
+                    self.waiting_for_slot = true;
+                }
+                Err(reason)
+            }
+        }
+    }
+
+    fn reserve(&mut self) -> Result<(), Failure> {
+        let slot = if let Some(server) = &self.server {
+            // Hold the existing slot through the start, even if its process exits
+            // between admission and the adapter's process check.
+            Arc::clone(&server.slot)
+        } else {
+            self.acquire()?
+        };
+        self.reserved = Some(slot);
+        Ok(())
     }
 
     fn ensure_server(&mut self) -> Result<&mut Server, Failure> {
@@ -168,13 +306,61 @@ impl OpenCode {
             }
         }
         if self.server.is_none() {
-            let mut server = Server::launch(&self.settings)?;
+            let slot = match self.reserved.take() {
+                Some(slot) => slot,
+                None => self.acquire()?,
+            };
+            let mut server = Server::launch(&self.settings, slot, (self.lifecycle.now)())?;
             self.runtime.block_on(server.ready())?;
             self.runtime.block_on(server.connect())?;
             server.reconcile = self.session.is_some();
             self.server = Some(server);
+            self.idle_since = Some((self.lifecycle.now)());
+            self.sampled_at = None;
         }
         self.server.as_mut().ok_or(LAUNCH)
+    }
+    fn maintain(&mut self) {
+        let now = (self.lifecycle.now)();
+        let Some(server) = self.server.as_ref() else {
+            return;
+        };
+        let Some(pid) = server.child.as_ref().map(Child::id) else {
+            return;
+        };
+        let idle_stop = self.session.is_none()
+            && self
+                .idle_since
+                .is_some_and(|since| now.duration_since(since) >= self.lifecycle.idle);
+        let sample_baseline = self.sampled_at.unwrap_or(server.started_at);
+        if now.duration_since(sample_baseline) >= SAMPLE_INTERVAL
+            || (idle_stop && self.sampled_at.is_none())
+        {
+            self.sampled_at = Some(now);
+            let rss = Command::new("/bin/ps")
+                .args(["-o", "rss=", "-p", &pid.to_string()])
+                .env_clear()
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| String::from_utf8(output.stdout).ok())
+                .and_then(|text| text.trim().parse::<u64>().ok());
+            if let Some(rss) = rss {
+                self.log(&format!("OpenCode server pid={pid} rss_kib={rss}"));
+            } else {
+                self.log(&format!("E-RUN-092 OpenCode RSS unavailable pid={pid}"));
+            }
+        }
+        if idle_stop {
+            if let Some(id) = self.idle.clone() {
+                let _ = self.stop(&SessionRef(id));
+            } else {
+                self.server = None;
+            }
+            self.log(&format!("OpenCode server idle stop pid={pid}"));
+        }
     }
 }
 
@@ -265,6 +451,7 @@ impl Adapter for OpenCode {
             .block_on(server.observe(&session.0, &self.settings.journal))?;
         if matches!(status, Status::Done | Status::Failed(_)) {
             self.idle = self.session.take();
+            self.idle_since = Some((self.lifecycle.now)());
             server.reconcile = false;
         }
         Ok(status)
@@ -277,17 +464,23 @@ impl Adapter for OpenCode {
     }
 
     fn stop(&mut self, session: &SessionRef) -> Result<(), Failure> {
-        self.interrupt(session)?;
-        let server = self.server.as_mut().ok_or(LAUNCH)?;
+        if self.idle.as_deref() != Some(&session.0) {
+            self.check_session(session)?;
+        }
+        let mut server = self.server.take().ok_or(LAUNCH)?;
+        let aborted = self.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), server.abort(&session.0))
+                .await
+                .map_err(|_elapsed| TRANSPORT)?
+        });
         if let Some(child) = &mut server.child {
             if child.try_wait().map_err(|_redacted| LAUNCH)?.is_none() {
                 child.kill().map_err(|_redacted| LAUNCH)?;
             }
             child.wait().map_err(|_redacted| LAUNCH)?;
         }
-        self.server = None;
-        self.stopped = true;
-        Ok(())
+        self.stopped = self.session.is_some();
+        aborted
     }
 }
 
@@ -366,7 +559,12 @@ fn write_config(settings: &Settings) -> Result<PathBuf, Failure> {
 }
 
 impl Server {
-    fn new(port: u16, password: String) -> Result<Self, Failure> {
+    fn new(
+        port: u16,
+        password: String,
+        slot: Arc<Slot>,
+        started_at: Instant,
+    ) -> Result<Self, Failure> {
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -375,6 +573,7 @@ impl Server {
             .map_err(|_redacted| TRANSPORT)?;
         Ok(Self {
             child: None,
+            started_at,
             client,
             base: format!("http://127.0.0.1:{port}"),
             password,
@@ -383,13 +582,19 @@ impl Server {
             reconnect_at: Instant::now(),
             reconcile: false,
             waiting_for_human: false,
+            slot,
         })
     }
 
-    fn launch(settings: &Settings) -> Result<Self, Failure> {
+    fn launch(settings: &Settings, slot: Arc<Slot>, started_at: Instant) -> Result<Self, Failure> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_redacted| LAUNCH)?;
         let port = listener.local_addr().map_err(|_redacted| LAUNCH)?.port();
-        let mut server = Self::new(port, hex::encode(rand::random::<[u8; 32]>()))?;
+        let mut server = Self::new(
+            port,
+            hex::encode(rand::random::<[u8; 32]>()),
+            slot,
+            started_at,
+        )?;
         let config = write_config(settings)?;
         drop(listener);
         server.child = Some(
@@ -483,6 +688,8 @@ impl Server {
             }
             tokio::time::sleep(TICK).await;
         }
+        // Load directory configuration without exposing the response or creating a turn.
+        Self::checked(self.request(Method::GET, routes::CONFIG).timeout(TIMEOUT)).await?;
         let mcp = self.get(routes::MCP).await?;
         if mcp.get("hboard").and_then(|item| string(item, "status")) != Some("connected") {
             return Err(MCP_ERROR);

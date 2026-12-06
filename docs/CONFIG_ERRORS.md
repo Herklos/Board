@@ -145,4 +145,7 @@ URLs, or parser details.
 | E-RUN-053 | The runner could not check the stop marker or append its lifecycle journal. |
 | E-RUN-054 | The adapter did not confirm session termination during shutdown. |
 | E-RUN-055 | OpenCode requires a resolvable, dedicated working directory per role and a resolvable runner executable path. |
+| E-RUN-090 | OpenCode server capacity is full. The role rechecks the queue without counting a failure. |
+| E-RUN-091 | OpenCode lifecycle settings are invalid. Set the server limit to 1–64 and idle seconds to 5–86400. |
+| E-RUN-092 | OpenCode server RSS could not be sampled. The runner continues without the measurement. |
 | E-RUN-056 | A role worker could not start or join. |

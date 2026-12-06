@@ -1300,9 +1300,10 @@ The writer runs before OpenCode starts. No prelaunch role snapshot, session
 bootstrap, or required-credential profile is wired into the adapter at this
 base. A caller without a role listing gets the floor of DN-220, which lets the
 agent join and work the loop but not submit, verify, coordinate or propose.
-The runner can compute the listing before launch from the role's `roles.yaml`
-(it already reads it, E-RUN-007); that wiring belongs to PL-91. The HBoard MCP
-environment keeps only the two existing environment references.
+The runner can compute the listing before launch from
+`<role-worktree>/.hboard/roles.yaml` (it already reads this file, E-RUN-007);
+that wiring belongs to PL-121. The HBoard MCP environment keeps only the two
+existing environment references.
 
 ## DN-224 — Verify the bytes and the grant direction
 
@@ -1382,3 +1383,42 @@ Rebuild stages both executables, checks their identity, and keeps a complete pre
 ## DN-229 — Port-free packaging checks
 
 The static checks cover script references, archive contents, modes and manifest tamper detection without starting the daemon. `n7_packaging` assertions compile but are not run; `scripts/verify.sh` is also not run because port 7878 belongs to the owner's daemon.
+
+## DN-240 — OpenCode admission follows queue offers
+
+The runner constructs adapters without children. A positive queue offer
+reserves a slot from the shared runner-wide pool (default two) before
+counting a start. The lease lasts through child reaping, including failed
+startup. The OpenCode worker wrapper turns E-RUN-090 into a deferral before
+the generic role loop counts a start or failure. Deferred roles recheck
+even unchanged queue offers because the initial poll advanced the cursor.
+
+## DN-241 — Warm without a model turn
+
+After health and version checks, `GET /config` loads directory configuration
+without retaining or logging its response. `GET /mcp` must then report
+`hboard` connected before session creation or prompting.
+
+## DN-242 — Idle and active sessions are distinct
+
+An idle timeout defaults to 60 seconds with a five-second minimum. A live
+session, including one waiting for human input, cannot expire. Idle stop
+uses the adapter's stop operation; even if abort fails, the child is
+terminated and reaped. The in-memory idle session ID survives an idle stop
+so the next eligible turn can reuse it without running crash recovery.
+
+## DN-243 — Sample only resident memory
+
+The journal records the server PID and numeric RSS in KiB at most once
+every 30 seconds. The first sample is due at 30 seconds or just before an
+earlier idle stop. Sampling reads only the server process (not descendants)
+and uses no inherited environment or command-line fields.
+
+## DN-244 — Lifecycle settings and injected time
+
+The worker setup in `drive.rs` shares one policy across all OpenCode
+instances and calls the wrapper for its tick, maintenance and shutdown
+adapter access. The wrapper leaves generic role limits unchanged. The
+policy validates `HBOARD_OPENCODE_IDLE_SECONDS` (5–86400) and
+`HBOARD_OPENCODE_MAX_SERVERS` (1–64). Production deadlines use monotonic
+time; lifecycle tests inject it independently of transport timeouts.

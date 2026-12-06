@@ -53,7 +53,7 @@ impl Adapter for Fake {
 struct Worker {
     role: RoleRunner,
     queue: HttpQueue,
-    adapter: Box<dyn Adapter + Send>,
+    adapter: opencode::DrivenAdapter,
 }
 
 impl Worker {
@@ -69,6 +69,7 @@ impl Worker {
     fn drive(&mut self, owner: &OwnerRun, stop: &AtomicBool) -> io::Result<()> {
         let marker = owner.root.join("runner.stop");
         while !stop.load(Ordering::Relaxed) {
+            self.adapter.maintain();
             if marker
                 .try_exists()
                 .map_err(|_redacted| error("E-RUN-053"))?
@@ -87,9 +88,9 @@ impl Worker {
             }
             if !stop.load(Ordering::Relaxed) {
                 if let Some(event) = self
-                    .role
-                    .tick_until(
-                        self.adapter.as_mut(),
+                    .adapter
+                    .tick(
+                        &mut self.role,
                         &mut self.queue,
                         &WallClock,
                         || {
@@ -119,12 +120,13 @@ impl Worker {
             return Ok(());
         };
         let logged = self.record(owner, Event::StopRequested);
-        let _ = self.adapter.interrupt(&session);
-        let _ = self.adapter.stop(&session);
+        let adapter = self.adapter.as_mut();
+        let _ = adapter.interrupt(&session);
+        let _ = adapter.stop(&session);
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             if matches!(
-                self.adapter.status(&session),
+                adapter.status(&session),
                 Ok(Status::Done | Status::Failed(_))
             ) {
                 return logged;
@@ -167,11 +169,12 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
     }
     let mut directories = std::collections::BTreeSet::new();
     let mut workers = Vec::new();
+    let lifecycle = opencode::Lifecycle::from_env();
     for (name, role) in plan.roles {
         let instance = plan.adapters.get(&name).ok_or_else(|| error("E-RUN-050"))?;
-        let adapter: Box<dyn Adapter + Send> =
+        let adapter: opencode::DrivenAdapter =
             if instance.kind.as_deref().unwrap_or(&name) == "fake" {
-                Box::new(Fake)
+                opencode::DrivenAdapter::Other(Box::new(Fake))
             } else {
                 let token = instance
                     .secret_env
@@ -191,7 +194,7 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
                     return Err(error("E-RUN-055"));
                 }
                 let binary = std::env::current_exe().map_err(|_redacted| error("E-RUN-055"))?;
-                Box::new(
+                opencode::DrivenAdapter::OpenCode(Box::new(
                     opencode::OpenCode::new(opencode::Settings {
                         id: name,
                         cwd: role.cwd.clone(),
@@ -204,8 +207,9 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
                         billing: instance.billing_mode().map_err(error)?,
                         rules: Vec::new(),
                     })
+                    .and_then(|adapter| Ok(adapter.with_lifecycle(lifecycle.clone()?)))
                     .map_err(|reason| error(reason.queue_code()))?,
-                )
+                ))
             };
         workers.push(Worker {
             role,
