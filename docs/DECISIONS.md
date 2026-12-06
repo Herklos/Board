@@ -1702,3 +1702,14 @@ or count the probe as a live adapter run. Resolve the wire-format mismatch
 under a separate implementation task and re-run phase A before any restart
 or PL-113 qualification. See [PL-112](notes/PL-112-t3-run.md).
 
+
+## DN-269 — Accept one optional leading `v` on the T3 build pin
+
+Use the unprefixed build observed by PL-112 as the canonical pin. Apply
+one comparison to MCP `serverInfo.version` and the configured pin in drive
+and doctor: strip at most one lowercase leading `v`, then require exact
+string equality. This preserves existing prefixed configuration without
+accepting different dates, build numbers, or other spelling changes.
+Keep the MCP protocol pin separate and omit rejected values from diagnostics.
+DN-268 records the original failure; re-run PL-112 phase A before a restart
+or PL-113 qualification. The wire value is not independent binary provenance.

@@ -20,7 +20,11 @@ pub(super) const BUILD: &str = "E-RUN-127";
 const PROTOCOL: &str = "E-RUN-128";
 const CONTROL: &str = "E-RUN-129";
 pub(super) const LOST: &str = "E-RUN-130";
-pub(super) const PINNED_BUILD: &str = "v0.1.14-nightly.20261205.5748";
+pub(super) const PINNED_BUILD: &str = "0.1.14-nightly.20261205.5748";
+
+pub(super) fn build_matches(candidate: &str) -> bool {
+    candidate.strip_prefix('v').unwrap_or(candidate) == PINNED_BUILD
+}
 const PINNED_PROTOCOL: &str = "2025-06-18";
 
 #[derive(Clone, Copy, Debug)]
@@ -151,10 +155,10 @@ impl Connection {
         {
             return Err(PROTOCOL);
         }
-        if body
+        if !body
             .pointer("/result/serverInfo/version")
             .and_then(Value::as_str)
-            != Some(PINNED_BUILD)
+            .is_some_and(build_matches)
         {
             return Err(BUILD);
         }

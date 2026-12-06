@@ -298,10 +298,11 @@ The disposable profile had no active, authenticated Cursor provider, so no threa
 
 ## Things I could not verify
 
-PL-112 phase A is blocked before launch: live MCP reports the pinned build
-without the `v` prefix required by the runner's literal comparison. See the
-[run report](../notes/PL-112-t3-run.md). PL-113 still depends on a successful
-live qualification, including project-local agent credential delivery.
+The initial PL-112 phase A run was blocked before launch by the build prefix
+mismatch (DN-268; see the [run report](../notes/PL-112-t3-run.md)). Re-run
+phase A with the DN-269 fix before testing restart recovery. PL-113 still
+depends on successful live qualification, including project-local agent
+credential delivery.
 
 - Everything under "Hard parts" for T3 Code, notably environment and MCP passthrough to a thread and Stop hooks under the Agent SDK.
 - What Supervised mode asks a human to approve.

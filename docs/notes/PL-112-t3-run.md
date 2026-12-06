@@ -22,7 +22,10 @@ Neither test process was started; no T3 project or thread, HBoard role,
 agent token, or live lease was created. Project-local MCP delivery,
 join/claim/submit, idle and re-prompt, actual interruption, and all runner
 limits remain unverified. No canary was injected or counted. No T3 restart,
-post-restart recovery, or final cleanup took place. The read-only pairing
-code was exchanged and the bearer discarded from process memory without
-server-side revocation; the OAuth client registration remains unverified
-for cleanup. No global settings or existing threads were changed.
+post-restart recovery, or final cleanup took place during the run. The thread
+exchanged the read-only pairing code and discarded the bearer without
+revoking it. The operator later revoked the read-only session using the
+session revocation command. No HTTP 401 was verified because the bearer
+value was no longer available. Five inert OAuth client registrations remain
+on the owner's T3 server; their bearers have been revoked. No global settings
+or existing threads were changed during the run.

@@ -408,7 +408,7 @@ fn t3_adapter(
     if instance
         .version_pin
         .as_deref()
-        .is_some_and(|pin| pin != super::t3::PINNED_BUILD)
+        .is_some_and(|pin| !super::t3::build_matches(pin))
     {
         return Err(error(super::t3::BUILD));
     }
@@ -437,4 +437,41 @@ fn t3_adapter(
     Ok(opencode::DrivenAdapter::Other(Box::new(
         super::t3::T3::new(name, connection, target, billing),
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{config, t3_adapter, BTreeMap};
+    use crate::runner::t3;
+
+    fn assert_configured_build(pin: &str, expected: &str) {
+        let instance: config::Instance =
+            serde_yaml::from_str(&format!("url: 'http://127.0.0.1:1'\nversion_pin: '{pin}'"))
+                .unwrap();
+        let Err(error) = t3_adapter(&mut BTreeMap::new(), "fixture", &instance, "queue") else {
+            panic!("a drive fixture without a target must not construct an adapter");
+        };
+        assert_eq!(error.to_string(), expected);
+        assert!(!error.to_string().contains(pin));
+    }
+
+    #[test]
+    fn configured_build_without_v_is_accepted() {
+        assert_configured_build(t3::PINNED_BUILD, "E-RUN-131");
+    }
+
+    #[test]
+    fn configured_build_with_one_v_is_accepted() {
+        assert_configured_build(&format!("v{}", t3::PINNED_BUILD), "E-RUN-131");
+    }
+
+    #[test]
+    fn configured_build_with_two_vs_is_refused() {
+        assert_configured_build(&format!("vv{}", t3::PINNED_BUILD), t3::BUILD);
+    }
+
+    #[test]
+    fn configured_build_canary_is_refused_without_disclosure() {
+        assert_configured_build("pl112-drive-build-canary", t3::BUILD);
+    }
 }

@@ -221,7 +221,7 @@ fn t3_checks(instance: &config::Instance, checks: &mut Vec<Check>) {
     if instance
         .version_pin
         .as_deref()
-        .is_some_and(|pin| pin != t3::PINNED_BUILD)
+        .is_some_and(|pin| !t3::build_matches(pin))
     {
         checks.push(check(
             Level::Fail,
@@ -494,26 +494,44 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn t3_checks_build_pin_without_disclosing_mismatch() {
-        let mismatch = "pl111-configured-build-canary";
-        for (pin, differs) in [(t3::PINNED_BUILD, false), (mismatch, true)] {
-            let checks = t3_report(
-                T3_ORIGIN,
-                T3_TARGET,
-                pin,
-                T3_PAIRING_ENV,
-                ", billing: local",
-            )
-            .await;
-            assert_eq!(
-                checks
-                    .iter()
-                    .any(|c| c.level == Level::Fail && c.subject.starts_with("E-RUN-127:")),
-                differs
-            );
-            assert!(!report_text(&checks).contains(mismatch));
+    async fn assert_configured_build(pin: &str, differs: bool) {
+        let checks = t3_report(
+            T3_ORIGIN,
+            T3_TARGET,
+            pin,
+            T3_PAIRING_ENV,
+            ", billing: local",
+        )
+        .await;
+        assert_eq!(
+            checks
+                .iter()
+                .any(|c| c.level == Level::Fail && c.subject.starts_with("E-RUN-127:")),
+            differs
+        );
+        if differs {
+            assert!(!report_text(&checks).contains(pin));
         }
+    }
+
+    #[tokio::test]
+    async fn configured_build_without_v_is_accepted() {
+        assert_configured_build(t3::PINNED_BUILD, false).await;
+    }
+
+    #[tokio::test]
+    async fn configured_build_with_one_v_is_accepted() {
+        assert_configured_build(&format!("v{}", t3::PINNED_BUILD), false).await;
+    }
+
+    #[tokio::test]
+    async fn configured_build_with_two_vs_is_refused() {
+        assert_configured_build(&format!("vv{}", t3::PINNED_BUILD), true).await;
+    }
+
+    #[tokio::test]
+    async fn configured_build_canary_is_refused_without_disclosure() {
+        assert_configured_build("pl112-doctor-build-canary", true).await;
     }
 
     #[tokio::test]

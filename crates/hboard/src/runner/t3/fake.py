@@ -64,7 +64,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "jsonrpc": "2.0", "id": body["id"], "result": {
                         "protocolVersion": "bad" if fault == "protocol" else "2025-06-18",
                         "serverInfo": {
-                            "version": "bad" if fault == "build" else "v0.1.14-nightly.20261205.5748",
+                            "version": {
+                                "build": "pl112-server-build-canary",
+                                "build-v": "v0.1.14-nightly.20261205.5748",
+                                "build-vv": "vv0.1.14-nightly.20261205.5748",
+                                "build-date": "0.1.14-nightly.20261206.5748",
+                                "build-number": "0.1.14-nightly.20261205.5749",
+                                "build-empty": "",
+                            }.get(fault, "0.1.14-nightly.20261205.5748"),
                         },
                     },
                 }

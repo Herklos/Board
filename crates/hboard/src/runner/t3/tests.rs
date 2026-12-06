@@ -80,11 +80,46 @@ fn token_exchange_refusal_does_not_echo_verifier() {
     assert!(matches!(pair(&origin, CANARY, Access::Operate), Err(AUTH)));
 }
 
+fn initialize_with_build_fault(fault: &str) -> Result<(), &'static str> {
+    let (_server, origin) = server(false, fault);
+    pair(&origin, CANARY, Access::Read).unwrap().initialize()
+}
+
 #[test]
-fn unexpected_build_is_refused() {
-    let (_server, origin) = server(false, "build");
-    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
-    assert_eq!(connection.initialize(), Err(BUILD));
+fn server_build_without_v_is_accepted() {
+    assert_eq!(initialize_with_build_fault(""), Ok(()));
+}
+
+#[test]
+fn server_build_with_one_v_is_accepted() {
+    assert_eq!(initialize_with_build_fault("build-v"), Ok(()));
+}
+
+#[test]
+fn server_build_with_two_vs_is_refused() {
+    assert_eq!(initialize_with_build_fault("build-vv"), Err(BUILD));
+}
+
+#[test]
+fn server_build_with_other_date_is_refused() {
+    assert_eq!(initialize_with_build_fault("build-date"), Err(BUILD));
+}
+
+#[test]
+fn server_build_with_other_number_is_refused() {
+    assert_eq!(initialize_with_build_fault("build-number"), Err(BUILD));
+}
+
+#[test]
+fn empty_server_build_is_refused() {
+    assert_eq!(initialize_with_build_fault("build-empty"), Err(BUILD));
+}
+
+#[test]
+fn refused_server_build_is_not_disclosed() {
+    let error = initialize_with_build_fault("build").unwrap_err();
+    assert_eq!(error, BUILD);
+    assert!(!error.contains("pl112-server-build-canary"));
 }
 
 #[test]
