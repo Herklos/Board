@@ -149,3 +149,6 @@ URLs, or parser details.
 | E-RUN-091 | OpenCode lifecycle settings are invalid. Set the server limit to 1–64 and idle seconds to 5–86400. |
 | E-RUN-092 | OpenCode server RSS could not be sampled. The runner continues without the measurement. |
 | E-RUN-056 | A role worker could not start or join. |
+| E-RUN-070 | Instance domains are empty, malformed, or conflict with mapping domains. |
+| E-RUN-071 | The daemon did not confirm the requested agent scope. |
+| E-RUN-072 | The agent scope was confirmed, but the launcher cannot forward it. |

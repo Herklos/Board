@@ -102,7 +102,7 @@ impl Drop for Slot {
 }
 
 /// An already-rendered, ordered rule. Later `OpenCode` rules take precedence.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
     /// Permit the configured action.
     Allow,
@@ -181,6 +181,7 @@ pub struct OpenCode {
     sampled_at: Option<Instant>,
     waiting_for_slot: bool,
     reserved: Option<Arc<Slot>>,
+    reload_roles: bool,
 }
 
 impl fmt::Debug for OpenCode {
@@ -232,6 +233,7 @@ impl OpenCode {
             settings,
             runtime,
             server: None,
+            reload_roles: false,
             session: None,
             idle: None,
             stopped: false,
@@ -364,6 +366,15 @@ impl OpenCode {
     }
 }
 
+impl OpenCode {
+    /// Read the role's declared tools again before every session (runner loop).
+    #[must_use]
+    pub fn with_role_reload(mut self) -> Self {
+        self.reload_roles = true;
+        self
+    }
+}
+
 impl Adapter for OpenCode {
     fn id(&self) -> &str {
         &self.settings.id
@@ -386,6 +397,21 @@ impl Adapter for OpenCode {
             || spec.initial_text.contains(&self.settings.hboard_token)
         {
             return Err(CONFIG);
+        }
+        if self.reload_roles {
+            // Role declarations are read again before every session. OpenCode reads
+            // its permissions once at launch, so a changed rule set needs a new server.
+            let tools =
+                super::config::granted_tools(spec.cwd, spec.role).map_err(Failure::OpenCode)?;
+            let rules = render_permissions(&tools);
+            if rules != self.settings.rules {
+                if self.session.is_some() {
+                    return Err(CONFIG);
+                }
+                self.server = None;
+                self.idle = None;
+                self.settings.rules = rules;
+            }
         }
         self.ensure_server()?;
         let server = self.server.as_mut().ok_or(LAUNCH)?;

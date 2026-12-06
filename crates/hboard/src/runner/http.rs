@@ -8,6 +8,7 @@ pub struct HttpQueue {
     client: reqwest::Client,
     url: reqwest::Url,
     token: String,
+    agent_token: Option<String>,
     version: Option<String>,
     retry_at: Option<Instant>,
     delay: Duration,
@@ -17,6 +18,8 @@ pub struct HttpQueue {
 struct Snapshot {
     count: u64,
     version: String,
+    #[serde(default)]
+    agent_scope_checked: bool,
 }
 
 impl std::fmt::Debug for HttpQueue {
@@ -47,10 +50,15 @@ impl HttpQueue {
                 .join("/v1/runner/queue")
                 .map_err(|_redacted| error())?,
             token,
+            agent_token: None,
             version: None,
             retry_at: None,
             delay: Duration::from_secs(1),
         })
+    }
+
+    pub(super) fn check_agent_scope(&mut self, token: String) {
+        self.agent_token = Some(token);
     }
 
     async fn poll(&self, key: &QueueKey, wait: u64) -> Result<Snapshot, Failure> {
@@ -69,19 +77,37 @@ impl HttpQueue {
                 query.append_pair("since", version);
             }
         }
-        let response = self
+        let mut request = self
             .client
             .get(url)
             .bearer_auth(&self.token)
-            .timeout(Duration::from_secs(wait + 5))
+            .timeout(Duration::from_secs(wait + 5));
+        if let Some(token) = &self.agent_token {
+            let mut value = reqwest::header::HeaderValue::from_str(token)
+                .map_err(|_redacted| Failure::OpenCode("E-RUN-071"))?;
+            value.set_sensitive(true);
+            request = request.header("x-hboard-agent-scope-token", value);
+        }
+        let response = request
             .send()
             .await
             .map_err(|_redacted| Failure::Unavailable)?;
         match response.status().as_u16() {
-            200 => response
-                .json()
-                .await
-                .map_err(|_redacted| Failure::Unavailable),
+            200 => {
+                let snapshot: Snapshot = response
+                    .json()
+                    .await
+                    .map_err(|_redacted| Failure::Unavailable)?;
+                if self.agent_token.is_some() {
+                    // The OpenCode launcher cannot yet forward the narrowing.
+                    return Err(Failure::OpenCode(if snapshot.agent_scope_checked {
+                        "E-RUN-072"
+                    } else {
+                        "E-RUN-071"
+                    }));
+                }
+                Ok(snapshot)
+            }
             401 => Err(Failure::Unauthorized),
             403 => {
                 let body = response
@@ -95,6 +121,7 @@ impl HttpQueue {
                 Err(match code {
                     Some("runner_scope") => Failure::RunnerScope,
                     Some("domain_not_held") => Failure::DomainNotHeld,
+                    Some("agent_scope_refused") => Failure::OpenCode("E-RUN-071"),
                     _ => Failure::Forbidden,
                 })
             }

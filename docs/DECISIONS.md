@@ -1305,6 +1305,10 @@ The runner can compute the listing before launch from
 that wiring belongs to PL-121. The HBoard MCP environment keeps only the two
 existing environment references.
 
+The runner can compute the listing before launch from the working directory's `.hboard/roles.yaml`
+(it already reads it, E-RUN-007); that wiring belongs to PL-91. The HBoard MCP
+environment keeps only the two existing environment references.
+
 ## DN-224 — Verify the bytes and the grant direction
 
 Golden cases compare the complete writer output including order and MCP
@@ -1422,3 +1426,37 @@ adapter access. The wrapper leaves generic role limits unchanged. The
 policy validates `HBOARD_OPENCODE_IDLE_SECONDS` (5–86400) and
 `HBOARD_OPENCODE_MAX_SERVERS` (1–64). Production deadlines use monotonic
 time; lifecycle tests inject it independently of transport timeouts.
+
+## DN-230 — Use the declared role for OpenCode permissions
+
+Runner validation and launch use `board_tools_for` on the working directory's
+`.hboard/roles.yaml`. The renderer preserves the DN-220 floor; local rules
+cannot override daemon authorization. Missing or invalid role declarations
+fail closed with E-RUN-007.
+
+## DN-231 — Replace stale adapter rules between sessions
+
+Re-read the role before the runner can start another session. If the grant
+list changes, replace the idle adapter so the next server reads the new rules.
+Do not interrupt an active session to refresh its rules.
+
+## DN-232 — One domain declaration per mapping
+
+An adapter instance may declare a nonempty `domains` list. A mapping using
+that instance cannot also declare a nonempty legacy queue domain list.
+Absent instance domains preserve legacy queue behavior.
+
+## DN-233 — Check the agent scope on the existing queue request
+
+For explicitly scoped OpenCode instances, check the agent credential on the
+first eligible queue poll, even when the queue is empty, without a second
+request. The existing runner bearer still authorizes the poll. The daemon
+checks the agent credential against the requested project, role and domains
+and acknowledges the check. The secondary credential is a sensitive HTTP
+header, never a URL parameter, config value, argument or journal entry.
+
+## DN-234 — Do not start without forwarding a validated narrowing
+
+E-RUN-071 rejects an unverified scope. E-RUN-072 blocks even a verified scope
+until the OpenCode launcher can forward `HBOARD_DOMAINS`. Starting without
+that forwarding could silently give the session the token's wider scope.

@@ -51,6 +51,8 @@ pub struct Instance {
     pub kind: Option<String>,
     /// Expected version from the adapter pin.
     pub version_pin: Option<String>,
+    /// Optional domain narrowing shared by this instance's mappings.
+    pub domains: Option<Vec<String>>,
 }
 
 /// Refusal and exact owner-facing opt-in text.
@@ -173,6 +175,11 @@ impl Config {
 impl Instance {
     pub(super) fn validate_endpoint(&self) -> Result<(), &'static str> {
         let instance = self;
+        if instance.domains.as_ref().is_some_and(|domains| {
+            domains.is_empty() || domains.iter().any(|name| !identifier(name))
+        }) {
+            return Err("E-RUN-070");
+        }
         if origin(&instance.url).is_none() {
             return Err("E-RUN-003");
         }
@@ -185,6 +192,18 @@ impl Instance {
         }
         Ok(())
     }
+}
+
+pub(super) fn granted_tools(cwd: &Path, role: &str) -> Result<Vec<String>, &'static str> {
+    let source =
+        std::fs::read_to_string(cwd.join(".hboard/roles.yaml")).map_err(|_redacted| "E-RUN-007")?;
+    let declared: hboard_core::config::workflows::RolesFile =
+        serde_yaml::from_str(&source).map_err(|_redacted| "E-RUN-007")?;
+    declared
+        .roles
+        .get(role)
+        .map(hboard::board_tools_for)
+        .ok_or("E-RUN-007")
 }
 
 pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
@@ -206,29 +225,25 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
             if !identifier(&mapping.model_family) {
                 return Err("E-RUN-010");
             }
-            let mode = config
-                .adapters
-                .get(&mapping.adapter)
-                .ok_or("E-RUN-005")?
-                .guard(&mapping)?;
+            let instance = config.adapters.get(&mapping.adapter).ok_or("E-RUN-005")?;
+            let mode = instance.guard(&mapping)?;
+            if instance.domains.is_some() && !mapping.domains.is_empty() {
+                return Err("E-RUN-070");
+            }
             if mapping.limits.daily_starts == 0
                 || mapping.limits.cooldown_seconds == 0
                 || mapping.limits.consecutive_failures == 0
             {
                 return Err("E-RUN-006");
             }
-            let source = std::fs::read_to_string(mapping.cwd.join(".hboard/roles.yaml"))
-                .map_err(|_redacted| "E-RUN-007")?;
-            let declared: hboard_core::config::workflows::RolesFile =
-                serde_yaml::from_str(&source).map_err(|_redacted| "E-RUN-007")?;
-            let (declared_role, _) = declared.roles.get_key_value(&role).ok_or("E-RUN-007")?;
-            let prompt = format!("Join as {declared_role} and work the queue via HBoard MCP.");
+            let tools = granted_tools(&mapping.cwd, &role)?;
+            let prompt = format!("Join as {role} and work the queue via HBoard MCP.");
             let mut runner = RoleRunner::new(
                 QueueKey {
                     project: project.clone(),
                     role,
                     team: mapping.team,
-                    domains: mapping.domains,
+                    domains: instance.domains.clone().unwrap_or(mapping.domains),
                     harness: mapping.harness,
                     model_family: mapping.model_family,
                 },
@@ -237,6 +252,7 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
                 mapping.limits,
             );
             runner.declared_billing = Some(mode);
+            runner.granted_tools = tools;
             roles.push((mapping.adapter, runner));
         }
     }
@@ -278,6 +294,45 @@ mod tests {
 
     fn code(yaml: &str) -> Option<&'static str> {
         validate(yaml).err()
+    }
+
+    #[test]
+    fn runner_role_rules_use_only_the_declared_gates() {
+        let home = std::env::temp_dir().join(format!("pl121-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(home.join(".hboard")).unwrap();
+        std::fs::write(
+            home.join(".hboard/roles.yaml"),
+            "roles:\n  builder: {skill: s, tools: [write]}\n  reviewer: {skill: s, tools: [test]}\n  coordinator: {skill: s, tools: [coordinate]}\n  observer: {skill: s}\n",
+        )
+        .unwrap();
+        let floor = super::super::opencode::render_permissions(&[]);
+        for (role, extra) in [
+            ("builder", &["hboard_submit"][..]),
+            ("reviewer", &["hboard_verify"][..]),
+            (
+                "coordinator",
+                &["hboard_answer_question", "hboard_pass_up"][..],
+            ),
+            ("observer", &[][..]),
+        ] {
+            let rules =
+                super::super::opencode::render_permissions(&granted_tools(&home, role).unwrap());
+            let added: Vec<_> = rules
+                .iter()
+                .filter(|(name, _)| !floor.iter().any(|(base, _)| base == name))
+                .collect();
+            assert_eq!(
+                added
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>(),
+                extra
+            );
+            assert!(added
+                .iter()
+                .all(|(_, rule)| matches!(rule, super::super::opencode::Rule::Allow)));
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

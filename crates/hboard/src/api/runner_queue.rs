@@ -60,6 +60,7 @@ fn snapshot(
     engine: &Engine,
     hash: &str,
     query: &QueueQuery,
+    agent_hash: Option<&str>,
 ) -> Result<(usize, String), Box<Response>> {
     let bad_token = || {
         refusal(
@@ -98,6 +99,32 @@ fn snapshot(
             "The token does not hold every requested domain.",
         )
         .into());
+    }
+    if let Some(agent_hash) = agent_hash {
+        let refuse = || {
+            refusal(
+                StatusCode::FORBIDDEN,
+                "agent_scope_refused",
+                "The agent credential does not authorize the requested role and domains.",
+            )
+        };
+        let agent = engine
+            .store
+            .get_agent_by_token_hash(agent_hash)
+            .map_err(|_error| store_error())?
+            .filter(|agent| {
+                agent.role == query.role
+                    && agent.project == engine.config.project
+                    && agent.role != "runner"
+            })
+            .ok_or_else(refuse)?;
+        let allowed = engine
+            .store
+            .agent_domains(&agent.id)
+            .map_err(|_error| store_error())?;
+        if domains.is_empty() || domains.iter().any(|name| !allowed.contains(name)) {
+            return Err(refuse().into());
+        }
     }
     let mut ids = runner_candidates(
         engine,
@@ -140,6 +167,9 @@ pub(super) async fn queue(
         );
     };
     let hash = crate::tokens::hash_token(token);
+    let agent_hash = headers
+        .get("x-hboard-agent-scope-token")
+        .map(|header| crate::tokens::hash_token(header.to_str().unwrap_or_default()));
     let Some(engine) = state
         .engines
         .iter()
@@ -156,7 +186,7 @@ pub(super) async fn queue(
     let mut permit = None;
     loop {
         let wake = state.work_wake.notified();
-        let (count, version) = match snapshot(engine, &hash, &query) {
+        let (count, version) = match snapshot(engine, &hash, &query, agent_hash.as_deref()) {
             Ok(snapshot) => snapshot,
             Err(error) => return *error,
         };
@@ -165,7 +195,12 @@ pub(super) async fn queue(
             || now >= deadline
             || state.stopping.load(std::sync::atomic::Ordering::Relaxed)
         {
-            return Json(json!({"count": count, "version": version})).into_response();
+            let body = if agent_hash.is_some() {
+                json!({"count": count, "version": version, "agent_scope_checked": true})
+            } else {
+                json!({"count": count, "version": version})
+            };
+            return Json(body).into_response();
         }
         if permit.is_none() {
             let Ok(slot) = state.runner_waits.try_acquire() else {

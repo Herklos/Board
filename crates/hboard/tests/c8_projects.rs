@@ -502,6 +502,177 @@ async fn runner_run_fake_holds_cap_and_exits_on_revocation() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn runner_run_opencode_writes_exact_permissions_for_each_role() {
+    use runner::opencode::{render_permissions, Rule};
+    for (role, tools, grants) in [
+        ("builder", "write", &["hboard_submit"][..]),
+        ("reviewer", "test", &["hboard_verify"][..]),
+        (
+            "coordinator",
+            "coordinate",
+            &["hboard_answer_question", "hboard_pass_up"][..],
+        ),
+        ("observer", "", &[][..]),
+    ] {
+        let daemon = start_two_projects().await;
+        let mut fixture = DriveFixture::new(&daemon, "opencode", 1);
+        fixture.install_opencode(&daemon);
+        fixture.opencode_case(serde_json::json!({}));
+        let config = fixture.home.join(".hboard/runner.yaml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(
+            &config,
+            text.replace("    builder:", &format!("    {role}:")),
+        )
+        .unwrap();
+        std::fs::write(
+            fixture.home.join(".hboard/roles.yaml"),
+            format!("roles: {{{role}: {{skill: skills/example, tools: [{tools}]}}}}"),
+        )
+        .unwrap();
+        let binary = fixture.home.join("opencode");
+        let script = std::fs::read_to_string(&binary).unwrap();
+        std::fs::write(
+            binary,
+            script.replace("Join as builder", &format!("Join as {role}")),
+        )
+        .unwrap();
+        drive_work(&daemon);
+        let store = daemon.stores.first().unwrap();
+        let mut step = store
+            .list_queued_steps("alpha", "builder", "implementation")
+            .unwrap()
+            .remove(0);
+        step.role = role.into();
+        store.update_step(&step).unwrap();
+        fixture.start();
+        fixture.until("ended done").await;
+        let body: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(fixture.home.join(".hboard-opencode.json")).unwrap(),
+        )
+        .unwrap();
+        let mut expected = serde_json::Map::new();
+        for (name, rule) in render_permissions(&[]) {
+            expected.insert(
+                name,
+                match rule {
+                    Rule::Allow => "allow",
+                    Rule::Deny => "deny",
+                }
+                .into(),
+            );
+        }
+        for name in grants {
+            expected.insert((*name).into(), "allow".into());
+        }
+        assert_eq!(
+            body.get("permission"),
+            Some(&serde_json::Value::Object(expected)),
+            "{role}"
+        );
+        assert!(fixture.command("stop").status().unwrap().success());
+        fixture.finish().await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_run_opencode_reloads_permissions_after_role_edit() {
+    let daemon = start_two_projects().await;
+    let mut fixture = DriveFixture::new(&daemon, "opencode", 2);
+    fixture.install_opencode(&daemon);
+    fixture.opencode_case(serde_json::json!({}));
+    let roles = fixture.home.join(".hboard/roles.yaml");
+    let config = fixture.home.join(".hboard-opencode.json");
+    std::fs::write(
+        &roles,
+        "roles: {builder: {skill: skills/example, tools: [write]}}",
+    )
+    .unwrap();
+    drive_work(&daemon);
+    fixture.start();
+    fixture.until("ended done").await;
+    let permissions = || {
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        body.get("permission").unwrap().clone()
+    };
+    let before = permissions();
+    assert_eq!(
+        before
+            .get("hboard_submit")
+            .and_then(serde_json::Value::as_str),
+        Some("allow")
+    );
+    assert!(before.get("hboard_verify").is_none());
+    let temp = roles.with_extension("tmp");
+    std::fs::write(&temp, "roles: {builder: {skill: skills/example}}").unwrap();
+    std::fs::rename(temp, roles).unwrap();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while fixture.log().matches("ended done").count() < 2 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut expected = before;
+    expected
+        .as_object_mut()
+        .unwrap()
+        .remove("hboard_submit")
+        .unwrap();
+    assert_eq!(permissions(), expected);
+    assert!(fixture.command("stop").status().unwrap().success());
+    fixture.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_run_rejects_agent_scope_before_opencode_and_redacts_canaries() {
+    let daemon = start_two_projects().await;
+    let fixture = DriveFixture::new(&daemon, "opencode", 1);
+    let store = daemon.stores.first().unwrap();
+    store
+        .create_agent(&agent(
+            "scope-agent",
+            "builder",
+            &fixture.mcp_token,
+            "alpha",
+        ))
+        .unwrap();
+    store
+        .set_agent_domains("scope-agent", &["product".into()])
+        .unwrap();
+    let path = fixture.home.join(".hboard/runner.yaml");
+    let config = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace(
+            "secret_env: PL120_MCP",
+            "secret_env: PL120_MCP, domains: [code]",
+        )
+        .replace("domains: [code], model_family", "model_family");
+    std::fs::write(path, config).unwrap();
+    for (domains, code) in [("product", "E-RUN-071"), ("code", "E-RUN-072")] {
+        store
+            .set_agent_domains("scope-agent", &[domains.into()])
+            .unwrap();
+        let mut command = fixture.command("run");
+        let out = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(code));
+        for token in [&fixture.queue_token, &fixture.mcp_token] {
+            assert!(!String::from_utf8_lossy(&out.stdout).contains(token));
+            assert!(!String::from_utf8_lossy(&out.stderr).contains(token));
+        }
+        assert!(!fixture.home.join(".hboard-opencode.json").exists());
+        fixture.check_files(&fixture.home);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn runner_run_opencode_reoffers_unchanged_work_after_failed_start() {
     let daemon = start_two_projects().await;
     let mut fixture = DriveFixture::new(&daemon, "opencode", 2);
