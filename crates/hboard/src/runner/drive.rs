@@ -2,10 +2,14 @@ use super::{
     config, http::HttpQueue, opencode, Adapter, Billing, Capabilities, Clock, Event, Failure,
     OwnerRun, QueueSource, RoleRunner, SessionRef, StartSpec, Status,
 };
-use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    collections::BTreeMap,
+    io,
+    sync::{Arc, Mutex},
+};
 
 const TICK: Duration = Duration::from_millis(250);
 
@@ -128,10 +132,15 @@ impl Worker {
         let _ = adapter.stop(&session);
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
-            if matches!(
-                adapter.status(&session),
-                Ok(Status::Done | Status::Failed(_))
-            ) {
+            let status = adapter.status(&session);
+            if matches!(&status, Ok(Status::Failed(Failure::T3(super::t3::LOST)))) {
+                self.role.persist(super::durable::Phase::Ended {
+                    outcome: super::durable::Outcome::Failed,
+                    reason: Some(super::durable::EndReason::LostAfterRestart),
+                })?;
+                return logged.and_then(|()| Err(error("E-RUN-054")));
+            }
+            if matches!(status, Ok(Status::Done | Status::Failed(_))) {
                 self.role.persist(super::durable::Phase::ended(
                     super::durable::Outcome::Stopped,
                 ))?;
@@ -176,13 +185,14 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
     for (name, instance) in &plan.adapters {
         if !matches!(
             instance.kind.as_deref().unwrap_or(name),
-            "fake" | "opencode"
+            "fake" | "opencode" | "t3"
         ) {
             return Err(error("E-RUN-050"));
         }
     }
     let mut directories = std::collections::BTreeSet::new();
     let mut workers = Vec::new();
+    let mut t3_connections = BTreeMap::new();
     let lifecycle = opencode::Lifecycle::from_env();
     for (name, mut role) in plan.roles {
         let instance = plan.adapters.get(&name).ok_or_else(|| error("E-RUN-050"))?;
@@ -235,9 +245,10 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
             })?;
         }
         let mut source = queue.source()?;
-        let mut adapter: opencode::DrivenAdapter = if instance.kind.as_deref().unwrap_or(&name)
-            == "fake"
-        {
+        let kind = instance.kind.as_deref().unwrap_or(&name);
+        let mut adapter: opencode::DrivenAdapter = if kind == "t3" {
+            t3_adapter(&mut t3_connections, &name, instance, &queue_secret)?
+        } else if kind == "fake" {
             opencode::DrivenAdapter::Other(Box::new(Fake))
         } else {
             let token = instance
@@ -386,4 +397,44 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
         }
         result
     })
+}
+
+fn t3_adapter(
+    connections: &mut BTreeMap<String, Arc<Mutex<super::t3::Connection>>>,
+    name: &str,
+    instance: &config::Instance,
+    queue_secret: &str,
+) -> io::Result<opencode::DrivenAdapter> {
+    if instance
+        .version_pin
+        .as_deref()
+        .is_some_and(|pin| pin != super::t3::PINNED_BUILD)
+    {
+        return Err(error(super::t3::BUILD));
+    }
+    let target = instance
+        .t3_target
+        .clone()
+        .ok_or_else(|| error("E-RUN-131"))?;
+    let billing = instance.billing_mode().map_err(error)?;
+    let connection = if let Some(connection) = connections.get(name) {
+        Arc::clone(connection)
+    } else {
+        let key = instance
+            .secret_env
+            .as_deref()
+            .ok_or_else(|| error("E-RUN-126"))?;
+        if std::env::var(key).is_ok_and(|value| value == queue_secret) {
+            return Err(error("E-RUN-126"));
+        }
+        let url = reqwest::Url::parse(&instance.url).map_err(|_redacted| error("E-RUN-131"))?;
+        let connection = Arc::new(Mutex::new(
+            super::t3::Connection::open(&url, key, super::t3::Access::Operate).map_err(error)?,
+        ));
+        connections.insert(name.to_owned(), Arc::clone(&connection));
+        connection
+    };
+    Ok(opencode::DrivenAdapter::Other(Box::new(
+        super::t3::T3::new(name, connection, target, billing),
+    )))
 }

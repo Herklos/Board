@@ -169,3 +169,11 @@ URLs, or parser details.
 | E-RUN-123 | The runner could not remove the launch fence after a recovery stop. |
 | E-RUN-124 | The previous OpenCode server was stopped because its loopback password was obsolete. The role can start a replacement when the queue allows it. |
 | E-RUN-125 | An unpublished OpenCode server was found behind the launch fence and stopped. The role can start a replacement when the queue allows it. |
+| E-RUN-126 | T3 loopback OAuth pairing or authenticated transport failed. Check the loopback origin, pairing credential environment reference and requested scope. The credential and remote error body are not displayed. |
+| E-RUN-127 | T3 MCP did not report the pinned server build in `serverInfo.version`. The build field is not the MCP protocol pin. |
+| E-RUN-128 | The T3 MCP initialize response did not negotiate the pinned protocol `2025-06-18`. |
+| E-RUN-129 | T3 interrupt was refused, unsupported on this connection, or not acknowledged. This does not confirm thread termination. |
+| E-RUN-130 | The T3 MCP transport rejected a previously assigned session ID. The connection is invalidated and operations are not replayed. This does not confirm thread termination. |
+| E-RUN-131 | The T3 target is missing or invalid. Configure a T3 project ID, explicit provider and model, and a matching role harness. |
+| E-RUN-132 | T3 did not return a usable thread reference or observation. The runner does not infer a stopped thread from a failed read. |
+| E-RUN-133 | T3 stop is unsupported. An interrupt acknowledgement is not proof of stop. |

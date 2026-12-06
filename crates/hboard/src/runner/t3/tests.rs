@@ -1,0 +1,341 @@
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+use super::{pair, Access, Connection, Target, AUTH, BUILD, CONTROL, LOST, PROTOCOL, T3};
+use crate::runner::{
+    durable, Adapter, Billing, Clock, Failure, Limits, OwnerRun, QueueKey, QueueSource, RoleRunner,
+    StartSpec, Status,
+};
+
+const CANARY: &str = "pl84-pairing-canary-not-a-credential";
+
+struct Fake(Child);
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn server(refuse: bool, fault: &str) -> (Fake, reqwest::Url) {
+    let mut child = Fake(
+        Command::new("python3")
+            .args(["-u", "-c", include_str!("fake.py")])
+            .env("HBOARD_TEST_T3_PAIRING", CANARY)
+            .env("HBOARD_TEST_T3_REFUSE", if refuse { "yes" } else { "no" })
+            .env("HBOARD_TEST_T3_FAULT", fault)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut port = String::new();
+    BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    let port: u16 = port.trim().parse().unwrap();
+    (
+        child,
+        reqwest::Url::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
+    )
+}
+
+#[test]
+fn pairing_negotiates_both_access_levels() {
+    for access in [Access::Read, Access::Operate] {
+        let (_server, origin) = server(false, "");
+        assert_eq!(
+            pair(&origin, CANARY, access).and_then(|mut connection| connection.initialize()),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn initialize_accepts_event_stream_response() {
+    let (_server, origin) = server(false, "sse");
+    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
+    assert_eq!(connection.initialize(), Ok(()));
+}
+
+#[test]
+fn pairing_refusal_does_not_echo_code() {
+    let (_server, origin) = server(false, "");
+    assert!(matches!(
+        pair(&origin, "wrong-canary", Access::Read),
+        Err(AUTH)
+    ));
+}
+
+#[test]
+fn pairing_refuses_non_loopback_origin_before_transport() {
+    let remote = reqwest::Url::parse("http://192.0.2.1:12345").unwrap();
+    assert!(matches!(pair(&remote, CANARY, Access::Read), Err(AUTH)));
+}
+
+#[test]
+fn token_exchange_refusal_does_not_echo_verifier() {
+    let (_server, origin) = server(true, "");
+    assert!(matches!(pair(&origin, CANARY, Access::Operate), Err(AUTH)));
+}
+
+#[test]
+fn unexpected_build_is_refused() {
+    let (_server, origin) = server(false, "build");
+    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
+    assert_eq!(connection.initialize(), Err(BUILD));
+}
+
+#[test]
+fn unexpected_protocol_is_refused() {
+    let (_server, origin) = server(false, "protocol");
+    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
+    assert_eq!(connection.initialize(), Err(PROTOCOL));
+}
+
+#[test]
+fn mismatched_oauth_state_is_refused() {
+    let (_server, origin) = server(false, "state");
+    assert!(matches!(pair(&origin, CANARY, Access::Read), Err(AUTH)));
+}
+
+#[test]
+fn insufficient_scope_is_refused() {
+    let (_server, origin) = server(false, "scope");
+    assert!(matches!(pair(&origin, CANARY, Access::Operate), Err(AUTH)));
+}
+
+#[test]
+fn refused_mcp_bearer_is_not_replaced() {
+    let (_server, origin) = server(false, "bearer");
+    let mut connection = pair(&origin, CANARY, Access::Operate).unwrap();
+    assert_eq!(connection.initialize(), Err(AUTH));
+}
+
+#[test]
+fn supervised_interrupt_acknowledgement_is_distinct_from_missing_thread() {
+    let (_server, origin) = server(false, "");
+    let mut connection = pair(&origin, CANARY, Access::Operate).unwrap();
+    connection.initialize().unwrap();
+    assert_eq!(connection.request_interrupt("fake-thread"), Ok(()));
+    assert_eq!(connection.request_interrupt("missing-thread"), Err(CONTROL));
+}
+
+#[test]
+fn read_only_connection_refuses_interrupt() {
+    let (_server, origin) = server(false, "");
+    let mut connection = pair(&origin, CANARY, Access::Read).unwrap();
+    connection.initialize().unwrap();
+    assert_eq!(connection.request_interrupt("fake-thread"), Err(CONTROL));
+}
+
+#[test]
+fn invalidated_mcp_session_is_not_reopened() {
+    let (_server, origin) = server(false, "lost");
+    let mut connection = pair(&origin, CANARY, Access::Operate).unwrap();
+    connection.initialize().unwrap();
+    assert_eq!(connection.request_interrupt("fake-thread"), Err(LOST));
+    assert_eq!(connection.request_interrupt("fake-thread"), Err(LOST));
+}
+
+fn adapter(origin: &reqwest::Url) -> T3 {
+    let mut connection = pair(origin, CANARY, Access::Operate).unwrap();
+    connection.initialize().unwrap();
+    let target: Target = serde_json::from_value(serde_json::json!({
+        "project_id": "00000000-0000-0000-0000-000000000002",
+        "provider": "cursor",
+        "model": "fake-model"
+    }))
+    .unwrap();
+    T3::new(
+        "t3",
+        Arc::new(Mutex::new(connection)),
+        target,
+        Billing::Local,
+    )
+}
+
+fn spec() -> StartSpec<'static> {
+    StartSpec {
+        role: "builder",
+        project: "fake-project",
+        cwd: std::path::Path::new("/fake-worktree"),
+        harness: "cursor",
+        initial_text: "Join and claim through HBoard MCP.",
+    }
+}
+
+#[test]
+fn session_starts_and_interrupt_ack_does_not_confirm_stop() {
+    let (_server, origin) = server(false, "");
+    let mut adapter = adapter(&origin);
+    let session = adapter.start(spec()).unwrap();
+    assert!(matches!(adapter.status(&session), Ok(Status::Working)));
+    assert_eq!(adapter.interrupt(&session), Ok(()));
+    assert!(matches!(adapter.status(&session), Ok(Status::Working)));
+    assert!(!adapter.capabilities().stop);
+    assert_eq!(adapter.stop(&session), Err(Failure::T3("E-RUN-133")));
+}
+
+#[test]
+fn pending_supervised_approval_does_not_complete_session() {
+    let (_server, origin) = server(false, "approval");
+    let mut adapter = adapter(&origin);
+    let session = adapter.start(spec()).unwrap();
+    assert!(matches!(
+        adapter.status(&session),
+        Ok(Status::WaitingForHuman)
+    ));
+}
+
+#[test]
+fn restart_loses_session_without_replay() {
+    let (_server, origin) = server(false, "restart");
+    let mut adapter = adapter(&origin);
+    let session = adapter.start(spec()).unwrap();
+    assert!(matches!(
+        adapter.status(&session),
+        Ok(Status::Failed(Failure::T3(LOST)))
+    ));
+    assert!(matches!(adapter.start(spec()), Err(Failure::T3(LOST))));
+}
+
+#[test]
+fn mismatched_harness_is_refused_before_launch() {
+    let (_server, origin) = server(false, "");
+    let mut adapter = adapter(&origin);
+    let mut wrong = spec();
+    wrong.harness = "codex";
+    assert!(matches!(
+        adapter.start(wrong),
+        Err(Failure::T3("E-RUN-131"))
+    ));
+    assert_eq!(
+        adapter.start(spec()).unwrap().0,
+        "mcp:00000000-0000-0000-0000-000000000001"
+    );
+}
+
+#[test]
+fn ambiguous_launch_does_not_publish_reference_or_retry() {
+    let (_server, origin) = server(false, "bad-reference");
+    let mut adapter = adapter(&origin);
+    for _ in 0..2 {
+        assert!(matches!(
+            adapter.start(spec()),
+            Err(Failure::T3("E-RUN-132"))
+        ));
+    }
+}
+
+#[test]
+fn owner_cycle_reuses_durable_intent_and_redacts_credentials() {
+    struct Offer;
+    impl QueueSource for Offer {
+        fn claimable(&mut self, _: &QueueKey, _: std::time::Duration) -> Result<u64, Failure> {
+            Ok(1)
+        }
+    }
+    struct ClockFixture;
+    impl Clock for ClockFixture {
+        fn unix_seconds(&self) -> u64 {
+            128
+        }
+    }
+    struct Directory(std::path::PathBuf);
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _redacted = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let (_server, origin) = server(false, "restart");
+    let mut adapter = adapter(&origin);
+    let dir = Directory(std::env::temp_dir().join(format!("pl84-{:016x}", rand::random::<u64>())));
+    let mut owner = OwnerRun::acquire(dir.0.clone()).unwrap();
+    let intents = dir.0.join("runner/intents");
+    durable::directory(&dir.0.join("runner")).unwrap();
+    durable::directory(&intents).unwrap();
+    let mut role = RoleRunner::new(
+        QueueKey {
+            project: "fake-project".into(),
+            role: "builder".into(),
+            team: "build".into(),
+            domains: Vec::new(),
+            harness: "cursor".into(),
+            model_family: "fake".into(),
+        },
+        spec().cwd.to_owned(),
+        spec().initial_text.to_owned(),
+        Limits::default(),
+    );
+    role.store = Some(durable::Store::for_role(&intents, "t3", "fake-project", "builder").unwrap());
+    owner
+        .cycle(
+            &mut role,
+            &mut adapter,
+            &mut Offer,
+            &ClockFixture,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+    assert!(role.live.is_some());
+    owner
+        .cycle(
+            &mut role,
+            &mut adapter,
+            &mut Offer,
+            &ClockFixture,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+    assert!(role.live.is_none());
+    let intent = role.store.as_ref().unwrap().intent.as_ref().unwrap();
+    assert!(matches!(
+        intent.phase,
+        durable::Phase::Ended {
+            reason: Some(durable::EndReason::LostAfterRestart),
+            ..
+        }
+    ));
+    let log = std::fs::read_to_string(dir.0.join("runner/runner.log")).unwrap();
+    assert!(log.contains(LOST));
+    for path in std::fs::read_dir(intents).unwrap() {
+        let state = std::fs::read_to_string(path.unwrap().path()).unwrap();
+        assert!(!state.contains(CANARY));
+        assert!(!state.contains("fake-oauth-bearer"));
+    }
+    assert!(!log.contains(CANARY));
+    assert!(!log.contains("fake-oauth-bearer"));
+}
+
+#[test]
+fn named_environment_credential_is_not_printed() {
+    let (_server, origin) = server(false, "");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "runner::t3::tests::pair_from_child_environment",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("HBOARD_TEST_T3_ORIGIN", origin.as_str())
+        .env("HBOARD_TEST_T3_PAIRING", CANARY)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    for output in [&output.stdout, &output.stderr] {
+        let output = String::from_utf8_lossy(output);
+        assert!(!output.contains(CANARY));
+        assert!(!output.contains("fake-oauth-bearer"));
+    }
+}
+
+#[test]
+#[ignore = "spawned by named_environment_credential_is_not_printed with a fake loopback server"]
+fn pair_from_child_environment() {
+    let origin = reqwest::Url::parse(&std::env::var("HBOARD_TEST_T3_ORIGIN").unwrap()).unwrap();
+    let connection = Connection::open(&origin, "HBOARD_TEST_T3_PAIRING", Access::Read).unwrap();
+    assert!(!format!("{connection:?}").contains("fake-oauth-bearer"));
+}

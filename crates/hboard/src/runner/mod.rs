@@ -13,6 +13,8 @@ pub mod drive;
 pub mod http;
 /// Owner-local `OpenCode` server and classic HTTP adapter.
 pub mod opencode;
+/// T3 loopback OAuth transport.
+pub mod t3;
 #[cfg(test)]
 mod tests;
 
@@ -88,6 +90,8 @@ pub enum Failure {
     DomainNotHeld,
     /// Fixed, redacted `OpenCode` diagnostic.
     OpenCode(&'static str),
+    /// Fixed, redacted T3 diagnostic.
+    T3(&'static str),
 }
 
 impl Failure {
@@ -101,7 +105,7 @@ impl Failure {
             Self::DomainNotHeld => "E-RUN-016",
             Self::Unavailable => "E-RUN-017",
             Self::Rejected | Self::SessionFailed => "E-RUN-018",
-            Self::OpenCode(code) => code,
+            Self::OpenCode(code) | Self::T3(code) => code,
         }
     }
 }
@@ -121,6 +125,11 @@ pub enum Status {
 
 /// Session lifecycle only; no `HBoard` write authority.
 pub trait Adapter {
+    /// Whether this adapter can run with interruption but no confirmed stop API.
+    fn allows_interrupt_only(&self) -> bool {
+        false
+    }
+
     /// Local server identity, if the adapter owns a server.
     fn server_endpoint(&self) -> Option<(u32, u16)> {
         None
@@ -431,11 +440,7 @@ impl RoleRunner {
                     return Ok(None);
                 }
             };
-            self.persist(durable::Phase::ended(if matches!(event, Event::Done) {
-                durable::Outcome::Done
-            } else {
-                durable::Outcome::Failed
-            }))?;
+            self.persist(terminal_phase(event))?;
             self.live = None;
             return Ok(Some(event));
         }
@@ -475,7 +480,7 @@ impl RoleRunner {
         if !caps.start
             || !caps.status
             || !caps.interrupt
-            || !caps.stop
+            || (!caps.stop && !adapter.allows_interrupt_only())
             || self
                 .declared_billing
                 .is_some_and(|mode| mode != caps.billing)
@@ -519,6 +524,21 @@ impl RoleRunner {
     }
 }
 
+fn terminal_phase(event: Event) -> durable::Phase {
+    if matches!(event, Event::Failed(Failure::T3(t3::LOST))) {
+        durable::Phase::Ended {
+            outcome: durable::Outcome::Failed,
+            reason: Some(durable::EndReason::LostAfterRestart),
+        }
+    } else {
+        durable::Phase::ended(if matches!(event, Event::Done) {
+            durable::Outcome::Done
+        } else {
+            durable::Outcome::Failed
+        })
+    }
+}
+
 /// Journal only fixed labels, never adapter payloads, identifiers, or prompts.
 ///
 /// # Errors
@@ -540,7 +560,7 @@ fn journal_for(
         Event::Failed(Failure::Unavailable) => "failed unavailable",
         Event::Failed(Failure::Rejected) => "failed rejected",
         Event::Failed(Failure::SessionFailed) => "ended session_failed",
-        Event::Failed(Failure::OpenCode(code)) => code,
+        Event::Failed(Failure::OpenCode(code) | Failure::T3(code)) => code,
         Event::Failed(_) => "failed",
         Event::QueueStopped(reason) => {
             return append_journal(
