@@ -1,3 +1,18 @@
+## Phase A rerun 7 continuation — disposable project lifecycle
+
+The operator clarified that DN-295 had applied the ambient-rights rule
+too broadly. The installed host CLI created and soft-deleted the one
+authorized disposable project. Its advertised command group lacks
+`project list`; removal was acknowledged by the CLI.
+
+The required count-only canary scan targets the T3 log directory, which
+the continuation explicitly prohibits reading. Stopped before issuing
+credentials or starting a daemon or paid turn. No MCP entry, OAuth
+client, test session, env file or thread was created. No restart.
+Final inventory: 11 sessions versus 13 at baseline; three disappeared
+and one appeared, all labeled `t3 thread cli`. Zero active pairing codes.
+Cursor turns: 0/4 here, 1/6 overall.
+
 ## Phase A rerun 7 — stopped before project creation
 
 Base `3bd787b7`. Reused HBoard and runner `0.1.0`, schema 21, and
