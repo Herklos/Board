@@ -177,3 +177,5 @@ URLs, or parser details.
 | E-RUN-131 | The T3 target is missing or invalid. Configure a T3 project ID, explicit provider and model, and a matching role harness. |
 | E-RUN-132 | T3 did not return a usable thread reference or observation. The runner does not infer a stopped thread from a failed read. |
 | E-RUN-133 | T3 stop is unsupported. An interrupt acknowledgement is not proof of stop. |
+| E-RUN-134 | T3 doctor could not resolve a usable pairing credential from the configured environment variable. |
+| E-RUN-135 | T3 doctor did not verify the server build, authenticated MCP reachability, or OAuth scopes (warning). |

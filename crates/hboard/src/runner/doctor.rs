@@ -1,4 +1,4 @@
-use super::{config, opencode, opencode::state::Health};
+use super::{config, opencode, opencode::state::Health, t3};
 use hboard::doctor::{Check, Level};
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
@@ -209,6 +209,40 @@ fn display_name(name: &str) -> &str {
     }
 }
 
+fn t3_checks(instance: &config::Instance, checks: &mut Vec<Check>) {
+    if !reqwest::Url::parse(&instance.url).is_ok_and(|url| t3::is_loopback(&url))
+        || instance.t3_target.is_none()
+    {
+        checks.push(check(
+            Level::Fail,
+            "E-RUN-131: T3 target or loopback origin invalid",
+        ));
+    }
+    if instance
+        .version_pin
+        .as_deref()
+        .is_some_and(|pin| pin != t3::PINNED_BUILD)
+    {
+        checks.push(check(
+            Level::Fail,
+            "E-RUN-127: configured T3 build differs from the runner pin",
+        ));
+    }
+    if !instance.secret_env.as_deref().is_some_and(|name| {
+        std::env::var(name)
+            .is_ok_and(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic()))
+    }) {
+        checks.push(check(
+            Level::Fail,
+            "E-RUN-134: T3 pairing environment variable missing or unusable",
+        ));
+    }
+    checks.push(check(
+        Level::Warn,
+        "E-RUN-135: T3 server build, MCP reachability and OAuth scopes not verified",
+    ));
+}
+
 /// Inspect configuration and probe health without starting or authenticating a session.
 pub async fn inspect(path: &Path) -> Vec<Check> {
     let owner_path = std::env::var_os("PATH");
@@ -234,7 +268,8 @@ async fn inspect_with_path(path: &Path, owner_path: Option<&OsStr>) -> Vec<Check
         .build();
     let mut checks = Vec::new();
     for (instance_name, instance) in &config.adapters {
-        let is_opencode = instance.kind.as_deref().unwrap_or(instance_name) == "opencode";
+        let kind = instance.kind.as_deref().unwrap_or(instance_name);
+        let is_opencode = kind == "opencode";
         let name = display_name(instance_name);
         match instance.billing_mode() {
             Ok(_) => checks.push(check(
@@ -251,9 +286,13 @@ async fn inspect_with_path(path: &Path, owner_path: Option<&OsStr>) -> Vec<Check
                 Level::Fail,
                 format!("{code}: runner {name} endpoint"),
             ));
-            if !is_opencode {
+            if !is_opencode && kind != "t3" {
                 continue;
             }
+        }
+        if kind == "t3" {
+            t3_checks(instance, &mut checks);
+            continue;
         }
         if is_opencode {
             opencode_checks(name, owner_path, Duration::from_secs(2), &mut checks).await;
@@ -325,6 +364,35 @@ fn append_validation(config: config::Config, checks: &mut Vec<Check>) {
 mod tests {
     use super::*;
     use axum::{routing::head, Router};
+
+    #[tokio::test]
+    async fn t3_does_not_fall_back_to_generic_health() {
+        let checks = report(
+            "adapters: {t3: {url: 'http://127.0.0.1:1', billing: local, secret_env: HBOARD_PL111_ABSENT}}\nprojects: {}",
+        )
+        .await;
+        assert!(checks
+            .iter()
+            .any(|c| c.level == Level::Fail && c.subject.starts_with("E-RUN-134")));
+        assert!(!checks.iter().any(|c| c.subject.contains("E-RUN-024")));
+        assert!(checks
+            .iter()
+            .any(|c| c.level == Level::Warn && c.subject.starts_with("E-RUN-135")));
+    }
+
+    #[tokio::test]
+    async fn t3_refuses_non_loopback_and_configured_build_mismatch() {
+        let checks = report(
+            "adapters: {t3: {url: 'http://192.0.2.1:1', billing: local, version_pin: canary}}\nprojects: {}",
+        )
+        .await;
+        for code in ["E-RUN-127", "E-RUN-131"] {
+            assert!(checks
+                .iter()
+                .any(|c| c.level == Level::Fail && c.subject.starts_with(code)));
+        }
+        assert!(!checks.iter().any(|c| c.subject.contains("canary")));
+    }
 
     async fn report(yaml: &str) -> Vec<Check> {
         let dir = std::env::temp_dir().join(format!("pl85-doctor-{}", rand::random::<u64>()));
