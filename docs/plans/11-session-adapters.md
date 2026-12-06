@@ -263,6 +263,12 @@ The owner prefers `opencode serve` to a CLI-and-plugin setup and accepts that it
 
 The work plan for this adapter, with phases, tasks PL-88 to PL-95 and the PL-87 results, is in [12-opencode-harness.md](12-opencode-harness.md).
 
+The [PL-94 paid runner probe](../notes/PL-94-opencode-real.md) verified
+join and claim, but the board rejected submission even though the runner
+reported that the turn ended. The idle-server stop is not an active-turn
+duration cap. Runner start limits do not bound model calls; unattended
+paid OpenCode use still depends on PL-133.
+
 ## T3 Code, ACP and OpenCode side by side (read on 2026-12-05)
 
 The owner asked whether T3 Code should be supported beside `opencode serve`, and whether something fits better. Desk reading only; nothing below was run. Sources: the T3 Code repository page and its `docs/user/outside-agents.md` and `docs/user/remote-access.md` (stored copies dated 2026-11-24 to 2026-11-28), and the ACP site and registry pages.

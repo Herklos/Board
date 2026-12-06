@@ -154,6 +154,11 @@ APPROVED on 2026-12-05: the owner decided to build three driving adapters beside
 | PL-93 | U | S | PL-86, PL-88 | Agents view shows driven by opencode, server up or idle, version and start command, read only | Browser check on a fixture world; nothing in the app starts a process |
 | PL-94 | R | M | PL-89, PL-91 | Real-key end to end on a disposable project: join, claim, work, submit, idle, re-prompt, stop, and recovery after killing the server mid-step | A written run report with exact versions, counts and costs; every limit shown to stop the run |
 
+PL-94 (DN-330) is partial: the [paid runner report](../notes/PL-94-opencode-real.md)
+verifies join, claim, idle re-prompt and stop, but accepted submission,
+active-turn duration, and recovery of a leased step are still open.
+PL-133 is a prerequisite for unattended paid OpenCode use.
+
 PL-89 (DN-310): the real-key probe verified permission denial and
 rejection, idle re-prompt usage, and `model.providerID` through an
 off-repository counting proxy. Abort and lease state remain open.

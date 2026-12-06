@@ -19,6 +19,17 @@ Use callback compatibility as a precondition for sharing a public
 client ID. Do not share the bearer, or count session revocation as
 public client deletion.
 
+## DN-330 — PL-94 verifies paid runner join and claim, not completion
+
+The real OpenCode runner joined and claimed on a disposable board.
+An OpenCode turn ending does not establish that HBoard accepted its
+submission: the synthetic submit returned `tests_not_passing` and the
+lease remained active. Recovery of an active lease and active-turn
+duration enforcement remain unverified. Keep unattended paid OpenCode
+behind PL-133; runner start limits do not bound model requests. The
+[PL-94 report](notes/PL-94-opencode-real.md) records the isolated proxy
+limits, per-request ledger, and remaining gaps.
+
 ## DN-310 — PL-89 verifies OpenCode behavior through a counting proxy
 
 The runner limits starts, not individual model responses. The isolated
