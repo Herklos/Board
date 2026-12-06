@@ -1742,3 +1742,14 @@ SIGKILL and abrupt process loss cannot run cleanup; the token may remain
 valid until server expiry (advertised as 30 days). See PL-113 for manual
 revocation by the owner. Fake-server checks do not replace the live
 qualification gate.
+
+## DN-272 — Keep PL-112 blocked on the authorized Cursor model option
+
+Phase A rerun 2 built `ae0e0ce7` but did not pair or launch. The runner's
+T3 target accepts a provider and model, but cannot specify `reasoning=low`
+as used by PL-119c and required by the owner's scope. Neither an unverified
+default nor an out-of-band CLI launch establishes qualification of the
+runner under that scope. Before another paid attempt, establish the exact
+effective option without launching a paid turn, or add explicit option
+support as a separately authorized code change. See the
+[run report](notes/PL-112-t3-run.md). PL-113 remains blocked.

@@ -1,6 +1,27 @@
 # PL-112 — Live T3 qualification, phase A (2026-12-06)
 
-**Historical rerun stopped before pairing; 0/5 phase-A paid Cursor turns (0/6 overall). Live qualification remains pending.**
+**Phase A rerun 2 stopped before pairing: 0/5 phase-A paid Cursor turns (0/6 overall). Live qualification remains pending.**
+
+## Phase A rerun 2 at `ae0e0ce7`
+
+| Step | Evidence / outcome |
+|---|---|
+| 1 — Build | Isolated `cargo build --locked -p hboard --bin hboard --bin hboard-runner` exited `0`. Both binaries reported `0.1.0 (ae0e0ce7, schema 21)`. CLI: `v0.1.14-nightly.20261205.5748`; source server pin: `0.1.14-nightly.20261205.5748`; MCP pin: `2025-06-18`. No fresh live MCP negotiation. |
+| 2 — Setup | Temporary HOME prepared. No daemon, T3 project, or role started: the launch preflight below found a configuration blocker. |
+| 3 — Project MCP | Not exercised. No global setting changed, and no conclusion about project-local token delivery can be drawn from this rerun. |
+| 4 — Pair and drive | Not attempted. Cursor `gpt-6.2-sol` with `reasoning=low` was the exact authorized selection. The T3 runner `Target` rejects unknown fields and accepts only project ID, provider, model and a duration limit. Its launch payload sends provider and model only. The CLI exposes model options, but launching through it would bypass the runner being qualified. The effective reasoning setting on an optionless runner launch was not verified. |
+| 5 — Idle and re-prompt | Not reached; no join, claim, submit, idle or re-prompt. |
+| 6 — Limit and stop | Not reached; no live runner exit, thread state or interruption to report. |
+| 7 — Handoff | Temporary evidence retained. No in-progress step, thread ID, or live process to hand off. |
+
+Both `t3 auth session list --json` snapshots exited `0`: 12 sessions
+before and after, with no added or removed session IDs. The pairing list
+was empty before and after. No bearer was issued, so no auto-revocation
+or same-bearer `401` was observed. No canary was injected or counted.
+No T3 project or thread was created, so no soft deletion or purge was
+needed. No restart, phase C, or test suite was run.
+
+## Historical phase A rerun
 
 DN-271 adds one-shot runner revocation and same-bearer `401` verification,
 tested only against the fake server. After merge, the owner can rerun

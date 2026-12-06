@@ -303,7 +303,10 @@ mismatch (DN-268; see the [run report](../notes/PL-112-t3-run.md)). The
 DN-269 rerun built successfully but stopped before pairing because
 bearer cleanup was missing (DN-270). DN-271 adds bounded, one-shot
 runner revocation and same-bearer `401` verification, tested against
-a fake server. SIGKILL cannot run cleanup. PL-113 still depends on successful live
+a fake server. Rerun 2 also stopped before pairing: the T3 runner has no
+way to specify the authorized Cursor reasoning option (`low`, DN-272).
+An optionless launch has not been shown to honor that restriction.
+SIGKILL cannot run cleanup. PL-113 still depends on successful live
 qualification, including project-local agent credential delivery and
 verifiable credential cleanup. Restart recovery has not been tested.
 
