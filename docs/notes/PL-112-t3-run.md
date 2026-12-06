@@ -1,3 +1,24 @@
+## Phase A rerun 6 — stopped at runner client preflight
+
+Base `c7d5af77`; HBoard `0.1.0`, schema 21; T3
+`0.1.14-nightly.20261205.5748`. The isolated local fixture passed
+`hboard daemon --check`. The T3 baseline had 12 sessions and no active
+pairing codes.
+
+The owner accepted one residual public writer client, with an exception
+for a second writer client only if removal cannot reuse the first. The
+pinned runner's `pair` function independently registers a public OAuth
+client for its approval-required session and exposes no way to supply
+an existing client ID. Even with writer reuse, live qualification would
+therefore leave two clients. Revoking sessions would not delete those
+clients (DN-287). See DN-288.
+
+Stopped before creating a live daemon, T3 project, OAuth client, code,
+bearer, session or MCP entry. No add or removal was necessary; there are
+no bearer `401` results, tool or lease results, or handoff. No restart.
+Final readback: 12 sessions, identical IDs to baseline, and no active
+pairing codes. Cursor turns: 0/4 here, 1/6 overall.
+
 ## Phase A rerun 5 — stopped at cleanup preflight
 
 Base `f5ffcb72`; installed T3 CLI `0.1.14-nightly.20261205.5748`.

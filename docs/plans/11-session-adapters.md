@@ -1,4 +1,5 @@
-PL-112 phase A rerun 5 did not stage a live MCP entry (DN-287).
+PL-112 phase A rerun 6 did not stage a live MCP entry: the runner
+registers a separate OAuth client that would remain after revocation (DN-288).
 Writer session revocation is distinct from OAuth client removal; the
 latter was not verified on the pinned build.
 

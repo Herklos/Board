@@ -1,5 +1,6 @@
-PL-112 rerun 5 stopped before staging: OAuth client deletion was not verified
-(DN-287). Live qualification and PL-113 remain open.
+PL-112 rerun 6 stopped before staging: the runner registers a separate
+OAuth client, exceeding the approved residual-client budget (DN-288).
+Live qualification and PL-113 remain open.
 
 # 06. Tasks
 

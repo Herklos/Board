@@ -1,3 +1,11 @@
+## DN-288 — PL-112 rerun 6 stopped at runner client preflight
+
+The pinned runner registers a separate OAuth client when pairing for
+approval-required access. It cannot reuse the writer's client. Writer
+reuse across add and remove therefore still leaves two public clients,
+and DN-287 found no supported deletion. The approved exception for a
+second writer client applies only to removal. No live staging was done.
+
 ## DN-287 — PL-112 widened A stopped before OAuth registration
 
 The owner authorized two project-local writes using separate full-access
