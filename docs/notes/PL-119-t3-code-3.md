@@ -46,3 +46,29 @@ t3 thread list --base-dir … --project "$tmp/project" --json
 Le blocage est l'absence d'une instance Cursor active et authentifiée sous le HOME jetable. Aucun mécanisme de réutilisation en lecture seule du login depuis ce HOME n'a été validé. Aucun transfert de fichiers d'authentification, changement de configuration réelle ou nouvel accès fournisseur n'a été tenté. Il reste à qualifier le login dans un profil isolé avant toute nouvelle tentative.
 
 Chaque serveur de test a été arrêté par son PID lancé dans le shell, et son HOME, sa base et son éventuel projet supprimés par le trap. Aucun contact avec le T3 du propriétaire ni avec HBoard sur `7878`. Les captures n'ont affiché ni codes ni bearers ; cela ne constitue pas un test de non-fuite pour un vrai jeton HBoard.
+
+## Reprise avec le HOME réel (2026-12-06)
+
+Le périmètre révisé autorisait le HOME réel pour la recherche normale du login Cursor. Le projet et tous les réglages T3 du test sont restés dans un répertoire `mktemp -d /private/tmp/pl119b.XXXXXX` ; le serveur n'écoutait que sur un port loopback choisi par bind sur `0`. Avec `--base-dir` neuf, le fournisseur restait désactivé. L'activation a été faite uniquement dans `"$base/userdata/settings.json"` jetable :
+
+```json
+{"providerInstances":{"cursor":{"driver":"cursor","displayName":"Cursor","enabled":true,"config":{"enabled":true}}}}
+```
+
+Les trois lancements créés utilisaient `t3 thread start --base-dir "$base" --provider cursor --model gpt-6.2-sol --option reasoning=low --json "$project" 'Reply OK'` (troisième avec `--wait`). Deux autres tentatives, sans l'activation ci-dessus, ont été refusées par `Provider instance "cursor" is disabled for project …` et n'ont créé aucun ID.
+
+| Thread | Résultat externe |
+|---|---|
+| `mcp:a73a3ceb-fa94-41bd-bfa6-b8d4aa2e2035` | `starting → failed` dans `t3 thread list --json`. |
+| `mcp:0d1d86a1-7e16-4356-86cc-7ece1b61cd3a` | `starting → failed` ; relecture CLI et MCP après redémarrage. |
+| `mcp:bb60acef-d4b1-46d8-bcd8-abd6fad207ab` | `failed` ; `start --wait` sort `1` et `thread show --json` confirme l'erreur ci-dessous. |
+
+Budget cumulé : **3/6 threads, zéro réponse modèle et aucun appel modèle observé**. Les retries du troisième lancement échouent à l'ouverture du SDK, avant le démarrage du tour, avec `Cursor Agent SDK open failed` puis `ProviderSetupError: Sign in with Grok Build or add CURSOR_API_KEY in provider settings.` Le HOME réel et l'activation du fournisseur ne suffisent donc pas à authentifier le pilote SDK de cette instance. Aucune clé ajoutée, aucune nouvelle connexion fournisseur, aucun autre fournisseur ou modèle utilisé.
+
+1. **OAuth et thread réel — vérifié.** Bearer `approval-required` obtenu par la procédure ci-dessus (`expires_in: 2592000`). `tools/call t3_thread_read {"threadId":"mcp:0d1d86a1-7e16-4356-86cc-7ece1b61cd3a"}` donne HTTP `200`, `isError: false` et les champs `thread`, `items`, `recentRuns`. C'est l'accès externe au thread, pas une preuve que le harnais reçoit un secret. Le même bearer répond encore à `initialize` et lit ce thread après redémarrage sur la même base et le même port. `POST /oauth/mcp/revoke` (formulaire `token=<masqué>&token_type_hint=access_token`) → `200`, puis `initialize` avec ce bearer → `401`. L'expiration réelle n'a pas été attendue.
+2. **Supervised — API partiellement vérifiée.** `t3_pending_request` annonce `action: list | read | respond` et accepte `{"action":"list","threadId":"…"}` sur le deuxième thread (`200`, `isError: false`, champ `requestIds`). `t3_thread_launch` annonce `runtimeMode: approval-required`, mais les essais CLI ont créé des threads `full-access` ; aucune demande réelle, réponse ou expiration observée.
+3. **États — partiellement vérifiés.** `thread list --json` observe `starting → failed` et `thread show --json` distingue l'échec du simple refus sans thread. `idle`, exécution active, attente et fin normale ne sont pas vérifiés dans cette reprise.
+4. **Redémarrage — relecture vérifiée.** Après arrêt de notre PID et relance sur la même base, `thread show --json` retrouve l'état `failed` ; `t3_thread_read` retrouve le même thread. Aucun tour n'a atteint l'exécution active, donc ni reprise/replay d'un tour actif ni interruption effective ne sont vérifiés.
+5. **HBoard — non vérifié.** L'échec SDK précède tout appel d'outil. Aucun daemon ni jeton HBoard de test n'ont été créés ; `join`, `claim_next` et le test de non-fuite restent ouverts.
+
+Les serveurs et répertoires jetables de la reprise ont été nettoyés. L'audit `find <dir> -newer <marker> -type f` sur les quatre emplacements demandés a relevé des modifications concurrentes ; la date seule ne permet pas de les attribuer au test. Aucun contenu de ces chemins n'a été lu. Les chemins sont rapportés séparément du dépôt.

@@ -1659,3 +1659,12 @@ Require an isolated, authenticated Cursor provider to verify approval and
 timeout, state transitions, restart recovery, and a valid HBoard agent
 token round trip without leakage. See [PL-119](notes/PL-119-t3-code-3.md).
 
+## DN-265 — Distinguish Cursor SDK setup from T3 OAuth and restart readback
+
+The tested Cursor driver needs a Grok Build sign-in or a configured Cursor
+API key even when enabled in a disposable T3 base using the real HOME.
+Surface that setup error independently of MCP reachability. A failed
+thread remained readable after a same-endpoint restart, and revoking the
+OAuth bearer made subsequent initialization return `401`. Neither result
+demonstrates in-flight recovery or delivery of an HBoard token to the harness.
+

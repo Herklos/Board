@@ -257,7 +257,7 @@ Owner decision of 2026-12-05: all three adapters are built in this order: `t3` f
 
 [PL-119 evidence](../notes/PL-119-t3-code-3.md) verifies a headless loopback OAuth exchange: scoped host pairing credential → consent decision → S256 authorization-code exchange → bearer accepted by `/mcp`. The bearer advertises 30 days; a host session bearer is not interchangeable. This build negotiated MCP `2025-06-18`. Read-only and Supervised list the same interrupt tool, but only the latter passed authorization on a nonexistent thread. Host CLI start/read remain candidates based on PL-80; MCP is the candidate for control, not a verified stop implementation.
 
-The disposable profile had no active, authenticated Cursor provider, so no thread was created. Supervised approval delivery, response and timeout, live state transitions, actual interrupt/stop, restart/recovery, and HBoard `join`/`claim_next` with a valid token remain unverified. Keep these as live acceptance gates and do not infer them from schema discovery, a mode name, or a CLI exit code.
+The rerun enabled Cursor in disposable settings and allowed normal login lookup with the real HOME. Three threads were created, but the SDK rejected setup before any model call was observed: it required Grok Build sign-in or a configured Cursor API key. CLI reads observed `starting → failed`. An OAuth bearer read a real failed thread before and after restart, then returned `401` after revocation. This verifies readback, not in-flight recovery or token delivery to the harness. Supervised approval delivery, response and timeout, active/normal state transitions, actual interrupt/stop, in-flight recovery, and HBoard `join`/`claim_next` with a valid token remain live acceptance gates.
 
 ## Things I could not verify
 
