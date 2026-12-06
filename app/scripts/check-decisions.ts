@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { chromium, type Page, type Response } from '../.exact/node_modules/playwright-core/index.mjs';
 import { pairForTest } from './native-pair';
 import { withWorld } from './world';
+import { traceBrowser } from './trace-browser';
 
 const detail = (page: Page) => page.getByTestId('inbox-detail');
 const responseFor = (page: Page, path: string) => page.waitForResponse(response =>
@@ -19,6 +20,7 @@ await withWorld('overnight', async world => {
     const phone = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true });
     const desktop = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const pages = [await phone.newPage(), await desktop.newPage()];
+    await traceBrowser(browser, pages, world.url);
     await Promise.all([pairForTest(pages[0], world.pairLink('Phone fixture')), pairForTest(pages[1], world.pairLink('Desktop fixture'))]);
     for (const page of pages) page.setDefaultTimeout(7500);
     const inbox = await world.owner('/v1/needs-you');
@@ -33,7 +35,8 @@ await withWorld('overnight', async world => {
     async function reconcileDesktop() {
       const current = await world.owner('/v1/needs-you');
       const expected = [...current.approvals.map((row: { id: string }) => 'inbox-approval:' + row.id),
-        ...current.holds.map((row: { target: string }) => 'inbox-hold:' + row.target)];
+        ...current.holds.map((row: { target: string }) => 'inbox-hold:' + row.target),
+        ...current.questions.map((row: { id: string }) => 'inbox-question:' + row.id)];
       const list = pages[1].getByTestId('inbox-list').getByRole('link');
       let shown: (string | null)[] = [];
       for (let attempt = 0; attempt < 20; attempt++) {
@@ -119,20 +122,65 @@ await withWorld('overnight', async world => {
     await open('approval:' + stale.id);
     const newSummary = 'Updated fixture evidence after the page opened';
     const newHash = createHash('sha256').update(newSummary).digest('hex');
+    let activation;
+    if (process.env.HBOARD_E2E_TRACE === '1') {
+      activation = pages[0].waitForEvent('console', {
+        predicate: message => message.text().startsWith('decision-activation '),
+      });
+      await pages[0].evaluate(({ original, replacement, oldPrefix, newPrefix }) => {
+        const capture = (event: MouseEvent) => {
+          if (!(event.target instanceof Element) || !event.target.closest('[data-testid="approve"]')) return;
+          document.removeEventListener('click', capture, true);
+          const text = document.querySelector<HTMLElement>('[data-testid="inbox-detail"]')?.innerText ?? '';
+          console.log('decision-activation ' + JSON.stringify({
+            originalVisible: text.includes(original),
+            replacementVisible: text.includes(replacement),
+            displayedFingerprint: text.includes(newPrefix) ? 'replacement' : text.includes(oldPrefix) ? 'original' : 'absent',
+          }));
+        };
+        document.addEventListener('click', capture, true);
+      }, { original: stale.summary, replacement: newSummary,
+        oldPrefix: stale.summary_hash.slice(0, 12), newPrefix: newHash.slice(0, 12) });
+    }
     assert.match(stale.id, /^appr-[0-9a-f]+$/);
-    const changed = Bun.spawnSync(['sqlite3', '-cmd', '.timeout 3000', join(world.folder, 'default/board.db'),
-      `UPDATE approvals SET summary='${newSummary}', summary_hash='${newHash}' WHERE id='${stale.id}'; SELECT changes();`],
-    { stdout: 'pipe', stderr: 'pipe' });
-    assert.equal(changed.exitCode, 0, 'Fixture summary replacement failed');
-    assert.equal(changed.stdout.toString().trim(), '1');
-    const changedPath = new URL(staleUrl).pathname;
-    let staleSends = 0;
-    pages[0].on('request', request => {
-      if (new URL(request.url()).pathname === changedPath && request.method() === 'POST') staleSends++;
+    // Keep the already-rendered summary stable until the stale click receives
+    // its real daemon response. Then let the conflict refresh fetch live data.
+    await detail(pages[0]).getByText(stale.summary, { exact: true }).waitFor();
+    const inboxRead = (url: URL) => url.pathname === '/v1/needs-you';
+    const refresh = Promise.withResolvers<void>();
+    await pages[0].route(inboxRead, async route => {
+      await refresh.promise;
+      await route.continue();
     });
-    const replaced = responseFor(pages[0], changedPath);
-    await detail(pages[0]).getByRole('button', { name: 'Approve', exact: true }).click();
-    const conflict = await reply(await replaced);
+    let replacementResponse: Response;
+    let staleSends = 0;
+    try {
+      const changed = Bun.spawnSync(['sqlite3', '-cmd', '.timeout 3000', join(world.folder, 'default/board.db'),
+        `UPDATE approvals SET summary='${newSummary}', summary_hash='${newHash}' WHERE id='${stale.id}'; SELECT changes();`],
+      { stdout: 'pipe', stderr: 'pipe' });
+      assert.equal(changed.exitCode, 0, 'Fixture summary replacement failed');
+      assert.equal(changed.stdout.toString().trim(), '1');
+      const changedPath = new URL(staleUrl).pathname;
+      pages[0].on('request', request => {
+        if (new URL(request.url()).pathname === changedPath && request.method() === 'POST') staleSends++;
+      });
+      const replaced = responseFor(pages[0], changedPath);
+      await detail(pages[0]).getByRole('button', { name: 'Approve', exact: true }).click();
+      replacementResponse = await replaced;
+    } finally {
+      refresh.resolve();
+      await pages[0].unrouteAll({ behavior: 'wait' });
+    }
+    const conflict = await reply(replacementResponse);
+    if (activation) {
+      const sentHash = replacementResponse.request().postDataJSON().summary_hash;
+      console.log(JSON.stringify({
+        scenario: 'live summary replacement',
+        status: conflict.status,
+        ...JSON.parse((await activation).text().slice('decision-activation '.length)),
+        sentHash: sentHash === newHash ? 'replacement' : sentHash === stale.summary_hash ? 'original' : 'other',
+      }));
+    }
     if (conflict.status === 200) {
       world.retainFixture = true;
       throw new Error('P0: accepted a stale decision while replacement text was still absent');
