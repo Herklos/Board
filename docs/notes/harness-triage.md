@@ -110,3 +110,44 @@ none of the PIDs from the three ten-run batches remained after completion.
 | Initial gate | 57222, 57285, 57342, 57408, 57496, 58240, 58307, 58385, 58438, 58507 | 7720, 8144, 8686, 9298, 9584, 10550, 10731, 10859, 10982, 11118 | 7825, 8265, 8809, 9397, 9608, 10561, 10762, 10879, 10993, 11133 |
 | Final gate | 58658, 59546, 59802, 59877, 61023, 61203, 61506, 61580, 61658, 61750 | 13584, 14825, 15297, 15437, 15577, 15889, 16296, 16740, 16912, 17209 | 13652, 14919, 15311, 15449, 15588, 15948, 16417, 16753, 16925, 17307 |
 | Additional traced smoke | 61839 | 19584 | 19609 |
+
+## Live replacement before approval (DN-362–DN-364)
+
+- **DN-362 — Ordering.** `decisions-live` opens a pending approval and waits
+  for its original summary and fingerprint. It replaces one row in the
+  disposable SQLite database, then creates a fixture record to advance the
+  event cursor (the SQL edit does not emit an event). The open page refreshes
+  via normal event polling. The check waits for both replacement fields to
+  become visible before clicking Approve, with no reload or fixed sleep.
+- **DN-363 — Red first.** A temporary Playwright route for the decision POST
+  recorded and forwarded the original `summary_hash` via `route.continue`
+  with an overridden JSON body. The daemon returned `409 summary_changed`
+  and the replacement-hash assertion failed. The route was removed and
+  replaced with passive request observation; no product code changed.
+- **DN-364 — Green.** All five runs sent the full replacement hash, received
+  200 for the intended approval, and checked one POST, one matching decision
+  event, and absence from the pending approvals API. The existing scenarios
+  passed unchanged. Tracing observed GET and POST in the browser and fixture.
+
+| Check | Result | Seconds | Port | Daemon PID | Chrome PID |
+|---|---|---:|---:|---:|---:|
+| Live, initial fixture without event | Timed out waiting for replacement | 13.490 | 59093 | 93375 | 93444 |
+| Live, old-hash mutation | Expected failure (409) | 4.983 | 59405 | 95121 | 95170 |
+| Live 1 | Pass | 5.089 | 59518 | 95792 | 95870 |
+| Live 2 | Pass | 4.549 | 59563 | 95974 | 95991 |
+| Live 3 | Pass | 4.665 | 59609 | 96227 | 96261 |
+| Live 4 | Pass | 4.521 | 59663 | 96429 | 96460 |
+| Live 5 | Pass | 5.036 | 59723 | 96687 | 96762 |
+| `decisions` | Pass | 3.008 | 59810 | 97050 | 97071 |
+| `loop-real` | Pass | 2.687 | 59874 | 97200 | 97247 |
+
+Replay from the worktree with Bun 1.4.2 on `PATH`:
+
+```sh
+cargo build -p hboard
+bash app/scripts/build.sh
+export HBOARD_E2E_TRACE=1
+for run in 1 2 3 4 5; do bash app/scripts/e2e-ui.sh decisions-live || exit; done
+bash app/scripts/e2e-ui.sh decisions
+bash app/scripts/e2e-ui.sh loop-real
+```
