@@ -1819,3 +1819,15 @@ authorization; do not change the owner’s global config or switch the rerun
 to `full-access` as a workaround. Keep literal credentials out of MCP config
 and verify actual tool use and credential cleanup before PL-113. See
 [PL-128](notes/PL-128-t3-cursor-mcp-delivery.md) for static evidence and limits.
+
+## DN-281 — Recommended: stage Cursor inline MCP in a disposable T3 project
+
+The pinned T3 settings service can register an MCP server for one project,
+and Cursor receives it through session tools on send, independently of
+the Cursor project-config gate. Keep the runner and target thread in
+`approval-required`. The MCP writer needs separate full-access/default
+authority; do not extend the runner's scope. Prefer a private file read
+by the stdio launcher over a literal token in T3 state or arguments.
+Remove the project override and revoke the credential after qualification.
+No configuration was changed and PL-112/PL-113 remain unqualified. See
+[PL-129](notes/PL-129-t3-mcp-registration.md) for the code path and limits.

@@ -309,6 +309,16 @@ fallback. See [PL-128](../notes/PL-128-t3-cursor-mcp-delivery.md). Keep
 Phase A delivery and PL-113 unqualified until an actual turn invokes an
 HBoard tool and credential cleanup is verified.
 
+PL-129 identifies the pinned inline path: a persistent, project-scoped T3
+MCP override feeds the provider session tools independently of Cursor's
+project config gate. Stage it only for a disposable T3 project through an
+owner-authorized writer; the MCP update requires `full-access`/`default`
+for the writer, not for the runner or target thread. Keep the token out of
+T3 settings and argv via a private credential file read by the stdio
+launcher. Remove the override and revoke the credential after qualification.
+See DN-281 and [PL-129](../notes/PL-129-t3-mcp-registration.md) for storage,
+rollback and verification limits.
+
 ## Things I could not verify
 
 The initial PL-112 phase A run was blocked before launch by the build prefix
