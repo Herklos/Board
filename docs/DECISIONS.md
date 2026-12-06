@@ -1588,13 +1588,57 @@ diagnostic ever carries it (canary tests cover this); a token rotation changes
 the password, so a server adopted across a rotation cannot be authenticated
 (PL-123).
 
-## DN-258 — Known limits of recovery (review ruling, PL-117)
+## DN-258 — Recovery limits (PL-117, updated by PL-123)
 
-(1) A server whose fence marker survives without a published state record
-(DN-254) cannot be found, so after the cooldown the role may start a second
-server for the same directory; the window is a crash between spawn and
-publication. (2) An adopted server that no longer accepts the derived
-password (token rotated while the runner was down) is not signalled
-(DN-253) and keeps running until its own idle stop; the runner counts the
-loss and starts another. PL-123 closes both with an identity-checked stop.
+PL-123 closes the unattended duplicate-launch paths for an obsolete
+loopback password and an identifiable unpublished survivor. Remaining
+limit: discovery only sees same-user processes that still look like
+OpenCode, in the original working directory, with visible process and
+socket information. A visible but ambiguous candidate or failed inspection
+leaves the role deferred. See DN-259 through DN-262.
+
+## DN-259 — One recovery identity check before signalling
+
+Require the OpenCode executable name, start time within two seconds of the
+observed or recorded start, a 401 from the unauthenticated loopback health
+route, and `lsof` evidence that this PID listens on that exact IPv4 loopback
+port. Use macOS `ps -c` for the kernel's executable name and look for `lsof`
+only in the system binary directories. Disable redirects and proxies. If
+the check or its tooling fails, do not send a signal. A 401 alone cannot
+prove socket ownership.
+
+## DN-260 — Bounded obsolete-password stop
+
+When the authenticated session-list request returns 401 on a confirmed
+endpoint, repeat the identity check, send TERM once, and wait up to five
+seconds for exit. Do not escalate. Record the stopped intent with reason
+`obsolete_password` and remove runtime state before allowing the role to
+start again. Persist the intent first so a crash after state cleanup does
+not present the previous intent as a live session. Other HTTP failures defer
+recovery; they do not justify stopping the process. This is a narrow exception
+to DN-253, not a change to ordinary adopted-session shutdown.
+
+## DN-261 — Discover survivors behind a launch fence
+
+Scan same-user OpenCode processes, comparing cwd with the canonical
+instance directory and process start with the fence modification time.
+The clock is second-granularity, so a launch in the same recorded second
+can qualify; a near-boundary process observed before the fence is ambiguous.
+With zero candidates remove the marker; with more than one, inspection
+failure, or an unverified endpoint, keep it and defer the role. A unique
+candidate must own a single IPv4 loopback listening endpoint and still be
+in the same directory at the final identity check. Record the stopped intent with reason
+`unpublished_server` before clearing the fence. This supersedes DN-254's blanket
+deferral. An executable that renamed itself, a changed cwd, or a process
+hidden by the platform can evade discovery; the scan is not a process
+supervisor.
+
+## DN-262 — Residual PID race on macOS
+
+Process identity is read through `ps`; the kernel's signal target is still
+a numeric PID. macOS does not provide Linux pidfds. Check the socket and
+then refresh process identity directly before issuing TERM, with no network
+operation between the final process read and the signal. PID reuse in
+that residual interval cannot be excluded. Inspection and stop failures
+never trigger a replacement launch in the same recovery attempt.
 

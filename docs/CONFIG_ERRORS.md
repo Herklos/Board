@@ -163,3 +163,9 @@ URLs, or parser details.
 | E-RUN-106 | OpenCode process identity or state could not be verified. |
 | E-RUN-107 | The adapter session was lost after restart. The runner counts a failure. |
 | E-RUN-108 | An OpenCode launch may have survived without publishing a verifiable process record. The runner defers that role instead of launching a duplicate. |
+| E-RUN-120 | Local process or socket inspection failed. No recovery signal was sent; check the availability and output of the inspection tools. |
+| E-RUN-121 | OpenCode recovery identity was not confirmed, or the launch fence matched ambiguous survivors. The role was deferred without signalling them. |
+| E-RUN-122 | The OpenCode recovery stop or its state cleanup failed. The runner does not launch a replacement in that recovery attempt. |
+| E-RUN-123 | The runner could not remove the launch fence after a recovery stop. |
+| E-RUN-124 | The previous OpenCode server was stopped because its loopback password was obsolete. The role can start a replacement when the queue allows it. |
+| E-RUN-125 | An unpublished OpenCode server was found behind the launch fence and stopped. The role can start a replacement when the queue allows it. |

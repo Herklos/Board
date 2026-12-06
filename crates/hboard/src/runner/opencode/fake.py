@@ -19,6 +19,10 @@ assert sys.argv[1:4] == ["serve", "--hostname", "127.0.0.1"]
 assert sys.argv[4] == "--port"
 root = pathlib.Path.cwd()
 case = json.loads((root / "case.json").read_text())
+if case.get("exclusive_fixture"):
+    import fcntl
+    server_lock = (root / "server.lock").open("a")
+    fcntl.flock(server_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 token = os.environ["HBOARD_TOKEN"]
 assert hashlib.sha256(token.encode()).hexdigest() == case["digest"]
 assert token not in " ".join(sys.argv)

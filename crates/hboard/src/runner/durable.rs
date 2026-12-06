@@ -82,6 +82,8 @@ pub(super) enum Outcome {
 pub(super) enum EndReason {
     Unknown,
     LostAfterRestart,
+    ObsoletePassword,
+    UnpublishedServer,
 }
 
 impl Phase {

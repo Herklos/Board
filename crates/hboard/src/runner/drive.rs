@@ -212,7 +212,7 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
             .as_ref()
             .is_some_and(|intent| matches!(intent.phase, super::durable::Phase::Ended { .. }));
         role.store = Some(store);
-        let expected = role
+        let mut expected = role
             .store
             .as_ref()
             .and_then(|store| store.intent.as_ref())
@@ -235,75 +235,99 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
             })?;
         }
         let mut source = queue.source()?;
-        let mut adapter: opencode::DrivenAdapter =
-            if instance.kind.as_deref().unwrap_or(&name) == "fake" {
-                opencode::DrivenAdapter::Other(Box::new(Fake))
-            } else {
-                let token = instance
-                    .secret_env
-                    .as_ref()
-                    .and_then(|key| std::env::var(key).ok())
-                    .filter(|value| {
-                        !value.is_empty()
-                            && *value != queue_secret
-                            && value.bytes().all(|byte| byte.is_ascii_graphic())
-                    })
-                    .ok_or_else(|| error("E-RUN-051"))?;
-                let cwd = role
-                    .cwd
-                    .canonicalize()
-                    .map_err(|_redacted| error("E-RUN-055"))?;
-                if !directories.insert(cwd) {
-                    return Err(error("E-RUN-055"));
-                }
-                let binary = std::env::current_exe().map_err(|_redacted| error("E-RUN-055"))?;
-                if instance.domains.is_some() {
-                    source.check_agent_scope(token.clone());
-                }
-                let state_path = opencode::state::path(
-                    &owner.root,
-                    &name,
-                    &role.queue_key().project,
-                    &role.queue_key().role,
-                );
-                let mut adapter = opencode::OpenCode::new(opencode::Settings {
-                    domains: instance.domains.as_ref().map(|domains| domains.join(",")),
-                    state_path,
-                    id: name,
-                    cwd: role.cwd.clone(),
-                    binary: "opencode".into(),
-                    hboard_binary: binary
-                        .with_file_name(format!("hboard{}", std::env::consts::EXE_SUFFIX)),
-                    hboard_url: queue.url.clone(),
-                    hboard_token: token,
-                    journal: runtime.join("runner.log"),
-                    billing: instance.billing_mode().map_err(error)?,
-                    rules: opencode::render_permissions(&std::mem::take(&mut role.granted_tools)),
+        let mut adapter: opencode::DrivenAdapter = if instance.kind.as_deref().unwrap_or(&name)
+            == "fake"
+        {
+            opencode::DrivenAdapter::Other(Box::new(Fake))
+        } else {
+            let token = instance
+                .secret_env
+                .as_ref()
+                .and_then(|key| std::env::var(key).ok())
+                .filter(|value| {
+                    !value.is_empty()
+                        && *value != queue_secret
+                        && value.bytes().all(|byte| byte.is_ascii_graphic())
                 })
-                .and_then(|adapter| {
-                    Ok(adapter
-                        .with_role_reload()
-                        .with_lifecycle(lifecycle.clone()?))
-                })
-                .map_err(|reason| error(reason.queue_code()))?;
-                match adapter.recover(expected.as_deref(), resume) {
-                    Ok(session) => role.live = session,
-                    Err(reason) => {
-                        super::append_journal(
-                            &runtime.join("runner.log"),
-                            &format!(
-                                "{} recovery deferred for {}/{}\n",
-                                reason.queue_code(),
-                                role.queue_key().project,
-                                role.queue_key().role
-                            ),
-                        )
-                        .map_err(|_redacted| error("E-RUN-053"))?;
-                        continue;
+                .ok_or_else(|| error("E-RUN-051"))?;
+            let cwd = role
+                .cwd
+                .canonicalize()
+                .map_err(|_redacted| error("E-RUN-055"))?;
+            if !directories.insert(cwd) {
+                return Err(error("E-RUN-055"));
+            }
+            let binary = std::env::current_exe().map_err(|_redacted| error("E-RUN-055"))?;
+            if instance.domains.is_some() {
+                source.check_agent_scope(token.clone());
+            }
+            let state_path = opencode::state::path(
+                &owner.root,
+                &name,
+                &role.queue_key().project,
+                &role.queue_key().role,
+            );
+            let mut adapter = opencode::OpenCode::new(opencode::Settings {
+                domains: instance.domains.as_ref().map(|domains| domains.join(",")),
+                state_path,
+                id: name,
+                cwd: role.cwd.clone(),
+                binary: "opencode".into(),
+                hboard_binary: binary
+                    .with_file_name(format!("hboard{}", std::env::consts::EXE_SUFFIX)),
+                hboard_url: queue.url.clone(),
+                hboard_token: token,
+                journal: runtime.join("runner.log"),
+                billing: instance.billing_mode().map_err(error)?,
+                rules: opencode::render_permissions(&std::mem::take(&mut role.granted_tools)),
+            })
+            .and_then(|adapter| {
+                Ok(adapter
+                    .with_role_reload()
+                    .with_lifecycle(lifecycle.clone()?))
+            })
+            .map_err(|reason| error(reason.queue_code()))?;
+            match adapter.recover(expected.as_deref(), resume) {
+                Ok(opencode::Recovery::Session(session)) => role.live = session,
+                Ok(opencode::Recovery::Stopped(reason)) => {
+                    if let Some(store) = role.store.as_mut() {
+                        if store.intent.is_none() {
+                            let at = WallClock.unix_seconds();
+                            store.start(at, super::durable::Counts::default())?;
+                        }
                     }
+                    let published = matches!(reason, super::durable::EndReason::ObsoletePassword);
+                    role.persist(super::durable::Phase::Ended {
+                        outcome: super::durable::Outcome::Stopped,
+                        reason: Some(reason),
+                    })?;
+                    adapter
+                        .clear_stopped_state(published)
+                        .map_err(|reason| error(reason.queue_code()))?;
+                    let entry = if published {
+                        "E-RUN-124 OpenCode stopped: obsolete password\n"
+                    } else {
+                        "E-RUN-125 OpenCode stopped: unpublished server\n"
+                    };
+                    super::append_journal(&runtime.join("runner.log"), entry)?;
+                    expected = None;
                 }
-                opencode::DrivenAdapter::OpenCode(Box::new(adapter))
-            };
+                Err(reason) => {
+                    super::append_journal(
+                        &runtime.join("runner.log"),
+                        &format!(
+                            "{} recovery deferred for {}/{}\n",
+                            reason.queue_code(),
+                            role.queue_key().project,
+                            role.queue_key().role
+                        ),
+                    )
+                    .map_err(|_redacted| error("E-RUN-053"))?;
+                    continue;
+                }
+            }
+            opencode::DrivenAdapter::OpenCode(Box::new(adapter))
+        };
         if let Some(session) = &role.live {
             if role
                 .store

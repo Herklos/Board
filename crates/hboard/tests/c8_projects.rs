@@ -381,8 +381,66 @@ impl DriveFixture {
                 "Join and work the queue.",
                 "Join as builder and work the queue via HBoard MCP.",
             );
-        std::fs::write(&script, server).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if cfg!(target_os = "macos") {
+            // Darwin reports the interpreter of a shebang as the executable.
+            // Embed the installed Python in a native executable named opencode.
+            let python = std::process::Command::new("python3")
+                .args([
+                    "-c",
+                    concat!(
+                        "import os, sys, sysconfig as c; ",
+                        "print(sys.prefix); ",
+                        "print(os.path.join(c.get_config_var('PYTHONFRAMEWORKPREFIX') ",
+                        "or c.get_config_var('LIBDIR'), c.get_config_var('LDLIBRARY')))"
+                    ),
+                ])
+                .output()
+                .unwrap();
+            assert!(python.status.success(), "{python:?}");
+            let paths = String::from_utf8(python.stdout).unwrap();
+            let (prefix, library) = paths.trim_end().split_once('\n').unwrap();
+            let source = self.home.join("fake-launcher.c");
+            let python_script = self.home.join("fake-opencode.py");
+            std::fs::write(&python_script, server).unwrap();
+            let script_path = python_script.to_str().unwrap();
+            std::fs::write(
+                &source,
+                format!(
+                    r#"
+#include <dlfcn.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {{
+    setenv("PYTHONHOME", {prefix:?}, 1);
+    setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
+    void *lib = dlopen({library:?}, RTLD_NOW | RTLD_GLOBAL);
+    if (!lib) return 101;
+    int (*run)(int, char **) = dlsym(lib, "Py_BytesMain");
+    if (!run) return 102;
+    char **args = calloc((size_t)argc + 2, sizeof(char *));
+    if (!args) return 103;
+    args[0] = argv[0];
+    args[1] = {script_path:?};
+    for (int i = 1; i < argc; ++i) args[i + 1] = argv[i];
+    return run(argc + 1, args);
+}}
+"#
+                ),
+            )
+            .unwrap();
+            let compile = std::process::Command::new("cc")
+                .arg(&source)
+                .arg("-o")
+                .arg(&script)
+                .status()
+                .unwrap();
+            assert!(
+                compile.success(),
+                "failed to build OpenCode fixture: {compile}"
+            );
+        } else {
+            std::fs::write(&script, server).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
 
     fn opencode_case(&self, mut settings: serde_json::Value) {
@@ -448,7 +506,11 @@ impl DriveFixture {
                     );
                 }
                 let bytes = std::fs::read(entry.path()).unwrap();
-                for token in [&self.queue_token, &self.mcp_token] {
+                for token in [
+                    self.queue_token.as_str(),
+                    self.mcp_token.as_str(),
+                    RECOVERY_PASSWORD,
+                ] {
                     assert!(
                         !bytes
                             .windows(token.len())
@@ -490,6 +552,217 @@ fn drive_work(daemon: &Daemon) {
         )
         .unwrap();
     daemon.state.work_wake.notify_waiters();
+}
+
+#[cfg(unix)]
+struct RecoveryChild(std::process::Child);
+
+#[cfg(unix)]
+const RECOVERY_PASSWORD: &str = "7878787878787878787878787878787878787878787878787878787878787878";
+
+#[cfg(unix)]
+impl Drop for RecoveryChild {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+#[cfg(unix)]
+fn recovery_write(path: &std::path::Path, value: impl AsRef<[u8]>) {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap()
+        .write_all(value.as_ref())
+        .unwrap();
+}
+
+#[cfg(unix)]
+async fn recovery_server(
+    fixture: &DriveFixture,
+    daemon: &Daemon,
+    name: &str,
+) -> (RecoveryChild, u16) {
+    let executable = fixture.home.join(name);
+    if name != "opencode" {
+        std::fs::copy(fixture.home.join("opencode"), &executable).unwrap();
+    }
+    let config = fixture.home.join("recovery-config");
+    if !config.exists() {
+        std::fs::write(&config, r#"{
+          "permission":{"*":"deny","hboard_join":"allow","hboard_claim_next":"allow"},
+          "mcp":{"hboard":{"environment":{"HBOARD_TOKEN":"{env:HBOARD_TOKEN}","HBOARD_URL":"{env:HBOARD_URL}"}}}
+        }"#).unwrap();
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let child = RecoveryChild(
+        std::process::Command::new(executable)
+            .args([
+                "serve",
+                "--hostname",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+            ])
+            .current_dir(&fixture.home)
+            .env("HOME", &fixture.home)
+            .env("HBOARD_URL", &daemon.base)
+            .env("HBOARD_TOKEN", &fixture.mcp_token)
+            .env("OPENCODE_CONFIG", config)
+            .env("OPENCODE_SERVER_PASSWORD", RECOVERY_PASSWORD)
+            .spawn()
+            .unwrap(),
+    );
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if client
+                .get(format!("http://127.0.0.1:{port}/global/health"))
+                .send()
+                .await
+                .is_ok_and(|response| response.status() == 401)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    (child, port)
+}
+
+#[cfg(unix)]
+fn recovery_runtime(fixture: &DriveFixture) -> std::path::PathBuf {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let runtime = fixture.home.join(".hboard/runner");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&runtime)
+        .unwrap();
+    runtime
+}
+
+#[cfg(unix)]
+async fn recovery_wait_exit(child: &mut RecoveryChild) {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while child.0.try_wait().unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_stops_obsolete_password_before_starting_again() {
+    let daemon = start_two_projects().await;
+    let mut fixture = DriveFixture::new(&daemon, "opencode", 2);
+    fixture.install_opencode(&daemon);
+    fixture
+        .opencode_case(serde_json::json!({"events": "question.asked", "exclusive_fixture": true}));
+    let runtime = recovery_runtime(&fixture);
+    let (mut child, port) = recovery_server(&fixture, &daemon, "opencode").await;
+    let state = runtime.join("opencode.instance.alpha.builder.json");
+    let pid = child.0.id();
+    let executable = std::process::Command::new("/bin/ps")
+        .args(["-ww", "-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .unwrap();
+    recovery_write(
+        &state.with_extension("identity"),
+        String::from_utf8(executable.stdout).unwrap().trim(),
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    recovery_write(
+        &state,
+        serde_json::json!({"pid":pid,"port":port,"started_at":now,"version":"1.19.6"}).to_string(),
+    );
+    fixture.start();
+    fixture.until("E-RUN-124").await;
+    recovery_wait_exit(&mut child).await;
+    let intent = runtime.join("intents/instance.builder.json");
+    let ended: serde_json::Value = serde_json::from_slice(&std::fs::read(intent).unwrap()).unwrap();
+    assert_eq!(ended.get("state").unwrap(), "ended");
+    assert_eq!(ended.get("outcome").unwrap(), "stopped");
+    assert_eq!(ended.get("reason").unwrap(), "obsolete_password");
+    assert!(!state.exists());
+    drive_work(&daemon);
+    fixture.until(" started").await;
+    let replacement: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state).unwrap()).unwrap();
+    assert_ne!(replacement.get("pid").unwrap(), pid);
+    assert_eq!(fixture.log().matches(" started").count(), 1);
+    assert!(fixture.command("stop").status().unwrap().success());
+    fixture.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_recovers_only_a_unique_fenced_opencode() {
+    for (name, duplicate) in [("opencode", false), ("foreign", false), ("opencode", true)] {
+        let daemon = start_two_projects().await;
+        let mut fixture = DriveFixture::new(&daemon, "opencode", 1);
+        fixture.install_opencode(&daemon);
+        fixture.opencode_case(serde_json::json!({
+            "events": "question.asked", "exclusive_fixture": !duplicate
+        }));
+        let runtime = recovery_runtime(&fixture);
+        let fence = runtime.join("opencode.instance.alpha.builder.launching");
+        recovery_write(&fence, []);
+        let (mut child, _) = recovery_server(&fixture, &daemon, name).await;
+        let mut second = if duplicate {
+            Some(recovery_server(&fixture, &daemon, name).await.0)
+        } else {
+            None
+        };
+        if name == "opencode" {
+            drive_work(&daemon);
+        }
+        fixture.start();
+        if let Some(second) = &mut second {
+            fixture.until("E-RUN-121").await;
+            assert!(second.0.try_wait().unwrap().is_none());
+            assert!(child.0.try_wait().unwrap().is_none());
+            assert!(fence.exists());
+            assert!(!fixture.log().contains(" started"));
+        } else if name == "opencode" {
+            recovery_wait_exit(&mut child).await;
+            fixture.until("E-RUN-125").await;
+            fixture.until(" started").await;
+            assert!(!fence.exists());
+            assert_eq!(fixture.log().matches(" started").count(), 1);
+            assert!(
+                fixture.log().find("E-RUN-125").unwrap() < fixture.log().find(" started").unwrap()
+            );
+        } else {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while fence.exists() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(child.0.try_wait().unwrap().is_none());
+        }
+        assert!(fixture.command("stop").status().unwrap().success());
+        fixture.finish().await;
+    }
 }
 
 #[cfg(unix)]
@@ -553,7 +826,11 @@ async fn runner_run_opencode_writes_exact_permissions_for_each_role() {
             format!("roles: {{{role}: {{skill: skills/example, tools: [{tools}]}}}}"),
         )
         .unwrap();
-        let binary = fixture.home.join("opencode");
+        let binary = fixture.home.join(if cfg!(target_os = "macos") {
+            "fake-opencode.py"
+        } else {
+            "opencode"
+        });
         let script = std::fs::read_to_string(&binary).unwrap();
         std::fs::write(
             binary,

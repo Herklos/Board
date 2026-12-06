@@ -231,29 +231,32 @@ impl Drop for Server {
     }
 }
 
+pub(super) enum Recovery {
+    Session(Option<SessionRef>),
+    Stopped(super::durable::EndReason),
+}
+
 impl OpenCode {
     pub(super) fn recover(
         &mut self,
         expected: Option<&str>,
         resume: bool,
-    ) -> Result<Option<SessionRef>, Failure> {
+    ) -> Result<Recovery, Failure> {
         let fence = self.settings.state_path.with_extension("launching");
         let provisional = fence.try_exists().map_err(|_redacted| LAUNCH)?;
-        if provisional
-            && !self
-                .settings
-                .state_path
-                .try_exists()
-                .map_err(|_redacted| LAUNCH)?
-        {
-            return Err(Failure::OpenCode("E-RUN-108"));
-        }
         let Some(state) = state::read_live(&self.settings.state_path)? else {
-            if provisional {
-                std::fs::remove_file(fence).map_err(|_redacted| LAUNCH)?;
+            if provisional
+                && self
+                    .runtime
+                    .block_on(state::recover_fence(&fence, &self.settings.cwd))?
+            {
+                return Ok(Recovery::Stopped(
+                    super::durable::EndReason::UnpublishedServer,
+                ));
             }
-            return Ok(None);
+            return Ok(Recovery::Session(None));
         };
+        self.runtime.block_on(state.confirm())?;
         let slot = self.acquire()?;
         let mut server = Server::new(
             state.port,
@@ -261,7 +264,30 @@ impl OpenCode {
             slot,
             (self.lifecycle.now)(),
         )?;
-        let listed = self.runtime.block_on(server.get(routes::SESSIONS))?;
+        let response = self
+            .runtime
+            .block_on(async {
+                server
+                    .request(Method::GET, routes::SESSIONS)
+                    .timeout(TIMEOUT)
+                    .send()
+                    .await
+            })
+            .map_err(|_redacted| TRANSPORT)?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            self.runtime.block_on(state.stop())?;
+            // Persist the stopped intent before removing the recovery record.
+            return Ok(Recovery::Stopped(
+                super::durable::EndReason::ObsoletePassword,
+            ));
+        }
+        if !response.status().is_success() {
+            return Err(PROTOCOL);
+        }
+        let listed: Value = self
+            .runtime
+            .block_on(response.json())
+            .map_err(|_redacted| PROTOCOL)?;
         let mut matching = listed
             .as_array()
             .ok_or(PROTOCOL)?
@@ -286,10 +312,22 @@ impl OpenCode {
         self.server = Some(server);
         if resume {
             self.session.clone_from(&session);
-            Ok(session.map(SessionRef))
+            Ok(Recovery::Session(session.map(SessionRef)))
         } else {
             self.idle = session;
-            Ok(None)
+            Ok(Recovery::Session(None))
+        }
+    }
+
+    pub(super) fn clear_stopped_state(&self, published: bool) -> Result<(), Failure> {
+        if published {
+            state::remove(&self.settings.state_path)?;
+        }
+        let fence = self.settings.state_path.with_extension("launching");
+        match std::fs::remove_file(fence) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(Failure::OpenCode("E-RUN-123")),
         }
     }
 
