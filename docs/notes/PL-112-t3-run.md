@@ -1,3 +1,78 @@
+## Phase A rerun 8 — supervised delivery and client reuse
+
+Base `93d639aa`, schema 21, T3 `0.1.14-nightly.20261205.5748`. Both
+binaries built successfully. No workspace tests, T3 restart, global
+settings changes, or production daemon use.
+
+- **Existing client refused.** The real `hboard runner run`, configured
+  with `oauth_client_id_env` pointing to the existing writer client, used
+  an approval-required pairing code and an independently checked empty
+  queue (`scratch/builder: 0`). It exited 1 with `E-RUN-138`. No thread or
+  paid turn started, and no new client was registered by the runner. The
+  unused code was revoked and session IDs were unchanged.
+- **Fallback and add.** One new public client, registered with the runner
+  callback, served both the writer and the runner:
+  `eyJ2IjoxLCJuIjoiSEJvYXJkIFBMLTExMiBBOCIsInIiOlsiaHR0cDovLzEyNy4wLjAuMTozNzczL29hdXRoL2NhbGxiYWNrIl19.dtBqzmVvhdgDGpBixqrI7W7_JHcuQ0PAaXP0WrKin3g`.
+  This brought the recorded residual client count to three. The project
+  entry passed the owner-only env file path to `hboard mcp --env-file`.
+  The fresh four-scope writer session
+  `bffe6922-736d-4380-8172-95facd447052` added the entry and read it back;
+  revocation returned `200`, the same bearer returned `401`, and the
+  post-revocation session IDs matched the baseline.
+- **Turn 1.** Thread
+  `mcp:launch:ddc1afc371d61044de11aa1cdbcdb2802db5cf21024785c6e887181640bde2c8`
+  started at 18:34:13 UTC in T3 `approval-required` mode. The board
+  confirmed join, claim at 18:34:37 and HBoard approval
+  `appr-e7421de4ae341057` pending at 18:34:40; nobody approved it. This
+  was a board approval, not a pending T3 runtime request. T3 showed
+  `completed` at 18:34:43, with no active run. Cursor reported `add_fact`,
+  `claim_next`, `heartbeat`, `join`, `list_items`, `mcp_auth`,
+  `propose_document`, `read_item`, `record_learning`, `report_papercut`,
+  `request_approval`, `submit`, and `verify`; `ask` was granted but
+  reportedly not visible. The board independently confirmed calls to
+  `join`, `claim_next`, and `request_approval`. No usage figures were
+  exposed by the board or the CLI thread read. The guard before the
+  second offer was one observed start against a two-start runner cap.
+- **Turn 2 and re-offer.** A second fixture made the same builder queue
+  claimable again; the first fixture remained pending approval. After
+  cooldown the same runner connection started
+  `mcp:launch:e40a6a8c572f51107d29c4be8c1385727630027409ca92e219e74f7f7efd19fd`
+  at 18:36:43 UTC. The host CLI independently observed a new thread ID
+  with an active run in `approval-required` mode. This verifies
+  re-offer of the role queue on a new thread, not reassignment of the
+  first leased item. Two Cursor turns started here, four of six overall.
+  The board recorded claim at 18:37:02, heartbeat at 18:37:08, and
+  pending handoff approval `appr-ddb15971577c57ee` at 18:37:19. The
+  stored step was `awaiting_approval`, not `leased` after the request.
+  T3 independently reported `completed` at 18:37:22 with zero runtime
+  approvals and no active run. The runner journal recorded `ended done`
+  for both turns, after 30 and 39 seconds. Neither reached the
+  45-second bound; no interruption or `E-RUN-137` was observed.
+  Independent late reads at 18:36:26 and 18:38:30 respectively still
+  showed both turns completed, with no active run or pending request.
+- **Runner cleanup and handoff.** Runner session
+  `67b6b5bf-1582-4bb0-9cde-353dcc3f1b65` was the only added session ID.
+  Shutdown printed `T3 OAuth revocation confirmed`, which requires a
+  successful revoke and same-bearer `401`. Session IDs returned to
+  baseline. The local fixture client then left `step-9e03f230413bcd26`
+  `leased` and unsubmitted. Its database and handoff note were retained
+  outside the repository. No third turn was used.
+- **Remove.** A separate fresh four-scope pairing and bearer issued
+  writer session `8029427d-c4e0-473f-babf-9397cdd0d0ae`. Removal was
+  acknowledged, one readback had zero entry matches, revoke returned
+  `200`, the same bearer returned `401`, and session IDs matched the
+  pre-operation reference. The count-only log scan found zero matching
+  test-token lines. The env file was removed.
+- **Final inventory.** The host CLI acknowledged soft-deleting the
+  disposable project and its threads. The test daemon and runner
+  exited; the retained database still showed the handoff step leased.
+  No PL-112 pairing code or run-created session remained. The final
+  session set had no new IDs and differed from the initial set by one
+  absent unrelated `t3 thread cli` session
+  (`6b410f32-b203-4354-aa28-282e6574611f`). Three inert public clients
+  remain across reruns; no deregistration was attempted. Cursor token
+  counts and cost were not observable.
+
 ## Phase A rerun 7, continuation 2 — live delivery and cleanup
 
 Two disposable projects were created across rerun 7, never live at the

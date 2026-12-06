@@ -1,3 +1,13 @@
+PL-112 phase A rerun 8 verified `oauth_client_id_env` on the live runner:
+it rejected the old writer client with `E-RUN-138` against an empty
+queue. A replacement client registered with the runner callback served
+both the approval-required runner and the short-lived full-access
+writer. These are separate sessions, not shared bearers (DN-311).
+The live runner re-offered the same role queue on a new supervised
+thread after cooldown, without a new pairing or runner restart. Both
+turns completed before the duration bound; no remote interruption was
+verified (DN-312).
+
 PL-112 phase A rerun 6 did not stage a live MCP entry because the runner
 would register a separate OAuth client that remains after revocation (DN-288).
 For rerun 7, export the existing writer client ID and set
@@ -7,7 +17,7 @@ Doctor checks the variable locally without contacting the server. An
 absent or empty configured value fails with `E-RUN-134`; a rejected
 authorization or token request fails with `E-RUN-138` without registering
 another client. Omitting the option retains dynamic registration.
-Live qualification is still pending.
+See DN-311 for the live qualification of client reuse and refusal.
 
 PL-112 rerun 7 continuation verified project-scoped MCP delivery on
 supervised Cursor and same-bearer `401` after revocation (DN-296).

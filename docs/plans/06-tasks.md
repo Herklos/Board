@@ -1,3 +1,10 @@
+PL-112 phase A rerun 8 established that the previous writer client fails
+runner reuse cleanly with `E-RUN-138`, while one client registered with
+the runner callback can serve both roles (DN-311). It verified re-offer
+on a new supervised Cursor thread. Both turns completed naturally;
+remote interruption remains unverified (DN-312). See the
+[live run report](../notes/PL-112-t3-run.md). PL-113 remains open.
+
 PL-112 rerun 6 stopped before staging because a separate runner OAuth
 client would exceed the approved residual-client budget (DN-288).
 PL-132 adds `oauth_client_id_env` so rerun 7 can use one registered

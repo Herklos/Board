@@ -1,3 +1,24 @@
+## DN-312 — PL-112 verifies queue re-offer separately from interruption
+
+The same live runner connection served the same role queue a second
+time after cooldown, launching a distinct approval-required Cursor
+thread against a second fixture. HBoard recorded pending approvals;
+T3 reported no pending runtime requests. Both turns completed before
+the 45-second bound. This verifies re-offer and natural completion,
+not the remote interruption outcome or reassignment of the first
+fixture. Do not retry either paid turn to fill that evidence gap.
+
+## DN-311 — PL-112 live reuse requires a runner-compatible OAuth client
+
+The real runner refused the existing writer client with `E-RUN-138`
+against an empty queue, without registering or starting a thread. The
+unused pairing code was revoked; session IDs were unchanged. One new
+public client registered with the runner callback then supported both
+the four-scope writer and a separate approval-required runner session.
+Use callback compatibility as a precondition for sharing a public
+client ID. Do not share the bearer, or count session revocation as
+public client deletion.
+
 ## DN-310 — PL-89 verifies OpenCode behavior through a counting proxy
 
 The runner limits starts, not individual model responses. The isolated
