@@ -132,6 +132,9 @@ impl Worker {
                 adapter.status(&session),
                 Ok(Status::Done | Status::Failed(_))
             ) {
+                self.role.persist(super::durable::Phase::Ended {
+                    outcome: super::durable::Outcome::Stopped,
+                })?;
                 return logged;
             }
             std::thread::sleep(TICK);
@@ -160,6 +163,10 @@ fn error(code: &'static str) -> io::Error {
 /// Returns only fixed configuration, lifecycle or runtime diagnostics.
 pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
     let owner = OwnerRun::acquire(root).map_err(|_redacted| error("E-RUN-052"))?;
+    let runtime = owner.root.join("runner");
+    let intents = runtime.join("intents");
+    super::durable::directory(&runtime).map_err(|_| error("E-RUN-100"))?;
+    super::durable::directory(&intents).map_err(|_| error("E-RUN-100"))?;
     let queue = plan.queue.ok_or_else(|| error("E-RUN-011"))?;
     let queue_secret = queue.credential()?;
     for (name, instance) in &plan.adapters {
@@ -175,6 +182,44 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
     let lifecycle = opencode::Lifecycle::from_env();
     for (name, mut role) in plan.roles {
         let instance = plan.adapters.get(&name).ok_or_else(|| error("E-RUN-050"))?;
+        let label = if config::identifier(&name) {
+            name.clone()
+        } else {
+            format!("~{}", hex::encode(&name))
+        };
+        let store = super::durable::Store::load(
+            intents.join(format!("{label}.{}.json", role.queue_key().role)),
+        )?;
+        if let Some(intent) = &store.intent {
+            role.day = intent.counts.day;
+            role.starts = intent.counts.starts;
+            role.failures = intent.counts.failures;
+            role.retry_at = intent.counts.retry_at;
+            match intent.phase {
+                super::durable::Phase::Starting => {
+                    role.retry_at = role
+                        .retry_at
+                        .max(intent.at.saturating_add(role.limits.cooldown_seconds));
+                }
+                super::durable::Phase::Started { .. } => return Err(error("E-RUN-103")),
+                super::durable::Phase::Ended { .. } => {}
+            }
+        }
+        let uncertain = store
+            .intent
+            .as_ref()
+            .is_some_and(|intent| matches!(intent.phase, super::durable::Phase::Starting));
+        role.store = Some(store);
+        if uncertain {
+            super::append_journal(
+                &owner.root.join("runner.log"),
+                "E-RUN-104 start outcome unknown after restart\n",
+            )
+            .map_err(|_| error("E-RUN-053"))?;
+            role.persist(super::durable::Phase::Ended {
+                outcome: super::durable::Outcome::Unknown,
+            })?;
+        }
         let mut source = queue.source()?;
         let adapter: opencode::DrivenAdapter = if instance.kind.as_deref().unwrap_or(&name)
             == "fake"
@@ -202,15 +247,19 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
             if instance.domains.is_some() {
                 source.check_agent_scope(token.clone());
             }
+            let state_path = opencode::state::path(
+                &owner.root,
+                &name,
+                &role.queue_key().project,
+                &role.queue_key().role,
+            );
+            if state_path.try_exists().map_err(|_| error("E-RUN-103"))? {
+                return Err(error("E-RUN-103"));
+            }
             opencode::DrivenAdapter::OpenCode(Box::new(
                 opencode::OpenCode::new(opencode::Settings {
                     domains: instance.domains.as_ref().map(|domains| domains.join(",")),
-                    state_path: opencode::state::path(
-                        &owner.root,
-                        &name,
-                        &role.queue_key().project,
-                        &role.queue_key().role,
-                    ),
+                    state_path,
                     id: name,
                     cwd: role.cwd.clone(),
                     binary: "opencode".into(),

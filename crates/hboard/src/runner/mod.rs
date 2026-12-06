@@ -225,7 +225,10 @@ pub struct RoleRunner {
     failures: u64,
     retry_at: u64,
     queue_stopped: bool,
+    store: Option<durable::Store>,
 }
+
+mod durable;
 
 /// Exclusive owner-local runtime directory and journal.
 #[derive(Debug)]
@@ -304,7 +307,31 @@ impl RoleRunner {
             failures: 0,
             retry_at: 0,
             queue_stopped: false,
+            store: None,
         }
+    }
+
+    fn counts(&self, last_start: u64) -> durable::Counts {
+        durable::Counts {
+            day: self.day,
+            starts: self.starts,
+            failures: self.failures,
+            retry_at: self.retry_at,
+            last_start,
+        }
+    }
+
+    fn persist(&mut self, phase: durable::Phase) -> std::io::Result<()> {
+        let last = self
+            .store
+            .as_ref()
+            .and_then(|store| store.intent.as_ref())
+            .map_or(0, |intent| intent.counts.last_start);
+        let counts = self.counts(last);
+        if let Some(store) = &mut self.store {
+            store.update(phase, counts)?;
+        }
+        Ok(())
     }
 
     /// Configured read-only eligibility filter.
@@ -363,6 +390,13 @@ impl RoleRunner {
                     return Ok(None);
                 }
             };
+            self.persist(durable::Phase::Ended {
+                outcome: if matches!(event, Event::Done) {
+                    durable::Outcome::Done
+                } else {
+                    durable::Outcome::Failed
+                },
+            })?;
             self.live = None;
             return Ok(Some(event));
         }
@@ -391,6 +425,10 @@ impl RoleRunner {
         }
         let caps = adapter.capabilities();
         self.starts = self.starts.saturating_add(1);
+        let counts = self.counts(now);
+        if let Some(store) = &mut self.store {
+            store.start(now, counts)?;
+        }
         if !caps.start
             || !caps.status
             || !caps.interrupt
@@ -400,7 +438,11 @@ impl RoleRunner {
                 .is_some_and(|mode| mode != caps.billing)
             || !caps.harnesses.contains(&self.key.harness.as_str())
         {
-            return Ok(Some(self.failed(now, Failure::Rejected)));
+            let event = self.failed(now, Failure::Rejected);
+            self.persist(durable::Phase::Ended {
+                outcome: durable::Outcome::Failed,
+            })?;
+            return Ok(Some(event));
         }
         Ok(Some(
             match adapter.start(StartSpec {
@@ -412,9 +454,20 @@ impl RoleRunner {
             }) {
                 Ok(session) => {
                     self.live = Some(session);
+                    if let Some(session) = &self.live {
+                        self.persist(durable::Phase::Started {
+                            session: session.0.clone(),
+                        })?;
+                    }
                     Event::Started
                 }
-                Err(reason) => self.failed(clock.unix_seconds(), reason),
+                Err(reason) => {
+                    let event = self.failed(clock.unix_seconds(), reason);
+                    self.persist(durable::Phase::Ended {
+                        outcome: durable::Outcome::Failed,
+                    })?;
+                    event
+                }
             },
         ))
     }
