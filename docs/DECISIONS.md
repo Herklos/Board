@@ -1266,6 +1266,42 @@ and environment placeholders for MCP. Default to deny except for
 each through OpenCode, and record a fixed label without request details.
 PL-90 owns rendering the effective grants.
 
+## DN-220 — Render exact tool names
+
+Start with `*` denied, then allow exact MCP tool names in catalog order.
+The grant-free floor is `hboard_read_item` and `hboard_list_items`. The
+catalog's `All` gate is not a read classification: it also covers mutations.
+No wildcard MCP allowance or permission action `ask` is generated.
+
+## DN-221 — Use the daemon's role tool listing
+
+The renderer consumes `join.granted_tools`, which comes from `EngineConfig.role_tools`
+and the same `board_tools_for` mapping used by generated grants. It does not infer
+permissions from role names. The ordered result goes into the existing writer
+through its settings rules.
+
+## DN-222 — The listing is not a domain-effective snapshot
+
+Join's tool listing is unchanged by session domain scope. It includes no
+effective per-item write kinds or category allowance. Exact role-gated MCP rules
+therefore only expose the daemon's role-level surface; daemon calls and claims
+remain authoritative for item and session grants (D11c). No local tools, shell
+commands, or domain-specific MCP servers are inferred from the listing.
+
+## DN-223 — Bootstrap and profile data remain separate
+
+The writer runs before OpenCode starts. No prelaunch role snapshot, session
+bootstrap, or required-credential profile is wired into the adapter at this base.
+Callers without pre-rendered rules receive the read-only floor. In particular
+the renderer does not enable `join` or `claim_next` based on a role listing.
+The HBoard MCP environment keeps only the two existing environment references.
+
+## DN-224 — Verify the bytes and the grant direction
+
+Golden cases compare the complete writer output including order and MCP
+configuration. Removing a tool grant cannot increase the set of allows;
+input order has no effect, and a synthetic token must not appear in the file.
+
 ## DN-203 — Session recovery and its limits
 
 Retain an idle session in memory for the next eligible batch. After

@@ -40,6 +40,32 @@ pub enum Rule {
     Deny,
 }
 
+/// Render exact MCP tool names from the daemon's `join.granted_tools`.
+///
+/// The role listing is not an item allowance (D11c). The daemon still checks
+/// the item and session on every call; this renderer grants no local tools.
+#[must_use]
+pub fn render_permissions(granted_tools: &[String]) -> Vec<(String, Rule)> {
+    use hboard_mcp::tools::{ToolGate, TOOLS};
+
+    let mut rules = vec![("*".to_owned(), Rule::Deny)];
+    rules.extend(
+        TOOLS
+            .iter()
+            .filter(|tool| match tool.gate {
+                ToolGate::All => matches!(tool.name, "read_item" | "list_items"),
+                ToolGate::Loop => false,
+                ToolGate::Write
+                | ToolGate::Test
+                | ToolGate::Landing
+                | ToolGate::Coordinate
+                | ToolGate::Product => granted_tools.iter().any(|name| name == tool.name),
+            })
+            .map(|tool| (format!("hboard_{}", tool.name), Rule::Allow)),
+    );
+    rules
+}
+
 /// Owner-local settings for a single dedicated instance directory.
 pub struct Settings {
     /// Stable role-instance name.
@@ -58,7 +84,8 @@ pub struct Settings {
     pub journal: PathBuf,
     /// Declared billing mode; provider checks are separate.
     pub billing: Billing,
-    /// Ordered, pre-rendered permission overrides.
+    /// Ordered, pre-rendered permission overrides; use [`render_permissions`]
+    /// with the daemon's role tool listing.
     pub rules: Vec<(String, Rule)>,
 }
 
@@ -290,10 +317,10 @@ fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 fn write_config(settings: &Settings) -> Result<PathBuf, Failure> {
     let path = settings.cwd.join(".hboard-opencode.json");
     // Preserve rule order (serde_json's map otherwise sorts keys).
-    let mut rules = vec![("*", Rule::Deny), ("hboard_*", Rule::Allow)];
+    let mut rules = render_permissions(&[]);
     for (pattern, rule) in &settings.rules {
-        rules.retain(|(key, _)| *key != pattern);
-        rules.push((pattern, *rule));
+        rules.retain(|(key, _)| key != pattern);
+        rules.push((pattern.clone(), *rule));
     }
     let permission = rules
         .into_iter()

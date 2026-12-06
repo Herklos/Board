@@ -271,8 +271,77 @@ fn config_writer_preserves_order_and_writes_only_explicit_actions() {
     adapter.settings.rules = vec![("z".into(), Rule::Allow), ("a".into(), Rule::Deny)];
     let path = write_config(&adapter.settings).unwrap();
     let body = fs::read_to_string(path).unwrap();
-    assert!(body.contains(r#""permission":{"*":"deny","hboard_*":"allow","z":"allow","a":"deny"}"#));
+    assert!(body.contains(concat!(
+        r#""permission":{"*":"deny","hboard_read_item":"allow","#,
+        r#""hboard_list_items":"allow","z":"allow","a":"deny"}"#
+    )));
     assert!(!body.contains(&fixture.token));
+}
+
+#[test]
+fn permission_config_goldens() {
+    let fixture = Fixture::new(json!({}));
+    let mut adapter = fixture.adapter();
+    adapter.settings.hboard_binary = "/hboard".into();
+    for (shape, grants, extra) in [
+        (
+            "manager",
+            &["answer_question", "pass_up"][..],
+            r#","hboard_answer_question":"allow","hboard_pass_up":"allow""#,
+        ),
+        ("executor", &["submit"], r#","hboard_submit":"allow""#),
+        ("validator", &["verify"], r#","hboard_verify":"allow""#),
+        ("sans classe", &["read_item", "claim_next"], ""),
+        ("sans grant", &[], ""),
+        (
+            "avec domaines (listing role)",
+            &["submit", "verify"],
+            r#","hboard_submit":"allow","hboard_verify":"allow""#,
+        ),
+        (
+            "catégorie test",
+            &["verify", "list_items"],
+            r#","hboard_verify":"allow""#,
+        ),
+    ] {
+        let names = grants
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>();
+        adapter.settings.rules = render_permissions(&names);
+        let body = fs::read_to_string(write_config(&adapter.settings).unwrap()).unwrap();
+        let expected = concat!(
+            r#"{"permission":{"*":"deny","hboard_read_item":"allow","hboard_list_items":"allow""#,
+            "{}",
+            r#"},"mcp":{"hboard":{"command":["/hboard","mcp"],"enabled":true,"environment":{"HBOARD_TOKEN":"{env:HBOARD_TOKEN}","HBOARD_URL":"{env:HBOARD_URL}"},"type":"local"}}}"#,
+            "\n"
+        ).replace("{}", extra);
+        assert_eq!(body, expected, "{shape}");
+        assert!(!body.contains(&fixture.token));
+    }
+}
+
+#[test]
+fn permission_order_and_grant_removal() {
+    fn names(grants: &[String]) -> Vec<String> {
+        render_permissions(grants)
+            .into_iter()
+            .filter_map(|(name, rule)| matches!(rule, Rule::Allow).then_some(name))
+            .collect()
+    }
+
+    let mut grants = hboard_mcp::tools::tool_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let all = names(&grants);
+    grants.reverse();
+    assert_eq!(all, names(&grants));
+    for index in 0..grants.len() {
+        let mut reduced = grants.clone();
+        reduced.remove(index);
+        assert!(names(&reduced).iter().all(|allow| all.contains(allow)));
+    }
 }
 
 #[test]
