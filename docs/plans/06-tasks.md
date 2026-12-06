@@ -146,6 +146,12 @@ APPROVED on 2026-12-05: the owner decided to build three driving adapters beside
 | PL-92 | R | S | PL-88, PL-85 | Done. OpenCode doctor checks the binary, version pin, billing, rendered configuration and unauthenticated loopback health. | Valid and invalid renders; protected, absent, stale and unauthenticated servers. |
 | PL-93 | U | S | PL-86, PL-88 | Agents view shows driven by opencode, server up or idle, version and start command, read only | Browser check on a fixture world; nothing in the app starts a process |
 | PL-94 | R | M | PL-89, PL-91 | Real-key end to end on a disposable project: join, claim, work, submit, idle, re-prompt, stop, and recovery after killing the server mid-step | A written run report with exact versions, counts and costs; every limit shown to stop the run |
+
+PL-89 (DN-310): the real-key probe verified permission denial and
+rejection, idle re-prompt usage, and `model.providerID` through an
+off-repository counting proxy. Abort and lease state remain open.
+See [the probe findings](../notes/PL-87-opencode-serve.md#pl-89-real-key-results-through-a-counting-proxy).
+PL-94 was not started.
 | PL-95 | R | S | PL-94 | Owner documentation: README section and page for installing the pinned OpenCode, setting a key, writing `runner.yaml`, starting the runner; the `attach` recipe with a `session.idle` plugin | A person following the page alone gets a driven session; docs paths exist |
 | PL-96 | R | M | none | Done. Plan 13: optional `domains.yaml`, validation and a domain membership table with legacy backfill | Validator, daemon restart, single-statement page and mirror restore tests |
 | PL-97 | R | M | PL-96 | Done. Optional manager, executor and validator classifications for skill selection, metrics and display; existing role identities and permissions stay unchanged. Authority consolidation is deferred to PL-97b and requires per-skill caps. | Both shipped configurations classify every role and preserve the permission baseline. Class validation, doctor warnings and owner serialization are covered by tests. |

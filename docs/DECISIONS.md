@@ -1,3 +1,13 @@
+## DN-310 — PL-89 verifies OpenCode behavior through a counting proxy
+
+The runner limits starts, not individual model responses. The isolated
+probe used an off-repository proxy that stopped after six upstream
+requests; the seventh received local HTTP 429. OpenCode 1.19.6 exposed
+`model.providerID` after prompting, and the real model exercised
+permission denial, pending rejection and idle re-prompt. This verifies
+classic OpenCode HTTP behavior with a proxied model, not native billing
+provenance, cancellation or HBoard lease handling.
+
 ## DN-289 — Reuse an existing OAuth client for runner pairing
 
 An adapter instance may name an environment variable with

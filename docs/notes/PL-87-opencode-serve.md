@@ -201,3 +201,91 @@ Still untested are real providers, pending permission rejection and
 scoped edit and shell rules, real context recall and token usage,
 version-upgrade recovery, durable event replay, the `/api/...` surface,
 abort latency and lease cleanup, and the reported billing-provider field.
+
+## PL-89 preflight: runner limits
+
+Base `365226ca`; HBoard package `0.1.0` (source only, not launched).
+The executable on PATH reported `opencode v2.4.5`; the isolated probe
+used the runner's pinned `opencode-ai@1.19.6`.
+
+The runner's role limits are `daily_starts`, `cooldown_seconds` and
+`consecutive_failures`. A start is not a model response: OpenCode can
+make additional provider calls during a single tool-using turn. These
+limits do not enforce the six-response ceiling or permit a cost decision
+between automatically chained calls. No provider-side spending limit
+was verified or set by this run; whether the credential owner can set
+one was not verified. The paid probe did not start. No model was selected
+or invoked; usage and cumulative spend were zero.
+
+| PL-87 check | Result and evidence |
+|---|---|
+| Denied tool reason and latency; scoped edit and shell rules | No verdict: no tool call. |
+| Pending permission request and HTTP rejection | No verdict: no tool call or rejection sent. |
+| Idle re-prompt, context recall and token cost | No verdict: no prompts; message count `0`. |
+| Abort-to-idle delay and lease state | No verdict: no in-flight turn or HBoard lease. |
+| Provider field in `GET /session/{id}` | **No for an empty session.** Provider fields `[]`; real-provider session unverified. |
+
+```text
+health {'healthy': True, 'version': '1.19.6'}
+session keys ['cost', 'directory', 'id', 'path', 'projectID', 'slug', 'time', 'title', 'tokens', 'version']
+provider fields []
+messages 0
+server exited -15
+```
+
+The empty session exposes no provider field and cannot establish billing
+provenance. No model or credential was sent to the server. Credential
+match counts: worktree `0`, isolated home and outputs `0`, OpenCode
+state/log subtree `0`. The loopback server was stopped. PL-94 was not
+started.
+
+## PL-89 real-key results through a counting proxy
+
+The credential owner declined a provider-console limit. One disposable
+OpenCode `1.19.6` server used a nonsecret placeholder and sent Chat
+Completions requests to an off-repository loopback counting proxy. Only
+the proxy received the credential. HBoard `0.1.0` was not launched.
+The classic HTTP client routes to OpenCode were unchanged, but these
+results do not verify native xAI SDK authentication, runner credential
+provenance, or upstream cancellation. The proxy buffers SSE until usage
+has been collected.
+
+The proxy serialized and journaled upstream attempts, capped output at
+256 tokens (8 for the smoke call), refused attempts beyond six, and
+reserved a pessimistic estimated cost before each send. It refused a
+reservation over $1 per call or $8 cumulative, stopped at $8 cumulative
+or after a call over $1, and failed closed on missing usage. The dollar
+reservation uses serialized request bytes plus overhead as an input
+token bound, not a provider-side billing guarantee. The fake upstream
+returned `200 × 6, 429` in the count test, and `200, 429 × 6` when
+synthetic usage exceeded $1. The real journal also refused a seventh
+request locally with `429`; nothing was forwarded.
+
+Model: `grok-4.3`, tied for the lowest text-token rates among
+function-calling models in the xAI developer model catalog checked
+2026-12-06. Standard-context tariff: $1.25/M uncached input,
+$0.20/M cached input, $2.50/M output. Costs computed from upstream usage
+match the provider's cost ticks. All six upstream responses were HTTP 200.
+Input includes cached input.
+
+| Call | Purpose | Input | Cached | Output | USD | Cumulative USD |
+|---|---|---:|---:|---:|---:|---:|
+| 1 | Direct proxy smoke | 187 | 128 | 2 | 0.00010435 | 0.00010435 |
+| 2 | Seed context | 3339 | 128 | 1 | 0.00404185 | 0.00414620 |
+| 3 | Idle re-prompt | 3363 | 128 | 2 | 0.00407435 | 0.00822055 |
+| 4 | Denied bash request | 3402 | 3328 | 13 | 0.00079060 | 0.00901115 |
+| 5 | Model's denial follow-up | 3508 | 128 | 4 | 0.00426060 | 0.01327175 |
+| 6 | Scoped bash ask and reject | 3542 | 3456 | 13 | 0.00083120 | 0.01410295 |
+
+| PL-87 check | Result and observed output |
+|---|---|
+| Denied tool reason | **Yes.** `bash` → `error`: `The user has specified a rule which prevents you from using this specific tool call.` Model follow-up: `Denied by policy.` Exact denial latency was not instrumented. |
+| Scoped shell permission | **Yes** for the deny and ask branches: `echo pl89-denied` errored; `echo pl89-ask` went pending. The allow branch and scoped edit were not verified. |
+| Pending ask and HTTP reject | **Yes.** `pending bash ['echo pl89-ask']`; `POST /permission/{id}/reply` returned `200`; tool error: `The user rejected permission to use this specific tool call.` Session returned to idle. |
+| Idle re-prompt and recall | **Yes.** Both prompts returned `204`; seed reply `OK`, idle re-prompt reply `LIME`. The re-prompt used 3,363 input and 2 output tokens upstream, costing $0.00407435. |
+| Abort-to-idle delay and lease state | **Not verified.** Budget exhausted before an abort probe; no HBoard lease was created. |
+| Session provider field | **Yes.** `GET /session/{id}` returned `model.providerID = "xai"` and `model.id = "grok-4.3"` after prompts. Assistant message metadata also had `info.providerID = "xai"`. Neither field proves credential provenance. |
+
+No upgrade, event replay or alternate route parity was tested. The proxy
+and OpenCode processes stopped. Credential match counts: worktree `0`,
+isolated home and outputs `0`, OpenCode logs `0`. PL-94 was not started.
