@@ -253,6 +253,12 @@ Reading of the table, to be tested, not decided:
 
 Owner decision of 2026-12-05: all three adapters are built in this order: `t3` first (it needs no key and the machine is ready), `opencode` to completion second, `acp` later. The comparison above is kept as the reasoning; no further comparison task is needed. PL-80 decides the authentication route for `t3` before PL-84 starts; PL-110 and PL-45 wait.
 
+### T3 spike follow-up (PL-119, 2026-12-06)
+
+[PL-119 evidence](../notes/PL-119-t3-code-3.md) verifies a headless loopback OAuth exchange: scoped host pairing credential → consent decision → S256 authorization-code exchange → bearer accepted by `/mcp`. The bearer advertises 30 days; a host session bearer is not interchangeable. This build negotiated MCP `2025-06-18`. Read-only and Supervised list the same interrupt tool, but only the latter passed authorization on a nonexistent thread. Host CLI start/read remain candidates based on PL-80; MCP is the candidate for control, not a verified stop implementation.
+
+The disposable profile had no active, authenticated Cursor provider, so no thread was created. Supervised approval delivery, response and timeout, live state transitions, actual interrupt/stop, restart/recovery, and HBoard `join`/`claim_next` with a valid token remain unverified. Keep these as live acceptance gates and do not infer them from schema discovery, a mode name, or a CLI exit code.
+
 ## Things I could not verify
 
 - Everything under "Hard parts" for T3 Code, notably environment and MCP passthrough to a thread and Stop hooks under the Agent SDK.

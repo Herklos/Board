@@ -1642,3 +1642,20 @@ operation between the final process read and the signal. PID reuse in
 that residual interval cannot be excluded. Inspection and stop failures
 never trigger a replacement launch in the same recovery attempt.
 
+## DN-263 — Use OAuth credentials for T3 MCP control
+
+Qualify the loopback pairing-to-OAuth exchange for PL-84; never substitute
+a host session bearer. Start with read-only scope for diagnostics and use
+Supervised operate access for control probes. Tool visibility is not an
+authorization check. Pin the tested T3 build and track negotiated MCP
+protocol separately. Treat the advertised 30-day lifetime as a renewal
+constraint, not proof of expiration or automatic renewal.
+
+## DN-264 — Keep live T3 behavior as an acceptance gate
+
+Do not treat schema discovery or a missing-thread response as proof of
+interrupt/stop, or infer approval behavior from the Supervised consent mode.
+Require an isolated, authenticated Cursor provider to verify approval and
+timeout, state transitions, restart recovery, and a valid HBoard agent
+token round trip without leakage. See [PL-119](notes/PL-119-t3-code-3.md).
+
