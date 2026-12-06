@@ -349,6 +349,27 @@ fn eof_reconnects_then_reconciles_session_messages() {
 }
 
 #[test]
+fn status_relaunches_a_server_that_died_mid_turn() {
+    let fixture = Fixture::new(json!({"events": "silent"}));
+    let mut adapter = fixture.adapter();
+    let session = fixture.start(&mut adapter).unwrap();
+    let child = adapter
+        .server
+        .as_mut()
+        .and_then(|server| server.child.as_mut())
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    adapter.status(&session).unwrap();
+    let relaunched = adapter
+        .server
+        .as_mut()
+        .and_then(|server| server.child.as_mut())
+        .unwrap();
+    assert!(relaunched.try_wait().unwrap().is_none());
+}
+
+#[test]
 fn eof_while_busy_does_not_finish_the_session() {
     let fixture = Fixture::new(json!({"events": "eof", "busy": true}));
     let mut adapter = fixture.adapter();

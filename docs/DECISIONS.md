@@ -1,3 +1,12 @@
+## DN-341 — A status poll relaunches an OpenCode server that died mid-turn
+
+PL-133 had dropped the server liveness check from `status`, so a server that
+exited during a turn produced a launch failure instead of the relaunch and
+session reconciliation that existed before. The check is restored before the
+guards read the server, and `status_relaunches_a_server_that_died_mid_turn`
+fails without it. The guards (DN-331, DN-332) apply to the relaunched server
+with the same deadline.
+
 ## DN-333 — Turn status does not establish a board lease outcome
 
 The runner has the adapter session and a role-level queue offer, not the

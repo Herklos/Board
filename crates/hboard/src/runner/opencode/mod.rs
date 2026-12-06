@@ -704,6 +704,7 @@ impl Adapter for OpenCode {
         if self.check_budget() == Err(TOKEN_LIMIT) {
             return Ok(self.end_guarded_turn(session, TOKEN_LIMIT));
         }
+        self.ensure_server()?;
         let server = self.server.as_mut().ok_or(LAUNCH)?;
         let journal = &self.settings.journal;
         let track_active_usage = self.daily_tokens.is_some();
