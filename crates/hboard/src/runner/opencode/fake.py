@@ -12,6 +12,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 
 
+if sys.argv[1:] == ["--version"]:
+    print("1.19.6")
+    sys.exit(0)
 assert sys.argv[1:4] == ["serve", "--hostname", "127.0.0.1"]
 assert sys.argv[4] == "--port"
 root = pathlib.Path.cwd()
@@ -28,9 +31,14 @@ permission = config["permission"]
 assert list(permission)[0] == "*" and permission["*"] == "deny"
 assert "hboard_*" not in permission and "ask" not in permission.values()
 assert permission["hboard_join"] == "allow" and permission["hboard_claim_next"] == "allow"
-assert config["mcp"]["hboard"]["environment"] == {
+expected_env = {
     "HBOARD_TOKEN": "{env:HBOARD_TOKEN}", "HBOARD_URL": "{env:HBOARD_URL}"
 }
+assert os.environ.get("HBOARD_DOMAINS") == case.get("domains")
+if "domains" in case:
+    expected_env["HBOARD_DOMAINS"] = "{env:HBOARD_DOMAINS}"
+assert config["mcp"]["hboard"]["environment"] == expected_env
+assert token not in json.dumps(config) and password not in json.dumps(config)
 auth = "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode()
 events = []
 events_lock = Lock()
@@ -69,6 +77,12 @@ class Fixture(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        if self.path == "/global/health" and self.headers.get("Authorization") is None:
+            if case.get("check_state"):
+                body = (root / ".hboard/opencode.instance.alpha.builder.json").read_text()
+                assert password not in body and token not in body
+            self.result(status=200 if case.get("no_health_auth") else 401)
+            return
         if not self.authorized():
             return
         record(self.path)

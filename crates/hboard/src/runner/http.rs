@@ -98,13 +98,8 @@ impl HttpQueue {
                     .json()
                     .await
                     .map_err(|_redacted| Failure::Unavailable)?;
-                if self.agent_token.is_some() {
-                    // The OpenCode launcher cannot yet forward the narrowing.
-                    return Err(Failure::OpenCode(if snapshot.agent_scope_checked {
-                        "E-RUN-072"
-                    } else {
-                        "E-RUN-071"
-                    }));
+                if self.agent_token.is_some() && !snapshot.agent_scope_checked {
+                    return Err(Failure::OpenCode("E-RUN-071"));
                 }
                 Ok(snapshot)
             }

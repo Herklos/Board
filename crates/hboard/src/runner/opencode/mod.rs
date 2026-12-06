@@ -2,6 +2,7 @@
 
 mod admission;
 mod routes;
+pub(super) mod state;
 #[cfg(test)]
 mod tests;
 
@@ -153,6 +154,10 @@ pub struct Settings {
     pub hboard_url: String,
     /// Token passed only to the child environment.
     pub hboard_token: String,
+    /// Comma-separated narrowing, passed only in the environment.
+    pub domains: Option<String>,
+    /// Owner-local discovery file for this role mapping.
+    pub state_path: PathBuf,
     /// Absolute path of the owner runner journal.
     pub journal: PathBuf,
     /// Declared billing mode; provider checks are separate.
@@ -202,6 +207,7 @@ struct Server {
     reconcile: bool,
     waiting_for_human: bool,
     slot: Arc<Slot>,
+    state_path: Option<PathBuf>,
 }
 
 impl Drop for Server {
@@ -209,6 +215,9 @@ impl Drop for Server {
         if let Some(child) = &mut self.child {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        if let Some(path) = &self.state_path {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -536,8 +545,7 @@ fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-fn write_config(settings: &Settings) -> Result<PathBuf, Failure> {
-    let path = settings.cwd.join(".hboard-opencode.json");
+pub(super) fn render_config(settings: &Settings) -> Result<String, Failure> {
     // Preserve rule order (serde_json's map otherwise sorts keys).
     let mut rules = render_permissions(&[]);
     for (pattern, rule) in &settings.rules {
@@ -555,16 +563,29 @@ fn write_config(settings: &Settings) -> Result<PathBuf, Failure> {
         })
         .collect::<Vec<_>>()
         .join(",");
+    let mut environment = std::collections::BTreeMap::from([
+        ("HBOARD_TOKEN", "{env:HBOARD_TOKEN}"),
+        ("HBOARD_URL", "{env:HBOARD_URL}"),
+    ]);
+    if settings.domains.is_some() {
+        environment.insert("HBOARD_DOMAINS", "{env:HBOARD_DOMAINS}");
+    }
     let mcp = json!({"hboard": {
         "type": "local",
         "command": [settings.hboard_binary.to_str().ok_or(CONFIG)?, "mcp"],
-        "environment": {"HBOARD_TOKEN": "{env:HBOARD_TOKEN}", "HBOARD_URL": "{env:HBOARD_URL}"},
+        "environment": environment,
         "enabled": true
     }});
     let body = format!("{{\"permission\":{{{permission}}},\"mcp\":{mcp}}}\n");
     if body.contains(&settings.hboard_token) {
         return Err(CONFIG);
     }
+    Ok(body)
+}
+
+fn write_config(settings: &Settings) -> Result<PathBuf, Failure> {
+    let body = render_config(settings)?;
+    let path = settings.cwd.join(".hboard-opencode.json");
     let temp = settings.cwd.join(format!(
         ".hboard-opencode-{}.tmp",
         hex::encode(rand::random::<[u8; 16]>())
@@ -609,6 +630,7 @@ impl Server {
             reconcile: false,
             waiting_for_human: false,
             slot,
+            state_path: None,
         })
     }
 
@@ -623,25 +645,33 @@ impl Server {
         )?;
         let config = write_config(settings)?;
         drop(listener);
-        server.child = Some(
-            Command::new(&settings.binary)
-                .args(["serve", "--hostname", "127.0.0.1", "--port"])
-                .arg(port.to_string())
-                .current_dir(&settings.cwd)
-                .env("OPENCODE_CONFIG", config)
-                .env_remove("OPENCODE_CONFIG_CONTENT")
-                .env_remove("OPENCODE_PERMISSION")
-                .env("OPENCODE_DISABLE_PROJECT_CONFIG", "true")
-                .env("OPENCODE_SERVER_USERNAME", "opencode")
-                .env("OPENCODE_SERVER_PASSWORD", &server.password)
-                .env("HBOARD_URL", &settings.hboard_url)
-                .env("HBOARD_TOKEN", &settings.hboard_token)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|_redacted| LAUNCH)?,
-        );
+        let mut command = Command::new(&settings.binary);
+        if let Some(domains) = &settings.domains {
+            command.env("HBOARD_DOMAINS", domains);
+        } else {
+            command.env_remove("HBOARD_DOMAINS");
+        }
+        let child = command
+            .args(["serve", "--hostname", "127.0.0.1", "--port"])
+            .arg(port.to_string())
+            .current_dir(&settings.cwd)
+            .env("OPENCODE_CONFIG", config)
+            .env_remove("OPENCODE_CONFIG_CONTENT")
+            .env_remove("OPENCODE_PERMISSION")
+            .env("OPENCODE_DISABLE_PROJECT_CONFIG", "true")
+            .env("OPENCODE_SERVER_USERNAME", "opencode")
+            .env("OPENCODE_SERVER_PASSWORD", &server.password)
+            .env("HBOARD_URL", &settings.hboard_url)
+            .env("HBOARD_TOKEN", &settings.hboard_token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_redacted| LAUNCH)?;
+        let pid = child.id();
+        server.child = Some(child);
+        state::publish(&settings.state_path, pid, port)?;
+        server.state_path = Some(settings.state_path.clone());
         Ok(server)
     }
 

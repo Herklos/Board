@@ -155,6 +155,18 @@ fn origin(text: &str) -> Option<reqwest::Url> {
 }
 
 impl Config {
+    pub(super) fn opencode_roles<'a>(
+        &'a self,
+        instance: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a str, &'a Path)> {
+        self.projects.iter().flat_map(move |(project, roles)| {
+            roles.iter().filter_map(move |(role, mapping)| {
+                (mapping.adapter == instance && identifier(project) && identifier(role))
+                    .then_some((project.as_str(), role.as_str(), mapping.cwd.as_path()))
+            })
+        })
+    }
+
     pub(super) fn parse(text: &str) -> Result<Self, &'static str> {
         serde_yaml::from_str(text).map_err(|_redacted| "E-RUN-002")
     }

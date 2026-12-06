@@ -105,10 +105,7 @@ impl Worker {
                     .map_err(|_redacted| error("E-RUN-053"))?
                 {
                     self.record(owner, event)?;
-                    if let Event::QueueStopped(Failure::OpenCode(
-                        code @ ("E-RUN-071" | "E-RUN-072"),
-                    )) = event
-                    {
+                    if let Event::QueueStopped(Failure::OpenCode(code @ "E-RUN-071")) = event {
                         return Err(error(code));
                     }
                     if matches!(event, Event::QueueStopped(_)) {
@@ -207,6 +204,13 @@ pub fn run(root: PathBuf, plan: config::Plan) -> io::Result<()> {
             }
             opencode::DrivenAdapter::OpenCode(Box::new(
                 opencode::OpenCode::new(opencode::Settings {
+                    domains: instance.domains.as_ref().map(|domains| domains.join(",")),
+                    state_path: opencode::state::path(
+                        &owner.root,
+                        &name,
+                        &role.queue_key().project,
+                        &role.queue_key().role,
+                    ),
                     id: name,
                     cwd: role.cwd.clone(),
                     binary: "opencode".into(),

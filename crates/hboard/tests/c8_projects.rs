@@ -340,17 +340,24 @@ impl DriveFixture {
     }
 
     fn command(&self, action: &str) -> std::process::Command {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"));
+        let mut command = if action == "doctor" {
+            std::process::Command::new(env!("CARGO_BIN_EXE_hboard-runner"))
+        } else {
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"));
+            command.arg("runner");
+            command
+        };
         let parent_path = std::env::var_os("PATH").unwrap_or_default();
         let path = std::env::join_paths(
             std::iter::once(self.home.clone()).chain(std::env::split_paths(&parent_path)),
         )
         .unwrap();
         command
-            .args(["runner", action])
+            .arg(action)
             .env("HOME", &self.home)
             .env("PL120_QUEUE", &self.queue_token)
             .env("PL120_MCP", &self.mcp_token)
+            .env("HBOARD_DOMAINS", "must-not-be-inherited")
             .env("PATH", path);
         command
     }
@@ -652,22 +659,109 @@ async fn runner_run_rejects_agent_scope_before_opencode_and_redacts_canaries() {
         )
         .replace("domains: [code], model_family", "model_family");
     std::fs::write(path, config).unwrap();
-    for (domains, code) in [("product", "E-RUN-071"), ("code", "E-RUN-072")] {
+    let mut command = fixture.command("run");
+    let out = tokio::task::spawn_blocking(move || command.output().unwrap())
+        .await
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E-RUN-071"));
+    for token in [&fixture.queue_token, &fixture.mcp_token] {
+        assert!(!String::from_utf8_lossy(&out.stdout).contains(token));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains(token));
+    }
+    assert!(!fixture.home.join(".hboard-opencode.json").exists());
+    fixture.check_files(&fixture.home);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runner_opencode_domains_state_and_doctor() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for open in [false, true] {
+        let daemon = start_two_projects().await;
+        let mut fixture = DriveFixture::new(&daemon, "opencode", 1);
+        fixture.install_opencode(&daemon);
+        let root = fixture.home.join(".hboard");
+        let path = root.join("runner.yaml");
+        let state = root.join("opencode.instance.alpha.builder.json");
+        let config = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(
+                "secret_env: PL120_MCP",
+                "secret_env: PL120_MCP, domains: [code]",
+            )
+            .replace("domains: [code], model_family", "model_family");
+        std::fs::write(path, config).unwrap();
+        let store = daemon.stores.first().unwrap();
         store
-            .set_agent_domains("scope-agent", &[domains.into()])
+            .create_agent(&agent(
+                "scope-agent",
+                "builder",
+                &fixture.mcp_token,
+                "alpha",
+            ))
             .unwrap();
-        let mut command = fixture.command("run");
-        let out = tokio::task::spawn_blocking(move || command.output().unwrap())
-            .await
+        store
+            .set_agent_domains("scope-agent", &["code".into(), "product".into()])
             .unwrap();
-        assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains(code));
-        for token in [&fixture.queue_token, &fixture.mcp_token] {
-            assert!(!String::from_utf8_lossy(&out.stdout).contains(token));
-            assert!(!String::from_utf8_lossy(&out.stderr).contains(token));
+        let doctor = |fixture: &DriveFixture, exit_code, labels: &[&str]| {
+            let output = fixture.command("doctor").output().unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            for label in labels {
+                assert!(stdout.contains(label), "{stdout}");
+            }
+            assert_eq!(output.status.code(), Some(exit_code), "{stdout}");
+            for token in [&fixture.queue_token, &fixture.mcp_token] {
+                assert!(!stdout.contains(token));
+                assert!(!String::from_utf8_lossy(&output.stderr).contains(token));
+            }
+        };
+        let files = || {
+            let mut paths = std::fs::read_dir(&fixture.home)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect::<Vec<_>>();
+            paths.sort();
+            paths
+        };
+        let before = files();
+        doctor(&fixture, 0, &["configuration valid", "server absent"]);
+        let roles = root.join("roles.yaml");
+        let declaration = std::fs::read(&roles).unwrap();
+        std::fs::write(&roles, "roles: {}").unwrap();
+        doctor(&fixture, 2, &["E-RUN-083"]);
+        assert_eq!(before, files());
+        std::fs::write(roles, declaration).unwrap();
+        fixture.opencode_case(serde_json::json!({
+            "domains": "code", "events": "question.asked", "check_state": true,
+            "no_health_auth": open
+        }));
+        drive_work(&daemon);
+        fixture.start();
+        fixture.until(" started").await;
+        let body = std::fs::read(&state).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value.as_object().unwrap().len(), 4);
+        for field in ["pid", "port", "started_at"] {
+            assert!(value.get(field).unwrap().as_u64().unwrap() > 0);
         }
-        assert!(!fixture.home.join(".hboard-opencode.json").exists());
-        fixture.check_files(&fixture.home);
+        assert_eq!(value.get("version").unwrap(), "1.19.6");
+        assert_eq!(
+            state.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let health = if open {
+            "E-RUN-087"
+        } else {
+            "authentication (401)"
+        };
+        doctor(&fixture, if open { 2 } else { 0 }, &[health]);
+        assert!(fixture.command("stop").status().unwrap().success());
+        fixture.finish().await;
+        assert!(!state.exists());
+        std::fs::write(&state, body).unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
+        doctor(&fixture, 1, &["E-RUN-085"]);
     }
 }
 

@@ -1,4 +1,4 @@
-use super::config;
+use super::{config, opencode, opencode::state::Health};
 use hboard::doctor::{Check, Level};
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
@@ -92,6 +92,114 @@ async fn opencode_checks(
     checks.push(finding);
 }
 
+fn valid_render(settings: &opencode::Settings) -> bool {
+    let Ok(body) = opencode::render_config(settings) else {
+        return false;
+    };
+    let Some(mut tail) = body.strip_prefix("{\"permission\":{") else {
+        return false;
+    };
+    for (index, (pattern, rule)) in settings.rules.iter().enumerate() {
+        let separator = if index == 0 { "" } else { "," };
+        let action = match rule {
+            opencode::Rule::Allow => "allow",
+            opencode::Rule::Deny => "deny",
+        };
+        let expected = format!("{separator}{}:\"{action}\"", serde_json::json!(pattern));
+        let Some(rest) = tail.strip_prefix(&expected) else {
+            return false;
+        };
+        tail = rest;
+    }
+    tail.starts_with("},\"mcp\":")
+        && !body.contains(&settings.hboard_token)
+        && serde_json::from_str::<serde_json::Value>(&body).is_ok_and(|value| {
+            value
+                .pointer("/mcp/hboard/environment/HBOARD_TOKEN")
+                .and_then(serde_json::Value::as_str)
+                == Some("{env:HBOARD_TOKEN}")
+        })
+}
+
+fn example_render(
+    cwd: &Path,
+    role: &str,
+    instance: &config::Instance,
+    state_path: PathBuf,
+) -> bool {
+    let Ok(tools) = config::granted_tools(cwd, role) else {
+        return false;
+    };
+    let Ok(billing) = instance.billing_mode() else {
+        return false;
+    };
+    let Ok(binary) = std::env::current_exe() else {
+        return false;
+    };
+    valid_render(&opencode::Settings {
+        id: String::new(),
+        cwd: cwd.into(),
+        binary: "opencode".into(),
+        hboard_binary: binary.with_file_name(format!("hboard{}", std::env::consts::EXE_SUFFIX)),
+        hboard_url: String::new(),
+        hboard_token: "pl122-doctor-placeholder-not-a-credential".into(),
+        domains: instance.domains.as_ref().map(|domains| domains.join(",")),
+        state_path,
+        journal: PathBuf::new(),
+        billing,
+        rules: opencode::render_permissions(&tools),
+    })
+}
+
+async fn mapping_checks(
+    runner_file: &Path,
+    config: &config::Config,
+    instance_name: &str,
+    instance: &config::Instance,
+    client: Option<&reqwest::Client>,
+    checks: &mut Vec<Check>,
+) {
+    let root = runner_file.parent().unwrap_or_else(|| Path::new("."));
+    let name = display_name(instance_name);
+    for (project, role, cwd) in config.opencode_roles(instance_name) {
+        let state_path = opencode::state::path(root, instance_name, project, role);
+        let (level, render) = if example_render(cwd, role, instance, state_path.clone()) {
+            (Level::Ok, "OpenCode configuration valid")
+        } else {
+            (Level::Fail, "E-RUN-083: invalid OpenCode configuration")
+        };
+        checks.push(check(
+            level,
+            format!("runner {name} {project}/{role}: {render}"),
+        ));
+        let (level, health) = match opencode::state::probe(&state_path, client).await {
+            Ok(Health::Absent) => (Level::Info, "OpenCode server absent"),
+            Ok(Health::Stale) => (Level::Warn, "E-RUN-085: stale OpenCode state file"),
+            Ok(Health::Protected) => (Level::Ok, "OpenCode health requires authentication (401)"),
+            Err("E-RUN-084") => (Level::Fail, "E-RUN-084: invalid OpenCode state file"),
+            Err("E-RUN-086") => (Level::Fail, "E-RUN-086: OpenCode health unreachable"),
+            Err("E-RUN-087") => (
+                Level::Fail,
+                "E-RUN-087: OpenCode health accepts unauthenticated requests",
+            ),
+            Err("E-RUN-088") => (Level::Fail, "E-RUN-088: unexpected OpenCode health status"),
+            Err(code) => (Level::Fail, code),
+        };
+        checks.push(check(
+            level,
+            format!("runner {name} {project}/{role}: {health}"),
+        ));
+    }
+}
+
+fn display_name(name: &str) -> &str {
+    if config::identifier(name) {
+        name
+    } else {
+        "(invalid name)"
+    }
+}
+
 /// Inspect configuration and probe health without starting or authenticating a session.
 pub async fn inspect(path: &Path) -> Vec<Check> {
     let owner_path = std::env::var_os("PATH");
@@ -116,13 +224,9 @@ async fn inspect_with_path(path: &Path, owner_path: Option<&OsStr>) -> Vec<Check
         .timeout(Duration::from_secs(2))
         .build();
     let mut checks = Vec::new();
-    for (name, instance) in &config.adapters {
-        let is_opencode = instance.kind.as_deref().unwrap_or(name) == "opencode";
-        let name = if config::identifier(name) {
-            name.as_str()
-        } else {
-            "(invalid name)"
-        };
+    for (instance_name, instance) in &config.adapters {
+        let is_opencode = instance.kind.as_deref().unwrap_or(instance_name) == "opencode";
+        let name = display_name(instance_name);
         match instance.billing_mode() {
             Ok(_) => checks.push(check(
                 Level::Info,
@@ -144,6 +248,15 @@ async fn inspect_with_path(path: &Path, owner_path: Option<&OsStr>) -> Vec<Check
         }
         if is_opencode {
             opencode_checks(name, owner_path, Duration::from_secs(2), &mut checks).await;
+            mapping_checks(
+                path,
+                &config,
+                instance_name,
+                instance,
+                client.as_ref().ok(),
+                &mut checks,
+            )
+            .await;
             continue;
         }
         let response = match &client {
@@ -175,6 +288,11 @@ async fn inspect_with_path(path: &Path, owner_path: Option<&OsStr>) -> Vec<Check
             ));
         }
     }
+    append_validation(config, &mut checks);
+    checks
+}
+
+fn append_validation(config: config::Config, checks: &mut Vec<Check>) {
     for (project, role, limits) in config.role_limits() {
         checks.push(check(
             Level::Info,
@@ -192,7 +310,6 @@ async fn inspect_with_path(path: &Path, owner_path: Option<&OsStr>) -> Vec<Check
             checks.push(check(Level::Fail, code));
         }
     }
-    checks
 }
 
 #[cfg(test)]

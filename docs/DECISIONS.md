@@ -1459,9 +1459,8 @@ header, never a URL parameter, config value, argument or journal entry.
 
 ## DN-234 — Do not start without forwarding a validated narrowing
 
-E-RUN-071 rejects an unverified scope. E-RUN-072 blocks even a verified scope
-until the OpenCode launcher can forward `HBOARD_DOMAINS`. Starting without
-that forwarding could silently give the session the token's wider scope.
+E-RUN-071 rejects an unverified scope. After acknowledgement, OpenCode forwards
+the declared narrowing (DN-245); the earlier E-RUN-072 refusal is retired.
 
 ## DN-235 — OpenCode doctor executable and version
 
@@ -1476,22 +1475,47 @@ Reuse `Instance::billing_mode` and the existing role validation guard (DN-195
 through DN-198). Keep their existing refusal codes. Never resolve a billing
 credential in doctor.
 
-## DN-237 — OpenCode config dry-run interface pending
+## DN-237 — OpenCode config dry-run interface
 
-At `crates/hboard/src/runner/opencode/mod.rs:320`, split `write_config` so
-both writer and doctor can call a `pub(super) fn render_config(settings:
-&Settings) -> Result<String, Failure>`. It must return the exact ordered
-document without filesystem writes or process startup. Doctor can then parse
-and check the document using example settings and placeholder credentials.
+The writer and doctor share the same pure ordered renderer (DN-246).
 
-## DN-238 — OpenCode health discovery interface pending
+## DN-238 — OpenCode health discovery interface
 
-At `crates/hboard/src/runner/opencode/mod.rs:389`, `Server::launch` allocates
-an ephemeral loopback port and an in-memory random password. The sibling
-process needs a runner-owned, owner-only discovery interface, e.g.
-`pub(super) async fn probe_running(instance: &str) -> Result<Option<()>,
-DoctorHealthError>` with distinct unauthorized and unavailable results.
-It must find the already-running instance, authenticate only to its loopback
-`GET /global/health`, and return `None` when no instance is running, without
-starting a server or exposing credentials. The configured adapter URL is not
-the spawned server address and is not probed as a substitute.
+Doctor discovers the spawned loopback server via DN-247 and expects an
+unauthenticated 401 (DN-248). It does not use the configured adapter URL.
+
+## DN-245 — Forward only explicit instance domains
+
+Set `HBOARD_DOMAINS` to the comma-separated instance list in OpenCode's
+environment. In its `hboard` MCP entry, add only `{env:HBOARD_DOMAINS}`.
+When no instance list is declared, remove any inherited variable and omit the
+MCP entry; legacy mapping domains are still used for queue filtering.
+
+## DN-246 — Validate the exact ordered configuration in doctor
+
+The pure `render_config` returns the bytes the writer persists. Doctor uses
+the mapped role from the real `.hboard/roles.yaml` with a synthetic credential,
+then verifies ordering, explicit allow/deny actions and token interpolation.
+Invalid renders fail with E-RUN-083; no config file is written.
+
+## DN-247 — Publish owner-only server state
+
+The runner atomically renames a mode-0600 file to
+`opencode.<instance>.<project>.<role>.json` in its runner directory. The JSON
+object contains exactly `pid` (positive integer), `port` (loopback TCP port),
+`started_at` (Unix seconds), and `version` (adapter's OpenCode version pin).
+The mapping suffix disambiguates reuse of an adapter name. Publication failure
+is E-RUN-073. Normal teardown removes the file after reaping the child.
+
+## DN-248 — Test whether loopback health requires credentials
+
+Doctor sends a direct `GET /global/health` with no credentials, proxy or
+redirects. HTTP 401 passes; success without credentials fails with E-RUN-087.
+Errors distinguish invalid state (E-RUN-084), stale PID (E-RUN-085, warning),
+unreachable health (E-RUN-086), and unexpected status (E-RUN-088).
+
+## DN-249 — Discovery is not restart recovery
+
+The file is informational; an absent file means no discovered server. A
+stale file is reported, not repaired by doctor. It contains neither an
+OpenCode password nor any HBoard token and cannot be used to resume a session.

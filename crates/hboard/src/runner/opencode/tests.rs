@@ -33,6 +33,8 @@ impl Fixture {
 
     fn adapter(&self) -> OpenCode {
         OpenCode::new(Settings {
+            domains: None,
+            state_path: self.root.join("state.json"),
             id: "fake-instance".into(),
             cwd: self.root.clone(),
             binary: self.root.join("opencode"),
@@ -397,6 +399,27 @@ fn restart_adopts_listed_session_without_creating_or_prompting_again() {
     assert_eq!(fixture.requests(routes::MCP), 2);
     assert_eq!(fixture.requests(routes::SESSIONS), 3);
     assert_eq!(fixture.requests(&routes::prompt("ses_fake")), 1);
+}
+
+#[test]
+fn render_is_pure_even_when_it_refuses_a_credential_in_the_document() {
+    let fixture = Fixture::new(json!({}));
+    let mut adapter = fixture.adapter();
+    let empty = fixture.root.join("empty");
+    fs::create_dir(&empty).unwrap();
+    adapter.settings.cwd = empty.clone();
+    adapter.settings.domains = Some("code,product".into());
+    let body = render_config(&adapter.settings).unwrap();
+    assert!(body.contains("{env:HBOARD_DOMAINS}"));
+    assert!(!body.contains("code,product"));
+    assert!(!body.contains(&fixture.token));
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    adapter.settings.hboard_binary = PathBuf::from(&fixture.token);
+    assert_eq!(
+        render_config(&adapter.settings).unwrap_err().queue_code(),
+        CONFIG.queue_code()
+    );
+    assert_eq!(fs::read_dir(empty).unwrap().count(), 0);
 }
 
 #[test]
