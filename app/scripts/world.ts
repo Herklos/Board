@@ -118,6 +118,7 @@ class World {
   constructor(readonly folder: string, readonly binary: string, readonly name: WorldName, readonly projects: string[]) {}
 
   get url() { return this.origin; }
+  get daemonPid() { return this.daemon?.pid; }
   private get home() { return join(this.folder, 'home'); }
   private get project() { return join(this.folder, this.projects[0]); }
 
@@ -230,11 +231,13 @@ class World {
     return step_id;
   }
 
-  async joinRole(role: string, team: string, project = 'default', machine = 'world-' + role) {
+  async joinRole(role: string, team: string, project = 'default', machine = 'world-' + role,
+    { domain, model = 'gpt-test' }: { domain?: string; model?: string } = {}) {
     const token = this.field(this.command(['token', 'create', '--role', role, '--machine',
-      machine, '--project', project]), 'token');
+      machine, '--project', project, ...(domain ? ['--domain', domain] : [])]), 'token');
     const { session_id } = (await this.json('/v1/call/join', {
-      harness: 'ui-world-review', model: 'gpt-test', role, team,
+      harness: 'ui-world-review', model, role, team,
+      ...(domain ? { domains: [domain] } : {}),
     }, token, project)).result;
     return async (name: string, args: object) =>
       (await this.json('/v1/call/' + name, { session_id, ...args }, token, project)).result;
@@ -387,7 +390,8 @@ class World {
   }
 }
 
-export async function withWorld<T>(name: WorldName, run: (world: World) => Promise<T>, invalidProject = false) {
+export async function withWorld<T>(name: WorldName, run: (world: World) => Promise<T>, invalidProject = false,
+  customSeed?: { configure: (folder: string) => Promise<void> }) {
   const binary = resolve(process.env.HBOARD_BIN || join(root, 'target/debug/hboard'));
   assert(await Bun.file(binary).exists(), 'Build hboard or set HBOARD_BIN before running the checks');
   const work = join(app, '.work');
@@ -453,8 +457,9 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
       listen: '127.0.0.1:0', limits: { rate_limit_burst: 2000, rate_limit_rps: 2000 }, projects: configs,
       ...(hasLibrary && { roles_library: 'library' }),
     }));
+    await customSeed?.configure(folder);
     await world.start();
-    await world.seed();
+    if (!customSeed) await world.seed();
     return await run(world);
   } catch (error) {
     console.error(JSON.stringify({ world: name, daemon: await world.failureLog() }));

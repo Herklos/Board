@@ -2048,3 +2048,9 @@ This implements credential delivery from DN-281; it does not qualify or
 authorize a real T3 or Cursor run. The fake-daemon fixtures run without
 privileged ownership changes, so they do not exercise a differently owned
 file or directory.
+
+## DN-346 — Usage reads validator metrics without aggregation
+
+The Usage route selects a domain by path and a UTC date or the 30-day
+total by query parameter. It displays the selected metrics object directly
+from the PL-109 endpoint. See the [Usage verification notes](notes/PL-109-ui.md).
