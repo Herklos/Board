@@ -1768,6 +1768,16 @@ Check usage after the first turn. This decision does not authorize a restart.
 At `48199f59`, the T3 adapter maps both `running` and `idle` to
 `Status::Working` and has no same-thread prompt path. Its duration limit
 requests interruption but does not itself mark the session terminal.
-These are source findings, not live outcomes. Rerun 3 stopped before
-pairing or spending any turns. PL-113 remains blocked; qualifying the
+These remain source findings, not live idle or limit outcomes. Rerun 3
+initially stopped before pairing, then continued under DN-275. PL-113
+remains blocked; qualifying the
 requested idle/re-prompt workflow requires a separately authorized fix.
+
+## DN-275 — Live T3 dispatch verified; tracking and MCP delivery blocked
+
+The runner dispatched one Cursor turn after pairing and initialization.
+Live T3 issued an `mcp:launch:<hash>` thread ID, which the runner's UUID
+validator rejected (`E-RUN-132`), leaving no tracked live session.
+Cursor saw the project MCP config as a file but had no HBoard tools.
+The step stayed queued without a lease. Do not schedule restart
+qualification using this fixture. See the [run report](notes/PL-112-t3-run.md).

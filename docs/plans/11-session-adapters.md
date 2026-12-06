@@ -308,7 +308,10 @@ way to specify the operator-required Cursor reasoning option (`low`, DN-272).
 DN-273 lifts that restriction; the effective T3 default is unverified.
 Rerun 3 stopped before pairing: the adapter maps idle to working and
 cannot re-prompt the same thread (DN-274). This was a source finding,
-not a live outcome.
+not a live idle outcome. The continuation dispatched one live Cursor
+turn, but the runner rejected the returned `mcp:launch:<hash>` ID
+(`E-RUN-132`) and Cursor had no HBoard tools (DN-275). No lease exists
+for restart qualification.
 SIGKILL cannot run cleanup. PL-113 still depends on successful live
 qualification, including project-local agent credential delivery and
 verifiable credential cleanup. Restart recovery has not been tested.

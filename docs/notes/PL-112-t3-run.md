@@ -7,7 +7,31 @@ model or reasoning level. DN-273 lifts the requirement for rerun 3:
 the runner selects `cursor/gpt-6.2-sol` and leaves model options to T3.
 The effective default reasoning level is unverified.
 
-## Phase A rerun 3 at `48199f59`
+## Phase A rerun 3 continuation at `48199f59`
+
+| Step | Live evidence |
+|---|---|
+| 1 — Build | Reused the isolated binaries described below. |
+| 2 — Setup | Test daemon validation and startup succeeded after adding the mandatory terminal human gate behind the sole claimable builder step. The runner queue preflight exited `0` and returned one claimable step after correcting the model-family identifier (`E-RUN-010` on the first attempt). |
+| 3 — Project MCP | The disposable project used a project-local MCP entry and an in-memory canary delivered to the shim through a private local socket. Cursor could read the config as a file but reported that no HBoard tools were available. No join or claim was observed. This does not establish why the SDK did not expose the tools. |
+| 4 — Pair and drive | Two unused setup pairings were revoked after fixing the fixture's JSON parsing. The runner then got far enough through OAuth and MCP initialization to dispatch a real Cursor turn, establishing acceptance of its build and protocol pins; individual HTTP statuses were not captured. The turn used `cursor/gpt-6.2-sol`, with no explicit model options. Readback showed **running → completed**, with no active run afterward. The runner journal emitted `E-RUN-132`: live T3 returns `mcp:launch:<hash>`, which the adapter's post-launch ID validator rejects. |
+| 5–6 — Idle and stop | No live session was retained by the runner, so neither the idle mapping nor duration interrupt was exercised. The turn completed normally before the 45-second bound. The runner and test daemon were stopped via SIGTERM. |
+| 7 — Handoff | The retained step `step-5d7db198cdc747f4` is `queued`, with no lease owner; it is not a restart-recovery fixture. No restart was attempted. |
+
+One paid turn (1/5 phase A, 1/6 overall), on
+`mcp:launch:444154f147ab48a8f44c72350e6084a36a3d9dc314a3c0ce471c59c8e117865a`.
+Token counts were not observable in thread readback. Generation took
+15.714 seconds. No second turn was sent.
+
+The 10 authentication session IDs matched before and after, and the final
+pairing count was zero. No revocation warning was emitted. The runner only
+logs a warning if revocation or the same-bearer `401` check fails; there is
+no affirmative HTTP `401` record in this run. Canary matching lines: zero
+in test logs and zero in T3 logs. The disposable project was soft-deleted,
+and its thread returned `thread_not_found` on readback. Physical purge was
+not verified; inert OAuth clients were not deleted.
+
+## Phase A rerun 3 initial preflight at `48199f59`
 
 1. The isolated binary build exited `0`; both binaries reported
    `0.1.0 (48199f59-dirty, schema 21)` because of the documentation edits.
