@@ -9,6 +9,19 @@ authorization or token request fails with `E-RUN-138` without registering
 another client. Omitting the option retains dynamic registration.
 Live qualification is still pending.
 
+PL-112 rerun 7 continuation verified project-scoped MCP delivery on
+supervised Cursor and same-bearer `401` after revocation (DN-296).
+The live runner recorded `E-RUN-137`; the remote interruption outcome
+and re-offer on a new thread remain unverified.
+
+PL-112 rerun 7 stopped at project authorization preflight (DN-295). No
+writer or runner session was issued; live revocation remains unverified.
+
+PL-112 phase A rerun 6 did not stage a live MCP entry: the runner
+registers a separate OAuth client that would remain after revocation (DN-288).
+Writer session revocation is distinct from OAuth client removal; the
+latter was not verified on the pinned build.
+
 # 11. Session adapters: `attach` (default) and `drive`
 
 Status: planned. Rust agents only. Written on 2026-12-03 after the owner asked (a) to rename the current default to `attach` and leave room for several adapters, and (b) to study T3 Code instead of OpenCode as the first driving adapter. Only PL-81 (the naming) is approved. The owner's real goal is that nobody has to relaunch sessions by hand; the section "Before building a runner" lists what Claude Code already offers for that, and the runner stays on hold until those have been tried.

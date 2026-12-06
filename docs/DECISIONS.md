@@ -7,6 +7,31 @@ registering a client. A rejected request does not trigger registration.
 Omitting the option preserves dynamic registration. The runner does
 not persist the ID across runs. Live qualification remains open.
 
+## DN-296 — PL-112 verified supervised Cursor delivery on one live turn
+
+The project-scoped override delivered HBoard tools in the supervised
+Cursor session. A real accepted builder step verifies join, claim and
+submit. Both writer bearers and the runner bearer were refused after
+revocation; the original writer client also served the removal. The
+final writer readback found no project entry.
+
+Do not treat the runner's `E-RUN-137` as remote stop evidence. The
+one-start fixture did not establish re-offer or capture independent T3
+thread state. Preserve these as separate qualification checks. A
+follow-up within the two-client budget should collect evidence and
+re-offer while the same runner connection is still open.
+
+## DN-295 — PL-112 rerun 7 stopped at project authorization preflight
+
+The two residual public OAuth clients are now permitted, but the
+disposable project must exist before either writer or runner pairing.
+The installed project CLI and host project tool use existing host
+authorization and expose no fixture credential parameter. The operator
+expressly ruled out ambient rights and reserved writer bearers for the
+MCP entry alone. Stop before project creation. Resumption requires
+authorization for scoped host project lifecycle operations or a
+disposable project provisioned separately.
+
 ## DN-288 — PL-112 rerun 6 stopped at runner client preflight
 
 The pinned runner registers a separate OAuth client when pairing for
