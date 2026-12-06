@@ -195,7 +195,7 @@ URLs, or parser details.
 | E-RUN-133 | T3 stop is unsupported. An interrupt acknowledgement is not proof of stop. |
 | E-RUN-134 | T3 doctor could not resolve a usable pairing credential or a non-empty OAuth client ID from the configured environment variable. Pairing also fails with this code if the configured client ID variable is missing, empty, or not valid UTF-8. |
 | E-RUN-135 | T3 doctor did not verify the server build, authenticated MCP reachability, or OAuth scopes (warning). |
-| E-RUN-136 | T3 OAuth revocation failed or a single same-bearer MCP probe did not return HTTP `401` (warning). The runner preserves its original exit result and does not retry. The owner can follow PL-113 for manual cleanup. |
+| E-RUN-136 | T3 OAuth revocation failed or a single same-bearer MCP probe did not return HTTP `401` (warning). The runner preserves its original exit result and does not retry. See the [T3 owner guide](T3_GETTING_STARTED.md#pair-check-and-run) for manual cleanup. |
 | E-RUN-137 | The T3 session reached its local duration limit (warning). The runner requests interruption and ends the session locally without confirming or recording a stop. Later work must launch a new thread. |
 | E-RUN-138 | T3 rejected an OAuth authorization or token request using the configured client. Check the client registration, redirect URI, and pairing credential. The runner does not register a replacement. |
 | E-RUN-139 | An OpenCode turn reached the adapter's `max_seconds` limit (default 600). The runner requests abort and closes the turn locally even if abort is not confirmed. |

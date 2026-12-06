@@ -25,6 +25,17 @@ durable start time when available. At the deadline the runner issues a bounded
 abort request and records `E-RUN-139` locally. This does not establish that the
 provider has stopped acting or that a board lease has been released.
 
+## DN-340 — Publish the T3 owner guide with qualification limits (PL-113)
+
+Use the [T3 owner guide](T3_GETTING_STARTED.md) for a first supervised Cursor
+thread. Keep queue admission, role MCP access, and T3 pairing separate.
+Prefer project-local route B for owner staging without a writer bearer;
+[PL-112](notes/PL-112-t3-run.md) verified live delivery with the same entry
+shape via the writer path, not a separate live manual-edit run. A runner
+timeout is a local close and interrupt request, not proof of model stop.
+Active-thread restart and T3-side approval handling remain unverified;
+daemon-restart lease review stays with the owner.
+
 ## DN-314 — PL-112 verifies the runner duration limit against the host
 
 At `max_seconds` the runner requests one interrupt and ends the session
