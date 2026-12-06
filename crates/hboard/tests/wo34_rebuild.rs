@@ -59,13 +59,16 @@ impl Fixture {
         );
         this.tool(
             "cargo",
-            r#"echo cargo >> "$FIXTURE/log"; cp "$FIXTURE/tools/new" target/release/hboard"#,
+            r#"echo cargo >> "$FIXTURE/log"
+cp "$FIXTURE/tools/new" target/release/hboard
+cp "$FIXTURE/tools/new-runner" target/release/hboard-runner"#,
         );
         executable(
             &this.0.join("app/scripts/build.sh"),
             r#"echo ui >> "$FIXTURE/log""#,
         );
         executable(&this.0.join("prefix/bin/hboard"), "echo old");
+        executable(&this.0.join("prefix/bin/hboard-runner"), "echo old runner");
         this.tool(
             "new",
             r#"
@@ -79,11 +82,12 @@ case "$1" in
         [[ $("$FIXTURE/prefix/bin/hboard" --version) == old ]]
         echo backup-before-swap >> "$FIXTURE/log"
         mkdir -p "$4"; touch "$4/manifest.json" ;;
-    --version) echo 'new fixture' ;;
+    --version) echo 'hboard new fixture' ;;
     init|validate|file|stop|doctor|restart) ;;
     *) exit 1 ;;
 esac"#,
         );
+        this.tool("new-runner", "echo 'hboard-runner new fixture'");
         this
     }
 
@@ -231,12 +235,19 @@ fn rebuild_sandbox_never_touches_the_real_home() {
 fn rebuild_rollback_restores_prev() {
     let f = Fixture::new();
     fs::copy(f.0.join("tools/new"), f.installed().with_extension("prev")).unwrap();
+    let runner = f.installed().with_file_name("hboard-runner");
+    fs::copy(f.0.join("tools/new-runner"), runner.with_extension("prev")).unwrap();
     ok(f.run("bash", &["--rollback"], &[]));
     assert_eq!(
         fs::read(f.installed()).unwrap(),
         fs::read(f.0.join("tools/new")).unwrap()
     );
     assert!(!f.installed().with_extension("prev").exists());
+    assert_eq!(
+        fs::read(&runner).unwrap(),
+        fs::read(f.0.join("tools/new-runner")).unwrap()
+    );
+    assert!(!runner.with_extension("prev").exists());
     assert!(!f.0.join("log").exists());
 }
 

@@ -1373,7 +1373,7 @@ PL-115 explicitly builds both `hboard` targets. The archive puts `hboard` and `h
 
 ## DN-227 — Leave owner files in place
 
-Uninstall removes the two installed executables and the existing daemon service definition. It does not remove `~/.hboard`, `runner.yaml`, or unrelated prefix files.
+Uninstall removes the two installed executables and the existing daemon service definition. It does not remove `~/.hboard`, its runner configuration, or unrelated prefix files.
 
 ## DN-228 — Rebuild and restore the pair
 

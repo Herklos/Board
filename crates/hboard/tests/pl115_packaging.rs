@@ -1,5 +1,6 @@
 //! Port-free checks for the release's executable pair.
 
+//! Port-free checks for the paired release binaries.
 #![allow(clippy::unwrap_used, reason = "integration test assertions")]
 
 use std::fs;
