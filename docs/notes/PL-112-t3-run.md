@@ -1,3 +1,20 @@
+# Phase A, rerun 4 — stopped at the operator credential gate
+
+Base: `78db85c7`. Live CLI: `0.1.14-nightly.20261205.5748`.
+The operator authorized a fresh, short-lived full-access credential for
+each project-scoped MCP write window (add and remove). The available
+MCP writer has no argument to bind it to a fresh operator bearer.
+The host CLI can issue a TTL-bound session, but PL-116 found that
+credential class rejected by `/mcp`; PL-119 verified the separate MCP
+OAuth exchange under supervision, not a TTL-bound full-access writer.
+Neither the ambient caller nor changing an existing client ceiling
+substitutes for the authorized credential.
+
+Stopped before registration: zero paid turns, projects, entries or
+credentials created. No removal or same-token `401` applies. Tool
+visibility, board actions, re-offer, duration enforcement and runner
+revocation remain unverified in this rerun.
+
 # PL-112 — Live T3 qualification, phase A (2026-12-06)
 
 **Live qualification remains pending.** Rerun 2 stopped before pairing
