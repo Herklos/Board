@@ -7,13 +7,16 @@ use std::time::Duration;
 
 use runner::QueueSource as _;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), io::Error> {
+fn main() -> Result<(), io::Error> {
     let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("E-RUN-001"))?;
     let root = std::path::PathBuf::from(home).join(".hboard");
     let action = std::env::args_os().nth(1);
     if action.as_deref().is_some_and(|arg| arg == "doctor") {
-        let checks = runner::doctor::inspect(&root.join("runner.yaml")).await;
+        let checks = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_redacted| io::Error::other("E-RUN-012"))?
+            .block_on(runner::doctor::inspect(&root.join("runner.yaml")));
         if std::env::args_os()
             .nth(2)
             .is_some_and(|arg| arg == "--json")

@@ -248,7 +248,7 @@ async fn runner_cli_reports_counts_and_redacts_authentication_errors() {
         .unwrap();
         let config = format!(
             "queue: {{url: '{base}', token_env: PL114_TEST_TOKEN}}\n\
-             adapters: {{fake: {{url: 'http://localhost'}}}}\n\
+             adapters: {{fake: {{url: 'http://localhost', billing: local}}}}\n\
              projects:\n  alpha:\n    builder: {{adapter: fake, harness: fixture, \
              cwd: '{}', team: implementation, domains: [code], model_family: fixture}}\n",
             home.display()

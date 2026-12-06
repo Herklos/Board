@@ -102,7 +102,6 @@ without linking the driving module into the daemon. The command validates
 the owner configuration, checks queue access, and prints one count per
 project/role without starting a session. The standalone stop command works.
 
-The owner config maps `adapters.<name>` to `url` and optional `secret_env`.
 The separate `queue: {url: ..., token_env: ...}` section gives the daemon
 origin and the name of the environment variable holding the runner token.
 

@@ -5,10 +5,10 @@ use std::time::Duration;
 
 /// Owner-local configuration loader.
 pub mod config;
-/// HTTP implementation of the read-only queue.
-pub mod http;
 /// Read-only runner diagnostics.
 pub mod doctor;
+/// HTTP implementation of the read-only queue.
+pub mod http;
 #[cfg(test)]
 mod tests;
 
