@@ -79,7 +79,7 @@ Doctor warns about the old flat file and never uses it.
 
 ### Security
 
-- Loopback only. Basic auth on every request. The password is random per server start and held in memory and in the child's environment.
+- Loopback only. Basic auth on every request. The password is derived from the agent token and the port (DN-257, which replaced the random password of DN-201 so that a restarted runner can adopt a server) and is held in memory and in the child's environment only.
 - The HBoard token is in the child's environment only. Never in argv, never in a file, never in a prompt, never in a log line. A canary test proves it, as for the other adapters.
 - On macOS the same user can read another process's environment through `ps`. That is the runner's local trust boundary: the runner is started by the owner on their own machine, and the plan does not claim more than that. On a shared host, run the runner as a dedicated user.
 - Provider credentials belong to OpenCode and to the owner. HBoard never reads, stores or forwards them (rule from plans 09 and 11).

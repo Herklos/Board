@@ -1254,7 +1254,8 @@ needs the PL-87 probe before the pin changes.
 
 One adapter owns one server in a dedicated directory. Bind IPv4 loopback,
 send Basic auth on every request, and disable proxy and redirect handling.
-The child receives a random password and the HBoard credentials in its
+The child receives a password (derived from the agent token and the port
+after PL-117, see DN-257) and the HBoard credentials in its
 environment only. Do not forward process output or HTTP response bodies
 to the runner journal. The same-user process environment remains visible.
 
@@ -1570,3 +1571,30 @@ The first project using an instance/role pair owns the flat
 remembers its name. Other projects using the same pair get a
 project-qualified record. Removing a mapping does not reassign the
 original project's quota.
+
+## DN-257 — Derived loopback password (review ruling, PL-117)
+
+The OpenCode loopback password is `sha256("hboard/opencode/local-auth/v1" ||
+0x00 || port || agent token)` in hex, never written to disk, so that a
+restarted runner can authenticate to a server it adopts (DN-252). This replaces
+the random password of DN-201 and is accepted for these reasons: the token is
+a random secret that the child already holds in its environment, so anyone who
+can derive the password can already act as the agent through the daemon and
+read the same-user environment (DN-201); the port is not secret and the hash
+is one way, so the password does not reveal the token; the server listens on
+loopback only and every request still needs it. Conditions: the derivation
+stays in one function with its domain prefix; no log, journal, state file or
+diagnostic ever carries it (canary tests cover this); a token rotation changes
+the password, so a server adopted across a rotation cannot be authenticated
+(PL-123).
+
+## DN-258 — Known limits of recovery (review ruling, PL-117)
+
+(1) A server whose fence marker survives without a published state record
+(DN-254) cannot be found, so after the cooldown the role may start a second
+server for the same directory; the window is a crash between spawn and
+publication. (2) An adopted server that no longer accepts the derived
+password (token rotated while the runner was down) is not signalled
+(DN-253) and keeps running until its own idle stop; the runner counts the
+loss and starts another. PL-123 closes both with an identity-checked stop.
+
