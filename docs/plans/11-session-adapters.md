@@ -304,8 +304,11 @@ DN-269 rerun built successfully but stopped before pairing because
 bearer cleanup was missing (DN-270). DN-271 adds bounded, one-shot
 runner revocation and same-bearer `401` verification, tested against
 a fake server. Rerun 2 also stopped before pairing: the T3 runner has no
-way to specify the authorized Cursor reasoning option (`low`, DN-272).
-An optionless launch has not been shown to honor that restriction.
+way to specify the operator-required Cursor reasoning option (`low`, DN-272).
+DN-273 lifts that restriction; the effective T3 default is unverified.
+Rerun 3 stopped before pairing: the adapter maps idle to working and
+cannot re-prompt the same thread (DN-274). This was a source finding,
+not a live outcome.
 SIGKILL cannot run cleanup. PL-113 still depends on successful live
 qualification, including project-local agent credential delivery and
 verifiable credential cleanup. Restart recovery has not been tested.

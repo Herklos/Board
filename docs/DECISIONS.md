@@ -1747,9 +1747,27 @@ qualification gate.
 
 Phase A rerun 2 built `ae0e0ce7` but did not pair or launch. The runner's
 T3 target accepts a provider and model, but cannot specify `reasoning=low`
-as used by PL-119c and required by the owner's scope. Neither an unverified
+as used by PL-119c and required at the time by the operator's prompt, not
+by the owner. Neither an unverified
 default nor an out-of-band CLI launch establishes qualification of the
 runner under that scope. Before another paid attempt, establish the exact
 effective option without launching a paid turn, or add explicit option
 support as a separately authorized code change. See the
 [run report](notes/PL-112-t3-run.md). PL-113 remains blocked.
+
+## DN-273 — Lift the operator's Cursor model-option constraint
+
+Phase A rerun 3 may send up to five trivial paid turns through the
+runner's `cursor/gpt-6.2-sol` selection with T3's default model options.
+The effective default reasoning level is not established. Model-option
+passthrough is future backlog; no runner change is needed for this rerun.
+Check usage after the first turn. This decision does not authorize a restart.
+
+## DN-274 — T3 idle handling blocks the PL-112 idle/re-prompt gate
+
+At `48199f59`, the T3 adapter maps both `running` and `idle` to
+`Status::Working` and has no same-thread prompt path. Its duration limit
+requests interruption but does not itself mark the session terminal.
+These are source findings, not live outcomes. Rerun 3 stopped before
+pairing or spending any turns. PL-113 remains blocked; qualifying the
+requested idle/re-prompt workflow requires a separately authorized fix.

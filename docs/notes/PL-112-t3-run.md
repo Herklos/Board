@@ -1,6 +1,35 @@
 # PL-112 — Live T3 qualification, phase A (2026-12-06)
 
-**Phase A rerun 2 stopped before pairing: 0/5 phase-A paid Cursor turns (0/6 overall). Live qualification remains pending.**
+**Live qualification remains pending.** Rerun 2 stopped before pairing
+with 0/5 phase-A paid Cursor turns (0/6 overall). The operator imposed
+the `reasoning=low` requirement for that rerun; the owner did not set a
+model or reasoning level. DN-273 lifts the requirement for rerun 3:
+the runner selects `cursor/gpt-6.2-sol` and leaves model options to T3.
+The effective default reasoning level is unverified.
+
+## Phase A rerun 3 at `48199f59`
+
+1. The isolated binary build exited `0`; both binaries reported
+   `0.1.0 (48199f59-dirty, schema 21)` because of the documentation edits.
+   The T3 CLI reported `v0.1.14-nightly.20261205.5748`. The runner pins
+   `0.1.14-nightly.20261205.5748` and MCP `2025-06-18`; neither was
+   negotiated live in this rerun.
+2. No test daemon, project or role was started.
+3. Project-local MCP delivery was not exercised; no global settings changed.
+4. No pairing, runner launch, join, claim or submit. No paid turns
+   (0/5 for phase A, 0/6 overall), so the usage guard did not trigger.
+5. Source preflight found that the adapter reports T3 `idle` as
+   `Working` and has no same-thread prompt path. The required idle
+   re-prompt cannot be demonstrated with this build (DN-274).
+6. No live stop or interruption. The source duration limit requests
+   interruption without marking the session terminal; explicit stop
+   returns `E-RUN-133`.
+7. No lease, thread, or running process to hand off. No restart or phase C.
+
+Both authentication snapshots succeeded, with the same 11 session IDs
+before and after; the final pairing count was zero. No bearer was issued,
+so no live auto-revocation or same-bearer `401` was observed. No canary
+was injected or measured. No test project or thread needed soft deletion.
 
 ## Phase A rerun 2 at `ae0e0ce7`
 
@@ -9,7 +38,7 @@
 | 1 — Build | Isolated `cargo build --locked -p hboard --bin hboard --bin hboard-runner` exited `0`. Both binaries reported `0.1.0 (ae0e0ce7, schema 21)`. CLI: `v0.1.14-nightly.20261205.5748`; source server pin: `0.1.14-nightly.20261205.5748`; MCP pin: `2025-06-18`. No fresh live MCP negotiation. |
 | 2 — Setup | Temporary HOME prepared. No daemon, T3 project, or role started: the launch preflight below found a configuration blocker. |
 | 3 — Project MCP | Not exercised. No global setting changed, and no conclusion about project-local token delivery can be drawn from this rerun. |
-| 4 — Pair and drive | Not attempted. Cursor `gpt-6.2-sol` with `reasoning=low` was the exact authorized selection. The T3 runner `Target` rejects unknown fields and accepts only project ID, provider, model and a duration limit. Its launch payload sends provider and model only. The CLI exposes model options, but launching through it would bypass the runner being qualified. The effective reasoning setting on an optionless runner launch was not verified. |
+| 4 — Pair and drive | Not attempted. The operator required Cursor `gpt-6.2-sol` with `reasoning=low` for this rerun. The T3 runner `Target` rejects unknown fields and accepts only project ID, provider, model and a duration limit. Its launch payload sends provider and model only. The CLI exposes model options, but launching through it would bypass the runner being qualified. The effective reasoning setting on an optionless runner launch was not verified. |
 | 5 — Idle and re-prompt | Not reached; no join, claim, submit, idle or re-prompt. |
 | 6 — Limit and stop | Not reached; no live runner exit, thread state or interruption to report. |
 | 7 — Handoff | Temporary evidence retained. No in-progress step, thread ID, or live process to hand off. |
