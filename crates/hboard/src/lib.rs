@@ -17,6 +17,12 @@ pub mod up;
 pub mod web;
 pub mod work_wait;
 
+// The runner ships as a separate binary; expose its unit tests to `--lib` too.
+#[cfg(test)]
+extern crate self as hboard;
+#[cfg(test)]
+pub mod runner;
+
 /// H11: full version string, `<semver> (<git sha>[-dirty], schema <n>)`.
 /// The parts come from build.rs (git sha, schema parsed from hboard-sqlite).
 pub const VERSION_STRING: &str = concat!(

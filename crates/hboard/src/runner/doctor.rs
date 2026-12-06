@@ -365,6 +365,206 @@ mod tests {
     use super::*;
     use axum::{routing::head, Router};
 
+    const T3_ORIGIN: &str = "http://127.0.0.1:1";
+    const T3_TARGET: &str = ", t3_target: {project_id: test, provider: test, model: test}";
+    const T3_PAIRING_ENV: &str = "HBOARD_PL111_TEST_PAIRING";
+    const T3_INVALID_ENV: &str = "HBOARD_PL111_TEST_INVALID_PAIRING";
+    const T3_CANARY: &str = "pl111-valid-pairing-canary";
+    const T3_INVALID_CANARY: &str = "pl111-invalid-pairing-\u{0007}-canary";
+
+    // Re-run only the current test with a private environment, leaving the
+    // parent test process and its other tests untouched.
+    fn in_t3_fixture_process(test: &str) -> bool {
+        const MARKER: &str = "HBOARD_PL111_FIXTURE_TEST";
+        let (_, test) = test.split_once("::").unwrap();
+        if std::env::var(MARKER).as_deref() == Ok(test) {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact"])
+            .env(MARKER, test)
+            .env(T3_PAIRING_ENV, T3_CANARY)
+            .env(T3_INVALID_ENV, T3_INVALID_CANARY)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated test failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    async fn t3_report(
+        origin: &str,
+        target: &str,
+        pin: &str,
+        pairing_env: &str,
+        billing: &str,
+    ) -> Vec<Check> {
+        report(&format!(
+            "adapters: {{fixture: {{kind: t3, url: '{origin}', version_pin: '{pin}', \
+             secret_env: {pairing_env}{target}{billing}}}}}\nprojects: {{}}"
+        ))
+        .await
+    }
+
+    fn report_text(checks: &[Check]) -> String {
+        checks
+            .iter()
+            .map(Check::line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn t3_valid_config_warns_only_about_unverified_server() {
+        if !in_t3_fixture_process(concat!(
+            module_path!(),
+            "::t3_valid_config_warns_only_about_unverified_server"
+        )) {
+            return;
+        }
+        let checks = t3_report(
+            T3_ORIGIN,
+            T3_TARGET,
+            t3::PINNED_BUILD,
+            T3_PAIRING_ENV,
+            ", billing: local",
+        )
+        .await;
+        assert!(!checks.iter().any(|c| c.level == Level::Fail));
+        let mut warnings = checks.iter().filter(|c| c.level == Level::Warn);
+        assert!(warnings.next().unwrap().subject.starts_with("E-RUN-135:"));
+        assert!(warnings.next().is_none());
+    }
+
+    #[tokio::test]
+    async fn t3_redacts_valid_and_nonprintable_pairing_canaries() {
+        if !in_t3_fixture_process(concat!(
+            module_path!(),
+            "::t3_redacts_valid_and_nonprintable_pairing_canaries"
+        )) {
+            return;
+        }
+        for (env, invalid) in [(T3_PAIRING_ENV, false), (T3_INVALID_ENV, true)] {
+            let checks = t3_report(
+                T3_ORIGIN,
+                T3_TARGET,
+                t3::PINNED_BUILD,
+                env,
+                ", billing: local",
+            )
+            .await;
+            let text = report_text(&checks);
+            assert!(!text.contains(T3_CANARY));
+            assert!(!text.contains(T3_INVALID_CANARY));
+            assert!(!text.contains("pl111-invalid-pairing-"));
+            assert_eq!(
+                checks
+                    .iter()
+                    .any(|c| c.level == Level::Fail && c.subject.starts_with("E-RUN-134:")),
+                invalid
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn t3_missing_target_or_nonloopback_origin_never_probes_health() {
+        if !in_t3_fixture_process(concat!(
+            module_path!(),
+            "::t3_missing_target_or_nonloopback_origin_never_probes_health"
+        )) {
+            return;
+        }
+        for (origin, target) in [(T3_ORIGIN, ""), ("http://192.0.2.1:1", T3_TARGET)] {
+            let checks = t3_report(
+                origin,
+                target,
+                t3::PINNED_BUILD,
+                T3_PAIRING_ENV,
+                ", billing: local",
+            )
+            .await;
+            let mut failures = checks.iter().filter(|c| c.level == Level::Fail);
+            assert!(failures.next().unwrap().subject.starts_with("E-RUN-131:"));
+            assert!(failures.next().is_none());
+            assert!(!report_text(&checks).contains("E-RUN-024"));
+        }
+    }
+
+    #[tokio::test]
+    async fn t3_checks_build_pin_without_disclosing_mismatch() {
+        let mismatch = "pl111-configured-build-canary";
+        for (pin, differs) in [(t3::PINNED_BUILD, false), (mismatch, true)] {
+            let checks = t3_report(
+                T3_ORIGIN,
+                T3_TARGET,
+                pin,
+                T3_PAIRING_ENV,
+                ", billing: local",
+            )
+            .await;
+            assert_eq!(
+                checks
+                    .iter()
+                    .any(|c| c.level == Level::Fail && c.subject.starts_with("E-RUN-127:")),
+                differs
+            );
+            assert!(!report_text(&checks).contains(mismatch));
+        }
+    }
+
+    #[tokio::test]
+    async fn t3_keeps_pl85_billing_refusals() {
+        for (billing, code) in [("", "E-RUN-020"), (", billing: unknown", "E-RUN-021")] {
+            let checks = t3_report(
+                T3_ORIGIN,
+                T3_TARGET,
+                t3::PINNED_BUILD,
+                T3_PAIRING_ENV,
+                billing,
+            )
+            .await;
+            assert!(checks.iter().any(|c| c.level == Level::Fail
+                && c.subject == format!("{code}: runner fixture billing")));
+        }
+    }
+
+    #[tokio::test]
+    async fn t3_doctor_opens_no_network_connections() {
+        if !in_t3_fixture_process(concat!(
+            module_path!(),
+            "::t3_doctor_opens_no_network_connections"
+        )) {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let checks = t3_report(
+            &origin,
+            T3_TARGET,
+            t3::PINNED_BUILD,
+            T3_PAIRING_ENV,
+            ", billing: local",
+        )
+        .await;
+        let mut count = 0;
+        loop {
+            match listener.accept() {
+                Ok(_) => count += 1,
+                Err(err) => {
+                    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+                    break;
+                }
+            }
+        }
+        assert_eq!(count, 0);
+        assert!(!checks.iter().any(|c| c.level == Level::Fail));
+    }
+
     #[tokio::test]
     async fn t3_does_not_fall_back_to_generic_health() {
         let checks = report(
