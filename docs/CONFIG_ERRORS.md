@@ -133,6 +133,9 @@ URLs, or parser details.
 
 | E-RUN-030 | The OpenCode HTTP transport is unavailable. |
 | E-RUN-031 | The OpenCode server does not report exactly 1.19.6. Use the pinned version, or rerun the [PL-87 probe](notes/PL-87-opencode-serve.md) before revising the pin. |
+| E-RUN-080 | Doctor could not find an executable `opencode` on the owner's PATH. Install the pinned version and make it available to the runner. |
+| E-RUN-081 | Doctor found an OpenCode version other than the exact pin. Use the pinned version, or rerun the [PL-87 probe](notes/PL-87-opencode-serve.md) before revising the pin. |
+| E-RUN-082 | Doctor could not read the OpenCode version within the deadline. Check that `opencode --version` works on the owner's PATH. |
 | E-RUN-032 | OpenCode does not report the `hboard` MCP server connected. |
 | E-RUN-033 | OpenCode rejected the request or returned an unexpected response. |
 | E-RUN-034 | The OpenCode instance configuration is invalid or could not be written. |

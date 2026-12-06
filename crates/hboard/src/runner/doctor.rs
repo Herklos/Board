@@ -1,7 +1,11 @@
 use super::config;
 use hboard::doctor::{Check, Level};
-use std::path::Path;
+use std::ffi::OsStr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 
 fn check(level: Level, subject: impl Into<String>) -> Check {
     Check {
@@ -11,8 +15,90 @@ fn check(level: Level, subject: impl Into<String>) -> Check {
     }
 }
 
+fn opencode_binary(path: Option<&OsStr>) -> Option<PathBuf> {
+    std::env::split_paths(path?).find_map(|dir| {
+        let candidate = std::path::absolute(dir.join("opencode")).ok()?;
+        let metadata = candidate.metadata().ok()?;
+        (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(candidate)
+    })
+}
+
+async fn opencode_version(binary: &Path, path: &OsStr, deadline: Duration) -> Option<String> {
+    let mut child = tokio::process::Command::new(binary)
+        .arg("--version")
+        .env_clear()
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?.take(129);
+    let mut output = Vec::new();
+    tokio::time::timeout(deadline, async {
+        stdout.read_to_end(&mut output).await?;
+        child.wait().await
+    })
+    .await
+    .ok()?
+    .ok()?
+    .success()
+    .then_some(())?;
+    if output.len() > 128 {
+        return None;
+    }
+    let version = std::str::from_utf8(&output).ok()?.trim();
+    let mut parts = version.split('.');
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+    }
+    parts.next().is_none().then(|| version.to_owned())
+}
+
+async fn opencode_checks(
+    name: &str,
+    path: Option<&OsStr>,
+    deadline: Duration,
+    checks: &mut Vec<Check>,
+) {
+    let Some((path, binary)) = path.and_then(|path| Some((path, opencode_binary(Some(path))?)))
+    else {
+        checks.push(check(
+            Level::Fail,
+            format!("E-RUN-080: runner {name} OpenCode executable not found"),
+        ));
+        return;
+    };
+    checks.push(check(
+        Level::Ok,
+        format!(
+            "runner {name} OpenCode executable: {}",
+            binary.to_string_lossy().escape_debug()
+        ),
+    ));
+    let finding = match opencode_version(&binary, path, deadline).await.as_deref() {
+        Some(super::opencode::VERSION) => check(Level::Ok, format!("runner {name} OpenCode version matches {}", super::opencode::VERSION)),
+        Some(_) => Check {
+            level: Level::Warn,
+            subject: format!("E-RUN-081: runner {name} OpenCode version differs from {}", super::opencode::VERSION),
+            remedy: "Use the pinned version or run the PL-87 probe in docs/notes/PL-87-opencode-serve.md before revising the pin".into(),
+        },
+        None => check(Level::Warn, format!("E-RUN-082: runner {name} OpenCode version unreadable or timed out")),
+    };
+    checks.push(finding);
+}
+
 /// Inspect configuration and probe health without starting or authenticating a session.
 pub async fn inspect(path: &Path) -> Vec<Check> {
+    let owner_path = std::env::var_os("PATH");
+    inspect_with_path(path, owner_path.as_deref()).await
+}
+
+async fn inspect_with_path(path: &Path, owner_path: Option<&OsStr>) -> Vec<Check> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -31,6 +117,7 @@ pub async fn inspect(path: &Path) -> Vec<Check> {
         .build();
     let mut checks = Vec::new();
     for (name, instance) in &config.adapters {
+        let is_opencode = instance.kind.as_deref().unwrap_or(name) == "opencode";
         let name = if config::identifier(name) {
             name.as_str()
         } else {
@@ -51,6 +138,12 @@ pub async fn inspect(path: &Path) -> Vec<Check> {
                 Level::Fail,
                 format!("{code}: runner {name} endpoint"),
             ));
+            if !is_opencode {
+                continue;
+            }
+        }
+        if is_opencode {
+            opencode_checks(name, owner_path, Duration::from_secs(2), &mut checks).await;
             continue;
         }
         let response = match &client {
@@ -112,9 +205,99 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("runner.yaml");
         std::fs::write(&path, yaml).unwrap();
-        let report = inspect(&path).await;
+        let report = inspect_with_path(&path, None).await;
         std::fs::remove_dir_all(dir).unwrap();
         report
+    }
+
+    async fn fake_version(script: &str) -> Vec<Check> {
+        let dir = std::env::temp_dir().join(format!("pl92-doctor-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let binary = dir.join("opencode");
+        std::fs::write(
+            &binary,
+            format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 1\n{script}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut checks = Vec::new();
+        opencode_checks(
+            "fake",
+            Some(dir.as_os_str()),
+            Duration::from_millis(500),
+            &mut checks,
+        )
+        .await;
+        assert!(checks
+            .iter()
+            .any(|c| c.level == Level::Ok && c.subject.contains(binary.to_str().unwrap())));
+        std::fs::remove_dir_all(dir).unwrap();
+        checks
+    }
+
+    #[tokio::test]
+    async fn opencode_missing_binary_and_billing_refuse() {
+        let checks =
+            report("adapters: {example: {kind: opencode, url: 'http://127.0.0.1'}}\nprojects: {}")
+                .await;
+        for code in ["E-RUN-080", "E-RUN-020"] {
+            assert!(checks
+                .iter()
+                .any(|c| c.level == Level::Fail && c.subject.starts_with(code)));
+        }
+        assert!(!checks.iter().any(|c| c.subject.contains("E-RUN-024")));
+    }
+
+    #[tokio::test]
+    async fn opencode_reuses_unverified_role_guard() {
+        let checks = report("adapters: {opencode: {url: 'http://127.0.0.1', billing: local}}\nprojects: {p: {r: {adapter: opencode, harness: opencode, cwd: /unused, team: t, model_family: local}}}").await;
+        assert!(checks
+            .iter()
+            .any(|c| c.level == Level::Info && c.subject == "runner opencode billing: local"));
+        assert!(checks
+            .iter()
+            .any(|c| c.level == Level::Fail && c.subject == "E-RUN-023"));
+    }
+
+    #[tokio::test]
+    async fn opencode_exact_pin_passes() {
+        assert!(fake_version("printf '1.19.6\\n'")
+            .await
+            .iter()
+            .any(|c| c.level == Level::Ok && c.subject.ends_with("version matches 1.19.6")));
+    }
+
+    #[tokio::test]
+    async fn opencode_pin_mismatch_points_to_probe() {
+        assert!(fake_version("printf '1.19.7\\n'")
+            .await
+            .iter()
+            .any(|c| c.level == Level::Warn
+                && c.subject.starts_with("E-RUN-081")
+                && c.remedy.contains("PL-87")));
+    }
+
+    #[tokio::test]
+    async fn opencode_unreadable_version_redacts_canary() {
+        let checks =
+            fake_version("printf 'pl92-token-canary\\n'; printf 'pl92-token-canary\\n' >&2").await;
+        assert!(checks
+            .iter()
+            .any(|c| c.level == Level::Warn && c.subject.starts_with("E-RUN-082")));
+        let json: Vec<_> = checks.iter().map(Check::to_json).collect();
+        assert!(!serde_json::to_string(&json)
+            .unwrap()
+            .contains("pl92-token-canary"));
+    }
+
+    #[tokio::test]
+    async fn opencode_version_times_out() {
+        let start = std::time::Instant::now();
+        let checks = fake_version("exec /bin/sleep 10").await;
+        assert!(checks
+            .iter()
+            .any(|c| c.level == Level::Warn && c.subject.starts_with("E-RUN-082")));
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test]

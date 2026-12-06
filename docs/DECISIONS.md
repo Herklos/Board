@@ -1460,3 +1460,36 @@ header, never a URL parameter, config value, argument or journal entry.
 E-RUN-071 rejects an unverified scope. E-RUN-072 blocks even a verified scope
 until the OpenCode launcher can forward `HBOARD_DOMAINS`. Starting without
 that forwarding could silently give the session the token's wider scope.
+
+## DN-235 — OpenCode doctor executable and version
+
+Resolve the first executable `opencode` on the runner owner's PATH and report
+the selected path, not the environment. Run only `--version`, with a two-second
+deadline, bounded stdout and no inherited environment other than PATH. Report
+the comparison against the adapter's exact pin, not raw child output.
+
+## DN-236 — OpenCode doctor billing
+
+Reuse `Instance::billing_mode` and the existing role validation guard (DN-195
+through DN-198). Keep their existing refusal codes. Never resolve a billing
+credential in doctor.
+
+## DN-237 — OpenCode config dry-run interface pending
+
+At `crates/hboard/src/runner/opencode/mod.rs:320`, split `write_config` so
+both writer and doctor can call a `pub(super) fn render_config(settings:
+&Settings) -> Result<String, Failure>`. It must return the exact ordered
+document without filesystem writes or process startup. Doctor can then parse
+and check the document using example settings and placeholder credentials.
+
+## DN-238 — OpenCode health discovery interface pending
+
+At `crates/hboard/src/runner/opencode/mod.rs:389`, `Server::launch` allocates
+an ephemeral loopback port and an in-memory random password. The sibling
+process needs a runner-owned, owner-only discovery interface, e.g.
+`pub(super) async fn probe_running(instance: &str) -> Result<Option<()>,
+DoctorHealthError>` with distinct unauthorized and unavailable results.
+It must find the already-running instance, authenticate only to its loopback
+`GET /global/health`, and return `None` when no instance is running, without
+starting a server or exposing credentials. The configured adapter URL is not
+the spawned server address and is not probed as a substitute.
