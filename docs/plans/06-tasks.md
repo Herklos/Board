@@ -1,3 +1,7 @@
+PL-112 rerun 7 continuation verified project-scoped Cursor MCP delivery,
+join/claim/submit, and credential cleanup in one supervised turn
+(DN-296). Re-offer and independent T3 state readback remain open.
+
 PL-112 rerun 7 lifted the client-budget blocker but stopped before disposable
 project creation under the no-ambient-rights rule (DN-295). No live tasks ran.
 

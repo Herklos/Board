@@ -1,3 +1,8 @@
+PL-112 rerun 7 continuation verified project-scoped MCP delivery on
+supervised Cursor and same-bearer `401` after revocation (DN-296).
+The live runner recorded `E-RUN-137`; the remote interruption outcome
+and re-offer on a new thread remain unverified.
+
 PL-112 rerun 7 stopped at project authorization preflight (DN-295). No
 writer or runner session was issued; live revocation remains unverified.
 

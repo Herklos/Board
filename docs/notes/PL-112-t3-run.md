@@ -1,3 +1,30 @@
+## Phase A rerun 7, continuation 2 — live delivery and cleanup
+
+Two disposable projects were created across rerun 7, never live at the
+same time. The host CLI acknowledged both soft deletions. The second
+project used a test-only daemon on an ephemeral loopback port and an
+owner-only environment file. No T3 restart or global override.
+
+| Step | Evidence |
+|---|---|
+| 1–2 | Reused `3bd787b7` binaries. Isolated daemon validation passed. Queue preflight found one claimable builder step after switching to a runner-scoped queue token and including the `code` domain. |
+| 3 | Project MCP add and one readback succeeded. Writer session `a84be5d4-2651-449a-8169-51f7961f282f`: 12 → 13 → 12 sessions, revoke `200`, same bearer `401`. |
+| 4 | One supervised Cursor turn. The fixture store confirms join, claim and submit: `step-ebcea3e47f8481e4` became `accepted`, followed by the human gate. The submitted report lists `join`, `claim_next`, `heartbeat`, `request_approval`, `record_learning`, `report_papercut`, `read_item`, `list_items`, `add_fact`, `submit`, `verify`, and `propose_document`. It also reports `mcp_auth`; `ask` was granted but not visible in discovery. |
+| 5–6 | Re-offer was not exercised. The one-start guard prevented automatic additional launches. After 45 seconds the runner journal recorded `E-RUN-137` against the live launch. Independent T3 state and the thread ID were not captured; the code alone does not establish that T3 stopped. |
+| 7 | The runner printed `T3 OAuth revocation confirmed`, emitted only after successful revocation and same-bearer `401`. Its public client ID was not captured before revocation. |
+| 8 | Local fixture client left `step-7d67f71c18a8a18b` `leased`; this is a handoff fixture, not evidence of re-offer. Runner and daemon stopped. |
+| 9 | Reused the writer client with a new pairing and bearer. Removal readback found zero entry matches. Writer session `9c97f3dc-9063-4ce8-b467-d896cd40f3a3`: 12 → 13 → 12 sessions, revoke `200`, same bearer `401`. Deleted the environment file and soft-deleted the project and its threads. |
+
+Both entry readbacks and the count-only T3 log scan found zero test-token
+matches. Final session IDs matched the second continuation's 12-session
+baseline exactly; no active pairing codes. Two public client registrations
+were made: the runner's and writer
+`eyJ2IjoxLCJuIjoiaGJvYXJkLXBsMTEyLXdyaXRlciIsInIiOlsiaHR0cDovLzEyNy4wLjAuMTo2NTQzMi9jYWxsYmFjayJdfQ.kwRhhKHR922eGFItPuGb0LN22U9xJ6xCO0bGVIHdw8s`.
+No client deletion was attempted. Cursor turns: 1/4 here, 2/6 overall.
+Usage not observable; the runner was stopped after 55 seconds. No
+second turn was attempted: the runner was stopped and pairing again
+would register a third client.
+
 ## Phase A rerun 7 continuation — disposable project lifecycle
 
 The operator clarified that DN-295 had applied the ambient-rights rule
