@@ -1713,3 +1713,13 @@ accepting different dates, build numbers, or other spelling changes.
 Keep the MCP protocol pin separate and omit rejected values from diagnostics.
 DN-268 records the original failure; re-run PL-112 phase A before a restart
 or PL-113 qualification. The wire value is not independent binary provenance.
+
+## DN-270 — Verify runner-issued OAuth revocation before live qualification
+
+The PL-112 rerun built the DN-269 fix but did not pair. The runner does
+not revoke its private OAuth bearer or verify that the same bearer gets
+`401`, even on an initialization failure after token exchange. The local
+deadline does not revoke the server credential. Qualify an in-memory
+revoke-and-verify path before another live runner attempt under this
+cleanup requirement; do not log or persist the bearer to enable the check.
+See the [run report](notes/PL-112-t3-run.md).

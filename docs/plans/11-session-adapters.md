@@ -299,10 +299,12 @@ The disposable profile had no active, authenticated Cursor provider, so no threa
 ## Things I could not verify
 
 The initial PL-112 phase A run was blocked before launch by the build prefix
-mismatch (DN-268; see the [run report](../notes/PL-112-t3-run.md)). Re-run
-phase A with the DN-269 fix before testing restart recovery. PL-113 still
-depends on successful live qualification, including project-local agent
-credential delivery.
+mismatch (DN-268; see the [run report](../notes/PL-112-t3-run.md)). The
+DN-269 rerun built successfully but stopped before pairing: the runner
+has no way to revoke its memory-only OAuth bearer and verify `401` with
+that same bearer (DN-270). PL-113 still depends on successful live
+qualification, including project-local agent credential delivery and
+verifiable credential cleanup. Restart recovery has not been tested.
 
 - Everything under "Hard parts" for T3 Code, notably environment and MCP passthrough to a thread and Stop hooks under the Agent SDK.
 - What Supervised mode asks a human to approve.
