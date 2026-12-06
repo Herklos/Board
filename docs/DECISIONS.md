@@ -1268,10 +1268,16 @@ PL-90 owns rendering the effective grants.
 
 ## DN-220 — Render exact tool names
 
-Start with `*` denied, then allow exact MCP tool names in catalog order.
-The grant-free floor is `hboard_read_item` and `hboard_list_items`. The
-catalog's `All` gate is not a read classification: it also covers mutations.
-No wildcard MCP allowance or permission action `ask` is generated.
+Start with `*` denied, then allow exact MCP tool names in catalog order. The
+floor is every tool the daemon grants to all roles (gates `All` and `Loop`:
+`join`, `claim_next`, `heartbeat`, `peek_work`, `wait_for_work`, reading,
+listing, facts, questions). The writer runs before OpenCode starts, so it
+cannot wait for a `join` result, and an agent without these tools cannot work
+the queue at all. Role-gated tools (`write`, `test`, `coordinate`, product)
+are added only when the daemon's role listing names them. The daemon still
+checks every call, so the floor adds no local power. No wildcard MCP allowance
+or permission action `ask` is generated. (Review correction: the first version
+allowed only two read tools in the floor.)
 
 ## DN-221 — Use the daemon's role tool listing
 
@@ -1291,10 +1297,12 @@ commands, or domain-specific MCP servers are inferred from the listing.
 ## DN-223 — Bootstrap and profile data remain separate
 
 The writer runs before OpenCode starts. No prelaunch role snapshot, session
-bootstrap, or required-credential profile is wired into the adapter at this base.
-Callers without pre-rendered rules receive the read-only floor. In particular
-the renderer does not enable `join` or `claim_next` based on a role listing.
-The HBoard MCP environment keeps only the two existing environment references.
+bootstrap, or required-credential profile is wired into the adapter at this
+base. A caller without a role listing gets the floor of DN-220, which lets the
+agent join and work the loop but not submit, verify, coordinate or propose.
+The runner can compute the listing before launch from the role's `roles.yaml`
+(it already reads it, E-RUN-007); that wiring belongs to PL-91. The HBoard MCP
+environment keeps only the two existing environment references.
 
 ## DN-224 — Verify the bytes and the grant direction
 

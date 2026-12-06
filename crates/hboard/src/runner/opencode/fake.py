@@ -24,9 +24,10 @@ password = os.environ["OPENCODE_SERVER_PASSWORD"]
 assert len(bytes.fromhex(password)) == 32
 assert password not in " ".join(sys.argv)
 config = json.loads(pathlib.Path(os.environ["OPENCODE_CONFIG"]).read_text())
-assert config["permission"] == {
-    "*": "deny", "hboard_read_item": "allow", "hboard_list_items": "allow"
-}
+permission = config["permission"]
+assert list(permission)[0] == "*" and permission["*"] == "deny"
+assert "hboard_*" not in permission and "ask" not in permission.values()
+assert permission["hboard_join"] == "allow" and permission["hboard_claim_next"] == "allow"
 assert config["mcp"]["hboard"]["environment"] == {
     "HBOARD_TOKEN": "{env:HBOARD_TOKEN}", "HBOARD_URL": "{env:HBOARD_URL}"
 }

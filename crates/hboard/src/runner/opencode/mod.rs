@@ -42,8 +42,10 @@ pub enum Rule {
 
 /// Render exact MCP tool names from the daemon's `join.granted_tools`.
 ///
-/// The role listing is not an item allowance (D11c). The daemon still checks
-/// the item and session on every call; this renderer grants no local tools.
+/// The base is every tool the daemon grants to all roles (gates `All` and
+/// `Loop`); role-gated tools are added only when the listing names them. The
+/// role listing is not an item allowance (D11c). The daemon still checks the
+/// item and session on every call; this renderer grants no local tools.
 #[must_use]
 pub fn render_permissions(granted_tools: &[String]) -> Vec<(String, Rule)> {
     use hboard_mcp::tools::{ToolGate, TOOLS};
@@ -53,8 +55,9 @@ pub fn render_permissions(granted_tools: &[String]) -> Vec<(String, Rule)> {
         TOOLS
             .iter()
             .filter(|tool| match tool.gate {
-                ToolGate::All => matches!(tool.name, "read_item" | "list_items"),
-                ToolGate::Loop => false,
+                // Every role gets these from the daemon, and the loop itself
+                // (join, claim, heartbeat, peek, wait) cannot run without them.
+                ToolGate::All | ToolGate::Loop => true,
                 ToolGate::Write
                 | ToolGate::Test
                 | ToolGate::Landing

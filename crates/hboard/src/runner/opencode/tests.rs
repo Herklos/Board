@@ -272,8 +272,8 @@ fn config_writer_preserves_order_and_writes_only_explicit_actions() {
     let path = write_config(&adapter.settings).unwrap();
     let body = fs::read_to_string(path).unwrap();
     assert!(body.contains(concat!(
-        r#""permission":{"*":"deny","hboard_read_item":"allow","#,
-        r#""hboard_list_items":"allow","z":"allow","a":"deny"}"#
+        r#""permission":{"*":"deny","#,
+        r#""hboard_join":"allow","hboard_claim_next":"allow","hboard_heartbeat":"allow","hboard_request_approval":"allow","hboard_record_learning":"allow","hboard_report_papercut":"allow","hboard_read_item":"allow","hboard_list_items":"allow","hboard_add_fact":"allow","hboard_ask":"allow","hboard_peek_work":"allow","hboard_wait_for_work":"allow","z":"allow","a":"deny"}"#
     )));
     assert!(!body.contains(&fixture.token));
 }
@@ -311,9 +311,9 @@ fn permission_config_goldens() {
         adapter.settings.rules = render_permissions(&names);
         let body = fs::read_to_string(write_config(&adapter.settings).unwrap()).unwrap();
         let expected = concat!(
-            r#"{"permission":{"*":"deny","hboard_read_item":"allow","hboard_list_items":"allow""#,
+            r#"{"permission":{"*":"deny","hboard_join":"allow","hboard_claim_next":"allow","hboard_heartbeat":"allow","hboard_request_approval":"allow","hboard_record_learning":"allow","hboard_report_papercut":"allow","hboard_read_item":"allow","hboard_list_items":"allow","hboard_add_fact":"allow","hboard_ask":"allow""#,
             "{}",
-            r#"},"mcp":{"hboard":{"command":["/hboard","mcp"],"enabled":true,"environment":{"HBOARD_TOKEN":"{env:HBOARD_TOKEN}","HBOARD_URL":"{env:HBOARD_URL}"},"type":"local"}}}"#,
+            r#","hboard_peek_work":"allow","hboard_wait_for_work":"allow"},"mcp":{"hboard":{"command":["/hboard","mcp"],"enabled":true,"environment":{"HBOARD_TOKEN":"{env:HBOARD_TOKEN}","HBOARD_URL":"{env:HBOARD_URL}"},"type":"local"}}}"#,
             "\n"
         ).replace("{}", extra);
         assert_eq!(body, expected, "{shape}");
