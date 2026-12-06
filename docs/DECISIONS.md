@@ -1781,3 +1781,16 @@ validator rejected (`E-RUN-132`), leaving no tracked live session.
 Cursor saw the project MCP config as a file but had no HBoard tools.
 The step stayed queued without a lease. Do not schedule restart
 qualification using this fixture. See the [run report](notes/PL-112-t3-run.md).
+
+## DN-280 — Recommended: deliver HBoard MCP without widening Cursor access
+
+The pinned T3 Cursor driver excludes project settings in the runner’s
+`approval-required` mode. The local SDK skips file-based MCP approval checks
+for enabled sources; writing a project grant would not restore an excluded
+source. Prefer a supported turn-scoped inline server path that preserves the
+runner’s policy. The pinned launch mapping does not establish such an input.
+If needed, qualify a user-level entry in an isolated profile under separate
+authorization; do not change the owner’s global config or switch the rerun
+to `full-access` as a workaround. Keep literal credentials out of MCP config
+and verify actual tool use and credential cleanup before PL-113. See
+[PL-128](notes/PL-128-t3-cursor-mcp-delivery.md) for static evidence and limits.
