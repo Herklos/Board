@@ -2,7 +2,7 @@
 
 PL-30, PL-31, PL-33, and PL-34. Canon selection and injection (WO-D2, PL-32) are not in this order. The preview page is not in this order.
 
-The checkout was fast-forwarded onto origin/main at fb27aa0 (PL-20, DN-59 through DN-66) after faafc7d (work order 22, DN-80 through DN-85, migration 11 `session_loops`). Work order 19 stays underneath that. Both sides are kept. PL-20 kinds, links, guards, the planning team, roadmap and release reads, and `docs/OVERNIGHT_REPORT_19.md` and `docs/OVERNIGHT_REPORT_20.md` stay. DN-52, DN-79, DN-91, DN-92, DN-53 through DN-66, and DN-80 through DN-85 are unchanged. This order records DN-69 through DN-74. DN-75 through DN-78 are unused.
+The checkout was fast-forwarded onto origin/main at fb27aa0 (PL-20, DN-59 through DN-66) after faafc7d (work order 22, DN-80 through DN-85, migration 11 `session_loops`). Work order 19 stays underneath that. Both sides are kept. PL-20 kinds, links, guards, the planning team, roadmap and release reads, and `docs/archive/OVERNIGHT_REPORT_19.md` and `docs/archive/OVERNIGHT_REPORT_20.md` stay. DN-52, DN-79, DN-91, DN-92, DN-53 through DN-66, and DN-80 through DN-85 are unchanged. This order records DN-69 through DN-74. DN-75 through DN-78 are unused.
 
 ## Schema
 

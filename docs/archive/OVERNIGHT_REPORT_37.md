@@ -1,8 +1,8 @@
 # WO-28 Owner timing settings
 
-DN-113 records the restart policy. The [settings UI contract](SETTINGS_UI_CONTRACT.md)
+DN-113 records the restart policy. The [settings UI contract](../SETTINGS_UI_CONTRACT.md)
 lists the editable keys, validation codes and saved and running values.
-The [test matrix](TEST_MATRIX.md) records real-daemon coverage of writes,
+The [test matrix](../TEST_MATRIX.md) records real-daemon coverage of writes,
 reset, replay, authorization, lease renewal, timed consumers, diagnostics
 and redaction.
 

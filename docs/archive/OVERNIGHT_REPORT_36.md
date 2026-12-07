@@ -2,7 +2,7 @@
 
 DN-112 covers PID-matched service management, non-migrating all-store
 snapshots, and the local rebuild and explicit rollback. All 19 named
-acceptance tests are listed in the [test matrix](TEST_MATRIX.md#wo-34-daemon-maintenance).
+acceptance tests are listed in the [test matrix](../TEST_MATRIX.md#wo-34-daemon-maintenance).
 There are no new dependencies or schema changes.
 
 ## Release script
