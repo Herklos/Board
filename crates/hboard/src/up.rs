@@ -4,6 +4,7 @@
 //! `listen` from daemon.yaml, then `http://127.0.0.1:7878`.
 
 use hboard_core::config::daemon::DaemonConfig;
+use hboard_core::config::routing::{validate_routing, AdapterCatalog};
 use std::borrow::Cow;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -204,20 +205,84 @@ pub fn resolve_url_order(
     "http://127.0.0.1:7878".to_string()
 }
 
-/// The shared resolution used by up, enroll, status, file and (from S3) token.
-pub fn resolve_url(explicit: Option<&str>) -> String {
-    let env_url = std::env::var("HBOARD_URL").ok();
+/// Load and check the daemon configuration without resolving any network address.
+///
+/// # Errors
+///
+/// Returns the configuration diagnostic if the file or settings are invalid.
+pub fn load_probe_config(home: &Path) -> Result<DaemonConfig, String> {
+    let path = home.join(".hboard/daemon.yaml");
+    // `DaemonConfig::load` also serves offline callers that tolerate an absent
+    // file. For a probe, distinguish absence from an unreadable path.
+    let exists = path
+        .try_exists()
+        .map_err(|error| format!("E-CFG-001: read {}: {error}", path.display()))?;
+    let cfg = DaemonConfig::load(&path)?;
+    hboard_core::config::validator::validate_daemon(&cfg)?;
+    crate::api::server::check_listen(&cfg.listen, cfg.listen_all_interfaces)?;
+    if exists {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("E-CFG-001: read {}: {error}", path.display()))?;
+        let problems = validate_routing(
+            &path.display().to_string(),
+            &text,
+            &cfg,
+            &AdapterCatalog::builtin(),
+        );
+        if !problems.is_empty() {
+            return Err(problems
+                .iter()
+                .map(|p| format!("{}:{}: {}", p.file, p.line, p.message))
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
+    }
+    Ok(cfg)
+}
+
+/// Resolve the daemon URL, probing the address file only after validation and
+/// only when no explicit override was supplied.
+///
+/// # Errors
+///
+/// Returns a configuration error before probing any address.
+pub fn resolve_url(explicit: Option<&str>) -> Result<String, String> {
     let home = home_dir();
-    let addr_file = std::fs::read_to_string(daemon_addr_path(&home)).ok();
-    let answers = addr_file.as_deref().is_some_and(url_answers);
-    let listen = DaemonConfig::load(&home.join(".hboard/daemon.yaml"))
-        .ok()
-        .map(|c| c.listen);
-    resolve_url_order(
-        explicit,
-        env_url.as_deref(),
-        addr_file.as_deref(),
-        answers,
-        listen.as_deref(),
-    )
+    let cfg = load_probe_config(&home)?;
+    Ok(resolve_validated_url(&home, &cfg, explicit))
+}
+
+/// Resolve a daemon URL using the configuration already checked by the caller.
+#[must_use]
+pub fn resolve_validated_url(home: &Path, cfg: &DaemonConfig, explicit: Option<&str>) -> String {
+    let env_url = std::env::var("HBOARD_URL").ok();
+    if let Some(url) = explicit
+        .filter(|url| !url.is_empty())
+        .or_else(|| env_url.as_deref().filter(|url| !url.is_empty()))
+    {
+        return url.trim_end_matches('/').to_string();
+    }
+    let addr_file = std::fs::read_to_string(daemon_addr_path(home)).ok();
+    let addr = addr_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty());
+    if addr.is_some_and(|url| url.trim_end_matches('/') == "http://127.0.0.1:7878") {
+        eprintln!("daemon.addr points to the default 127.0.0.1:7878; probing it");
+    }
+    if let Some(url) = addr.filter(|url| url_answers(url)) {
+        return url.trim_end_matches('/').to_string();
+    }
+    configured_url(cfg)
+}
+
+/// Return the configured listen URL, announcing the default before use.
+#[must_use]
+pub fn configured_url(cfg: &DaemonConfig) -> String {
+    // A missing file and a file with no listen key both deserialize to the
+    // default. Announce it in either case before the caller probes it.
+    if cfg.listen == DaemonConfig::default().listen {
+        eprintln!("no daemon URL override: using the default {}", cfg.listen);
+    }
+    format!("http://{}", cfg.listen)
 }

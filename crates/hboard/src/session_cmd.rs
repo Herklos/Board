@@ -89,7 +89,7 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
             return Ok(2);
         }
     };
-    let url = hboard::up::resolve_url(None);
+    let url = hboard::up::resolve_url(None)?;
     if !hboard::up::url_answers(&url) {
         super::exit_no_daemon(&url);
     }
@@ -711,7 +711,7 @@ impl Supervisor {
         loop {
             if let Listener::Ready { pid } = classify_listener().await? {
                 if pid != old_pid {
-                    let shown = shown_url(&hboard::up::resolve_url(None));
+                    let shown = shown_url(&hboard::up::resolve_url(None)?);
                     super::stdout_println(format_args!(
                         "hboard: restarted the daemon at {shown} (pid {pid})"
                     ));
@@ -869,7 +869,7 @@ fn grace_secs() -> i64 {
 }
 
 async fn classify_listener() -> Result<Listener, Box<dyn std::error::Error>> {
-    let url = hboard::up::resolve_url(None);
+    let url = hboard::up::resolve_url(None)?;
     let probe = hboard::up::local_probe_url(&url);
     let probe = probe.trim_end_matches('/').to_string();
     let secret = std::fs::read_to_string(super::home_dir().join(".hboard/ui-secret"))

@@ -19,7 +19,11 @@ pub(super) async fn run(path: &Path) -> Result<(), String> {
     let token = token
         .filter(|value| !value.is_empty())
         .ok_or("E-MCP-007: env file requires a nonempty HBOARD_TOKEN")?;
-    hboard_mcp::run_shim_with_credentials(&token, url.as_deref(), project.as_deref()).await;
+    let cfg = hboard::up::load_probe_config(&hboard::up::home_dir())?;
+    let url = url
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| hboard::up::configured_url(&cfg));
+    hboard_mcp::run_shim_with_credentials(&token, Some(&url), project.as_deref()).await;
     Ok(())
 }
 

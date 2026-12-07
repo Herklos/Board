@@ -74,7 +74,13 @@ async fn stop_body(_harness: &str) -> Value {
     let Some(token) = std::env::var("HBOARD_TOKEN").ok() else {
         return allow_json();
     };
-    let url = std::env::var("HBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:7878".to_string());
+    let url = match crate::up::resolve_url(None) {
+        Ok(url) => url,
+        Err(error) => {
+            eprintln!("{error}");
+            return allow_json();
+        }
+    };
     let project = std::env::var("HBOARD_PROJECT").ok();
     let budget = Duration::from_millis(hook_timeout_ms().min(9_000));
     let started = std::time::Instant::now();

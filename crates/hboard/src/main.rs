@@ -157,7 +157,10 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Mcp { env_file } => match env_file {
             Some(path) => mcp_env::run(&path).await?,
-            None => hboard_mcp::run_shim().await?,
+            None => {
+                let url = hboard::up::resolve_url(None)?;
+                hboard_mcp::run_shim_at(&url).await?;
+            }
         },
         Commands::Hook { action, harness } => {
             let code = hboard::hook::run(action, &harness).await;
@@ -269,16 +272,26 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
             hboard::first_run::ensure_project_cwd();
             let home = home_dir();
             let mut checks = hboard::doctor::run_doctor(&home, project.as_deref());
-            checks.extend(runner_doctor());
-            if let Some(status) = session_cmd::fetch_status_ok(&hboard::up::resolve_url(None)).await
-            {
-                if let Ok(cfg) = config::DaemonConfig::load(&home.join(".hboard/daemon.yaml")) {
-                    checks.extend(hboard::doctor::live_daemon_checks(
-                        &status,
-                        &cfg.listen,
-                        cfg.public_url.as_deref(),
-                    ));
+            match hboard::up::load_probe_config(&home) {
+                Ok(cfg) => {
+                    checks.extend(runner_doctor());
+                    let url = hboard::up::resolve_validated_url(&home, &cfg, None);
+                    if let Some(status) = session_cmd::fetch_status_ok(&url).await {
+                        checks.extend(hboard::doctor::live_daemon_checks(
+                            &status,
+                            &cfg.listen,
+                            cfg.public_url.as_deref(),
+                        ));
+                    }
                 }
+                Err(error) if !checks.iter().any(|check| check.remedy.contains(&error)) => {
+                    checks.push(hboard::doctor::Check {
+                        level: hboard::doctor::Level::Fail,
+                        subject: "daemon probe skipped".into(),
+                        remedy: error,
+                    });
+                }
+                Err(_) => {}
             }
             if json {
                 let arr: Vec<serde_json::Value> =
@@ -523,6 +536,9 @@ fn home_dir() -> std::path::PathBuf {
 async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error::Error>> {
     let version = env!("CARGO_PKG_VERSION");
     hboard::up::init_missing()?;
+    let home = home_dir();
+    let cfg = hboard::up::load_probe_config(&home)?;
+    config_preflight::check(&cfg, &daemon_projects(&cfg))?;
     if foreground {
         let (tx, rx) = tokio::sync::oneshot::channel::<String>();
         let task =
@@ -532,7 +548,6 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
         let addr = rx
             .await
             .map_err(|_err| "daemon exited before listening".to_string())?;
-        let home = home_dir();
         let url = format!("http://{addr}");
         print_up_display(&UpView {
             url: &url,
@@ -548,8 +563,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
         return Ok(0);
     }
     // Probe the resolved URL with the file secret.
-    let url = hboard::up::resolve_url(None);
-    let home = home_dir();
+    let url = hboard::up::resolve_validated_url(&home, &cfg, None);
     let secret = std::fs::read_to_string(home.join(".hboard/ui-secret")).unwrap_or_default();
     let secret = secret.trim().to_string();
     let client = reqwest::Client::builder()
@@ -894,7 +908,8 @@ fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     stdout_println(format_args!("hboard up"));
-    stdout_println(format_args!("Open: {}/app/", hboard::up::resolve_url(None)));
+    let url = hboard::up::resolve_url(None)?;
+    stdout_println(format_args!("Open: {url}/app/"));
     stdout_println(format_args!("hboard enroll"));
     Ok(())
 }
@@ -1053,7 +1068,7 @@ async fn cmd_usage(
     project: Option<&str>,
     url: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let url = hboard::up::resolve_url(url);
+    let url = hboard::up::resolve_url(url)?;
     let secret = std::fs::read_to_string(home_dir().join(".hboard/ui-secret"))?;
     let query: Vec<_> = [("domain", domain), ("project", project)]
         .into_iter()
@@ -1082,7 +1097,7 @@ async fn cmd_validator_metrics(
     project: Option<&str>,
     url: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let url = hboard::up::resolve_url(url);
+    let url = hboard::up::resolve_url(url)?;
     let secret = read_ui_secret()?;
     let query: Vec<_> = [("domain", domain), ("project", project)]
         .into_iter()
@@ -1227,7 +1242,7 @@ async fn cmd_token(action: TokenAction) -> Result<i32, Box<dyn std::error::Error
             },
         ),
     };
-    let url = hboard::up::resolve_url(None);
+    let url = hboard::up::resolve_url(None)?;
     let daemon_up = hboard::up::url_answers(&url);
     if !direct && daemon_up {
         // The daemon stopped answering mid-call: fall through to direct.
@@ -1829,7 +1844,7 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
     }
     let secret = std::fs::read_to_string(&secret_path)?.trim().to_string();
     // S2: shared resolution order (--url, HBOARD_URL, daemon.addr, listen, default).
-    let base = hboard::up::resolve_url(url);
+    let base = hboard::up::resolve_url(url)?;
     // W8-2: documented exit 2 when no daemon answers (F-002).
     if !hboard::up::url_answers(&base) {
         exit_no_daemon(&base);
@@ -1899,7 +1914,7 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
 )]
 async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     // S2: shared resolution order (--url, HBOARD_URL, daemon.addr, listen, default).
-    let url = hboard::up::resolve_url(url);
+    let url = hboard::up::resolve_url(url)?;
     let secret_path = home_dir().join(".hboard/ui-secret");
     let secret = std::fs::read_to_string(&secret_path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -2060,7 +2075,7 @@ async fn cmd_pair(
     no_qr: bool,
     url: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let resolved = hboard::up::resolve_url(url);
+    let resolved = hboard::up::resolve_url(url)?;
     if !hboard::up::url_answers(&resolved) {
         exit_no_daemon(&resolved);
     }
@@ -2146,7 +2161,7 @@ async fn cmd_devices(
     action: DevicesAction,
     url: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let resolved = hboard::up::resolve_url(url);
+    let resolved = hboard::up::resolve_url(url)?;
     if !hboard::up::url_answers(&resolved) {
         exit_no_daemon(&resolved);
     }
