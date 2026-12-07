@@ -2,9 +2,10 @@
 
 Milestone 1 talks ACP v1 JSON-RPC over stdio to a process the runner owns.
 The peer covered by tests is the scripted fixture shipped with the runner
-sources. One real ACP agent was exercised once, under an operator spend
-guard, as recorded in [PL-110 phase 2](notes/PL-110-phase2-real-agent.md).
-That run does not qualify unattended paid work.
+sources. One real ACP agent was exercised under an operator spend guard,
+as recorded in [PL-110 phase 2](notes/PL-110-phase2-real-agent.md) and
+[phase 2b](notes/PL-110-phase2b.md). Those runs do not qualify unattended
+paid work.
 
 ## What is verified
 
@@ -23,7 +24,7 @@ That run does not qualify unattended paid work.
   queue token. The runner does not mint tokens (`E-RUN-149`, DN-390).
   The token is not an argument, an ACP field, or a child variable
   (`E-RUN-147`). The fixture records the message and does not launch
-  `hboard`. A live MCP session is not verified.
+  `hboard`. One live MCP session is recorded in phase 2b.
 - `session/prompt` and `session/update` notifications are read with a frame
   limit. Invalid JSON, a frame that is too large, end of stream, and a
   response that exceeds the wait are `E-RUN-142`.
@@ -31,8 +32,9 @@ That run does not qualify unattended paid work.
   If none is offered, the client cancels the request (`E-RUN-143`). It never
   selects an allow option by default.
 - `session/cancel` is sent on interrupt and when `max_seconds` elapses.
-  The local turn then ends with `E-RUN-144`. That is not evidence the model
-  stopped.
+  The local turn then ends with `E-RUN-144`. Phase 2b sent cancel during
+  one in-flight generation: the client stopped, and the counting proxy
+  closed the upstream socket. That call returned no measured provider cost.
 - Stop puts the child in its own process group, signals that group, waits,
   then signals it again to force it down. The group id has to be the child
   that was launched (`DN-380`). A scripted grandchild is reaped with the
@@ -109,7 +111,8 @@ forwarded requests. Nothing was refused and the guard did not trip.
   of Claude or Codex ACP.
 - The agent started `hboard mcp`. OpenCode then rejected `tools/list`
   (`ttlMs` missing, `cacheScope` not `public` or `private`). No session
-  joined and no step was claimed.
+  joined and no step was claimed. The follow-up below accepted the list
+  after `ttlMs` and `cacheScope` were present.
 - One `session/request_permission` offered allow-once, allow-always, and
   reject-once. The client selected reject. The turn ended with
   `stopReason: cancelled`. No allow option was selected.
@@ -126,12 +129,32 @@ forwarded requests. Nothing was refused and the guard did not trip.
   claimable.
 - After stop, the launched process group had no remaining members.
 
+## Observed on the follow-up
+
+OpenCode `2.4.5` and `grok-4.3` again, same kind of loopback proxy.
+Counter `measured_usd` ended at **$0.0230112** across 10 forwarded
+requests. One of those was cut. `cost_usd` is **$0.5230112** because the
+cut call contributed the proxy's unread-cost amount of $0.50. Nothing
+was refused and the guard did not trip. Detail is in
+[phase 2b](notes/PL-110-phase2b.md).
+
+- The agent listed 12 HBoard tools and called `join` without a role.
+  The session role was the enrolled builder role. `claim_next` leased
+  the fixture step. `submit` with an empty commit returned `no_commit`
+  three times. The queue token did not appear in the journals (count 0).
+- `session/cancel` during that later essay stopped the client stream
+  (`stopReason: cancelled`, no chunk after the cancel). The proxy logged
+  a client disconnect and closed the upstream connection. No later
+  request was forwarded. The cut call has no measured provider cost.
+- With `agent_token_env` naming an unset variable, the runner printed
+  `E-RUN-149` for role `builder` and did not start the agent. The proxy
+  received no request from that case.
+
 ## Not verified
 
 - Claude ACP and Codex ACP.
-- A live `hboard` join or claim through ACP. The env file is still the
-  delivery path. The scripted fixture does not speak MCP.
-- Whether cancel aborts an in-flight provider generation, or undoes tool
-  effects that already happened.
-- Provider-console billing. The figure above is the counting proxy only.
+- Provider-console billing. The figures above are the counting proxy only.
+- That a provider stops generating before the socket close. Phase 2b
+  shows the close and the missing measured cost, not an invoice.
+- That cancel undoes tool effects that already happened.
 - Any agent other than the one version and model named above.
