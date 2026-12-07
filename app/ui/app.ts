@@ -243,8 +243,9 @@ const sources: Sources = {
   },
   poll: async ([project, now, force]) => {
     const current = polls.get(project) ?? startPolling(now);
+    const since = (at: number | null) => at === null ? '' : new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
     if (!force && now < current.nextPoll) {
-      return { project, refreshInbox: false, unauthorized: false, lastSuccess: current.lastSuccess ?? -1 };
+      return { project, refreshInbox: false, unauthorized: false, lastSuccess: current.lastSuccess ?? -1, unreachableSince: since(current.unreachableSince) };
     }
     const reply = await collectPages<BoardEvent>(async page => {
       const response = await api.events(project, current.cursor, page);
@@ -256,7 +257,8 @@ const sources: Sources = {
     const state = finishPoll(current, now, cursor);
     polls.set(project, state);
     return {
-      project, refreshInbox: force || state.revision > current.revision,
+      project, refreshInbox: reply.ok && (force || current.unreachableSince !== null || state.revision > current.revision),
+      unreachableSince: since(state.unreachableSince),
       unauthorized: !reply.ok && requiresSignIn(reply.error), lastSuccess: state.lastSuccess ?? -1,
     };
   },

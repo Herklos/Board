@@ -409,6 +409,7 @@ shape Poll
   refreshInbox: bool
   unauthorized: bool
   lastSuccess: number
+  unreachableSince: string
 
 shape NavEntry
   id: string
@@ -934,14 +935,13 @@ component Ui
   derive wide = viewport.width >= 1024
   derive inboxRoute = current.name == "home" or current.name == "needsItem"
   derive navPage = (inboxRoute ? "needs" : settingsRoute ? "settings" : domainsRoute or current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" or current.name == "product" ? "domains" : current.name == "record" or current.name == "newItem" or current.name == "board" or current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "pmNew" or current.name == "pmEdit" ? "project" : current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" ? "product" : agentsRoute ? "agents" : current.name)
-  derive planningPoll = current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "product" or current.name == "productPage"
   derive allProjects = current.name == "home" and session.projects.length > 1 and searchParam(current, "inbox") == "all"
   derive domainRoute = (inboxRoute and not allProjects) or current.name == "board" or current.name == "roadmap"
   derive domain = (domainRoute ? searchParam(current, "domain") : "")
   derive filterQuery = projectQuery + (domain == "" ? "" : `&domain=${encodeURIComponent(domain)}`)
   resource domainOptions = domainFilter((session.signedIn and domainRoute ? session.project : "")) as shape DomainFilter
   derive listedDomain = domainOptions.options.filter(entry => entry.name == domain).length > 0
-  derive watchEvents = (inboxRoute and not allProjects) or planningPoll
+  derive watchEvents = session.signedIn
   derive pmForm = current.name == "pmNew" or current.name == "pmEdit"
   derive productForm = current.name == "productNew" or current.name == "productEdit"
   derive proposalKind = searchParam(current, "kind")
@@ -981,17 +981,18 @@ component Ui
   state clock = 0
   state enteredAt = 0
   state lastSuccess = -1
+  state unreachableSince = ""
   state slow = false
-  derive showLive = inbox.ok and (allProjects ? inbox.loadedAt > 0 and clock - inbox.loadedAt < 15000 : lastSuccess >= 0 and clock - lastSuccess < 15000)
+  derive showLive = unreachableSince == "" and lastSuccess >= 0 and clock - lastSuccess < 15000
   derive showStale = (lastSuccess >= 0 ? clock - lastSuccess : clock - enteredAt) >= 30000
-  task pollWhenVisible when session.signedIn and watchEvents and page.visibilityState == "visible" key=(session.project + current.name)
+  task pollWhenVisible when session.signedIn and watchEvents and page.visibilityState == "visible" key=session.project
     after(1, resumePolling)
   task pollTick when session.signedIn and watchEvents and page.visibilityState == "visible" key=session.project
     every(200, tickPoll)
   task aggregatePoll when allProjects and session.signedIn and page.visibilityState == "visible"
     every(3000, refreshAggregate)
   action refreshAggregate
-    if not pending(inbox)
+    if unreachableSince == "" and not pending(inbox)
       refresh inbox
   task slowRead when pending(inbox)
     after(3000, flagSlow)
@@ -1020,12 +1021,15 @@ component Ui
       case some(result)
         if result.project == session.project and session.signedIn
           lastSuccess = result.lastSuccess
+          unreachableSince = result.unreachableSince
           if result.unauthorized
             refresh session
           else if result.refreshInbox
             slow = false
             if inboxRoute
               refresh inbox
+            else if current.name == "board"
+              refresh boardData
             else if current.name == "roadmap"
               refresh roadmapData
             else if current.name == "releases"
@@ -1176,13 +1180,16 @@ component Ui
                 box width=4 height=7 background-color="surface"
               if wide or viewport.width >= 320
                 text labels.brand color="ink" font-size=(wide ? 20 : 18) font-weight=600
-              box width=8 height=8 border-radius=4 box-sizing="border-box" flex-shrink=0 border-width=2 border-style="solid" border-color=(showLive ? "accent" : "amber-ink") background-color=(showLive ? "accent" : "surface") role="status" aria-label=(showLive ? labels.live : labels.reconnecting) title=(showLive ? labels.live : labels.reconnecting) testId="live-status"
+              box width=8 height=8 border-radius=4 box-sizing="border-box" flex-shrink=0 border-width=2 border-style="solid" border-color=(showLive ? "accent" : "amber-ink") background-color=(showLive ? "accent" : "surface") role="status" aria-label=(unreachableSince != "" ? "Daemon unreachable" : showLive ? labels.live : labels.reconnecting) title=(unreachableSince != "" ? "Daemon unreachable" : showLive ? labels.live : labels.reconnecting) testId="live-status"
             select class=Field min-width=0 flex=(wide ? "none" : "1") background-color="ground" font-family="ui-monospace" font-size=13 value=session.project change=selectProject aria-label=labels.project testId="project"
               for name in session.projects key=name
                 option name value=name
             if wide
               Navigation(labels=labels, projectQuery=projectQuery, filterQuery=filterQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
           column flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
+            column aria-live="polite"
+              if unreachableSince != ""
+                text ("Daemon unreachable since " + unreachableSince + ". Displayed data is frozen.") background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 testId="daemon-offline"
             if domainRoute
               column gap=4 min-width=0
                 text "Domain" font-weight=600
@@ -1209,7 +1216,7 @@ component Ui
                     text labels.thisProject
                   link class=NavLink href=(path("home") + projectQuery + "&inbox=all") aria-current=(allProjects ? "page" : "false") background-color=(allProjects ? "ink" : "surface") color=(allProjects ? "surface" : "ink") font-weight=600 testId="inbox-all-link"
                     text (allProjects and inbox.aggregate ? `${labels.allProjects} ${inbox.totalCount}` : labels.allProjects)
-              if showStale and not allProjects
+              if showStale and unreachableSince == "" and not allProjects
                 text labels.stale background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 role="status"
               if pending(inbox) and inbox.items.length == 0 and not inbox.aggregate
                 column class=Card padding=16 gap=12

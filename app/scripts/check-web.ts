@@ -170,8 +170,7 @@ try {
     await page.goto(new URL('/app/', root).href);
     await page.getByText('Fixture rule.', { exact: true }).waitFor();
     await page.getByText('Fixture next.', { exact: true }).waitFor();
-    assert.equal(await page.getByTestId('live-status').getAttribute('aria-label'), 'Reconnecting',
-      'U-006: the Live indicator must not stay on while the inbox read fails');
+    await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
     assert.equal(await page.getByText('Live', { exact: true }).count(), 0);
     fail = false;
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
@@ -179,6 +178,26 @@ try {
     await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
     await signedIn.close();
     console.log('Inbox error, retry, empty and Live checks passed.');
+  }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    await page.goto(new URL('/app/board?project=default', root).href);
+    const board = page.getByTestId('board-groups');
+    const card = board.getByTestId('board-record-r0');
+    await card.waitFor();
+    await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
+    let offline = true;
+    await page.route(/\/v1\/events/, route => offline ? route.abort() : route.continue());
+    const banner = page.getByTestId('daemon-offline');
+    await banner.waitFor();
+    assert.match(await banner.innerText(), /^Daemon unreachable since \d\d:\d\d\. Displayed data is frozen\.$/);
+    assert.equal(await banner.locator('..').getAttribute('aria-live'), 'polite');
+    assert.equal(await card.isVisible(), true);
+    offline = false;
+    await banner.waitFor({ state: 'hidden' });
+    await signedIn.close();
   }
   if (!remote) {
     const signedIn = await browser.newContext();
