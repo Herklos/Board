@@ -71,6 +71,14 @@ mod tests {
         PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
     }
 
+    fn fixture_script() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("acp-fixture-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("fixture.py");
+        std::fs::write(&path, include_str!("fixture.py")).unwrap();
+        path
+    }
+
     fn agent(args: Vec<String>, tokens: Option<u64>) -> Agent {
         agent_with(args, tokens, "fixture-token")
     }
@@ -105,7 +113,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("acp-{}", rand::random::<u64>()));
         std::fs::create_dir(&root).unwrap();
         let env_out = root.join("env");
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let fixture = fixture_script();
         let mut agent = agent(
             vec![
                 fixture.display().to_string(),
@@ -150,7 +158,7 @@ mod tests {
 
     #[test]
     fn usage_updates_measure_context_without_accumulating() {
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let fixture = fixture_script();
         let mut agent = agent(
             vec![
                 fixture.display().to_string(),
@@ -163,11 +171,12 @@ mod tests {
             ],
             Some(7),
         );
-        let session = agent
-            .start(spec(Path::new(env!("CARGO_MANIFEST_DIR"))))
-            .unwrap();
+        let root = std::env::temp_dir().join(format!("acp-usage-{}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let session = agent.start(spec(&root)).unwrap();
         assert!(matches!(agent.status(&session).unwrap(), Status::Done));
         agent.stop(&session).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -175,7 +184,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("acp-env-{}", rand::random::<u64>()));
         std::fs::create_dir(&root).unwrap();
         let env_out = root.join("env");
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let fixture = fixture_script();
         let marker = format!("ACP_UNLISTED_{}", rand::random::<u64>());
         std::env::set_var(&marker, "present");
         let mut agent = Agent::new(
@@ -209,7 +218,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("acp-mcp-{}", rand::random::<u64>()));
         std::fs::create_dir(&root).unwrap();
         let session_out = root.join("session");
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let fixture = fixture_script();
         let canary = format!("canary-{}", rand::random::<u64>());
         let mut agent = agent_with(
             vec![
@@ -244,7 +253,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("acp-group-{}", rand::random::<u64>()));
         std::fs::create_dir(&root).unwrap();
         let pids = root.join("pids");
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let fixture = fixture_script();
         let mut agent = agent(
             vec![
                 fixture.display().to_string(),
@@ -272,7 +281,7 @@ mod tests {
     fn cancel_ends_the_turn_locally() {
         let root = std::env::temp_dir().join(format!("acp-cancel-{}", rand::random::<u64>()));
         std::fs::create_dir(&root).unwrap();
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let fixture = fixture_script();
         let mut agent = agent(
             vec![fixture.display().to_string(), "--wait-cancel".into()],
             None,
@@ -295,7 +304,7 @@ mod tests {
 
     #[test]
     fn unanswered_initialize_times_out() {
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let fixture = fixture_script();
         let error = Agent::probe(&python(), &[fixture.display().to_string(), "--hang".into()]);
         assert_eq!(error, Err(Failure::Acp("E-RUN-142")));
     }
