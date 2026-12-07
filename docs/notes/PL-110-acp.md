@@ -78,7 +78,13 @@ curl -fsSL https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json 
   python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["version"]); print(sorted(set().union(*(a.keys() for a in d["agents"])))); print([(a["id"],a["version"]) for a in d["agents"]])'
 ```
 
-## Phase 2 — NOT RUN
+## Phase 2 — ran
+
+The live run is [PL-110 phase 2](PL-110-phase2-real-agent.md). The commands
+below remain the original replay contract; the run used the operator's
+already-running counting proxy and the runner's ACP adapter.
+
+## Phase 2 contract — not shipped as executables
 
 Requires the owner's explicit approval and an owner-provided key. The
 following commands are a replay contract, not executables shipped with

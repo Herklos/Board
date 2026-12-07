@@ -2300,3 +2300,42 @@ the credential value, then the names the scripted peer reports. Each line
 names `E-RUN-147` or `E-RUN-148` and the runner. A peer that does not
 record its environment is a warning, not evidence the allowlist held.
 Real agents stay unverified.
+
+## DN-384 — One real ACP agent negotiates, but its MCP list was rejected
+
+OpenCode 2.4.5 speaking ACP accepted protocol version 1, `session/new`
+with the `hboard mcp --env-file` entry, and a prompt that ended
+`end_turn`. It started the MCP server and then rejected `tools/list`
+because `ttlMs` was absent and `cacheScope` was neither `public` nor
+`private`. No board session was created and no step was claimed. See
+[PL-110 phase 2](notes/PL-110-phase2-real-agent.md).
+
+## DN-385 — A real ACP permission request was rejected
+
+The agent offered `allow_once`, `allow_always`, and `reject_once`. The
+client selected `reject`. The turn ended `cancelled`. No allow option
+was selected. A second session selected the same option.
+
+## DN-386 — A real ACP usage update is still one context snapshot
+
+Observed `usage_update.used` was 10142 on a tool-search turn and about
+4000 on short turns. A later turn reported a smaller `used` than the
+turn before it. `daily_tokens` keeps comparing against the latest
+snapshot. That number is not a daily sum and not the proxy's request
+count. On the tool-search turn the same update's cost amount matched
+the proxy counter at that moment. DN-379 stands.
+
+## DN-387 — ACP cancel ended the turn without a long generation to stop
+
+`session/cancel` at `max_seconds` produced `stopReason: cancelled`.
+Each of those turns had already settled one small proxy request, and
+no later request belonged to that same turn. The runner started a new
+turn while the step was still claimable. This does not show that an
+in-flight provider generation stops.
+
+## DN-388 — Stopping the real ACP child left its process group empty
+
+After the runner stopped the child it had launched, that process group
+had no remaining members. This is one stop of one agent. It does not
+prove a model stopped, and it does not search the machine for unrelated
+processes.

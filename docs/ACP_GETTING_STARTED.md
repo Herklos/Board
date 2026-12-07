@@ -2,7 +2,9 @@
 
 Milestone 1 talks ACP v1 JSON-RPC over stdio to a process the runner owns.
 The peer covered by tests is the scripted fixture shipped with the runner
-sources. No real ACP agent, provider key, or paid call is qualified.
+sources. One real ACP agent was exercised once, under an operator spend
+guard, as recorded in [PL-110 phase 2](notes/PL-110-phase2-real-agent.md).
+That run does not qualify unattended paid work.
 
 ## What is verified
 
@@ -81,12 +83,41 @@ projects:
 `LANG`, and `TERM`. A listed name is copied only when it is set on the
 runner.
 
+## Observed once on a real ACP agent
+
+OpenCode `2.4.5`, model `grok-4.3`, through the runner's ACP adapter and a
+loopback counting proxy. The proxy measured **$0.0676183** across 29
+forwarded requests. Nothing was refused and the guard did not trip.
+
+- `initialize` negotiated protocol version 1. `session/new` carried one
+  `hboard` MCP entry (`mcp`, `--env-file`, an absolute path, empty `env`).
+  A prompt completed. This is one agent and one model, not a qualification
+  of Claude or Codex ACP.
+- The agent started `hboard mcp`. OpenCode then rejected `tools/list`
+  (`ttlMs` missing, `cacheScope` not `public` or `private`). No session
+  joined and no step was claimed.
+- One `session/request_permission` offered allow-once, allow-always, and
+  reject-once. The client selected reject. The turn ended with
+  `stopReason: cancelled`. No allow option was selected.
+- `usage_update.used` was a snapshot: 10142 on the tool-search turn, then
+  about 4035–4117 on short turns, including a later turn reporting less
+  than the previous one. `daily_tokens` still compares against that
+  snapshot. It is not a daily sum and it is not the proxy's dollar total.
+  On the tool-search turn the same update's cost amount matched the proxy
+  total at that moment.
+- `session/cancel` at `max_seconds` produced `stopReason: cancelled`. Each
+  such turn had already settled exactly one small proxy request. No long
+  generation was in flight, so this does not show that a model stops
+  mid-generation. The runner started another turn while the step stayed
+  claimable.
+- After stop, the launched process group had no remaining members.
+
 ## Not verified
 
-- Any real agent, including OpenCode ACP, Claude, and Codex.
-- Whether cancel stops the model or undoes tool effects.
-- Authentication, provider billing, and a live `hboard` MCP session. The
-  env file is the delivery path; no scripted test speaks MCP or calls a
-  daemon.
-- Whether a real agent's own subprocesses stay in the process group.
-- PL-110 phase 2, which still waits for an owner key and a spend cap.
+- Claude ACP and Codex ACP.
+- A live `hboard` join or claim through ACP. The env file is still the
+  delivery path. The scripted fixture does not speak MCP.
+- Whether cancel aborts an in-flight provider generation, or undoes tool
+  effects that already happened.
+- Provider-console billing. The figure above is the counting proxy only.
+- Any agent other than the one version and model named above.
