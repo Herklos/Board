@@ -51,6 +51,12 @@ provider credentials. **You open the sessions; they pull work.**
 > test is the next milestone (`docs/FIELD_TEST.md`). Open gaps are listed in
 > `docs/KNOWN_GAPS.md` and planned work in `docs/BACKLOG.md`. Treat it as a serious prototype.
 
+## Drive an OpenCode session
+
+The [OpenCode owner guide](docs/OPENCODE_GETTING_STARTED.md) covers the
+pinned installation, runner configuration, spend controls and first
+supervised session. Install HBoard using the instructions below first.
+
 ## Install
 
 You need a recent stable Rust toolchain, `git`, and a C compiler (SQLite is bundled).
