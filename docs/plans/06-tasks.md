@@ -7,7 +7,7 @@ the token counter blocked admission after restart, and a killed
 OpenCode child was relaunched without transferring the active lease
 (DN-331–333, DN-342).
 
-PL-112 phases B and C: one T3 restart with no active thread kept threads, settings and sessions (the application's own session was replaced) and cost about nine seconds; a leased fixture became `needs_check` on daemon restart; the duration limit hit live (`E-RUN-137`, host `interrupted`) on paid turn five of six, with the third client reused and no fourth. See [the run report](notes/PL-112-t3-run.md#phases-b-and-c--restart-and-duration-limit-2026-12-06), DN-313 and DN-314. Restart with an active thread, model-side stop and unattended cost guards remain open.
+PL-112 phases B and C: one T3 restart with no active thread kept threads, settings and sessions (the application's own session was replaced) and cost about nine seconds; a leased fixture became `needs_check` on daemon restart; the duration limit hit live (`E-RUN-137`, host `interrupted`) on paid turn five of six, with the third client reused and no fourth. See [the run report](../notes/PL-112-t3-run.md#phases-b-and-c--restart-and-duration-limit-2026-12-06), DN-313 and DN-314. Restart with an active thread, model-side stop and unattended cost guards remain open.
 
 PL-113 publishes the [T3 owner getting-started guide](../T3_GETTING_STARTED.md)
 following live qualification with known limits (DN-340).
