@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-BIN="$PWD/target/debug/hboard"
+BIN="${CARGO_TARGET_DIR:-$PWD/target}/debug/hboard"
 LOG="$(mktemp /tmp/hboard-verify-XXXXXX)"
 DAEMON_PID=""
 cleanup() {
