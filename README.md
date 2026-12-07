@@ -204,7 +204,7 @@ Claiming the verifying step can succeed when both roles share a family. The refu
 
 ### File work
 
-A `coding-task` claims only after each cited spec row is approved. File the row, let `spec-change` run `planner.draft_spec` and `reviewer.critique`, approve the gate in the web UI, then file the task with `--cited` (see the quickstart). `hboard file` posts to `POST /v1/records` with the UI secret from `~/.hboard/ui-secret`. Role tokens are refused there. The same action is the new-item form in the app. `--url` or `HBOARD_URL` selects a daemon. When none answers, `file` exits 2 and prints `start it with: hboard up`, like `status`, `pair`, `devices`, and `enroll`.
+A `coding-task` claims only after each cited spec row is approved. File the row, let `spec-change` run `planner.draft_spec` and `reviewer.critique`, approve the gate in the web UI, then file the task with `--cited` (see the quickstart). `hboard file` posts to `POST /v1/records` with the UI secret from `~/.hboard/ui-secret`. Role tokens are refused there. The same action is the new-item form in the app. `--url` or `HBOARD_URL` selects a daemon. When none answers, `file` exits 2 and prints `start it with: hboard up`, like `pair`, `devices`, and `enroll`.
 
 ### Browser and phone
 
