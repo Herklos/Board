@@ -163,7 +163,7 @@ try {
     url.searchParams.set('limit', '1');
     await route.fulfill({ response: await route.fetch({ url: url.href }) });
   });
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Board', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Board', exact: true }).click();
   const boardLinks = page.getByTestId('board-groups').getByRole('link');
   await page.getByTestId('board-record-' + dated.record).waitFor();
   assert.equal(await boardLinks.count(), 5);
@@ -226,7 +226,7 @@ try {
   assert.equal((await status()).holds.length, 0);
 
   phase = 'file';
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Board', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Board', exact: true }).click();
   await page.getByRole('link', { name: 'New item', exact: true }).click();
   await page.getByLabel('Title', { exact: true }).fill('Filed through the UI integration test');
   await page.getByLabel('Criterion', { exact: true }).fill('The daemon reports the created record');

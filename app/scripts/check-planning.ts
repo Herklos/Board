@@ -105,7 +105,7 @@ await withWorld('empty', async world => {
     // Roadmap and Releases are tabs of the Project page now, not sidebar items.
     const projectTab = {
       click: async (tab: string) => {
-        await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Board', exact: true }).click();
+        await page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Board', exact: true }).click();
         await page.getByRole('navigation', { name: 'Project', exact: true }).getByRole('link', { name: tab, exact: true }).click();
       },
     };
@@ -354,7 +354,7 @@ await withWorld('empty', async world => {
     await page.getByText('Could not load this page.').waitFor();
     await fits(page);
     await page.unroute('**/v1/roadmap?*');
-    await page.getByRole('button', { name: 'Retry' }).click();
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
     assert.equal(await title.innerText(), 'Roadmap');
     await page.getByRole('heading', { name: longName, exact: true }).waitFor();
     assert.deepEqual(errors, [], 'Uncaught browser errors');

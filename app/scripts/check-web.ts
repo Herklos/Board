@@ -174,7 +174,7 @@ try {
       'U-006: the Live indicator must not stay on while the inbox read fails');
     assert.equal(await page.getByText('Live', { exact: true }).count(), 0);
     fail = false;
-    await page.getByRole('button', { name: 'Retry' }).click();
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await page.getByText('Nothing needs you right now.', { exact: true }).waitFor();
     await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
     await signedIn.close();
@@ -402,7 +402,7 @@ try {
     await page.getByText('/pair?code=fake-pair-code', { exact: true }).waitFor();
     await page.getByText(/Expires in [1-9]\d+ s/).waitFor();
     assert(!page.url().includes('fake-pair-code'));
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Board', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Board', exact: true }).click();
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
     await page.getByRole('link', { name: 'Devices', exact: true }).click();
     await page.getByRole('button', { name: 'Pair another device' }).waitFor();
