@@ -952,7 +952,7 @@ async fn runner_run_opencode_reloads_permissions_after_role_edit() {
         .join(".hboard/runner/opencode.instance.alpha.builder.config.json");
     std::fs::write(
         &roles,
-        "roles: {builder: {skill: skills/example, tools: [write]}}",
+        "roles: {builder: {skill: skills/example, tools: [test]}}",
     )
     .unwrap();
     drive_work(&daemon);
@@ -970,7 +970,12 @@ async fn runner_run_opencode_reloads_permissions_after_role_edit() {
             .and_then(serde_json::Value::as_str),
         Some("allow")
     );
-    assert!(before.get("hboard_verify").is_none());
+    assert_eq!(
+        before
+            .get("hboard_verify")
+            .and_then(serde_json::Value::as_str),
+        Some("allow")
+    );
     let temp = roles.with_extension("tmp");
     std::fs::write(&temp, "roles: {builder: {skill: skills/example}}").unwrap();
     std::fs::rename(temp, roles).unwrap();
@@ -985,7 +990,7 @@ async fn runner_run_opencode_reloads_permissions_after_role_edit() {
     expected
         .as_object_mut()
         .unwrap()
-        .remove("hboard_submit")
+        .remove("hboard_verify")
         .unwrap();
     assert_eq!(permissions(), expected);
     assert!(fixture.command("stop").status().unwrap().success());

@@ -590,7 +590,7 @@ fn config_writer_preserves_order_and_writes_only_explicit_actions() {
     let body = fs::read_to_string(path).unwrap();
     assert!(body.contains(concat!(
         r#""permission":{"*":"deny","#,
-        r#""hboard_join":"allow","hboard_claim_next":"allow","hboard_heartbeat":"allow","hboard_request_approval":"allow","hboard_record_learning":"allow","hboard_report_papercut":"allow","hboard_read_item":"allow","hboard_list_items":"allow","hboard_add_fact":"allow","hboard_ask":"allow","hboard_peek_work":"allow","hboard_wait_for_work":"allow","z":"allow","a":"deny"}"#
+        r#""hboard_join":"allow","hboard_claim_next":"allow","hboard_heartbeat":"allow","hboard_request_approval":"allow","hboard_record_learning":"allow","hboard_report_papercut":"allow","hboard_read_item":"allow","hboard_list_items":"allow","hboard_add_fact":"allow","hboard_ask":"allow","hboard_submit":"allow","hboard_peek_work":"allow","hboard_wait_for_work":"allow","z":"allow","a":"deny"}"#
     )));
     assert!(!body.contains(&fixture.token));
 }
@@ -604,12 +604,20 @@ fn permission_config_goldens() {
         (
             "manager",
             &["answer_question", "pass_up"][..],
-            r#","hboard_answer_question":"allow","hboard_pass_up":"allow""#,
+            r#","hboard_answer_question":"allow","hboard_pass_up":"allow","hboard_submit":"allow""#,
         ),
         ("executor", &["submit"], r#","hboard_submit":"allow""#),
-        ("validator", &["verify"], r#","hboard_verify":"allow""#),
-        ("sans classe", &["read_item", "claim_next"], ""),
-        ("sans grant", &[], ""),
+        (
+            "validator",
+            &["verify"],
+            r#","hboard_submit":"allow","hboard_verify":"allow""#,
+        ),
+        (
+            "sans classe",
+            &["read_item", "claim_next"],
+            r#","hboard_submit":"allow""#,
+        ),
+        ("sans grant", &[], r#","hboard_submit":"allow""#),
         (
             "avec domaines (listing role)",
             &["submit", "verify"],
@@ -618,7 +626,7 @@ fn permission_config_goldens() {
         (
             "catégorie test",
             &["verify", "list_items"],
-            r#","hboard_verify":"allow""#,
+            r#","hboard_submit":"allow","hboard_verify":"allow""#,
         ),
     ] {
         let names = grants
