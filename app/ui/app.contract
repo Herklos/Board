@@ -395,6 +395,8 @@ shape Decision
 shape Verdict
   decision: string
   note: string
+  criterion: string
+  body: string
 
 shape Clock
   epochAtZero: number
@@ -407,6 +409,7 @@ shape Poll
   refreshInbox: bool
   unauthorized: bool
   lastSuccess: number
+  unreachableSince: string
 
 shape NavEntry
   id: string
@@ -932,14 +935,13 @@ component Ui
   derive wide = viewport.width >= 1024
   derive inboxRoute = current.name == "home" or current.name == "needsItem"
   derive navPage = (inboxRoute ? "needs" : settingsRoute ? "settings" : domainsRoute or current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" or current.name == "product" ? "domains" : current.name == "record" or current.name == "newItem" or current.name == "board" or current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "pmNew" or current.name == "pmEdit" ? "project" : current.name == "productPage" or current.name == "theme" or current.name == "productNew" or current.name == "productEdit" ? "product" : agentsRoute ? "agents" : current.name)
-  derive planningPoll = current.name == "roadmap" or current.name == "releases" or current.name == "release" or current.name == "product" or current.name == "productPage"
   derive allProjects = current.name == "home" and session.projects.length > 1 and searchParam(current, "inbox") == "all"
   derive domainRoute = (inboxRoute and not allProjects) or current.name == "board" or current.name == "roadmap"
   derive domain = (domainRoute ? searchParam(current, "domain") : "")
   derive filterQuery = projectQuery + (domain == "" ? "" : `&domain=${encodeURIComponent(domain)}`)
   resource domainOptions = domainFilter((session.signedIn and domainRoute ? session.project : "")) as shape DomainFilter
   derive listedDomain = domainOptions.options.filter(entry => entry.name == domain).length > 0
-  derive watchEvents = (inboxRoute and not allProjects) or planningPoll
+  derive watchEvents = session.signedIn
   derive pmForm = current.name == "pmNew" or current.name == "pmEdit"
   derive productForm = current.name == "productNew" or current.name == "productEdit"
   derive proposalKind = searchParam(current, "kind")
@@ -979,17 +981,18 @@ component Ui
   state clock = 0
   state enteredAt = 0
   state lastSuccess = -1
+  state unreachableSince = ""
   state slow = false
-  derive showLive = inbox.ok and (allProjects ? inbox.loadedAt > 0 and clock - inbox.loadedAt < 15000 : lastSuccess >= 0 and clock - lastSuccess < 15000)
+  derive showLive = unreachableSince == "" and lastSuccess >= 0 and clock - lastSuccess < 15000
   derive showStale = (lastSuccess >= 0 ? clock - lastSuccess : clock - enteredAt) >= 30000
-  task pollWhenVisible when session.signedIn and watchEvents and page.visibilityState == "visible" key=(session.project + current.name)
+  task pollWhenVisible when session.signedIn and watchEvents and page.visibilityState == "visible" key=session.project
     after(1, resumePolling)
   task pollTick when session.signedIn and watchEvents and page.visibilityState == "visible" key=session.project
     every(200, tickPoll)
   task aggregatePoll when allProjects and session.signedIn and page.visibilityState == "visible"
     every(3000, refreshAggregate)
   action refreshAggregate
-    if not pending(inbox)
+    if unreachableSince == "" and not pending(inbox)
       refresh inbox
   task slowRead when pending(inbox)
     after(3000, flagSlow)
@@ -1001,6 +1004,8 @@ component Ui
     after(1, toSettingsAccount)
   task refreshAgents when session.signedIn and agentsRoute and page.visibilityState == "visible"
     every(10000, reloadAgents)
+  action skipToContent
+    focus("page-content")
   action flagSlow
     if pending(inbox)
       slow = true
@@ -1018,12 +1023,15 @@ component Ui
       case some(result)
         if result.project == session.project and session.signedIn
           lastSuccess = result.lastSuccess
+          unreachableSince = result.unreachableSince
           if result.unauthorized
             refresh session
           else if result.refreshInbox
             slow = false
             if inboxRoute
               refresh inbox
+            else if current.name == "board"
+              refresh boardData
             else if current.name == "roadmap"
               refresh roadmapData
             else if current.name == "releases"
@@ -1166,6 +1174,10 @@ component Ui
             button class=Primary press=signIn disabled=(pending(auth) or secretDraft == "") testId="sign-in"
               text labels.signIn
       else if session.signedIn
+        button class=Secondary position="absolute" top=8 left=8 z-index=2 opacity=0 role="link" press=skipToContent testId="skip-content"
+          :focus-visible
+            opacity = 1
+          text "Skip to content"
         row min-height="100dvh" flex-direction=(wide ? "row" : "column")
           column background-color="surface" width=(wide ? "232px" : "auto") min-width=(wide ? 232 : 0) padding=(wide ? 16 : 6) gap=(wide ? 16 : 6) flex-direction=(wide ? "column" : "row") align-items=(wide ? "stretch" : "center") box-sizing="border-box" border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="border" position=(wide ? "sticky" : "static") top=0 height=(wide ? "100dvh" : "auto") align-self=(wide ? "start" : "stretch")
             row gap=10 align-items="center"
@@ -1174,13 +1186,16 @@ component Ui
                 box width=4 height=7 background-color="surface"
               if wide or viewport.width >= 320
                 text labels.brand color="ink" font-size=(wide ? 20 : 18) font-weight=600
-              box width=8 height=8 border-radius=4 box-sizing="border-box" flex-shrink=0 border-width=2 border-style="solid" border-color=(showLive ? "accent" : "amber-ink") background-color=(showLive ? "accent" : "surface") role="status" aria-label=(showLive ? labels.live : labels.reconnecting) title=(showLive ? labels.live : labels.reconnecting) testId="live-status"
+              box width=8 height=8 border-radius=4 box-sizing="border-box" flex-shrink=0 border-width=2 border-style="solid" border-color=(showLive ? "accent" : "amber-ink") background-color=(showLive ? "accent" : "surface") role="status" aria-label=(unreachableSince != "" ? "Daemon unreachable" : showLive ? labels.live : labels.reconnecting) title=(unreachableSince != "" ? "Daemon unreachable" : showLive ? labels.live : labels.reconnecting) testId="live-status"
             select class=Field min-width=0 flex=(wide ? "none" : "1") background-color="ground" font-family="ui-monospace" font-size=13 value=session.project change=selectProject aria-label=labels.project testId="project"
               for name in session.projects key=name
                 option name value=name
             if wide
               Navigation(labels=labels, projectQuery=projectQuery, filterQuery=filterQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
-          column flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
+          column id="page-content" tabindex=-1 flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
+            column aria-live="polite"
+              if unreachableSince != ""
+                text ("Daemon unreachable since " + unreachableSince + ". Displayed data is frozen.") background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 testId="daemon-offline"
             if domainRoute
               column gap=4 min-width=0
                 text "Domain" font-weight=600
@@ -1207,7 +1222,7 @@ component Ui
                     text labels.thisProject
                   link class=NavLink href=(path("home") + projectQuery + "&inbox=all") aria-current=(allProjects ? "page" : "false") background-color=(allProjects ? "ink" : "surface") color=(allProjects ? "surface" : "ink") font-weight=600 testId="inbox-all-link"
                     text (allProjects and inbox.aggregate ? `${labels.allProjects} ${inbox.totalCount}` : labels.allProjects)
-              if showStale and not allProjects
+              if showStale and unreachableSince == "" and not allProjects
                 text labels.stale background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 role="status"
               if pending(inbox) and inbox.items.length == 0 and not inbox.aggregate
                 column class=Card padding=16 gap=12
@@ -1309,6 +1324,10 @@ component Ui
                   text labels.thisDevice color="ink-3" overflow-wrap="anywhere"
               else if current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsAbout"
                 SettingsBody(data=settingsData, labels=labels, loading=pending(settingsData), section=(current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : "about"), retry=retrySettings)
+            else if current.name == "notfound"
+              text "Page not found" role="heading" aria-level=1 testId="page-title" class=PageTitle
+              link class=NavLink href=(path("home") + projectQuery)
+                text "Back to Needs you"
           if not wide
             Navigation(labels=labels, projectQuery=projectQuery, filterQuery=filterQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
       else
@@ -1462,6 +1481,7 @@ component InboxView
           if filter == "all" and data.waiting.length > 0
             column gap=8 padding=12
               text labels.waiting role="heading" aria-level=2 font-weight=600
+              text "These steps and specs are waiting for checks before they are ready for a decision." color="ink-3"
               for item in data.waiting key=item.id
                 text item.title color="ink-3" overflow-wrap="anywhere"
           if data.stuckUnknown
@@ -1540,6 +1560,14 @@ component InboxView
                     text verdict.decision align-self="start" background-color=(verdict.decision == "Accepted" or verdict.decision == "accept" or verdict.decision == "accepted" ? "accent-wash" : "amber-wash") color=(verdict.decision == "Accepted" or verdict.decision == "accept" or verdict.decision == "accepted" ? "accent-ink" : "amber-ink") padding=6 border-radius=999 font-weight=600 overflow-wrap="anywhere"
                     if verdict.note != ""
                       text verdict.note overflow-wrap="anywhere" white-space="pre-wrap"
+                if item.kind == "approval"
+                  column gap=6
+                    text "Criterion" font-weight=600
+                    text (verdict.criterion == "" ? "Criterion unavailable." : verdict.criterion) white-space="pre-wrap" overflow-wrap="anywhere"
+                    if not item.hasDiff
+                      text "Spec text" font-weight=600
+                      text (verdict.body == "" ? "No spec text available." : verdict.body) white-space="pre-wrap" overflow-wrap="anywhere"
+                    text labels.untrusted color="ink-3" font-size=13
                 if item.evidence != ""
                   column background-color="ground" padding=12 border-radius=12 gap=6
                     text labels.testEvidence font-weight=600
@@ -1573,7 +1601,8 @@ component InboxView
                     case some(item)
                       box
                     case none
-                      text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
+                      if selected != "" or shown.length > 0 or ((filter == "all" or filter == "question") and data.questions.length > 0) or ((filter == "all" or filter == "stuck") and data.stuckSessions.length > 0)
+                        text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
 
 style Secondary
   background-color="surface" color="ink" border-width=1 border-style="solid" border-color="control-edge" border-radius=10 min-height=44 padding-left=12 padding-right=12
@@ -1588,11 +1617,12 @@ component DecisionControls
     busy: bool
     decide: action
   state intent = ""
+  state approvalHash = ""
   state note = ""
   state active = ""
   state confirm = false
   state missing = false
-  derive editing = active == item.key and intent != ""
+  derive editing = active == item.key and intent != "" and (intent != "approve" or approvalHash == item.hash)
   action begin(value: string)
     active = item.key
     intent = value
@@ -1610,6 +1640,20 @@ component DecisionControls
   action keydown(key: string)
     if key == "Escape"
       cancel()
+  action beginApproval
+    begin("approve")
+    approvalHash = item.hash
+    focus("cancel-approval")
+  action cancelApproval
+    cancel()
+    focus("approve-action")
+  action approvalKey(key: string)
+    if key == "Escape"
+      cancelApproval()
+  action confirmApproval
+    if editing and not busy
+      decide(item.key, item.id, "approve", approvalHash, "")
+      cancelApproval()
   action sendNote
     if not busy
       if note.trim() == ""
@@ -1621,7 +1665,14 @@ component DecisionControls
         cancel()
   view
     column gap=10 margin-top="auto" padding-top=12 border-top-color="border" border-top-width=1 border-top-style="solid"
-      if editing
+      if editing and intent == "approve"
+        text ("Approve “" + item.title + "” and let the run continue?") role="status" overflow-wrap="anywhere"
+        row gap=8 flex-wrap="wrap"
+          button class=Secondary id="cancel-approval" press=cancelApproval key=approvalKey disabled=busy
+            text labels.cancel
+          button class=DecisionPrimary press=confirmApproval key=approvalKey disabled=busy
+            text "Confirm approval"
+      else if editing
         text (intent == "decline" ? labels.changeNote : labels.reason) font-weight=600
         textarea class=Field aria-label=(intent == "decline" ? labels.changeNote : labels.reason) value=note input=write key=keydown disabled=busy rows=4
         if missing
@@ -1636,7 +1687,7 @@ component DecisionControls
           if item.kind == "approval"
             button class=Secondary min-height=48 press=begin("decline") disabled=busy
               text labels.reject
-            button class=DecisionPrimary press=decide(item.key, item.id, "approve", item.hash, "") disabled=busy testId="approve"
+            button class=DecisionPrimary id="approve-action" press=beginApproval disabled=busy testId="approve"
               text labels.approve
           else
             button class=Secondary min-height=48 color="danger" border-color="danger" press=begin("withdraw") disabled=busy
@@ -1807,7 +1858,6 @@ component BoardView
               for record in group.rows.slice(0, (group.status == "done" ? (showDone ? group.rows.length : 3) : max(0, limit - (status == "" ? group.offset : 0)))) key=record.id
                 link class=InboxCard href=(path("record", record.id) + projectQuery) testId=`board-record-${record.id}` background-color=(record.id == highlight and highlight != "" ? "accent-wash" : "surface")
                   text record.title font-size=15 font-weight=600 overflow-wrap="anywhere"
-                  text record.id font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
                   if record.held
                     text labels.waitingOwner align-self="start" background-color="amber-wash" color="amber-ink" padding=6 border-radius=999 font-size=12 overflow-wrap="anywhere"
                   if record.id == highlight and highlight != ""
@@ -1850,6 +1900,7 @@ component RecordView
             text data.id font-family="ui-monospace" font-size=13 color="muted" overflow-wrap="anywhere" testId="record-id"
           row flex-direction=(wide ? "row" : "column") gap=16 align-items=(wide ? "start" : "stretch") min-width=0
             column gap=16 flex=2 min-width=0
+              text ("Record ID: " + data.id) font-family="ui-monospace" color="muted" overflow-wrap="anywhere"
               if data.fields.length > 0
                 column class=Card padding=20 gap=0 min-width=0
                   text labels.fields role="heading" aria-level=2 font-size=16 font-weight=600 padding-bottom=10
@@ -3190,6 +3241,8 @@ component TimingScreen
               row justify-content="space-between" align-items="center" gap=12 flex-wrap="wrap" padding-bottom=16
                 text "Timing and approvals" class=SectionTitle role="heading" aria-level=2
                 text "An existing lease keeps the time it was granted with." color="ink-3" font-size=14 overflow-wrap="anywhere"
+              if data.timing.filter(row => row.source == "file").length > 0
+                text "File: configured in the daemon configuration file." color="ink-3" font-size=14 padding-bottom=12 overflow-wrap="anywhere"
               if data.timingError != ""
                 column gap=4 padding=12 border-radius=12 background-color="amber-wash" margin-bottom=12 testId="timing-error"
                   text "The saved timing changes could not be read." color="amber-ink" font-weight=600 overflow-wrap="anywhere"
@@ -3213,7 +3266,7 @@ component TimingScreen
                       text row.original font-family="ui-monospace" font-size=16 font-weight=600 testId=`timing-value-${row.key}`
                     text row.unit color="ink-3" font-size=14 overflow-wrap="anywhere"
                   column gap=4 align-items="flex-start" flex="0 1 170px" min-width=0
-                    text row.sourceLabel background-color=(row.source == "app" ? "accent-wash" : "ground") color=(row.source == "app" ? "accent-ink" : "ink-2") border-width=1 border-style="solid" border-color=(row.source == "app" ? "accent-wash" : "border") border-radius=999 padding="4px 10px" font-size=13 font-weight=600 overflow-wrap="anywhere" testId=`timing-source-${row.key}`
+                    text row.sourceLabel background-color=(row.source == "app" ? "accent-wash" : "ground") color=(row.source == "app" ? "accent-ink" : "ink-2") border-width=1 border-style="solid" border-color=(row.source == "app" ? "accent-wash" : "border") border-radius=999 padding="4px 10px" font-size=13 font-weight=600 overflow-wrap="anywhere" title=(row.source == "file" ? "Configured in the daemon configuration file" : row.sourceLabel) testId=`timing-source-${row.key}`
                     if row.restartRequired
                       text `Restart required. Running with ${row.running} ${row.unit}.` color="amber-ink" font-size=13 font-weight=600 overflow-wrap="anywhere" testId=`timing-restart-${row.key}`
                     else

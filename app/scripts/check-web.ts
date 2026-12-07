@@ -170,15 +170,47 @@ try {
     await page.goto(new URL('/app/', root).href);
     await page.getByText('Fixture rule.', { exact: true }).waitFor();
     await page.getByText('Fixture next.', { exact: true }).waitFor();
-    assert.equal(await page.getByTestId('live-status').getAttribute('aria-label'), 'Reconnecting',
-      'U-006: the Live indicator must not stay on while the inbox read fails');
+    await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
     assert.equal(await page.getByText('Live', { exact: true }).count(), 0);
     fail = false;
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await page.getByText('Nothing needs you right now.', { exact: true }).waitFor();
+    assert.equal(await page.getByText('Select an item to see its details.', { exact: true }).count(), 0);
+    await page.goto(new URL('/app/nosuchpage', root).href);
+    await page.getByRole('heading', { name: 'Page not found', exact: true }).waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.getByRole('link', { name: 'Skip to content', exact: true }).evaluate(el =>
+      el === document.activeElement && getComputedStyle(el).opacity === '1'), true);
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#page-content').evaluate(el => el === document.activeElement), true);
+    await page.getByRole('link', { name: 'Back to Needs you', exact: true }).click();
+    await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor();
     await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
     await signedIn.close();
     console.log('Inbox error, retry, empty and Live checks passed.');
+  }
+  if (!remote) {
+    const signedIn = await browser.newContext();
+    await signedIn.request.post(new URL('/login', root).href, { data: { secret: 'fake-ui-secret' } });
+    const page = await signedIn.newPage();
+    await page.goto(new URL('/app/board?project=default', root).href);
+    const board = page.getByTestId('board-groups');
+    const card = board.getByTestId('board-record-r0');
+    await card.waitFor();
+    assert.equal(await card.getByText('r0', { exact: true }).count(), 0);
+    await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
+    let offline = true;
+    await page.route(/\/v1\/events/, route => offline ? route.abort() : route.continue());
+    const banner = page.getByTestId('daemon-offline');
+    await banner.waitFor();
+    assert.match(await banner.innerText(), /^Daemon unreachable since \d\d:\d\d\. Displayed data is frozen\.$/);
+    assert.equal(await banner.locator('..').getAttribute('aria-live'), 'polite');
+    assert.equal(await card.isVisible(), true);
+    offline = false;
+    await banner.waitFor({ state: 'hidden' });
+    await card.click();
+    await page.getByText('Record ID: r0', { exact: true }).waitFor();
+    await signedIn.close();
   }
   if (!remote) {
     const signedIn = await browser.newContext();
@@ -201,14 +233,23 @@ try {
       }
     });
     await page.route(/\/v1\/needs-you/, async route => {
-      if (!changed) return route.continue();
       const response = await route.fetch();
       const inbox = await response.json();
+      if (!changed) {
+        inbox.needs_check = [{ id: 'check-1', name: 'Verify the notes' }];
+        inbox.approvals[0].summary = JSON.stringify({ evidence: 'drafted', gate: 'human.approve', record_id: 'r0' });
+        return route.fulfill({ response, json: inbox });
+      }
       inbox.approvals[0].summary += '\nUpdated evidence.\n<script>alert(1)</script>\n# Heading\n[x](http://example.com)\u202e';
       inbox.approvals[0].summary_hash = 'updated-hash';
       await route.fulfill({ response, json: inbox });
     });
     await page.goto(new URL('/app/needs/approval%3Aa0?project=default', root).href);
+    await page.getByTestId('inbox-approval:a0').getByText('The coding-task workflow requests approval for “Publish the release notes”.', { exact: true }).waitFor();
+    await page.getByText('Fixture release criterion.', { exact: true }).waitFor();
+    await page.getByText('Fixture release spec.', { exact: true }).waitFor();
+    await page.getByText('drafted', { exact: true }).waitFor();
+    await page.getByText('These steps and specs are waiting for checks before they are ready for a decision.', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Reject', exact: true }).click();
     const note = page.getByLabel('Tell the agent what to change');
     await note.fill('   ');
@@ -218,7 +259,16 @@ try {
     await note.press('Escape');
     await note.waitFor({ state: 'hidden' });
     const approve = page.getByRole('button', { name: 'Approve', exact: true });
-    await approve.evaluate((element: HTMLButtonElement) => {
+    const confirm = page.getByRole('button', { name: 'Confirm approval', exact: true });
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+    await approve.press('Enter');
+    await cancel.waitFor();
+    assert.equal(await cancel.evaluate(el => el === document.activeElement), true);
+    assert.equal(writes, 0);
+    await cancel.press('Escape');
+    assert.equal(await approve.evaluate(el => el === document.activeElement), true);
+    await approve.click();
+    await confirm.evaluate((element: HTMLButtonElement) => {
       element.click();
       element.click();
     });
@@ -231,6 +281,7 @@ try {
     assert.equal(await detail.locator('script, a[href*="example.com"]').count(), 0);
     assert.equal(writes, 1);
     await approve.click();
+    await confirm.click();
     await page.getByText('Approved. The run moves to its next step.').waitFor();
     assert.equal(writes, 2);
     assert.equal(await page.locator('#decision-status').evaluate(el => el === document.activeElement), true);

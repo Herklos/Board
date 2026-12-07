@@ -40,7 +40,7 @@ const epoch = '2026-12-01T08:18:00Z';
 const titles = ['Publish the release notes', 'Check the timeout fallback', 'Approve the test plan', 'Confirm the deployment window'];
 const records = ['open', 'in_progress', 'done', 'fixture_unknown'].map((status, index) => ({
   id: 'r' + index, project: 'default', kind: 'task', status, version: 1,
-  fields_json: JSON.stringify({ title: titles[index] }), links_json: '{}', hold_json: null,
+  fields_json: JSON.stringify({ title: titles[index], ...(index === 0 && { criterion: 'Fixture release criterion.', body: 'Fixture release spec.' }) }), links_json: '{}', hold_json: null,
   team: 'core', workflow: 'coding-task', run_id: null, frozen_digest: null, created_at: epoch, updated_at: epoch,
 }));
 

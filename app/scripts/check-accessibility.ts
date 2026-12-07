@@ -35,7 +35,7 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
 
   const signedIn = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   await signedIn.request.post(new URL('/login', origin).href, { data: { secret: 'fake-ui-secret' } });
-  const nav = ['Project', '/app/', '/app/board', '/app/domains', '/app/agents', '/app/settings/account'];
+  const nav = ['Skip to content', 'Project', '/app/', '/app/board', '/app/domains', '/app/agents', '/app/settings/account'];
   const domainControls = ['Domain', 'Retry domains'];
   const sections = [
     '/app/settings/account', '/app/settings/devices', '/app/settings/projects',

@@ -23,6 +23,22 @@ test('preserves daemon order and picks G1–G3 fallbacks without manufacturing f
   expect(presented.holdCount).toBe(1);
 });
 
+test('presents the gate packet as a request and evidence, not JSON', () => {
+  const [item] = presentInbox({
+    approvals: [{
+      id: 'a0', step_id: 's0', summary_hash: 'hash', state: 'pending', decided_by: null, decided_at: null, note: null,
+      summary: JSON.stringify({ title: 'Release notes', record_id: 'default#r0', workflow: 'release',
+        gate: 'human.approve', evidence: 'drafted' }),
+    }],
+    holds: [], needs_check: [], waiting_spec_rows: [],
+  }, 'default', new Map()).items;
+  expect(item.title).toBe('Release notes');
+  expect(item.why).toBe('The release workflow requests approval for “Release notes”.');
+  expect(item.evidence).toBe('drafted');
+  expect(item.recordId).toBe('default#r0');
+  expect(item.summary).toBe('');
+});
+
 test('decision commands use the displayed approval hash and preserve hold target encoding', async () => {
   const { createApi } = await import('../ui/api');
   const { runDecision } = await import('../ui/decisions');

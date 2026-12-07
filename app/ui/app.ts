@@ -10,7 +10,7 @@ import { documentTemplates, presentDocument, presentDocuments, presentTheme } fr
 import { presentPmDraft, presentReleasePage, presentReleases, presentRoadmap } from './roadmap';
 import { presentSettings } from './settings';
 import { timingRefusal } from './timing';
-import { asObject, sanitizeText, type JsonObject } from './text';
+import { asObject, parseObject, sanitizeText, type JsonObject } from './text';
 import { presentInboxAll, presentInbox, recordTitle } from './inbox';
 import { runAnswer } from './questions';
 import { finishPoll, startPolling, type PollState } from './polling';
@@ -211,12 +211,14 @@ const sources: Sources = {
   decision: ([project, key, id, action, hash, note, nextKey]) =>
     runDecision(api, project, key, id, action, hash, note, nextKey),
   verdict: async ([project, recordId]) => {
-    const empty = { decision: '', note: '' };
+    const empty = { decision: '', note: '', criterion: '', body: '' };
     if (!project || !recordId) return empty;
     const reply = await api.record(project, recordId);
     if (!reply.ok) return empty;
     const latest = (reply.data.verdicts ?? []).slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
-    return latest ? { decision: sanitizeText(latest.decision), note: sanitizeText(latest.note ?? '') } : empty;
+    const fields = parseObject(reply.data.record?.fields_json ?? '');
+    const text = (value: unknown) => typeof value === 'string' ? sanitizeText(value) : '';
+    return { decision: text(latest?.decision), note: text(latest?.note), criterion: text(fields.criterion), body: text(fields.body) };
   },
   inbox: async ([project, allProjects, domain]) => {
     if (!project) return emptyInbox;
@@ -241,8 +243,9 @@ const sources: Sources = {
   },
   poll: async ([project, now, force]) => {
     const current = polls.get(project) ?? startPolling(now);
+    const since = (at: number | null) => at === null ? '' : new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
     if (!force && now < current.nextPoll) {
-      return { project, refreshInbox: false, unauthorized: false, lastSuccess: current.lastSuccess ?? -1 };
+      return { project, refreshInbox: false, unauthorized: false, lastSuccess: current.lastSuccess ?? -1, unreachableSince: since(current.unreachableSince) };
     }
     const reply = await collectPages<BoardEvent>(async page => {
       const response = await api.events(project, current.cursor, page);
@@ -254,7 +257,8 @@ const sources: Sources = {
     const state = finishPoll(current, now, cursor);
     polls.set(project, state);
     return {
-      project, refreshInbox: force || state.revision > current.revision,
+      project, refreshInbox: reply.ok && (force || current.unreachableSince !== null || state.revision > current.revision),
+      unreachableSince: since(state.unreachableSince),
       unauthorized: !reply.ok && requiresSignIn(reply.error), lastSuccess: state.lastSuccess ?? -1,
     };
   },

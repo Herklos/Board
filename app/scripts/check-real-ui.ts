@@ -174,6 +174,7 @@ try {
   phase = 'approve';
   await page.getByTestId('inbox-approval:' + approve.approval).click();
   await page.getByRole('button', { name: 'Approve', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm approval', exact: true }).click();
   await page.getByText('Approved. The run moves to its next step.').waitFor();
   assert.equal((await status()).open_approvals, 2);
   assert.equal((await get('/v1/records/' + encodeURIComponent(approve.record))).record.status, 'approved');

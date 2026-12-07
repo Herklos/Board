@@ -2,6 +2,7 @@ export interface PollState {
   cursor: number;
   startedAt: number;
   lastSuccess: number | null;
+  unreachableSince: number | null;
   nextPoll: number;
   delay: number;
   revision: number;
@@ -19,7 +20,7 @@ export function foregroundDelay(random: () => number = Math.random): number {
 }
 
 export function startPolling(now: number): PollState {
-  return { cursor: 0, startedAt: now, lastSuccess: null, nextPoll: now, delay: pollInterval, revision: 0 };
+  return { cursor: 0, startedAt: now, lastSuccess: null, unreachableSince: null, nextPoll: now, delay: pollInterval, revision: 0 };
 }
 
 export function finishPoll(
@@ -27,12 +28,13 @@ export function finishPoll(
 ): PollState {
   if (cursor === null) {
     const delay = Math.min(maxDelay, 2 * state.delay);
-    return { ...state, delay, nextPoll: now + delay };
+    return { ...state, unreachableSince: state.unreachableSince ?? now, delay, nextPoll: now + delay };
   }
   return {
     startedAt: state.startedAt,
     cursor: Math.max(cursor, state.cursor),
     lastSuccess: now,
+    unreachableSince: null,
     nextPoll: now + foregroundDelay(random),
     delay: pollInterval,
     revision: state.revision + (cursor > state.cursor ? 1 : 0),
