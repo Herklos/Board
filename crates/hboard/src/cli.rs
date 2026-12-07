@@ -508,7 +508,8 @@ mod help_tests {
     fn help_snapshots_hide_ticket_labels_and_broken_markdown() {
         let mut pages = Vec::new();
         collect(&Cli::command(), "", &mut pages);
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
+        // Cargo runs unit tests from the package root.
+        let dir = std::path::Path::new("tests/snapshots");
         for (name, text) in pages {
             for label in ["S2:", "S3:", "S5:", "B5:", "H6:", "H7:", "B8:", "{`"] {
                 assert!(!text.contains(label), "{name} contains {label}");
