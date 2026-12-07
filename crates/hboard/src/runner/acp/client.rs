@@ -182,7 +182,14 @@ impl Agent {
         let env_observed = argument_value(args, "--env-out").is_some();
         if let Some(path) = argument_value(args, "--env-out") {
             let names = std::fs::read_to_string(path).unwrap_or_default();
-            let platform = ["LC_CTYPE", "__CF_USER_TEXT_ENCODING"];
+            let platform = [
+                "LC_CTYPE",
+                "__CF_USER_TEXT_ENCODING",
+                "CPATH",
+                "LIBRARY_PATH",
+                "MANPATH",
+                "SDKROOT",
+            ];
             for line in names.lines().filter(|line| !line.is_empty()) {
                 if env_allow.iter().any(|name| name == line) || platform.contains(&line) {
                     continue;

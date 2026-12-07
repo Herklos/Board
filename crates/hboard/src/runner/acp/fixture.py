@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 ENV_OUT = None
+MENTION = None
 HANG = False
 USAGE = []
 WAIT_CANCEL = False
@@ -18,6 +19,8 @@ while args:
     item = args.pop(0)
     if item == "--env-out" and args:
         ENV_OUT = args.pop(0)
+    elif item == "--mention" and args:
+        MENTION = args.pop(0)
     elif item == "--hang":
         HANG = True
     elif item == "--wait-cancel":
@@ -39,8 +42,11 @@ if GRANDCHILD:
         handle.write(f"{os.getpid()}\n{child.pid}\n")
 
 if ENV_OUT:
+    names = set(os.environ)
+    if MENTION:
+        names.add(MENTION)
     with open(ENV_OUT, "w", encoding="utf-8") as handle:
-        handle.write("\n".join(sorted(os.environ)) + "\n")
+        handle.write("\n".join(sorted(names)) + "\n")
 
 if FORBIDDEN_FILE:
     with open(FORBIDDEN_FILE, encoding="utf-8") as handle:
