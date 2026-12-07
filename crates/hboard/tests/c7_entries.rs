@@ -167,6 +167,15 @@ fn spec_change_approval_unblocks_task() {
     f.engine
         .claim_next(&p, Some("default#spec1"), "c2")
         .unwrap();
+    let error = f
+        .engine
+        .submit(&p, &draft_step, "", "spec text", "s1")
+        .unwrap_err();
+    assert_eq!(tool_code(error), "no_commit");
+    let leased = f.store.get_step(&draft_step).unwrap();
+    assert_eq!(leased.state, "leased");
+    assert_eq!(leased.lease_owner.as_deref(), Some(p.as_str()));
+    assert!(leased.commit_sha.is_none());
     f.engine
         .submit(&p, &draft_step, "c1", "spec text", "s1")
         .unwrap();
@@ -480,7 +489,7 @@ async fn roadmap_file_scenario(
         &d,
         "submit",
         "p-tok",
-        serde_json::json!({"session_id": p, "step_id": draft, "commit": "c1", "evidence": "phase plan"}),
+        serde_json::json!({"session_id": p, "step_id": draft, "evidence": "phase plan"}),
     )
     .await;
     assert_eq!(s.json_field("result").json_field("state"), "accepted");
@@ -524,7 +533,7 @@ async fn roadmap_file_scenario(
         &d,
         "submit",
         "p-tok",
-        serde_json::json!({"session_id": p, "step_id": decomp, "commit": "c2", "evidence": evidence}),
+        serde_json::json!({"session_id": p, "step_id": decomp, "evidence": evidence}),
     )
     .await;
     if let Some(code) = refusal {

@@ -1975,10 +1975,21 @@ impl Engine {
                 ));
             }
         }
+        let flow = Self::flow_of_run(store, &step.run_id);
+        // D4: legacy rows without a pinned flow also go to verification.
+        let needs_verification = flow
+            .as_ref()
+            .is_none_or(|f| self.verification_entry(&f.flow, step.flow_index).is_some());
+        if needs_verification && commit.trim().is_empty() {
+            return Err(err(
+                "no_commit",
+                "A commit is required for a step that goes to verification.",
+                "Retry submit with commit set to the exact commit hash.",
+            ));
+        }
         // Guards: evaluate the pinned entry's requires before any write.
         // tests_pass failure is an error with no state change; a failed gate
         // guard (human.approve, verifier.accept) holds the run.
-        let flow = Self::flow_of_run(store, &step.run_id);
         let step_entry = flow
             .as_ref()
             .and_then(|f| nth(&f.flow, step.flow_index))
@@ -2062,17 +2073,10 @@ impl Engine {
                 }
             }
         }
-        // D4: with a verification stage after this entry the step goes to
-        // verifying; otherwise it is accepted and the run advances. Legacy
-        // rows without a pinned flow keep the old verifying behavior.
-        let has_verification = flow
-            .as_ref()
-            .and_then(|f| self.verification_entry(&f.flow, step.flow_index))
-            .is_some();
-        let new_state = if flow.is_some() && !has_verification {
-            "accepted"
-        } else {
+        let new_state = if needs_verification {
             "verifying"
+        } else {
+            "accepted"
         };
         step.state = new_state.into();
         step.commit_sha = Some(commit.to_string());
