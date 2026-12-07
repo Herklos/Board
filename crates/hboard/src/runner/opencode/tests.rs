@@ -1,11 +1,73 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 
 use sha2::{Digest as _, Sha256};
 
 use super::*;
+
+struct StartMilestones {
+    port: Option<u16>,
+    first_health_ns: Option<u64>,
+    bind_stderr: &'static str,
+}
+
+impl StartMilestones {
+    fn read(root: &Path) -> Self {
+        fn marker(root: &Path, name: &str) -> Option<String> {
+            let mut value = String::new();
+            fs::File::open(root.join(name))
+                .ok()?
+                .take(32)
+                .read_to_string(&mut value)
+                .ok()?;
+            Some(value)
+        }
+
+        Self {
+            port: marker(root, "start-port").and_then(|value| value.parse().ok()),
+            first_health_ns: marker(root, "start-health").and_then(|value| value.parse().ok()),
+            bind_stderr: match marker(root, "start-bind-stderr").as_deref() {
+                Some("AddrInUse\n") => "AddrInUse",
+                Some("Other\n") => "Other",
+                _ => "not observed",
+            },
+        }
+    }
+
+    fn format(&self, elapsed: Duration) -> String {
+        let reservation = self.port.map_or_else(
+            || "not observed".into(),
+            |port| format!("succeeded (port {port})"),
+        );
+        let health = self.first_health_ns.map_or_else(
+            || "not observed".into(),
+            |timestamp| format!("{timestamp} ns since Unix epoch"),
+        );
+        format!(
+            "OpenCode fixture start failed after {} ms: port reservation: {reservation}; \
+             first health probe received: {health}; fake bind stderr: {}",
+            elapsed.as_millis(),
+            self.bind_stderr
+        )
+    }
+}
+
+#[test]
+fn formats_start_milestones() {
+    let milestones = StartMilestones {
+        port: Some(49152),
+        first_health_ns: Some(123),
+        bind_stderr: "AddrInUse",
+    };
+    assert_eq!(
+        milestones.format(Duration::from_millis(42)),
+        "OpenCode fixture start failed after 42 ms: port reservation: succeeded (port 49152); \
+         first health probe received: 123 ns since Unix epoch; fake bind stderr: AddrInUse"
+    );
+}
 
 struct Fixture {
     root: PathBuf,
@@ -49,13 +111,25 @@ impl Fixture {
     }
 
     fn start(&self, adapter: &mut OpenCode) -> Result<SessionRef, Failure> {
-        adapter.start(StartSpec {
+        // A reused fixture must not report markers from a previous start.
+        for marker in ["start-port", "start-health", "start-bind-stderr"] {
+            let _ = fs::remove_file(self.root.join(marker));
+        }
+        let started = Instant::now();
+        let result = adapter.start(StartSpec {
             role: "executor",
             project: "fake",
             cwd: &self.root,
             harness: "opencode",
             initial_text: "Join and work the queue.",
-        })
+        });
+        if result.is_err() {
+            eprintln!(
+                "{}",
+                StartMilestones::read(&self.root).format(started.elapsed())
+            );
+        }
+        result
     }
 
     fn requests(&self, route: &str) -> usize {

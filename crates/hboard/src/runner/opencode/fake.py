@@ -2,6 +2,7 @@
 """Loopback-only OpenCode fixture, launched by Rust tests in a disposable cwd."""
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -50,6 +51,7 @@ events_lock = Lock()
 stored = root / "session.json"
 session = {"title": "HBoard runner session", "id": "ses_fake"}
 pending = []
+first_health = True
 
 
 def record(label):
@@ -82,6 +84,12 @@ class Fixture(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        global first_health
+        if self.path == "/global/health":
+            with events_lock:
+                if first_health:
+                    launch_marker("start-health", time.time_ns())
+                    first_health = False
         if self.path == "/global/health" and self.headers.get("Authorization") is None:
             if case.get("check_state"):
                 body = (root / ".hboard/runner/opencode.instance.alpha.builder.json").read_text()
@@ -184,4 +192,28 @@ class Fixture(BaseHTTPRequestHandler):
             self.result(status=404)
 
 
-ThreadingHTTPServer(("127.0.0.1", int(sys.argv[5])), Fixture).serve_forever()
+def launch_marker(name, value):
+    try:
+        (root / name).write_text(str(value))
+    except OSError:
+        pass  # Diagnostics must not change the fixture's response or exit status.
+
+
+def bind_server(port):
+    # Receiving a port proves the parent's reservation succeeded on a fresh launch.
+    launch_marker("start-port", port)
+    try:
+        return ThreadingHTTPServer(("127.0.0.1", port), Fixture)
+    except OSError as error:
+        category = "AddrInUse" if error.errno == errno.EADDRINUSE else "Other"
+        # The launcher discards stderr. Capture only this fixed-size message.
+        try:
+            with (root / "start-bind-stderr").open("w") as stderr:
+                print(category, file=stderr)
+        except OSError:
+            pass
+        print(category, file=sys.stderr)
+        raise
+
+
+bind_server(int(sys.argv[5])).serve_forever()
