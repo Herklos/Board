@@ -240,8 +240,15 @@ fn doctor_bad_daemon_yaml_fails() {
 fn doctor_warns_about_unclassified_roles() {
     let (home, project) = make_home("unclassified", "127.0.0.1:0");
     let roles = project.join(".hboard/roles.yaml");
-    let contents = std::fs::read_to_string(&roles).unwrap();
-    std::fs::write(&roles, contents.replacen("class: manager, ", "", 1)).unwrap();
+    let mut contents: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&roles).unwrap()).unwrap();
+    assert!(contents
+        .get_mut("roles")
+        .and_then(|roles| roles.get_mut("planner"))
+        .and_then(serde_yaml::Value::as_mapping_mut)
+        .and_then(|planner| planner.remove("class"))
+        .is_some());
+    std::fs::write(&roles, serde_yaml::to_string(&contents).unwrap()).unwrap();
 
     let checks = run_doctor(&home, None);
     assert!(has(&checks, &Level::Ok, ".hboard validates"));
