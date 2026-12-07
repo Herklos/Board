@@ -864,11 +864,12 @@ impl Engine {
                 "End a session before opening a new one.",
             ));
         }
+        let role = if role.is_empty() { &agent.role } else { role };
         if agent.role != role {
             return Err(err(
                 "role_mismatch",
                 &format!("Token is for role '{}', not '{}'.", agent.role, role),
-                "Use the token created for this role.",
+                "Set the join 'role' field to the token's role, or omit it.",
             ));
         }
         let family = self.resolve_model_family(model, model_family)?;
@@ -949,10 +950,15 @@ impl Engine {
             .iter()
             .any(|name| !self.config.board.domains.domains.contains_key(name))
         {
+            let valid = allowed
+                .iter()
+                .filter(|name| self.config.board.domains.domains.contains_key(*name))
+                .cloned()
+                .collect::<Vec<_>>();
             return Err(err(
                 "unknown_domain",
                 "The session scope includes a name absent from the project domain catalog.",
-                "Use domain names from domains.yaml.",
+                &format!("Valid domains for this token: [{}].", valid.join(", ")),
             ));
         }
         let denied: Vec<_> = effective

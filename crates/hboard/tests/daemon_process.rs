@@ -191,7 +191,7 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             "join",
             &b_tok,
             "j1",
-            serde_json::json!({"harness": "claude-code", "model": "claude-sonnet-4", "team": "implementation", "role": "builder"}),
+            serde_json::json!({"harness": "claude-code", "model": "claude-sonnet-4", "team": "implementation"}),
         )
         .await;
         let b = b.json_field("session_id").as_str().unwrap().to_string();

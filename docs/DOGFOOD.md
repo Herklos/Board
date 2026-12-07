@@ -12,6 +12,8 @@ After filing a record, `hboard file` prints an `open:` link using the same daemo
 
 To stop the Bash demo, run `hboard demo stop --home PATH` with the isolated home printed by the script. The command refuses unmarked homes and ignores ambient daemon URL and token overrides.
 
+An MCP `join` may omit `role`; the token supplies it. Set `team` to the workflow team (for example, `implementation` for a coding task). If `domains` is supplied, use names granted to the token, not the project name.
+
 ```
 ## init and validate
 
