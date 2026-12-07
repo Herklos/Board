@@ -1174,6 +1174,7 @@ async fn runner_charges_uncertain_intent_and_refuses_corrupt_quota() {
     assert!(fixture.command("stop").status().unwrap().success());
     fixture.finish().await;
     std::fs::write(&path, "corrupt").unwrap();
+    assert!(fixture.command("resume").status().unwrap().success());
     let output = fixture.command("run").output().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("E-RUN-101"));
