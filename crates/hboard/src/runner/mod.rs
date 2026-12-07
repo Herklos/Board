@@ -3,8 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[cfg(test)]
-mod acp;
+pub mod acp;
 
 /// Owner-local configuration loader.
 pub mod config;
@@ -95,6 +94,8 @@ pub enum Failure {
     OpenCode(&'static str),
     /// Fixed, redacted T3 diagnostic.
     T3(&'static str),
+    /// Fixed, redacted ACP diagnostic.
+    Acp(&'static str),
 }
 
 impl Failure {
@@ -108,7 +109,7 @@ impl Failure {
             Self::DomainNotHeld => "E-RUN-016",
             Self::Unavailable => "E-RUN-017",
             Self::Rejected | Self::SessionFailed => "E-RUN-018",
-            Self::OpenCode(code) | Self::T3(code) => code,
+            Self::OpenCode(code) | Self::T3(code) | Self::Acp(code) => code,
         }
     }
 }
@@ -580,7 +581,7 @@ fn journal_for(
         Event::Failed(Failure::Unavailable) => "failed unavailable",
         Event::Failed(Failure::Rejected) => "failed rejected",
         Event::Failed(Failure::SessionFailed) => "ended session_failed",
-        Event::Failed(Failure::OpenCode(code) | Failure::T3(code)) => code,
+        Event::Failed(Failure::OpenCode(code) | Failure::T3(code) | Failure::Acp(code)) => code,
         Event::Failed(_) => "failed",
         Event::QueueStopped(reason) => {
             return append_journal(

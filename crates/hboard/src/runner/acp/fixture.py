@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Hermetic ACP v1 peer. Speaks JSON-RPC on stdio and does not use the network."""
+
+import json
+import os
+import sys
+
+ENV_OUT = None
+HANG = False
+USAGE = None
+WAIT_CANCEL = False
+args = sys.argv[1:]
+while args:
+    item = args.pop(0)
+    if item == "--env-out" and args:
+        ENV_OUT = args.pop(0)
+    elif item == "--hang":
+        HANG = True
+    elif item == "--wait-cancel":
+        WAIT_CANCEL = True
+    elif item == "--usage" and args:
+        USAGE = int(args.pop(0))
+    else:
+        sys.exit(2)
+
+if ENV_OUT:
+    with open(ENV_OUT, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(sorted(os.environ)) + "\n")
+
+
+def send(value):
+    sys.stdout.write(json.dumps(value) + "\n")
+    sys.stdout.flush()
+
+
+session = None
+prompt_id = None
+permitted = False
+for raw in sys.stdin:
+    message = json.loads(raw)
+    method = message.get("method")
+    ident = message.get("id")
+    if method == "initialize":
+        offered = message.get("params", {}).get("protocolVersion")
+        chosen = 1 if offered == 1 else 1
+        if HANG:
+            sys.stdin.read()
+            sys.exit(0)
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": ident,
+                "result": {
+                    "protocolVersion": chosen,
+                    "agentCapabilities": {},
+                    "agentInfo": {"name": "fixture", "version": "0"},
+                },
+            }
+        )
+    elif method == "session/new":
+        servers = message["params"]["mcpServers"]
+        if servers != [
+            {"name": "hboard", "command": "hboard", "args": ["mcp"], "env": []}
+        ] and not (
+            servers
+            and servers[0].get("name") == "hboard"
+            and servers[0].get("args") == ["mcp"]
+            and servers[0].get("env") == []
+            and "token" not in json.dumps(servers).lower()
+        ):
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": ident,
+                    "error": {"code": -32602, "message": "bad mcp"},
+                }
+            )
+            continue
+        session = "fixture-session"
+        send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": session}})
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": "perm-1",
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": session,
+                    "options": [
+                        {"optionId": "allow_once", "kind": "allow_once"},
+                        {"optionId": "reject_once", "kind": "reject_once"},
+                    ],
+                },
+            }
+        )
+    elif method == "session/prompt":
+        prompt_id = ident
+        if USAGE is not None:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session,
+                        "update": {"sessionUpdate": "usage_update", "used": USAGE},
+                    },
+                }
+            )
+        send(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session,
+                    "update": {"sessionUpdate": "agent_message_chunk"},
+                },
+            }
+        )
+        if permitted and not WAIT_CANCEL:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": prompt_id,
+                    "result": {"stopReason": "end_turn"},
+                }
+            )
+            prompt_id = None
+    elif method == "session/cancel":
+        if prompt_id is not None:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": prompt_id,
+                    "result": {"stopReason": "cancelled"},
+                }
+            )
+            prompt_id = None
+    elif ident == "perm-1" or (
+        message.get("result") is not None and ident == "perm-1"
+    ):
+        outcome = message.get("result", {}).get("outcome", {})
+        if outcome.get("optionId") != "reject_once":
+            sys.exit(3)
+        permitted = True
+        if prompt_id is not None and not WAIT_CANCEL:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": prompt_id,
+                    "result": {"stopReason": "end_turn"},
+                }
+            )
+            prompt_id = None
+    elif ident is not None and method:
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": ident,
+                "error": {"code": -32601, "message": "method not found"},
+            }
+        )
