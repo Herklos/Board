@@ -2348,3 +2348,14 @@ does not cache the list: the tools a role may call can change.
 `cacheScope` is `private` because the list follows the grants of the
 calling role. Each tool entry stays `name`, `description`, and
 `inputSchema`. The daemon still authorizes every call.
+
+## DN-390 — The runner does not mint ACP agent tokens
+
+The MCP env file for an ACP session receives the token of the mapped
+role, read from the environment variable named by that role's
+`agent_token_env`. The operator enrolls that token. The runner does not
+create tokens and does not write the queue token into the file, into
+`session/new`, or into the child environment. A missing field or an
+empty variable refuses the session with `E-RUN-149`, naming the role
+and the variable. A malformed name, or the field on an adapter that
+does not use it, is the same code at configuration time.

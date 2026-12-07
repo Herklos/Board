@@ -91,11 +91,12 @@ mod tests {
             600,
             tokens,
             "hboard".into(),
-            mcp_token.into(),
+            None,
             "http://127.0.0.1:1".into(),
             "fixture".into(),
             super::default_env(),
         )
+        .with_supplied_token(mcp_token.into())
     }
 
     fn write_fixture(dir: &Path) -> PathBuf {
@@ -204,11 +205,12 @@ mod tests {
             600,
             None,
             "hboard".into(),
-            "fixture-token".into(),
+            None,
             "http://127.0.0.1:1".into(),
             "fixture".into(),
             vec!["PATH".into()],
-        );
+        )
+        .with_supplied_token("fixture-token".into());
         let session = agent.start(spec(&root)).unwrap();
         let names = std::fs::read_to_string(&env_out).unwrap();
         std::env::remove_var(&marker);
@@ -322,5 +324,89 @@ mod tests {
         let error = Agent::probe(&python(), &[fixture.display().to_string(), "--hang".into()]);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(error, Err(Failure::Acp("E-RUN-142")));
+    }
+
+    fn env_agent(args: Vec<String>, token_env: Option<String>) -> Agent {
+        Agent::new(
+            python(),
+            args,
+            super::super::Billing::Local,
+            600,
+            None,
+            "hboard".into(),
+            token_env,
+            "http://127.0.0.1:1".into(),
+            "fixture".into(),
+            super::default_env(),
+        )
+    }
+
+    #[test]
+    fn mcp_file_receives_the_role_token_not_the_queue_token() {
+        let root = std::env::temp_dir().join(format!("acp-role-token-{}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let session_out = root.join("session");
+        let env_out = root.join("env");
+        let forbidden = root.join("forbidden");
+        let fixture = fixture_script();
+        let queue = format!("{:032x}", rand::random::<u128>());
+        let role_token = format!("{:032x}", rand::random::<u128>());
+        let variable = format!("HBOARD_ROLE_{}", rand::random::<u64>());
+        std::fs::write(&forbidden, &queue).unwrap();
+        std::env::set_var(&variable, &role_token);
+        std::env::set_var("HBOARD_QUEUE_CANARY", &queue);
+        let mut agent = env_agent(
+            vec![
+                fixture.display().to_string(),
+                "--session-out".into(),
+                session_out.display().to_string(),
+                "--env-out".into(),
+                env_out.display().to_string(),
+                "--forbidden-file".into(),
+                forbidden.display().to_string(),
+            ],
+            Some(variable.clone()),
+        );
+        let session = agent.start(spec(&root)).unwrap();
+        let file = agent.credential_file().unwrap();
+        let stored = std::fs::read_to_string(&file).unwrap();
+        let recorded = std::fs::read_to_string(&session_out).unwrap();
+        let names = std::fs::read_to_string(&env_out).unwrap();
+        let hit = std::fs::read_to_string(format!("{}.hit", forbidden.display())).unwrap();
+        let role_in_file = stored.matches(&role_token).count();
+        let queue_in_file = stored.matches(&queue).count();
+        let role_in_session = recorded.matches(&role_token).count();
+        let queue_in_session = recorded.matches(&queue).count();
+        std::env::remove_var(&variable);
+        std::env::remove_var("HBOARD_QUEUE_CANARY");
+        agent.stop(&session).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(role_in_file, 1);
+        assert_eq!(queue_in_file, 0);
+        assert_eq!(role_in_session, 0);
+        assert_eq!(queue_in_session, 0);
+        assert_eq!(hit.trim(), "0");
+        assert!(!names
+            .lines()
+            .any(|line| line == variable || line == "HBOARD_QUEUE_CANARY"));
+    }
+
+    #[test]
+    fn missing_agent_token_refuses_before_the_child_starts() {
+        let root = std::env::temp_dir().join(format!("acp-no-token-{}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let variable = format!("HBOARD_ROLE_MISSING_{}", rand::random::<u64>());
+        std::env::remove_var(&variable);
+        let mut agent = env_agent(
+            vec![fixture_script().display().to_string()],
+            Some(variable.clone()),
+        );
+        let error = agent.start(spec(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(error, Err(Failure::Acp("E-RUN-149"))));
+        let text = agent.refusal().unwrap_or_default().to_owned();
+        assert!(text.contains("builder"), "{text}");
+        assert!(text.contains(&variable), "{text}");
+        assert!(agent.child_id().is_none());
     }
 }

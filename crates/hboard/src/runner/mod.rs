@@ -248,6 +248,7 @@ pub struct RoleRunner {
     queue_stopped: bool,
     store: Option<durable::Store>,
     acp_env: Vec<String>,
+    agent_token_env: Option<String>,
 }
 
 mod durable;
@@ -363,11 +364,16 @@ impl RoleRunner {
             queue_stopped: false,
             store: None,
             acp_env: acp::default_env(),
+            agent_token_env: None,
         }
     }
 
     pub(super) fn acp_env(&self) -> &[String] {
         &self.acp_env
+    }
+
+    pub(super) fn agent_token_env(&self) -> Option<&str> {
+        self.agent_token_env.as_deref()
     }
 
     fn counts(&self, last_start: u64) -> durable::Counts {
