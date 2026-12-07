@@ -840,6 +840,9 @@ fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
 
 fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
     let dir = hboard_dir();
+    if !dir.try_exists()? {
+        return Err(".hboard/ not found; run hboard init".into());
+    }
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
     let daemon = config::DaemonConfig::load(&daemon_path);
     let library = daemon

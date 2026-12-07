@@ -542,6 +542,16 @@ fn daemon_home_is_refused() {
 }
 
 #[test]
+fn validate_without_board_points_to_init() {
+    let layout = Layout::new("missing-board");
+    let out = layout.run(&["validate"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains(".hboard/ not found; run hboard init"));
+    assert!(!stderr.contains("E-CFG-016"));
+}
+
+#[test]
 fn fresh_directory_inits_and_validates() {
     let layout = Layout::new("fresh");
     let init = layout.run(&["init"]);
