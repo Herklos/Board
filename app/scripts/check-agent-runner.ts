@@ -100,6 +100,10 @@ await withWorld('empty', async world => {
       await page.getByText(`OpenCode · Server: ${visible}`, { exact: true }).waitFor();
       assert.equal(await status.count(), 1);
     }
+    await poll('reviewer', 'acp-fixture', 'acp', 60, { 'x-hboard-runner-version': '1.0.0' });
+    await open();
+    await page.getByText('ACP · Version: 1.0.0', { exact: true }).waitFor();
+    assert.equal(await page.getByTestId('runner-acp-status').count(), 1);
     await world.stop();
     await world.start();
     console.log(JSON.stringify({ restarted: world.url, daemonPid: world.daemonPid }));

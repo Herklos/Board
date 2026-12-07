@@ -26,12 +26,28 @@ test('OpenCode status is advisory, adapter-specific, and expires with the poll',
     { runner: { ...runner, server_state: '<script>', version: '1.19.6\n' } },
     { runner: { ...runner, adapter: 'fake' } },
   ] } });
+  expect(roles.map(role => role.acpStatus)).toEqual(['', '', '', '']);
   expect(roles.map(role => role.openCodeStatus)).toEqual([
     'OpenCode · Server: idle · Version: 1.19.6',
     'OpenCode · Server: inconnu · Version: inconnu',
     'OpenCode · Server: inconnu · Version: inconnu',
     '',
   ]);
+});
+
+test('ACP status shows only the protocol version', () => {
+  const runner = { mode: 'driven', adapter: 'acp', state: 'active', version: '1.0.0' };
+  const { roles } = presentAgents({ ok: true, data: { roles: [
+    { runner },
+    { runner: { ...runner, state: 'stopped' } },
+    { runner: { ...runner, version: '1' } },
+  ] } });
+  expect(roles.map(role => role.acpStatus)).toEqual([
+    'ACP · Version: 1.0.0',
+    'ACP · Version: inconnu',
+    'ACP · Version: inconnu',
+  ]);
+  expect(roles.every(role => role.openCodeStatus === '')).toBe(true);
 });
 
 const now = Date.parse('2026-12-01T08:30:00Z');
