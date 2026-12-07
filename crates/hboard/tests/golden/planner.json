@@ -13,7 +13,8 @@
       "mcp__hboard__read_item",
       "mcp__hboard__list_items",
       "mcp__hboard__add_fact",
-      "mcp__hboard__ask"
+      "mcp__hboard__ask",
+      "mcp__hboard__submit"
     ],
     "deny": [
       "Edit"

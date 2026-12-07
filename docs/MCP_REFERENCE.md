@@ -17,3 +17,7 @@ Steps that advance without verification may omit `commit`. For example,
 `planner.draft_phase` and `planner.decompose` in `roadmap-planning` do not
 require it; `planner.draft_spec` in `spec-change` does because
 `reviewer.critique` immediately follows it.
+
+`join.granted_tools` includes `submit` for every role. A submission still
+requires a leased step held by the session and must satisfy the item and domain
+grants. An uncited filed record without a source has an empty `links_json` array.

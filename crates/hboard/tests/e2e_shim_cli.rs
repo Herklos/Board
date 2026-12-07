@@ -243,7 +243,7 @@ fn e8_shim_frames_and_grants_real_daemon() {
         let text = refused.pointer("/result/content/0/text").and_then(Value::as_str).unwrap();
         let error: Value = serde_json::from_str(text).unwrap();
         assert_eq!(error.json_field("code"), "kind_not_writable", "the product-write rule refused the builder");
-        // builder must NOT be able to verify; reviewer must NOT be able to submit
+        // Builder is not granted verify.
         let lines = vec![
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}).to_string(),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"join","arguments":{"harness":"claude-code","model":"claude-sonnet-4","team":"implementation","role":"builder"}}}).to_string(),

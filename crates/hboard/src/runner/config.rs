@@ -350,8 +350,10 @@ mod tests {
         )
         .unwrap();
         let floor = super::super::opencode::render_permissions(&[]);
+        assert!(floor.iter().any(|(name, rule)| name == "hboard_submit"
+            && matches!(rule, super::super::opencode::Rule::Allow)));
         for (role, extra) in [
-            ("builder", &["hboard_submit"][..]),
+            ("builder", &[][..]),
             ("reviewer", &["hboard_verify"][..]),
             (
                 "coordinator",

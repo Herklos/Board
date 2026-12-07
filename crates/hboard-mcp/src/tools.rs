@@ -13,8 +13,6 @@ use serde_json::{json, Value};
 pub enum ToolGate {
     /// Every role gets it.
     All,
-    /// Roles with `write` (builder) get it.
-    Write,
     /// Roles with `test` (reviewer) get it.
     Test,
     /// Landing tools (M4, experimental): not granted to any role today.
@@ -119,7 +117,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "submit",
-        gate: ToolGate::Write,
+        gate: ToolGate::All,
         description: "Submit a commit for a step you hold.",
         experimental: false,
     },

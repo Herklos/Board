@@ -134,11 +134,9 @@ pub fn render_permissions(granted_tools: &[String]) -> Vec<(String, Rule)> {
                 // Every role gets these from the daemon, and the loop itself
                 // (join, claim, heartbeat, peek, wait) cannot run without them.
                 ToolGate::All | ToolGate::Loop => true,
-                ToolGate::Write
-                | ToolGate::Test
-                | ToolGate::Landing
-                | ToolGate::Coordinate
-                | ToolGate::Product => granted_tools.iter().any(|name| name == tool.name),
+                ToolGate::Test | ToolGate::Landing | ToolGate::Coordinate | ToolGate::Product => {
+                    granted_tools.iter().any(|name| name == tool.name)
+                }
             })
             .map(|tool| (format!("hboard_{}", tool.name), Rule::Allow)),
     );

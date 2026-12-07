@@ -65,7 +65,8 @@
         "read_item",
         "list_items",
         "add_fact",
-        "ask"
+        "ask",
+        "submit"
       ],
       "harness_permissions": {
         "allow": [
@@ -80,7 +81,8 @@
           "mcp__hboard__read_item",
           "mcp__hboard__list_items",
           "mcp__hboard__add_fact",
-          "mcp__hboard__ask"
+          "mcp__hboard__ask",
+          "mcp__hboard__submit"
         ],
         "deny": [
           "Edit"
@@ -117,6 +119,7 @@
         "list_items",
         "add_fact",
         "ask",
+        "submit",
         "verify"
       ],
       "harness_permissions": {
@@ -133,6 +136,7 @@
           "mcp__hboard__list_items",
           "mcp__hboard__add_fact",
           "mcp__hboard__ask",
+          "mcp__hboard__submit",
           "mcp__hboard__verify"
         ],
         "deny": [
@@ -225,6 +229,7 @@
         "list_items",
         "add_fact",
         "ask",
+        "submit",
         "verify"
       ],
       "harness_permissions": {
@@ -241,6 +246,7 @@
           "mcp__hboard__list_items",
           "mcp__hboard__add_fact",
           "mcp__hboard__ask",
+          "mcp__hboard__submit",
           "mcp__hboard__verify"
         ],
         "deny": [
@@ -278,6 +284,7 @@
         "list_items",
         "add_fact",
         "ask",
+        "submit",
         "verify"
       ],
       "harness_permissions": {
@@ -293,6 +300,7 @@
           "mcp__hboard__list_items",
           "mcp__hboard__add_fact",
           "mcp__hboard__ask",
+          "mcp__hboard__submit",
           "mcp__hboard__verify"
         ],
         "deny": [
@@ -379,7 +387,8 @@
         "read_item",
         "list_items",
         "add_fact",
-        "ask"
+        "ask",
+        "submit"
       ],
       "harness_permissions": {
         "allow": [
@@ -394,7 +403,8 @@
           "mcp__hboard__read_item",
           "mcp__hboard__list_items",
           "mcp__hboard__add_fact",
-          "mcp__hboard__ask"
+          "mcp__hboard__ask",
+          "mcp__hboard__submit"
         ],
         "deny": [
           "Edit"
@@ -430,7 +440,8 @@
         "read_item",
         "list_items",
         "add_fact",
-        "ask"
+        "ask",
+        "submit"
       ],
       "harness_permissions": {
         "allow": [
@@ -445,7 +456,8 @@
           "mcp__hboard__read_item",
           "mcp__hboard__list_items",
           "mcp__hboard__add_fact",
-          "mcp__hboard__ask"
+          "mcp__hboard__ask",
+          "mcp__hboard__submit"
         ],
         "deny": [
           "Edit"
@@ -482,6 +494,7 @@
         "list_items",
         "add_fact",
         "ask",
+        "submit",
         "verify"
       ],
       "harness_permissions": {
@@ -498,6 +511,7 @@
           "mcp__hboard__list_items",
           "mcp__hboard__add_fact",
           "mcp__hboard__ask",
+          "mcp__hboard__submit",
           "mcp__hboard__verify"
         ],
         "deny": [
@@ -533,7 +547,8 @@
         "read_item",
         "list_items",
         "add_fact",
-        "ask"
+        "ask",
+        "submit"
       ],
       "harness_permissions": {
         "allow": [
@@ -548,7 +563,8 @@
           "mcp__hboard__read_item",
           "mcp__hboard__list_items",
           "mcp__hboard__add_fact",
-          "mcp__hboard__ask"
+          "mcp__hboard__ask",
+          "mcp__hboard__submit"
         ],
         "deny": [
           "Edit"

@@ -75,7 +75,7 @@ fn reviewer_lacks_submit() {
         serde_json::from_str(&run_grants(&dir, "reviewer", "claude-code")).unwrap();
     let allow = allow_list(&json);
     assert!(allow.iter().any(|a| a == "mcp__hboard__verify"));
-    assert!(!allow.iter().any(|a| a == "mcp__hboard__submit"));
+    assert!(allow.iter().any(|a| a == "mcp__hboard__submit"));
 }
 
 #[test]

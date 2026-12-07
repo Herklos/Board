@@ -181,6 +181,12 @@ fn planner_session_can_claim_next() {
             "j1",
         )
         .unwrap();
+    assert!(sess
+        .json_field("granted_tools")
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool == "submit"));
     let sid = sess.json_field("session_id").as_str().unwrap().to_string();
     let claim = engine.claim_next(&sid, None, "c1").unwrap();
     assert_eq!(claim.json_field("step_id").as_str().unwrap(), "step-plan");

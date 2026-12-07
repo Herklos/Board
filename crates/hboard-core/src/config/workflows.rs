@@ -68,7 +68,7 @@ pub struct Role {
     /// Skill directory under `.hboard/skills/` this role's session follows.
     pub skill: String,
     /// Tool names granted to the role (`read`, `write`, `shell`, `test`, `spec`,
-    /// `coordinate`). `write` grants submit, `test` grants verify, and
+    /// `coordinate`). `test` grants verify, and
     /// `coordinate` grants `answer_question` and `pass_up`. Shipped examples
     /// leave `coordinate` unassigned.
     #[serde(default)]

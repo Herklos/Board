@@ -169,6 +169,16 @@ fn file_task(f: &F) -> (String, String) {
     )
 }
 
+#[test]
+fn file_without_citations_or_source_has_no_links() {
+    let f = fixture();
+    let (id, _) = file_task(&f);
+    let record = f.store.get_record(&id).unwrap();
+    assert_eq!(record.links_json, "[]");
+    let fields: Value = serde_json::from_str(&record.fields_json).unwrap();
+    assert_eq!(fields.json_field("cited"), &json!([]));
+}
+
 fn finish_task(f: &F) -> String {
     let (id, step) = file_task(f);
     let builder = join(f, "b-tok", "claude-sonnet", "builder", "implementation");
@@ -767,14 +777,12 @@ fn pm_roles_keep_independence_for_roadmapper_and_releaser() {
     let road_tools = hboard::board_tools_for(roadmapper);
     let release_tools = hboard::board_tools_for(releaser);
     let challenge_tools = hboard::board_tools_for(challenger);
-    assert!(!road_tools
-        .iter()
-        .any(|tool| tool == "verify" || tool == "submit"));
-    assert!(!release_tools
-        .iter()
-        .any(|tool| tool == "verify" || tool == "submit"));
+    for tools in [&road_tools, &release_tools] {
+        assert!(tools.iter().any(|tool| tool == "submit"));
+        assert!(!tools.iter().any(|tool| tool == "verify"));
+    }
     assert!(challenge_tools.iter().any(|tool| tool == "verify"));
-    assert!(!challenge_tools.iter().any(|tool| tool == "submit"));
+    assert!(challenge_tools.iter().any(|tool| tool == "submit"));
 
     let f = fixture();
     let epic = f

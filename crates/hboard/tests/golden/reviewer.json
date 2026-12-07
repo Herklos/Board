@@ -14,6 +14,7 @@
       "mcp__hboard__list_items",
       "mcp__hboard__add_fact",
       "mcp__hboard__ask",
+      "mcp__hboard__submit",
       "mcp__hboard__verify"
     ],
     "deny": [

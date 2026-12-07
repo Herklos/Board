@@ -229,6 +229,7 @@ impl Default for EngineConfig {
                 "join".into(),
                 "claim_next".into(),
                 "heartbeat".into(),
+                "submit".into(),
                 "verify".into(),
                 "read_item".into(),
                 "list_items".into(),
@@ -3762,7 +3763,7 @@ impl Engine {
         {
             serde_json::json!([source_record, {"type": "part_of", "target": source_record}])
                 .to_string()
-        } else if super::pm::is_new_pm_kind(kind) {
+        } else if source_record.is_empty() || super::pm::is_new_pm_kind(kind) {
             "[]".to_string()
         } else {
             serde_json::json!([source_record]).to_string()
