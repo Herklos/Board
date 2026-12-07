@@ -15,7 +15,6 @@ python3 - "$metadata" "${1:-}" <<'PY'
 import difflib
 import json
 from pathlib import Path
-import subprocess
 import sys
 
 with Path(sys.argv[1]).open(encoding="utf-8") as metadata:
@@ -51,27 +50,18 @@ lines.extend([
     "## Embedded UI",
     "",
     f"expo/exact ([repository](https://github.com/expo/exact)), commit `{pin}`.",
-    "",
 ])
-license_text = ""
-checkout = Path("app/.exact")
-if (checkout / ".git").exists():
-    for name in ("LICENSE", "LICENSE.md", "LICENSE.txt"):
-        result = subprocess.run(
-            ["git", "-C", str(checkout), "show", f"{pin}:{name}"],
-            capture_output=True,
-            encoding="utf-8",
-            check=False,
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            license_text = result.stdout.strip()
-            break
-if license_text:
-    lines.extend(["License from the pinned checkout.", "", *(
-        f"    {line}" if line else "" for line in license_text.splitlines()
-    )])
-else:
-    lines.append("Licence : à compléter.")
+exact_license = Path(f"scripts/licenses/exact-{pin}.txt")
+ibm_plex_license = Path("app/ui/assets/IBM-Plex-LICENSE.txt")
+for label, path in (
+    ("MIT License", exact_license),
+    ("### IBM Plex (SIL Open Font License 1.1)", ibm_plex_license),
+):
+    lines.extend(["", label, ""])
+    lines.extend(
+        f"    {line}" if line else ""
+        for line in path.read_text(encoding="utf-8").splitlines()
+    )
 
 notice = Path("THIRD_PARTY_NOTICES.md")
 generated = "\n".join(lines) + "\n"
