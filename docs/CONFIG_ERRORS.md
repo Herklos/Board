@@ -218,7 +218,7 @@ URLs, or parser details.
 | E-RUN-145 | ACP doctor could not finish a dry `initialize` against the configured executable. |
 | E-RUN-146 | Reported ACP usage reached `limits.daily_tokens`. Usage the agent does not report is not counted, so this limit does not trip until a `usage_update` arrives. For ACP this limit is the observed context size, not billed tokens. |
 | E-RUN-147 | The ACP MCP credential file was missing, not mode 0600, not in a mode 0700 directory, or the token appeared in `session/new`. The runner names `hboard mcp --env-file` and deletes the file when the child stops. |
-| E-RUN-148 | An ACP role environment allowlist entry is not a valid name, or the child received a variable from the parent that the role did not list. The default list is `PATH`, `HOME`, `LANG`, and `TERM`. |
+| E-RUN-148 | An ACP role environment allowlist entry is not a valid name, or the child received a variable from the parent that the role did not list. The default list is `PATH`, `HOME`, `LANG`, and `TERM`. The doctor ignores the platform names `LC_CTYPE`, `__CF_USER_TEXT_ENCODING`, `CPATH`, `LIBRARY_PATH`, `MANPATH`, and `SDKROOT`. |
 | E-RUN-149 | An ACP role has no `agent_token_env`, or that variable is missing or empty, so the session does not start. The error names the role and the variable and does not print the value. The same code rejects a malformed variable name and an `agent_token_env` field on an adapter that does not read it. The runner does not mint the token. |
 
 ## Command-line rendering

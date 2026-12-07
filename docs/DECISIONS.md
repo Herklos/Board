@@ -2384,3 +2384,12 @@ When `agent_token_env` named an unset variable, the runner printed
 `E-RUN-149` with the role and the variable name, journalled
 `E-RUN-149`, and did not launch the agent. The counting proxy stayed at
 zero requests for that case.
+
+## DN-394 — The ACP doctor ignores SDK variables the macOS Python launcher re-injects
+
+`/usr/bin/python3` is the xcrun launcher. It places `CPATH`, `LIBRARY_PATH`,
+`MANPATH`, and `SDKROOT` in the child after the runner has cleared the
+environment. The doctor already skipped `LC_CTYPE` and
+`__CF_USER_TEXT_ENCODING`. Those four names are platform names as well, so a
+parent that exports them does not produce `E-RUN-148`. A name outside that
+list still does when the parent exports it and the child reports it.

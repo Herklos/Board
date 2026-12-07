@@ -1048,6 +1048,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn acp_doctor_ignores_sdk_variables_reinjected_by_python() {
+        let dir = std::env::temp_dir().join(format!("acp-doctor-sdk-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let env_out = dir.join("env");
+        let session_out = dir.join("session");
+        let fixture = dir.join("fixture.py");
+        std::fs::write(&fixture, include_str!("acp/fixture.py")).unwrap();
+        let path = dir.join("runner.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "adapters:\n  script:\n    url: http://127.0.0.1\n    kind: acp\n    billing: local\n    command: python3\n    args: ['{}', '--env-out', '{}', '--session-out', '{}']\nprojects: {{}}\n",
+                fixture.display(),
+                env_out.display(),
+                session_out.display()
+            ),
+        )
+        .unwrap();
+        let platform = ["CPATH", "LIBRARY_PATH", "MANPATH", "SDKROOT"];
+        let prior: Vec<_> = platform
+            .iter()
+            .map(|name| (*name, std::env::var_os(name)))
+            .collect();
+        for name in platform {
+            std::env::set_var(name, "/usr/share/man");
+        }
+        let checks = inspect_with_path(&path, std::env::var_os("PATH").as_deref()).await;
+        for (name, value) in prior {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let text = checks
+            .iter()
+            .map(|check| check.subject.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("E-RUN-148: runner script ACP environment allowlist PATH,HOME,LANG,TERM"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("E-RUN-148: runner script ACP environment CPATH")
+                && !text.contains("LIBRARY_PATH")
+                && !text.contains("MANPATH")
+                && !text.contains("SDKROOT"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn acp_doctor_reports_an_unlisted_variable_the_child_saw() {
+        let dir = std::env::temp_dir().join(format!("acp-doctor-env-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let env_out = dir.join("env");
+        let session_out = dir.join("session");
+        let fixture = dir.join("fixture.py");
+        std::fs::write(&fixture, include_str!("acp/fixture.py")).unwrap();
+        let marker = format!("ACP_DOCTOR_LEAK_{}", rand::random::<u64>());
+        let path = dir.join("runner.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "adapters:\n  script:\n    url: http://127.0.0.1\n    kind: acp\n    billing: local\n    command: python3\n    args: ['{}', '--env-out', '{}', '--session-out', '{}', '--mention', '{}']\nprojects: {{}}\n",
+                fixture.display(),
+                env_out.display(),
+                session_out.display(),
+                marker
+            ),
+        )
+        .unwrap();
+        std::env::set_var(&marker, "present");
+        let checks = inspect_with_path(&path, std::env::var_os("PATH").as_deref()).await;
+        std::env::remove_var(&marker);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let text = checks
+            .iter()
+            .map(|check| check.subject.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains(&format!(
+                "E-RUN-148: runner script ACP environment {marker}"
+            )),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
     async fn acp_doctor_names_the_agent_token_variable_without_its_value() {
         let dir = std::env::temp_dir().join(format!("acp-doctor-token-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
