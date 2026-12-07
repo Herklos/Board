@@ -274,11 +274,17 @@ mod tests {
         assert_eq!(ids.len(), 2);
         agent.stop(&session).unwrap();
         for id in ids {
+            // A signalled process may linger as a zombie when its new parent does
+            // not reap orphans (for example a container init). That is dead.
             let listed = std::process::Command::new("/bin/ps")
-                .args(["-p", &id.to_string()])
-                .status()
+                .args(["-o", "stat=", "-p", &id.to_string()])
+                .output()
                 .unwrap();
-            assert!(!listed.success(), "pid {id} still listed");
+            let state = String::from_utf8(listed.stdout).unwrap();
+            assert!(
+                state.trim().is_empty() || state.trim().starts_with('Z'),
+                "pid {id} still running: {state}"
+            );
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
