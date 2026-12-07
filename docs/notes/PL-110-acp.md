@@ -1,66 +1,66 @@
-# PL-110 — Étude ACP, phase 1
+# PL-110 — ACP study, phase 1
 
-Base `121b337`. Protocole stable ACP v1, JSON-RPC 2.0 sur stdio, documentation
-consultée le 2026-12-07 : [transport](https://agentclientprotocol.com/protocol/v1/transports),
-[initialisation](https://agentclientprotocol.com/protocol/v1/initialization),
+Base `121b337`. Stable ACP v1 protocol, JSON-RPC 2.0 over stdio, documentation
+consulted on 2026-12-07: [transport](https://agentclientprotocol.com/protocol/v1/transports),
+[initialization](https://agentclientprotocol.com/protocol/v1/initialization),
 [sessions](https://agentclientprotocol.com/protocol/v1/session-setup),
-[tour et annulation](https://agentclientprotocol.com/protocol/v1/prompt-turn),
+[turn and cancellation](https://agentclientprotocol.com/protocol/v1/prompt-turn),
 [permissions](https://agentclientprotocol.com/protocol/v1/tool-calls),
-[fichiers](https://agentclientprotocol.com/protocol/v1/file-system),
-[terminaux](https://agentclientprotocol.com/protocol/v1/terminals) et
-[authentification](https://agentclientprotocol.com/protocol/v1/authentication).
-Registre : [instantané public](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json),
-schéma `1.0.0` le même jour. Les versions des agents ne sont pas la version ACP.
+[files](https://agentclientprotocol.com/protocol/v1/file-system),
+[terminals](https://agentclientprotocol.com/protocol/v1/terminals) and
+[authentication](https://agentclientprotocol.com/protocol/v1/authentication).
+Registry: [public snapshot](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json),
+schema `1.0.0` on the same day. Agent versions are not the ACP version.
 
-## Résultats
+## Results
 
-« Factice » prouve le comportement du montage, pas la conformité d'un fournisseur.
-« Spec » signifie lecture seulement. La commande `probe` ci-dessous rejoue les
-observations factices.
+“Fake” demonstrates the fixture's behavior, not provider compliance.
+“Spec” means reading only. The `probe` command below replays the
+observations from the fake fixture.
 
-| Q | Verdict | Preuve et limite |
+| Q | Verdict | Evidence and limitations |
 |---|---|---|
-| 1 — Négociation | OUI | Factice : `probe` (`unsupported-version`, puis v1). Offre 2 → réponse 1, refus local si seul 2 est supporté ; offre 1 → réponse 1. Spec : l'agent choisit la version offerte si supportée, sinon sa dernière version supportée ; le client ne poursuit pas sur une version inconnue. |
-| 2 — MCP stdio à la création | OUI | Factice : `probe`, assertion de `session/new`, réponse avec ID et invocation d'un script de substitution. Spec : `cwd` absolu, `mcpServers` tableau. L'élément stdio est ci-dessous. Le script ne parle pas MCP et ne lance pas `hboard` ; compatibilité de bout en bout NON TESTÉE. |
-| 3 — Tour et états runner | OUI | Factice : `probe` observe `session/update`, `end_turn`, `cancelled` et une erreur JSON-RPC. Correspondance proposée, non intégrée : prompt en cours → `Working` ; décision pendante → `WaitingForHuman` ; retour à `Working` après réponse ; `end_turn` → `Done` si les critères du run sont atteints ; erreur/EOF inattendue → `Failed`. `refusal`, `max_tokens`, `max_turn_requests` et `cancelled` demandent une politique explicite ; ne pas assimiler toute réponse RPC réussie à `Done`. |
-| 4 — Refus et attente humaine | OUI | Factice : `probe` sélectionne l'option offerte `reject_once`. Spec : choisir un `optionId` offert ; `cancelled` est distinct d'un refus. La demande inverse est pendante jusqu'à sa réponse ; l'attente humaine est un état local, pas une notification ACP. Attente réelle et comportement d'un agent sans option de refus NON TESTÉS ; ne jamais sélectionner un accord par défaut. |
-| 5 — Annulation | OUI | Factice : `probe` envoie `session/cancel` sans ID, résout la permission pendante en `cancelled` puis reçoit `stopReason: cancelled` sur le prompt initial. Ne prouve ni arrêt du processus, ni arrêt de facturation, ni annulation d'effets déjà appliqués. |
-| 6 — Rechargement après mort du processus | OUI | Factice : `probe` ferme et récolte le premier agent, puis un autre processus accepte `session/load` pour l'ID enregistré sur disque. Spec : `loadSession` est optionnel, et le chargement rejoue l'historique via des mises à jour ; le factice ne rejoue pas d'historique. Crash brutal, persistance réelle et récupération d'un tour interrompu NON TESTÉS. |
-| 7 — Fichiers et terminal obligatoires ? | NON | Spec : les capacités omises sont non supportées (`fs.readTextFile`, `fs.writeTextFile`, `terminal` notamment). Factice : `probe` fonctionne avec `{}` ; il ne teste pas d'appel inverse interdit. Le client minimal doit quand même traiter les notifications et permissions et répondre proprement aux appels inconnus. L'absence de capacité ne bloque pas les propres outils de l'agent. |
-| 8 — Authentification uniforme env/navigateur ? | NON | Factice : `probe` lit `authMethods` puis envoie `authenticate {methodId}` pour une méthode fictive. Spec : méthode `agent` par défaut, autres flux selon le type et les capacités, dont terminal si annoncé. Le protocole ne normalise pas le nom d'une variable fournisseur ni une connexion navigateur universelle. Variables réelles et navigateur NON TESTÉS. |
-| 9 — Facturation par agent du registre | NON TESTÉ | La commande registre ci-dessous contrôle le schéma commun : aucun champ de facturation. Pour chaque entrée, le mode facturable reste non vérifié. OpenCode dépend du fournisseur/modèle configuré ; pour `claude-acp` et `codex-acp`, ne pas inférer accès, abonnement ou coût à partir de la présence au registre. Qualification séparée par agent, compte et modèle. |
-| 10 — Crate Rust disponible ? | OUI | Métadonnées publiques : [`agent-client-protocol` 5.6.1](https://docs.rs/crate/agent-client-protocol/5.6.1/source/Cargo.toml.orig), [licence et empreinte](https://lib.rs/crates/agent-client-protocol). Apache-2.0, publication indexée le 2026-11-25 (indice de maintenance, pas une garantie). ~490 KB d'archive ; estimation lib.rs du graphe amorti ~11–20 MB (~3 MB compressés), pas le delta HBoard ou la taille binaire. Branches du graphe : derive → outillage de proc-macro, schema → sérialisation, Tokio/Tokio-util → runtime et utilitaires ; derive et schema sont déjà deux nouveaux paquets par rapport au lockfile HBoard. Delta transitif complet, MSRV effective et compilation NON TESTÉS. |
-| 11 — Arrêt du processus possédé | OUI | Factice : `probe` (`shutdown`, `expiry`) ferme stdin et attend le code 0, puis sur un autre enfant dépasse 100 ms et tue/récolte uniquement son objet `Popen` (sortie −9). Aucun balayage des PID ni signal de groupe. Intégration runner et descendants réels NON TESTÉS. |
-| 12 — Remplacer tous les adaptateurs maintenant ? | NON | La spec et `probe` soutiennent un transport commun, pas la parité produit. Tester OpenCode d'abord, puis qualifier `claude-acp` et `codex-acp` séparément. Garder `attach`, T3 natif et OpenCode natif tant que les fonctions requises n'ont pas d'équivalent vérifié : rattachement, contrôle natif, télémétrie, persistance, permissions et plafonds. |
+| 1 — Negotiation | YES | Fake: `probe` (`unsupported-version`, then v1). Offer 2 → response 1, local refusal if only 2 is supported; offer 1 → response 1. Spec: the agent chooses the offered version if supported, otherwise its latest supported version; the client does not proceed with an unknown version. |
+| 2 — MCP stdio at session creation | YES | Fake: `probe`, assertion on `session/new`, response with an ID and invocation of a stand-in script. Spec: absolute `cwd`, `mcpServers` array. The stdio entry is below. The script does not speak MCP or launch `hboard`; end-to-end compatibility UNTESTED. |
+| 3 — Turn and runner states | YES | Fake: `probe` observes `session/update`, `end_turn`, `cancelled`, and a JSON-RPC error. Proposed mapping, not integrated: prompt in progress → `Working`; pending decision → `WaitingForHuman`; back to `Working` after a response; `end_turn` → `Done` if the run criteria are met; unexpected error/EOF → `Failed`. `refusal`, `max_tokens`, `max_turn_requests`, and `cancelled` require an explicit policy; do not treat every successful RPC response as `Done`. |
+| 4 — Refusal and waiting for a human | YES | Fake: `probe` selects the offered `reject_once` option. Spec: choose an offered `optionId`; `cancelled` is distinct from a refusal. The reverse request remains pending until answered; waiting for a human is a local state, not an ACP notification. Actual waiting and the behavior of an agent without a refusal option are UNTESTED; never select approval by default. |
+| 5 — Cancellation | YES | Fake: `probe` sends `session/cancel` without an ID, resolves the pending permission as `cancelled`, then receives `stopReason: cancelled` on the original prompt. This does not prove that the process or billing stopped, or that effects already applied were undone. |
+| 6 — Reload after process exit | YES | Fake: `probe` shuts down and reaps the first agent, then another process accepts `session/load` for the ID saved to disk. Spec: `loadSession` is optional, and loading replays history through updates; the fake agent does not replay history. Abrupt crashes, real persistence, and recovery of an interrupted turn are UNTESTED. |
+| 7 — Are files and terminal required? | NO | Spec: omitted capabilities are unsupported (including `fs.readTextFile`, `fs.writeTextFile`, and `terminal`). Fake: `probe` works with `{}`; it does not test a disallowed reverse call. The minimal client must still handle notifications and permissions and respond properly to unknown calls. An absent capability does not block the agent's own tools. |
+| 8 — Uniform env/browser authentication? | NO | Fake: `probe` reads `authMethods` and then sends `authenticate {methodId}` for a fake method. Spec: `agent` is the default method; other flows depend on the type and capabilities, including terminal if advertised. The protocol does not standardize a provider variable name or a universal browser login. Real variables and browser login are UNTESTED. |
+| 9 — Billing per registry agent | UNTESTED | The registry command below checks the common schema: no billing field. The billing model for each entry remains unverified. OpenCode depends on the configured provider/model; for `claude-acp` and `codex-acp`, do not infer access, subscription, or cost from inclusion in the registry. Qualify separately by agent, account, and model. |
+| 10 — Is a Rust crate available? | YES | Public metadata: [`agent-client-protocol` 5.6.1](https://docs.rs/crate/agent-client-protocol/5.6.1/source/Cargo.toml.orig), [license and footprint](https://lib.rs/crates/agent-client-protocol). Apache-2.0, release indexed on 2026-11-25 (a maintenance signal, not a guarantee). ~490 KB archive; lib.rs estimate for the amortized dependency graph ~11–20 MB (~3 MB compressed), not the HBoard delta or binary size. Graph branches: derive → proc-macro tooling, schema → serialization, Tokio/Tokio-util → runtime and utilities; derive and schema are already two new packages relative to the HBoard lockfile. Full transitive delta, effective MSRV, and compilation are UNTESTED. |
+| 11 — Owned process shutdown | YES | Fake: `probe` (`shutdown`, `expiry`) closes stdin and waits for exit code 0, then exceeds 100 ms with another child and kills/reaps only its own `Popen` object (exit −9). No PID scanning or group signaling. Runner integration and real descendants are UNTESTED. |
+| 12 — Replace all adapters now? | NO | The spec and `probe` support a common transport, not product parity. Test OpenCode first, then qualify `claude-acp` and `codex-acp` separately. Keep `attach`, native T3, and native OpenCode while the required features lack verified equivalents: attachment, native control, telemetry, persistence, permissions, and caps. |
 
-Entrée exacte à passer dans `session/new.params.mcpServers` (placer le binaire
-sur le PATH contrôlé ou utiliser son chemin absolu) :
+Exact entry to pass in `session/new.params.mcpServers` (put the binary
+on the controlled PATH or use its absolute path):
 
 ```json
 {"name":"hboard","command":"hboard","args":["mcp","--env-file","/absolute/private/shim.env"],"env":[]}
 ```
 
-Le montage vérifie le même tableau avec `fixture.env` relatif pour l'assertion
-de forme uniquement. Pas de secret dans `env` ni dans les arguments.
+The fixture checks the same array with a relative `fixture.env` for the shape
+assertion only. No secret in `env` or in the arguments.
 
-## Choix Rust
+## Rust choices
 
-Pour PL-45, commencer par le sous-ensemble v1 stdio, sans nouveau paquet, avec
-`serde_json` et les primitives de processus déjà disponibles. Ordre de grandeur
-non mesuré : 300–500 lignes pour le transport typé minimal (bornage des lignes,
-IDs, appels inverses, EOF, délais), 400–800 lignes pour l'intégration runner
-(processus possédés, permissions, états, logs), plus 300–600 lignes de tests.
-Ne comprend pas un terminal, un gestionnaire d'auth ou la spec entière.
-Réexaminer le SDK si l'étendue grandit. Selon [DEPENDENCIES](../DEPENDENCIES.md),
-documenter toute nouvelle sélection et ses arêtes/features, comparer au lockfile,
-et ne pas introduire Tokio dans `hboard-core`. Ne pas confondre réutiliser Tokio
-avec réutiliser les crates ACP ni activer des features instables sans besoin.
+For PL-45, start with the v1 stdio subset, with no new package, using
+`serde_json` and the process primitives already available. Rough estimate,
+not measured: 300–500 lines for the minimal typed transport (line limits,
+IDs, reverse calls, EOF, timeouts), 400–800 lines for runner integration
+(owned processes, permissions, states, logs), plus 300–600 lines of tests.
+This does not include a terminal, an auth handler, or the full spec.
+Revisit the SDK if the scope grows. Per [DEPENDENCIES](../DEPENDENCIES.md),
+document any new selection and its dependency edges/features, compare it with the lockfile,
+and do not introduce Tokio into `hboard-core`. Do not confuse reusing Tokio
+with reusing the ACP crates or enable unstable features unless needed.
 
-## Rejeu et périmètre
+## Replay and scope
 
-Le script Python est conservé hors dépôt. Recréer un dossier privé et y copier
-le script conservé ; le HOME vide et le lancement sans environnement hérité
-sont importants. La fixture utilise des tuyaux et aucun port.
+The Python script is kept outside the repository. Recreate a private directory and copy
+the retained script into it; an empty HOME and launching without inherited environment variables
+are important. The fixture uses pipes and no ports.
 
 ```sh
 d=$(mktemp -d /private/tmp/pl110.XXXXXX)
@@ -70,32 +70,32 @@ cp "$PROBE_SOURCE" "$d/probe.py"
 (cd "$d" && env -i PATH="$PATH" HOME="$d/home" python3 "$d/probe.py")
 ```
 
-Résultat observé : `PASS`, enfants 50246, 50247, 50248 (script MCP), 50249,
-tous terminés. Vérification publique du registre, indépendante du rejeu :
+Observed result: `PASS`, child processes 50246, 50247, 50248 (MCP script), 50249,
+all exited. Public registry check, independent of the replay:
 
 ```sh
 curl -fsSL https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json |
   python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["version"]); print(sorted(set().union(*(a.keys() for a in d["agents"])))); print([(a["id"],a["version"]) for a in d["agents"]])'
 ```
 
-## Phase 2 — NON EXÉCUTÉE
+## Phase 2 — NOT RUN
 
-Nécessite l'accord explicite du propriétaire et une clé qu'il fournit. Les
-commandes suivantes sont un contrat de rejeu, pas des exécutables livrés par
-cette étude. Avant exécution, préparer et vérifier hors dépôt `counting_proxy.py`
-et `real_probe.py`, leurs interfaces ci-dessous, le tarif **et** un majorant de
-coût par requête pour le modèle choisi. Fournir un `hboard` de test et un fichier
-`shim.env` privé (0600) pointant uniquement vers un démon jetable sur un port
-distinct. Vérifier la version OpenCode, la résolution du fournisseur et le
-blocage des sorties réseau directes de l'enfant ; si une de ces conditions
-manque, ne pas lancer. La clé doit être lisible par le proxy seul.
+Requires the owner's explicit approval and an owner-provided key. The
+following commands are a replay contract, not executables shipped with
+this study. Before running them, prepare and verify outside the repository `counting_proxy.py`
+and `real_probe.py`, their interfaces below, the rate **and** an upper bound on
+cost per request for the chosen model. Provide a test `hboard` and a private
+`shim.env` file (0600) pointing only to a disposable daemon on a separate
+port. Verify the OpenCode version, provider resolution, and that
+the child's direct outbound network access is blocked; if any of these conditions
+is unmet, do not launch. The key must be readable only by the proxy.
 
 ```sh
 phase2=$(mktemp -d /private/tmp/pl110-real.XXXXXX)
 chmod 700 "$phase2"
 mkdir -m 700 "$phase2/home" "$phase2/project"
-# Provisionner les fixtures approuvées, fichiers de politique et configuration
-# OpenCode temporaire (baseURL du proxy, clé factice côté agent, modèle unique).
+# Provision the approved fixtures, policy files, and temporary
+# OpenCode configuration (proxy baseURL, fake agent-side key, single model).
 cd "$phase2" || exit 1
 env -i PATH="$PATH" HOME="$phase2/home" python3 counting_proxy.py \
   --listen 127.0.0.1:0 --endpoint-file "$phase2/proxy.url" \
@@ -110,9 +110,9 @@ python3 real_probe.py --verify-ledger "$phase2/ledger.jsonl" \
   --policy "$phase2/approved-limits.json"
 ```
 
-Le proxy doit réserver le majorant **avant** chaque transfert, y compris les
-retries, et refuser si le modèle, la taille, les tokens ou le coût maximal
-ne sont pas bornés ; un timeout ou une annulation ne libère pas la réservation
-sans preuve. Tester d'abord le rejet sur un amont factice, notamment deux
-requêtes concurrentes et un dépassement. Aucun agent réel, modèle, secret,
-daemon ou appel payant utilisé en phase 1.
+The proxy must reserve the upper bound **before** forwarding each request, including
+retries, and reject requests if the model, size, tokens, or maximum cost
+are not bounded; a timeout or cancellation does not release the reservation
+without proof. Test rejection first against a fake upstream, including two
+concurrent requests and a limit overrun. No real agent, model, secret,
+daemon, or paid call was used in phase 1.
