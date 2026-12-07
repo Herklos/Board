@@ -31,17 +31,17 @@ fn parse_row(line: &str) -> Option<Entry> {
         .trim()
         .trim_matches('|')
         .split('|')
-        .map(|cell| cell.trim().trim_matches('`').to_string());
-    let code = cells.next()?;
-    if !is_code(&code) {
+        .map(str::trim);
+    let code = cells.next()?.trim_matches('`');
+    if !is_code(code) {
         return None;
     }
     let meaning = cells.next().unwrap_or_default();
     let next = cells.next().unwrap_or_default();
     Some(Entry {
-        code,
-        meaning,
-        next,
+        code: code.to_string(),
+        meaning: meaning.to_string(),
+        next: next.to_string(),
     })
 }
 
@@ -84,9 +84,18 @@ mod tests {
     #[test]
     fn every_reference_code_is_findable() {
         let mut seen = 0;
-        for entry in entries() {
-            let found = lookup(&entry.code).unwrap();
-            assert_eq!(found.meaning, entry.meaning);
+        for line in CONFIG_ERRORS.lines() {
+            let Some(row) = line.trim().strip_prefix('|') else {
+                continue;
+            };
+            let mut cells = row.split('|').map(str::trim);
+            let code = cells.next().unwrap().trim_matches('`');
+            if !code.starts_with("E-") {
+                continue;
+            }
+            let found = lookup(code).unwrap();
+            assert_eq!(found.meaning, cells.next().unwrap(), "{code}");
+            assert_eq!(found.next, cells.next().unwrap_or_default(), "{code}");
             seen += 1;
         }
         assert!(seen > 30, "expected the reference to list codes");
