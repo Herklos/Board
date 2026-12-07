@@ -63,6 +63,7 @@ jobs:
       - name: Check workflows and Rust
         run: |
           bash scripts/check-workflows.sh
+          bash scripts/test-check-workflows.sh
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy -p hboard --all-targets --features failpoints --locked -- -D warnings

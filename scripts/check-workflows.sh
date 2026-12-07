@@ -22,19 +22,19 @@ for workflow in "$@"; do
             print FILENAME ":" FNR ": " message > "/dev/stderr"
             bad = 1
         }
-        function check_secrets(value, references_only, suffix) {
+        function check_secrets(value, token_start) {
             while (match(tolower(value), /(^|[^a-z0-9_])secrets([^a-z0-9_]|$)/)) {
-                suffix = substr(value, RSTART + RLENGTH - 1)
-                if ((!references_only || suffix ~ /^[[:space:]]*[.[]/) &&
-                    suffix !~ /^[[:space:]]*\.[[:space:]]*GITHUB_TOKEN([^A-Za-z0-9_]|$)/ &&
-                    suffix !~ /^[[:space:]]*\[[[:space:]]*("GITHUB_TOKEN"|\047GITHUB_TOKEN\047)[[:space:]]*\]/) {
+                token_start = RSTART + (substr(value, RSTART, 1) !~ /[A-Za-z0-9_]/)
+                value = substr(value, token_start)
+                if (value !~ /^secrets\.GITHUB_TOKEN([^A-Za-z0-9_]|$)/) {
                     fail("only secrets.GITHUB_TOKEN is permitted")
-                    return 0
+                    return
                 }
-                value = suffix
+                value = substr(value, length("secrets.GITHUB_TOKEN") + 1)
             }
-            return 1
         }
+        # Scan the workflow text directly, including folded scalars and bare conditions.
+        { check_secrets($0) }
         /^[[:space:]]*(#|$)/ { next }
         {
             line = $0
@@ -53,22 +53,6 @@ for workflow in "$@"; do
                     fail("uses must pin an action to a full commit SHA")
                 }
             }
-            # An if condition can use the context without expression delimiters.
-            secrets_ok = check_secrets(line, 1)
-            expression = expression " " $0
-            while (match(expression, /\$\{\{/)) {
-                expression = substr(expression, RSTART + RLENGTH)
-                # Single-quoted strings may contain braces. Two adjacent quoted
-                # segments also cover an escaped single quote inside a string.
-                if (!match(expression, /^([^\047}]|\047[^\047]*\047|})*\}\}/)) {
-                    expression = "${{" expression
-                    break
-                }
-                value = substr(expression, 1, RLENGTH)
-                expression = substr(expression, RLENGTH + 1)
-                if (secrets_ok) check_secrets(value)
-            }
-            if (expression !~ /\$\{\{/) expression = ""
             if (line !~ /^ /) {
                 jobs = (line ~ /^jobs:[[:space:]]*$/)
                 job = ""
