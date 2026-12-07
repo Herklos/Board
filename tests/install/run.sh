@@ -15,7 +15,7 @@ home_counts() {
     for path in .local Library/LaunchAgents .config/systemd .codex; do
         printf '%s ' "$path"
         if [[ -d "$real_home/$path" ]]; then
-            find "$real_home/$path" -print | wc -l
+            find "$real_home/$path" -name "*hboard*" -print | wc -l
         else
             printf 'absent\n'
         fi
