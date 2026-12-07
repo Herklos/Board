@@ -2,7 +2,7 @@
 
 Keep a changelog layout. The project is pre-release: `0.1.0-dev`.
 
-## [0.1.0-dev] - unreleased
+## [0.1.0] - 2026-12-07
 
 ### Phase C (config-driven engine, conformance, one real process)
 
