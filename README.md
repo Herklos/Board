@@ -107,7 +107,7 @@ hboard init        # writes .hboard/ (roles, teams, workflows, skills) and ~/.hb
 hboard validate    # checks project and daemon configuration; exits non-zero on failure
 ```
 
-Validation rejects unknown keys in project files such as `roles.yaml`. Run
+Validation rejects unknown keys in project files such as the roles configuration. Run
 `hboard validate` before any restart after an upgrade; see the
 [configuration migration guide](docs/CONFIG_MIGRATION.md).
 
