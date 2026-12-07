@@ -322,7 +322,11 @@ fn repo_configs_validate() {
 #[test]
 fn inheritance_configuration_reports_each_invalid_rule() {
     use hboard_core::config::daemon::DaemonConfig;
-    let path = std::env::temp_dir().join(format!("hboard-wo24-config-{}.yaml", std::process::id()));
+    let root = std::env::temp_dir().join(format!("hboard-wo24-config-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = RemoveConfigFixture(root.clone());
+    std::fs::create_dir(root.join(".hboard")).unwrap();
+    let path = root.join(".hboard/daemon.yaml");
     let project = |name: &str, rules: &str| {
         format!(
         "  - name: {name}\n    repo_path: .\n    trunk: main\n    adapter: sqlite\n    db_path: {name}.db\n{rules}"
@@ -363,7 +367,7 @@ fn inheritance_configuration_reports_each_invalid_rule() {
         .unwrap();
         let error = DaemonConfig::load(&path).unwrap_err();
         assert!(error.starts_with(&format!("E-CFG-{code}:")), "{error}");
-        assert!(error.contains(path.to_str().unwrap()), "{error}");
+        assert_daemon_diagnostic(&root, &path, &["validate"], &format!("E-CFG-{code}"));
     }
     std::fs::write(
         &path,
@@ -375,7 +379,85 @@ fn inheritance_configuration_reports_each_invalid_rule() {
     )
     .unwrap();
     DaemonConfig::load(&path).unwrap();
-    std::fs::remove_file(path).unwrap();
+}
+
+fn assert_daemon_diagnostic(
+    home: &std::path::Path,
+    path: &std::path::Path,
+    args: &[&str],
+    code: &str,
+) {
+    let project = home.join("project");
+    std::fs::create_dir_all(project.join(".hboard")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(args)
+        .current_dir(project)
+        .env("HOME", home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = stderr
+        .lines()
+        .find(|line| line.contains(code))
+        .unwrap_or_else(|| panic!("{args:?}: {stderr}"));
+    assert!(
+        !output.status.success(),
+        "{args:?} accepted {code}: {stderr}"
+    );
+    assert_eq!(
+        line.matches(path.to_str().unwrap()).count(),
+        1,
+        "{args:?}: {line}"
+    );
+    assert_eq!(line.matches("daemon.yaml").count(), 1, "{args:?}: {line}");
+}
+
+#[test]
+fn validate_prints_daemon_loader_paths_once() {
+    let root = std::env::temp_dir().join(format!("hboard-config-path-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = RemoveConfigFixture(root.clone());
+    std::fs::create_dir(root.join(".hboard")).unwrap();
+    let path = root.join(".hboard/daemon.yaml");
+    for (yaml, code) in [
+        (&b"typo: true\n"[..], "E-CFG-082"),
+        (&b"\xff"[..], "E-CFG-001"),
+        (&b"listen: [unclosed\n"[..], "E-CFG-002"),
+    ] {
+        std::fs::write(&path, yaml).unwrap();
+        assert_daemon_diagnostic(&root, &path, &["validate"], code);
+    }
+}
+
+#[test]
+fn offline_commands_do_not_repeat_the_daemon_filename() {
+    let root =
+        std::env::temp_dir().join(format!("hboard-offline-config-path-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = RemoveConfigFixture(root.clone());
+    std::fs::create_dir(root.join(".hboard")).unwrap();
+    let path = root.join(".hboard/daemon.yaml");
+    std::fs::write(&path, "typo: true\n").unwrap();
+    for args in [
+        &["daemon", "--check"][..],
+        &["export", "--out", "snapshot.json"],
+        &["export", "evals", "--domain", "default"],
+        &["backup", "--out", "backup.db"],
+        &["restore", "--project", "default", "--from", "backup.db"],
+        &["mirror", "status"],
+        &[
+            "tokens",
+            "export",
+            "--project",
+            "default",
+            "--format",
+            "json",
+        ],
+    ] {
+        assert_daemon_diagnostic(&root, &path, args, "E-CFG-082");
+    }
 }
 
 struct RemoveConfigFixture(std::path::PathBuf);

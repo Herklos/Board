@@ -331,8 +331,7 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
                 include_papercuts,
             }) => cmd_export_evals(&domain, since.as_deref(), include_papercuts)?,
             None => {
-                let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-                    .map_err(|e| format!("daemon.yaml: {e}"))?;
+                let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
                 let projects = daemon_projects(&cfg);
                 let names: Vec<&str> = projects.iter().map(|p| p.name.as_str()).collect();
                 let name = hboard::report::select_project(&names, project.as_deref())?;
@@ -350,8 +349,7 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Devices { action, url } => cmd_devices(action, url.as_deref()).await?,
         Commands::Backup { project, all, out } => {
-            let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-                .map_err(|e| format!("daemon.yaml: {e}"))?;
+            let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
             if all {
                 return backup_all(&cfg, std::path::Path::new(&out));
             }
@@ -439,8 +437,7 @@ fn cmd_export_evals(
     use std::io::Write as _;
 
     let since = since.map(hboard::export::evals_since).transpose()?;
-    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
     let mut projects = Vec::new();
     for project in daemon_projects(&cfg) {
         let board = config::workflows::BoardConfig::load_with_library(
@@ -496,8 +493,7 @@ fn cmd_export(
     out: &str,
     since: Option<i64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
     let p = daemon_projects(&cfg)
         .into_iter()
         .find(|p| p.name == project)
@@ -943,8 +939,11 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let daemon_err = match daemon.as_ref() {
+        // Loader diagnostics already name the file (and sometimes the line).
         Err(error) => Some(error.clone()),
-        Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg)).err(),
+        Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg))
+            .err()
+            .map(|error| format!("{}: {error}", daemon_path.display())),
     };
     let routing = daemon.as_ref().map_or_else(
         |_| Vec::new(),
@@ -968,7 +967,7 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("{}:{}: {}", p.file, p.line, p.message);
         }
         if let Some(e) = daemon_err {
-            eprintln!("{}: {}", daemon_path.display(), e);
+            eprintln!("{e}");
         }
         std::process::exit(1);
     }
@@ -998,8 +997,7 @@ fn cmd_restore(
     from_mirror: Option<&str>,
     force: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
     let p = daemon_projects(&cfg)
         .into_iter()
         .find(|p| p.name == project)
@@ -1031,8 +1029,7 @@ fn cmd_restore(
 fn cmd_mirror(action: &MirrorAction) -> Result<(), Box<dyn std::error::Error>> {
     let home = home_dir();
     let data_dir = home.join(".hboard");
-    let cfg = config::DaemonConfig::load(&data_dir.join("daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let cfg = config::DaemonConfig::load(&data_dir.join("daemon.yaml"))?;
     let projects = daemon_projects(&cfg);
     let dbs: Vec<hboard::mirror::ProjectDb> = projects
         .iter()
@@ -1506,8 +1503,7 @@ fn direct_token_catalog(
     reason = "create, revoke, list, and rotate share one database path"
 )]
 fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
-    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
     let projects = daemon_projects(&cfg);
     let now = engine::clock::format_epoch(real_clock().now_epoch());
     match op {
