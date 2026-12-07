@@ -342,9 +342,20 @@ fn config_errors_reference_covers_every_code() {
         .iter()
         .filter(|code| !documented.contains(code.as_str()))
         .collect();
+    let cfg_count = codes
+        .iter()
+        .filter(|code| code.starts_with("E-CFG-"))
+        .count();
+    let doc_only_cfg: Vec<_> = documented
+        .iter()
+        .copied()
+        .filter(|code| code.starts_with("E-CFG-") && !codes.contains(*code))
+        .collect();
     assert!(
-        missing.is_empty(),
-        "missing from docs/CONFIG_ERRORS.md: {missing:?}"
+        missing.is_empty() && doc_only_cfg.is_empty() && cfg_count >= 30,
+        "missing from docs/CONFIG_ERRORS.md: {missing:?}; \
+         documented E-CFG codes missing from Rust sources: {doc_only_cfg:?}; \
+         found {cfg_count} E-CFG codes in Rust sources (expected at least 30)"
     );
 }
 

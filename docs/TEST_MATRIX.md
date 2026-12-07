@@ -309,7 +309,7 @@
 | PL-12 E-CFG-053 credential in the file, env name allowed | `credential_written_in_the_file`, `environment_variable_name_is_allowed` | pass |
 | PL-12 E-CFG-054 unknown content kind | `content_group_names_an_unknown_kind` | pass |
 | PL-12 E-CFG-055 type not built | `adapter_type_is_not_built` | pass |
-| PL-12: CONFIG_ERRORS.md covers every stable Rust source error code | crates/hboard-core/tests/config_errors.rs `config_errors_reference_covers_every_code` | pass |
+| PL-12: CONFIG_ERRORS.md covers every stable Rust source error code; every documented E-CFG code exists in Rust sources, which contain at least 30 distinct E-CFG codes | crates/hboard-core/tests/config_errors.rs `config_errors_reference_covers_every_code` | pass |
 | PL-13 outside edit drifts and canon excludes it | crates/hboard/tests/pl13_drift.rs `outside_edit_drifts_and_canon_excludes_it` | pass |
 | PL-13 adopt leaves approved content | `adopt_proposes_the_outside_text_and_leaves_approved_content` | pass |
 | PL-13 overwrite republishes and clears the flag | `overwrite_republishes_the_approved_revision_and_clears_the_flag` | pass |
