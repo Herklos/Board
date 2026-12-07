@@ -26,7 +26,7 @@ to load the WOFF2 assets. The vendor files come from IBM Plex commit
 
 ## Verify
 
-Run `bash app/scripts/ui-verify.sh` to build the bundle, run the Contract
+Run `bash app/scripts/ui-verify.sh` (add `-v` for step-by-step output) to build the bundle, run the Contract
 and Bun tests, check source storage and token contrast, scan bundle URLs,
 and run the packaged app in the installed Chrome against a mock daemon.
 See the [report](UI_REPORT.md) for the final test matrix and gaps.

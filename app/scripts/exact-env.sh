@@ -2,8 +2,8 @@
 app_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 exact_dir="$app_dir/.exact"
 export EXACT="$exact_dir" EXACT_FEEDBACK=0
-export CARGO_HOME="$exact_dir/.hboard-tooling/cargo"
-export RUSTUP_HOME="$exact_dir/.hboard-tooling/rustup"
+export CARGO_HOME="${CARGO_HOME:-$exact_dir/.hboard-tooling/cargo}"
+export RUSTUP_HOME="${RUSTUP_HOME:-$exact_dir/.hboard-tooling/rustup}"
 export PATH="$CARGO_HOME/bin:$PATH"
 export BUN_INSTALL_CACHE_DIR="$exact_dir/.hboard-tooling/bun-cache"
 export CHROME="${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
