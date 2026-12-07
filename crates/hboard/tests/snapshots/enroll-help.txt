@@ -15,5 +15,5 @@ Options:
       --rotate               Replace an existing token for this role/machine instead of exiting 4
       --env-file <ENV_FILE>  Write the env block to this file (mode 600) instead of printing it
       --json                 Print one JSON object instead of the env block
-      --shell <SHELL>        Shell of the printed environment lines: `bash` or `fish`. Defaults to fish when `$SHELL` ends in `fish`, otherwise bash
+      --shell <SHELL>        Shell for the printed environment loader: `bash`, `zsh`, or `fish`. Defaults to fish when `$SHELL` ends in `fish`, otherwise bash
   -h, --help                 Print help

@@ -1,0 +1,6 @@
+Clear the stop marker so a subsequent run can start
+
+Usage: resume
+
+Options:
+  -h, --help  Print help
