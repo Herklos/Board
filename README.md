@@ -238,9 +238,19 @@ answers at a loopback `HBOARD_URL` (`127.0.0.1`, `::1` or `localhost`) and
 
 ### 3b. File work
 
+A `coding-task` claims only after each cited spec row is approved. File the
+row, approve it in the web UI, then file the task with `--cited`.
+
 ```sh
-hboard file --kind task --title 'Ping endpoint' --criterion '[test] GET /ping returns 200' --workflow coding-task
+hboard file --kind spec_row --title 'Ping response' --criterion '[test] GET /ping returns 200' --workflow spec-change
+# Approve that spec row in the web UI (the open: URL printed above).
+hboard file --kind task --title 'Ping endpoint' --criterion '[test] GET /ping returns 200' --workflow coding-task --cited '<spec-row record id>'
 ```
+
+`claim_next` returns `{"step_id": null, "reason": ...}` when it claims nothing.
+`reason` is `blocked_by:<clause>` (for example `blocked_by:spec_rows_approved`),
+`no_team_match`, `awaiting_human_gate`, or `no_work`. It describes only the
+caller's role, project, and team.
 
 This posts to the daemon's `POST /v1/records` with the UI secret from
 `~/.hboard/ui-secret` (role tokens are refused on that endpoint). The same

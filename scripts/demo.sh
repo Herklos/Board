@@ -34,10 +34,12 @@ hboard up
 hboard enroll builder --machine laptop-a --harness claude-code --shell bash
 hboard enroll reviewer --machine laptop-b --harness codex --shell bash
 
-hboard file --kind task --title 'Demo: ping endpoint' --criterion '[test] GET /ping returns 200' --workflow coding-task
-hboard file --kind spec_row --title 'Demo: rate limit' --criterion '[test] 429 after 100 req/s' --workflow spec-change
-echo "Filed both items. Gate approvals show up on the needs-you list after you log in."
-echo "The same form is on the board page as 'New item'."
+spec_out="$(hboard file --kind spec_row --title 'Demo: rate limit' --criterion '[test] 429 after 100 req/s' --workflow spec-change)"
+printf '%s\n' "$spec_out"
+spec_id="$(printf '%s\n' "$spec_out" | awk '/^record: /{print $2}')"
+echo "Approve $spec_id in the web UI (the open: URL above) before the task can be claimed."
+hboard file --kind task --title 'Demo: ping endpoint' --criterion '[test] GET /ping returns 200' --workflow coding-task --cited "$spec_id"
+echo "Filed the spec row and a task that cites it. The same form is on the board page as 'New item'."
 
 echo ""
 echo "Builder on Claude Code:  (cd $work && hboard launch builder --harness claude-code)"
