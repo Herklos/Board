@@ -2195,3 +2195,10 @@ return this success result with `blocked_by:<clause>`; a client that tested
 for those errors sees `step_id: null` instead. Second, `no_team_match` tells
 the caller that work for its role exists in another team of the same project
 and in domains it holds; it reveals nothing about other projects or domains.
+
+## DN-372 — Resume clears the runner stop marker
+
+`hboard runner resume` clears the persistent stop marker after the previous
+runner has exited. It is idempotent and does not launch a process. `run`
+remains the explicit foreground launch command and honors the stop marker,
+including when a supervisor attempts to restart the runner.

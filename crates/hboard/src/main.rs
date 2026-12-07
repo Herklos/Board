@@ -101,6 +101,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(action) = action {
                 runner.arg(match action {
                     hboard::cli::RunnerAction::Stop => "stop",
+                    hboard::cli::RunnerAction::Resume => "resume",
                     hboard::cli::RunnerAction::Run => "run",
                 });
             }

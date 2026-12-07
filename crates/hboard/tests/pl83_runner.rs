@@ -114,7 +114,28 @@ fn runner_stop_command_and_canary_diagnostic() {
     let stopped = runner().arg("stop").output().unwrap();
     assert!(stopped.status.success());
     assert_eq!(stopped.stderr, empty);
-    assert_eq!(stopped.stdout, empty);
-    assert!(config_dir.join("runner/runner.stop").is_file());
+    let marker = config_dir.join("runner/runner.stop");
+    assert_eq!(
+        String::from_utf8(stopped.stdout).unwrap().trim(),
+        format!("Stop requested; marker: {}", marker.display())
+    );
+    assert!(marker.is_file());
+    let paused = runner().arg("run").output().unwrap();
+    assert!(paused.status.success());
+    assert_eq!(
+        String::from_utf8(paused.stdout).unwrap().trim(),
+        format!(
+            "Stop marker present: remove {} or run hboard runner resume",
+            marker.display()
+        )
+    );
+    for message in ["Stop marker cleared", "No stop marker present"] {
+        let resumed = runner().arg("resume").output().unwrap();
+        assert!(resumed.status.success());
+        assert!(String::from_utf8(resumed.stdout)
+            .unwrap()
+            .starts_with(message));
+        assert!(!marker.exists());
+    }
     std::fs::remove_dir_all(home).unwrap();
 }

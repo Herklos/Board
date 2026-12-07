@@ -374,6 +374,8 @@ pub enum RunnerAction {
     Run,
     /// Create the persistent runner stop marker.
     Stop,
+    /// Clear the stop marker so a subsequent run can start.
+    Resume,
 }
 
 /// `mirror` subcommands.

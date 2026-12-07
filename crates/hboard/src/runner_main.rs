@@ -62,13 +62,44 @@ fn execute() -> io::Result<()> {
         }
         std::process::exit(hboard::doctor::exit_code(&checks));
     }
+    let marker = root.join("runner/runner.stop");
     if action.as_deref().is_some_and(|arg| arg == "stop") {
-        return runner::request_stop(&root);
+        runner::request_stop(&root)?;
+        return writeln!(
+            io::stdout().lock(),
+            "Stop requested; marker: {}",
+            marker.display()
+        );
+    }
+    if action.as_deref().is_some_and(|arg| arg == "resume") {
+        let removed = clear_stop_marker(&root, &marker)?;
+        let message = if removed {
+            "Stop marker cleared"
+        } else {
+            "No stop marker present"
+        };
+        return writeln!(
+            io::stdout().lock(),
+            "{message}: {}; run hboard runner run to start",
+            marker.display()
+        );
+    }
+    let run = action.as_deref().is_some_and(|arg| arg == "run");
+    if run
+        && marker
+            .try_exists()
+            .map_err(|_redacted| io::Error::other("E-RUN-053"))?
+    {
+        return writeln!(
+            io::stdout().lock(),
+            "Stop marker present: remove {} or run hboard runner resume",
+            marker.display()
+        );
     }
     let path = root.join("runner.yaml");
     configuration(&path)?;
     let plan = runner::config::load(&path)?;
-    if action.as_deref().is_some_and(|arg| arg == "run") {
+    if run {
         return runner::drive::run(root, plan);
     }
     let queue = plan.queue.ok_or_else(|| io::Error::other("E-RUN-011"))?;
@@ -97,8 +128,43 @@ fn execute() -> io::Result<()> {
     Ok(())
 }
 
+fn clear_stop_marker(root: &std::path::Path, marker: &std::path::Path) -> io::Result<bool> {
+    if !marker
+        .try_exists()
+        .map_err(|_redacted| io::Error::other("E-RUN-053"))?
+    {
+        return Ok(false);
+    }
+    let _owner = runner::OwnerRun::acquire(root.into())
+        .map_err(|_redacted| io::Error::other("E-RUN-052"))?;
+    match std::fs::remove_file(marker) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(io::Error::other("E-RUN-053")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resume_waits_for_owner_and_is_idempotent() {
+        let root = std::env::temp_dir().join(format!("hboard-resume-{}", rand::random::<u64>()));
+        let marker = root.join("runner/runner.stop");
+        let owner = super::runner::OwnerRun::acquire(root.clone()).unwrap();
+        super::runner::request_stop(&root).unwrap();
+        assert_eq!(
+            super::clear_stop_marker(&root, &marker)
+                .unwrap_err()
+                .to_string(),
+            "E-RUN-052"
+        );
+        assert!(marker.is_file());
+        drop(owner);
+        assert!(super::clear_stop_marker(&root, &marker).unwrap());
+        assert!(!super::clear_stop_marker(&root, &marker).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn missing_configuration_names_expected_file() {
         let path = std::env::temp_dir().join(format!("missing-runner-{}.yaml", std::process::id()));
