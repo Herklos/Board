@@ -21,7 +21,7 @@
 
 ## Install
 
-Release archives are available for macOS (arm64 and x86_64) and Linux (x86_64 and aarch64). The Linux archives are built on Ubuntu 22.04 and require glibc 2.35 or later and OpenSSL 3 (`libssl.so.3`). Ubuntu 20.04 and Debian 11 do not meet those requirements.
+Release archives are available for macOS (arm64 and x86_64) and Linux (x86_64 and aarch64). The Linux archives are built on Ubuntu 22.04 and require glibc 2.34 or later (built and smoke-tested on glibc 2.35) and OpenSSL 3 (`libssl.so.3`). Ubuntu 20.04 and Debian 11 do not meet those requirements.
 
 The OpenCode runner adapter inspects processes with `ps` and `lsof`. Both must be installed for its crash recovery to work; without `lsof` recovery refuses to run rather than guess.
 

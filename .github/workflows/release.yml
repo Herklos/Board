@@ -60,10 +60,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Install process inspection tools
+      - name: Install process inspection tools and fish
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends lsof procps
+          sudo apt-get install -y --no-install-recommends lsof procps fish
       - name: Check workflows and Rust
         run: |
           bash scripts/check-workflows.sh
