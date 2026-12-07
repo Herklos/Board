@@ -155,13 +155,14 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
                 .status()?;
             std::process::exit(status.code().unwrap_or(1));
         }
-        Commands::Mcp { env_file } => match env_file {
-            Some(path) => mcp_env::run(&path).await?,
-            None => {
+        Commands::Mcp { env_file } => {
+            if let Some(path) = env_file {
+                mcp_env::run(&path).await?;
+            } else {
                 let url = hboard::up::resolve_url(None)?;
                 hboard_mcp::run_shim_at(&url).await?;
             }
-        },
+        }
         Commands::Hook { action, harness } => {
             let code = hboard::hook::run(action, &harness).await;
             std::process::exit(code);
