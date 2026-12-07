@@ -47,6 +47,39 @@ fn doctor(binary: &std::path::Path, home: &std::path::Path) -> std::process::Out
 }
 
 #[test]
+fn doctor_before_first_up_reports_warnings_without_failure() {
+    let home = std::env::temp_dir().join(format!("hboard-doctor-pre-up-{}", rand::random::<u64>()));
+    let cwd = home.join("project");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let binary = env!("CARGO_BIN_EXE_hboard");
+    let invoke = |args: &[&str]| {
+        Command::new(binary)
+            .args(args)
+            .env("HOME", &home)
+            .env_remove("HBOARD_URL")
+            .current_dir(&cwd)
+            .output()
+            .unwrap()
+    };
+    let init = invoke(&["init"]);
+    assert!(init.status.success());
+    let output = invoke(&["doctor", "--json"]);
+    std::fs::remove_dir_all(home).unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(rows.iter().any(|row| row["level"] == "warn"
+        && row["subject"]
+            .as_str()
+            .unwrap()
+            .starts_with("ui-secret missing")));
+}
+
+#[test]
 fn doctor_warns_when_sibling_report_is_unusable() {
     let home = std::env::temp_dir().join(format!("hboard-runner-report-{}", rand::random::<u64>()));
     std::fs::create_dir(&home).unwrap();

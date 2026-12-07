@@ -122,8 +122,9 @@ fn execute() -> io::Result<()> {
         counts.push((key.project.clone(), key.role.clone(), count));
     }
     let mut output = io::stdout().lock();
+    writeln!(output, "PROJECT\tROLE\tCLAIMABLE")?;
     for (project, role, count) in counts {
-        writeln!(output, "{project}/{role}: {count}")?;
+        writeln!(output, "{project}\t{role}\t{count}")?;
     }
     Ok(())
 }

@@ -202,10 +202,6 @@ fn problems(stdout: &str) -> Vec<&str> {
         .collect()
 }
 
-fn placeholder_exit() -> i32 {
-    i32::from(env!("HB_APP_SOURCE") == "placeholder")
-}
-
 const SETTINGS_MISMATCH: &str =
     "does not match roles.yaml -- remove the file and re-run hboard enroll";
 const CODEX_MISMATCH: &str = "does not match the hooks hboard enroll writes -- remove the hboard hook handlers from the file and re-run hboard enroll";
@@ -218,7 +214,7 @@ fn assert_only_mismatch(setup: &Setup, path: &Path, mismatch: &str) {
         path.display()
     );
     assert_eq!(problems(&stdout), vec![expected.as_str()], "{stdout}");
-    assert_eq!(code, Some(1), "a warning, never a failure: {stdout}");
+    assert_eq!(code, Some(0), "a warning, never a failure: {stdout}");
     std::fs::remove_dir_all(&setup.home).unwrap();
 }
 
@@ -258,7 +254,7 @@ fn enrolled_claude_code_and_codex_have_no_harness_warning() {
         .is_some());
     let (code, stdout) = doctor(&setup);
     assert!(problems(&stdout).is_empty(), "{stdout}");
-    assert_eq!(code, Some(placeholder_exit()), "{stdout}");
+    assert_eq!(code, Some(0), "{stdout}");
     for file in [
         setup.harness("builder.settings.json"),
         setup.harness("reviewer.toml"),
@@ -295,7 +291,7 @@ fn settings_without_hooks_compare_without_hooks() {
     });
     let (code, stdout) = doctor(&setup);
     assert!(problems(&stdout).is_empty(), "{stdout}");
-    assert_eq!(code, Some(placeholder_exit()), "{stdout}");
+    assert_eq!(code, Some(0), "{stdout}");
     assert!(
         stdout.contains(&format!(
             "ok project default: harness {} matches roles.yaml",
@@ -386,6 +382,6 @@ fn user_codex_hook_added_after_enroll_is_not_a_warning() {
     });
     let (code, stdout) = doctor(&setup);
     assert!(problems(&stdout).is_empty(), "{stdout}");
-    assert_eq!(code, Some(placeholder_exit()), "{stdout}");
+    assert_eq!(code, Some(0), "{stdout}");
     std::fs::remove_dir_all(&setup.home).unwrap();
 }

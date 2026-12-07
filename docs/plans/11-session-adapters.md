@@ -418,3 +418,8 @@ verifiable credential cleanup. Restart recovery has not been tested.
 - Whether Anthropic accepts T3 Code's statement that it is within the terms. The legal page says an end user signing in to unmodified Claude Code is fine; it does not name T3.
 - Whether ACP's Streamable HTTP transport, still a draft, will matter. (OpenCode's server, events and MCP configuration: see the next section.)
 - Whether Codex has an equivalent of `/loop` or `/goal`.
+
+`hboard runner` lists the `PROJECT`, `ROLE`, and `CLAIMABLE` columns.
+Both `hboard doctor` and `hboard-runner doctor` exit 0 for `ok`,
+`info`, and `warn` checks; any `fail` check raises the exit code to 2.
+Warnings remain visible in text and JSON, including before the first `hboard up`.
