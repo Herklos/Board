@@ -626,11 +626,16 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
     }
     match start_background(&home).await? {
         Started::Failed(code) => Ok(code),
-        Started::Running { url, pid, bound } => {
+        Started::Running {
+            url,
+            pid,
+            bound,
+            started,
+        } => {
             print_up_display(&UpView {
                 url: &url,
                 pid: Some(pid),
-                started: true,
+                started,
                 version,
                 json,
                 home: &home,
@@ -644,11 +649,13 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
 
 /// A daemon this process started, or a start that already printed its failure.
 enum Started {
-    /// Bound address, the URL to print, and the child pid.
+    /// Bound address and the daemon pid. `started` is false when this
+    /// process lost the database lock and attached to the daemon that won it.
     Running {
         url: String,
         pid: u32,
         bound: String,
+        started: bool,
     },
     /// Exit code. The failure line is already on stderr.
     Failed(i32),
@@ -689,6 +696,14 @@ async fn start_background(home: &std::path::Path) -> Result<Started, Box<dyn std
     let start = std::time::Instant::now();
     let addr = loop {
         if let Some(st) = child.try_wait()? {
+            // The child lost the database lock after this process had already
+            // spawned it. The winner may still be starting; attach to it
+            // instead of reporting that child's exit as a failed `up`.
+            if st.code() == Some(3) {
+                if let Some(attached) = wait_for_database_owner(home, &log_path, log_len).await {
+                    return Ok(attached);
+                }
+            }
             eprintln!(
                 "daemon exited with {:?} before listening; last log lines:\n{}",
                 st.code(),
@@ -717,6 +732,55 @@ async fn start_background(home: &std::path::Path) -> Result<Started, Box<dyn std
         url: format!("http://{addr}"),
         pid: child.id(),
         bound: addr,
+        started: true,
+    })
+}
+
+/// Poll until the daemon that holds the database lock is listening.
+///
+/// A concurrent `hboard up` can spawn a child that exits 3 because another
+/// child already holds `*.db.lock`. That winner publishes `daemon.addr` and
+/// a `listening on` line only after migrations, so the loser has to wait.
+async fn wait_for_database_owner(
+    home: &std::path::Path,
+    log_path: &std::path::Path,
+    log_len: u64,
+) -> Option<Started> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(found) = database_owner(home, log_path, log_len) {
+            return Some(found);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+fn database_owner(
+    home: &std::path::Path,
+    log_path: &std::path::Path,
+    log_len: u64,
+) -> Option<Started> {
+    let pid = lock_pid(home)?;
+    if !hboard::first_run::pid_alive(pid) {
+        return None;
+    }
+    let from_log = std::fs::read(log_path)
+        .ok()
+        .and_then(|bytes| scan_new_listening(&bytes, log_len));
+    let bound = from_log.clone().or_else(|| bound_from_addr_file(home))?;
+    // A line appended during this start is the winner. A pre-existing
+    // daemon.addr is trusted only once that address accepts a connection.
+    if from_log.is_none() && !hboard::up::url_answers(&format!("http://{bound}")) {
+        return None;
+    }
+    Some(Started::Running {
+        url: format!("http://{bound}"),
+        pid,
+        bound,
+        started: false,
     })
 }
 
