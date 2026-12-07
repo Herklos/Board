@@ -12,11 +12,16 @@
 
 **v0, under active development.** Open gaps: [`docs/KNOWN_GAPS.md`](docs/KNOWN_GAPS.md). The engine, shim, daemon, and web app (served at `/app/`) are tested. A real two-machine Claude Code and Codex run is the next milestone ([`docs/FIELD_TEST.md`](docs/FIELD_TEST.md)).
 
-You already run agent sessions on several machines. HBoard is what they report to. It does not start those sessions and holds no provider credentials. A session joins, calls `claim_next`, works, and calls `submit`. Nothing is pushed into a session you did not open. The builder cannot verify itself, and one model family cannot sign off on the same family. Roles, flows, loops, and guards live in `.hboard/*.yaml`. Each run stays pinned to the workflow snapshot it started with. Approvals exist only in the web UI behind a secret cookie. One writer (the daemon) commits every move in one SQLite transaction, with idempotency keys, leases, and a sweeper.
+- You already run agent sessions on several machines. HBoard is what they report to. It does not start those sessions and holds no provider credentials.
+- Pull, not push. A session joins, calls `claim_next`, works, and calls `submit`. Nothing is pushed into a session you did not open.
+- An independent verifier from a different model family checks the work. The builder cannot verify itself, and one model family cannot sign off on the same family.
+- Humans approve from the web UI behind a secret cookie. Agents cannot.
+- Workflows are YAML. Roles, flows, loops, and guards live in `.hboard/*.yaml`. Each run stays pinned to the workflow snapshot it started with.
+- Built for restarts: one writer (the daemon) commits every move in one SQLite transaction, with idempotency keys, leases, and a sweeper.
 
 ## Quickstart (60 seconds)
 
-Prerequisites: the pinned Rust toolchain, `git`, a C compiler (SQLite is bundled), and Bun **1.4.2** on `PATH`, at `$HOME/.bun-1.4.2/bin/bun`, or in `BUN`. Allow roughly 2.8 GB for `app/.exact` on a fresh install. Details: [`app/README.md`](app/README.md).
+Prerequisites: the pinned Rust toolchain, `git`, a C compiler (SQLite is bundled), and Bun **1.4.2** on `PATH`, at `$HOME/.bun-1.4.2/bin/bun`, or in `BUN`. Details: [`app/docs/UI.md`](app/docs/UI.md).
 
 The UI is embedded when Cargo builds the binary. Build it first. Without `app/dist/index.html` the binary embeds a placeholder that says the app was not built. `hboard doctor` and `hboard status` warn about that.
 
@@ -175,7 +180,7 @@ Enroll also prints a launch command. `hboard launch` reads the private file and 
 
 `--env-file agent.env` writes the same assignments to that path (mode 600). `--json` returns `env_file` instead of a token, and no launch command. `--env-file` does not combine with `--all`. Enrolling a role and machine that already has a token exits 4 and hints `--rotate`. With `--rotate` the old token is replaced and refused on its next call. With no daemon, enroll exits 2 and says `start it with: hboard up`.
 
-`hboard token create`, `revoke`, `list`, and `rotate` call the daemon's owner routes when one answers (`POST /v1/owner/tokens`, `GET /v1/owner/tokens`, `POST /v1/owner/tokens/revoke`, `POST /v1/owner/tokens/rotate`). A role token on those routes gets `wrong_credential`. With no daemon, or with `--direct`, they use the database and emit one `{"event":"direct_db"}` line on stderr. The list returns role, machine, project, created, last seen, and revoked. Never a token, never a hash.
+`hboard token create`, `revoke`, `list`, and `rotate` call the daemon's owner routes when one answers (`POST /v1/owner/tokens`, `GET /v1/owner/tokens`, `POST /v1/owner/tokens/revoke`, `POST /v1/owner/tokens/rotate`). A role token on those routes gets `wrong_credential`. With no daemon, or with `--direct`, they use the database and emit one `{"event":"direct_db"}` line on stderr. `hboard token list` prints one line per active token: `id`, `role`, `machine`, `project`, `last_seen`. Revoked rows are omitted. The owner API JSON from `GET /v1/owner/tokens` also includes `created` and `revoked`. Never a token, never a hash.
 
 With `HBOARD_AUTOSTART=1`, `hboard mcp` starts the daemon when nothing answers at a loopback `HBOARD_URL` (`127.0.0.1`, `::1`, or `localhost`) and `~/.hboard/daemon.yaml` exists. One stderr line: `hboard: started daemon at <url>`. Stdout stays MCP.
 
@@ -332,7 +337,9 @@ A `-` means no path applies. Families: `E-CFG` (configuration), `E-CLI` (the com
 
 ### URLs, ports, reachability
 
-Resolution order for `up`, `enroll`, `status`, `file`, and `token`: `--url`, then `HBOARD_URL`, then `daemon.addr` if that address answers, then `listen` from `~/.hboard/daemon.yaml`, then `http://127.0.0.1:7878`.
+Commands that take `--url` (`status`, `file`, `pair`, `devices`, `questions`, `usage`, `validator-metrics`) resolve the daemon as `--url`, then `HBOARD_URL`, then `daemon.addr` if that address answers, then `listen` from `~/.hboard/daemon.yaml`, then `http://127.0.0.1:7878`.
+
+`up`, `enroll`, and `token` have no `--url`. They resolve `HBOARD_URL`, then `daemon.addr` if that address answers, then `listen` from `~/.hboard/daemon.yaml`, then `http://127.0.0.1:7878`.
 
 The daemon binds to `127.0.0.1` by default. Put it on a tailnet and set `listen` yourself. Do not expose it to the internet. A wildcard `listen` (`0.0.0.0` or `::`) needs `listen_all_interfaces: true`. `hboard up` never prints `http://0.0.0.0:...`. With no `public_url` it prints a next line asking you to set `public_url` to the address other devices use. `hboard doctor` warns about the same. Non-loopback, non-tailnet peers are refused before use (`100.64.0.0/10` and `fd7a:115c:a1e0::/48` are the tailnet ranges). Five failed logins from one address within a minute get `429`. An `https` `public_url` sets `Secure` on the UI cookie, and that host is accepted by the Origin check.
 
@@ -368,7 +375,7 @@ Crash tests inject a named failpoint and kill the process mid-write. Build with 
 
 `bash scripts/release.sh` (or `fish scripts/release.fish`) builds the UI (`bash app/scripts/setup.sh`, then `bash app/scripts/build.sh`), then both release binaries. It stops if `app/dist/index.html` is missing or the binary still embeds the placeholder. The archive lands in `dist-release/` (gitignored).
 
-`bash scripts/install.sh` (or `fish scripts/install.fish`) checks `SHA256SUMS`, installs matching `hboard` and `hboard-runner` side by side in `~/.local/bin` unless you pass `--prefix`, and installs a user-level service for the daemon only. Pass `--project-dir` for the service working directory. Uninstall (`bash scripts/uninstall.sh` or `fish scripts/uninstall.fish`) removes both executables and leaves `~/.hboard`, including runner configuration, untouched. The scripts do not use sudo or the network. Publishing stays an owner action ([`docs/RELEASE.md`](docs/RELEASE.md)).
+`bash scripts/install.sh --project-dir <repo> <release-dir-or.tar.gz>` (or `fish scripts/install.fish` with the same arguments) checks `SHA256SUMS`, installs matching `hboard` and `hboard-runner` side by side in `~/.local/bin` unless you pass `--prefix`, and installs a user-level service for the daemon only. Both `--project-dir` (the service working directory) and the release argument (an unpacked release directory or a `.tar.gz`) are required. Uninstall (`bash scripts/uninstall.sh` or `fish scripts/uninstall.fish`) removes both executables and leaves `~/.hboard`, including runner configuration, untouched. The scripts do not use sudo or the network. Publishing stays an owner action ([`docs/RELEASE.md`](docs/RELEASE.md)).
 
 Service files: `packaging/hboard.service` and `packaging/dev.hboard.daemon.plist`.
 
