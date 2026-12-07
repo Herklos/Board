@@ -1,6 +1,6 @@
 # Changelog
 
-Keep a changelog layout. The project is pre-release: `0.1.0-dev`.
+Keep a changelog layout. Versions before 1.0 may change behavior between releases.
 
 ## [0.1.0] - 2026-12-07
 
@@ -14,3 +14,11 @@ Keep a changelog layout. The project is pre-release: `0.1.0-dev`.
 - Release CI builds and attests archives for macOS and Linux on both supported architectures and publishes them with SHA-256 checksums.
 - A curl installer installs the CLI and runner together, optionally sets up a user service, and supports updates, executable rollback, and uninstall.
 - MIT licence and third-party notices for bundled components.
+
+### Known limitations
+
+- Releases are not signed or notarized for macOS. Archives carry SHA-256 checksums and build provenance attestations.
+- The Linux systemd service has not been exercised on a real host. The macOS launchd service has.
+- The ACP adapter has been exercised against one real agent (OpenCode). Claude and Codex over ACP are not verified.
+- OpenCode runner recovery needs `ps` (procps) and `lsof` on the host.
+- The full list of open items is in [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
