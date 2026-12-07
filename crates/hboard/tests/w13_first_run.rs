@@ -580,6 +580,14 @@ fn empty_roles_names_the_file() {
 }
 
 #[test]
+fn demo_stop_refuses_an_unmarked_home() {
+    let layout = Layout::new("not-a-demo");
+    let out = layout.run(&["demo", "stop", "--home", "."]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("not an isolated demo home"));
+}
+
+#[test]
 fn status_before_first_start_points_to_up() {
     let layout = Layout::new("never-started");
     let out = layout.run(&["status", "--url", "http://127.0.0.1:0"]);

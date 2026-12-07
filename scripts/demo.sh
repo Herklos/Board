@@ -2,6 +2,7 @@
 # Bash twin of scripts/demo.fish.
 # The token is printed once by hboard enroll. This script does not print it again.
 set -euo pipefail
+unset HBOARD_URL HBOARD_TOKEN
 
 work="$(mktemp -d /tmp/hboard-demo-XXXXXX)"
 export HOME="$work/home"
@@ -10,6 +11,7 @@ echo "Demo project: $work (isolated HOME: $HOME)"
 
 cd "$work"
 hboard init
+touch "$HOME/.hboard/demo-home"
 echo ">> hboard validate:"
 hboard validate
 
@@ -41,4 +43,5 @@ echo ""
 echo "Builder on Claude Code:  (cd $work && hboard launch builder --harness claude-code)"
 echo "Reviewer on Codex:       (cd $work && hboard launch reviewer --harness codex)"
 echo "Reverse pairing: enroll builder --harness codex and reviewer --harness claude-code, then hboard launch."
-echo "Stop the daemon with: hboard stop"
+printf 'Stop the demo daemon with: env -u HBOARD_URL -u HBOARD_TOKEN HOME=%q hboard stop\n' "$HOME"
+printf 'Or run: hboard demo stop --home %q\n' "$HOME"

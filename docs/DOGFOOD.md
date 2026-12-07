@@ -10,6 +10,8 @@ Pairing A enrolls every role for Claude Code and prints bash. Pairing B enrolls 
 
 After filing a record, `hboard file` prints an `open:` link using the same daemon URL as the filing request.
 
+To stop the Bash demo, run `hboard demo stop --home PATH` with the isolated home printed by the script. The command refuses unmarked homes and ignores ambient daemon URL and token overrides.
+
 ```
 ## init and validate
 

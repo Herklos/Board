@@ -117,6 +117,12 @@ pub enum Commands {
     /// Stop the running daemon after proving it is this user's hboard.
     /// A no-op (exit 0) when nothing is listening.
     Stop,
+    /// Manage an isolated demo daemon.
+    Demo {
+        /// Demo operation to perform.
+        #[command(subcommand)]
+        action: DemoAction,
+    },
     /// Run the stdio MCP shim (started by a harness).
     Mcp {
         /// Read shim credentials from an absolute, owner-only file (0600; parent 0700)
@@ -347,6 +353,17 @@ pub enum Commands {
         /// Daemon base URL; defaults to the running daemon or `HBOARD_URL`.
         #[arg(long, global = true)]
         url: Option<String>,
+    },
+}
+
+/// Actions available for an isolated demo.
+#[derive(Debug, Subcommand)]
+pub enum DemoAction {
+    /// Stop the daemon belonging to a home created by the demo script.
+    Stop {
+        /// Isolated home printed by the demo script.
+        #[arg(long)]
+        home: std::path::PathBuf,
     },
 }
 

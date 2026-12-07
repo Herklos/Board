@@ -123,6 +123,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let code = session_cmd::cmd_stop().await?;
             std::process::exit(code);
         }
+        Commands::Demo {
+            action: hboard::cli::DemoAction::Stop { home },
+        } => {
+            let home = home.canonicalize()?;
+            if !home.join(".hboard/demo-home").is_file() {
+                return Err("not an isolated demo home; use the path printed by the demo".into());
+            }
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .arg("stop")
+                .env("HOME", home)
+                .env_remove("HBOARD_URL")
+                .env_remove("HBOARD_TOKEN")
+                .status()?;
+            std::process::exit(status.code().unwrap_or(1));
+        }
         Commands::Mcp { env_file } => match env_file {
             Some(path) => mcp_env::run(&path).await?,
             None => hboard_mcp::run_shim().await?,
