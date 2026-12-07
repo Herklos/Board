@@ -283,7 +283,7 @@ fn doctor_non_loopback_listen_warns() {
     let checks2 = run_doctor(&home2, None);
     assert!(has(&checks2, &Level::Warn, "not loopback"));
     assert!(!checks2.iter().any(|c| c.level == Level::Fail));
-    assert_eq!(exit_code(&checks2), 1);
+    assert_eq!(exit_code(&checks2), 0);
     // S4: non-loopback listen without public_url gets the public_url warning.
     assert!(checks2
         .iter()
@@ -536,7 +536,7 @@ fn doctor_binary_clean_except_for_placeholder_warning() {
     let out = spawn_doctor(&home, &[]);
     assert_eq!(
         out.status.code(),
-        Some(i32::from(env!("HB_APP_SOURCE") == "placeholder")),
+        Some(0),
         "exit {:?}: {}",
         out.status.code(),
         String::from_utf8_lossy(&out.stdout)
@@ -555,7 +555,7 @@ fn doctor_binary_json_and_bad_yaml_exit_2() {
     let out = spawn_doctor(&home, &["--json"]);
     assert_eq!(
         out.status.code(),
-        Some(i32::from(env!("HB_APP_SOURCE") == "placeholder")),
+        Some(0),
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
@@ -732,11 +732,7 @@ fn doctor_hook_path_resolves_to_the_running_binary() {
         .filter(|line| !line.starts_with("warn embedded app bundle: placeholder"))
         .collect();
     assert!(others.is_empty(), "{stdout}");
-    assert_eq!(
-        code,
-        Some(i32::from(env!("HB_APP_SOURCE") == "placeholder")),
-        "{stdout}"
-    );
+    assert_eq!(code, Some(0), "{stdout}");
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -752,7 +748,7 @@ fn doctor_hook_path_warns_when_hboard_is_not_found() {
         )),
         "{stdout}"
     );
-    assert_eq!(code, Some(1), "a warning, never a failure: {stdout}");
+    assert_eq!(code, Some(0), "a warning, never a failure: {stdout}");
     std::fs::remove_dir_all(home).unwrap();
 }
 
@@ -777,7 +773,7 @@ fn doctor_hook_path_warns_when_hboard_resolves_elsewhere() {
         "{stdout}"
     );
     assert!(stdout.contains("fish_add_path --move -- '"), "{stdout}");
-    assert_eq!(code, Some(1), "a warning, never a failure: {stdout}");
+    assert_eq!(code, Some(0), "a warning, never a failure: {stdout}");
     std::fs::remove_dir_all(home).unwrap();
 }
 

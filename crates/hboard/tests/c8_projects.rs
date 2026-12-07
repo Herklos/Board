@@ -287,7 +287,10 @@ async fn runner_cli_reports_counts_and_redacts_authentication_errors() {
             "{}",
             String::from_utf8_lossy(&good.stderr)
         );
-        assert_eq!(good.stdout, b"alpha/builder: 0\n");
+        assert_eq!(
+            good.stdout,
+            b"PROJECT\tROLE\tCLAIMABLE\nalpha\tbuilder\t0\n"
+        );
         let bad_token = "hb-runner-rejected-canary";
         let bad = run(Some(bad_token));
         assert!(!bad.status.success());
@@ -949,7 +952,7 @@ async fn runner_run_opencode_reloads_permissions_after_role_edit() {
         .join(".hboard/runner/opencode.instance.alpha.builder.config.json");
     std::fs::write(
         &roles,
-        "roles: {builder: {skill: skills/example, tools: [write]}}",
+        "roles: {builder: {skill: skills/example, tools: [test]}}",
     )
     .unwrap();
     drive_work(&daemon);
@@ -967,7 +970,12 @@ async fn runner_run_opencode_reloads_permissions_after_role_edit() {
             .and_then(serde_json::Value::as_str),
         Some("allow")
     );
-    assert!(before.get("hboard_verify").is_none());
+    assert_eq!(
+        before
+            .get("hboard_verify")
+            .and_then(serde_json::Value::as_str),
+        Some("allow")
+    );
     let temp = roles.with_extension("tmp");
     std::fs::write(&temp, "roles: {builder: {skill: skills/example}}").unwrap();
     std::fs::rename(temp, roles).unwrap();
@@ -982,7 +990,7 @@ async fn runner_run_opencode_reloads_permissions_after_role_edit() {
     expected
         .as_object_mut()
         .unwrap()
-        .remove("hboard_submit")
+        .remove("hboard_verify")
         .unwrap();
     assert_eq!(permissions(), expected);
     assert!(fixture.command("stop").status().unwrap().success());
@@ -1088,7 +1096,7 @@ async fn runner_opencode_domains_state_and_doctor() {
         doctor(&fixture, 0, &["configuration valid", "server absent"]);
         let legacy = root.join("opencode.instance.alpha.builder.json");
         std::fs::write(&legacy, "ignored even when malformed").unwrap();
-        doctor(&fixture, 1, &["E-RUN-105", "server absent"]);
+        doctor(&fixture, 0, &["E-RUN-105", "server absent"]);
         std::fs::remove_file(legacy).unwrap();
         let roles = root.join("roles.yaml");
         let declaration = std::fs::read(&roles).unwrap();
@@ -1125,7 +1133,7 @@ async fn runner_opencode_domains_state_and_doctor() {
         assert!(!state.exists());
         std::fs::write(&state, body).unwrap();
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
-        doctor(&fixture, 1, &["E-RUN-085"]);
+        doctor(&fixture, 0, &["E-RUN-085"]);
     }
 }
 
@@ -1171,6 +1179,7 @@ async fn runner_charges_uncertain_intent_and_refuses_corrupt_quota() {
     assert!(fixture.command("stop").status().unwrap().success());
     fixture.finish().await;
     std::fs::write(&path, "corrupt").unwrap();
+    assert!(fixture.command("resume").status().unwrap().success());
     let output = fixture.command("run").output().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("E-RUN-101"));
@@ -2416,7 +2425,12 @@ async fn enroll_writes_golden_project_configs_and_one_credential_per_harness() {
             result.json_field("projects"),
             &serde_json::json!(["alpha", "beta"])
         );
-        let token = result.json_field("token").as_str().unwrap();
+        assert!(result.get("token").is_none());
+        let env = std::fs::read_to_string(result.json_field("env_file").as_str().unwrap()).unwrap();
+        let token = env
+            .lines()
+            .find_map(|line| line.strip_prefix("HBOARD_TOKEN="))
+            .unwrap();
         let generated = std::fs::read_to_string(home.join(harness).join(path)).unwrap();
         assert!(
             !generated.contains(token),

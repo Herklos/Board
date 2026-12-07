@@ -175,39 +175,20 @@ hboard enroll reviewer --machine laptop-b --harness codex
 hboard enroll --all --machine laptop --harness claude-code
 ```
 
-The command prints one shell, fish when `$SHELL` is fish, otherwise bash.
-`--shell bash` or `--shell fish` overrides. Bash looks like this:
+Enroll writes `~/.hboard/env/<role>.env` as shell-neutral `KEY=value`
+assignments (file mode 600, directory mode 700). Copy the loader line printed
+by enroll to export those assignments in your shell; do not `source` the file.
+The loader uses fish when `$SHELL` is fish and otherwise works in bash and zsh.
+Use `--shell bash`, `--shell zsh`, or `--shell fish` to override detection.
 
-```sh
-export HBOARD_TOKEN='hb-builder-…'
-export HBOARD_URL='http://127.0.0.1:7878'
-export HBOARD_PROJECT='default'
-export HBOARD_HARNESS='claude-code'
-source "$HOME/.hboard/env/builder.env" && claude --settings ./.hboard/harness/builder.settings.json --mcp-config ./.hboard/harness/.mcp.json -- go
-```
+For harnesses, enroll prints a separate launch command. Alternatively,
+`hboard launch` reads the private file and passes the environment to the child
+without changing your shell. For Codex, review the new or changed commands
+with `/hooks` before the loop runs.
 
-Fish looks like this:
-
-```sh
-set -gx HBOARD_TOKEN 'hb-builder-…'
-set -gx HBOARD_URL 'http://127.0.0.1:7878'
-set -gx HBOARD_PROJECT 'default'
-set -gx HBOARD_HARNESS 'claude-code'
-source "$HOME/.hboard/env/builder.env" && claude --settings ./.hboard/harness/builder.settings.json --mcp-config ./.hboard/harness/.mcp.json -- go
-```
-
-The Codex launch line sources the same environment file and ends in
-`codex --profile hboard-builder go` for the builder. The profile
-file is `$CODEX_HOME/hboard-<role>.config.toml`. Enroll merges the hooks into
-`$CODEX_HOME/hooks.json`. Both files use `~/.codex` when `CODEX_HOME` is unset.
-Review the new or changed commands with `/hooks` in Codex before the loop runs.
-
-The token is shown once on that enroll. It is not written into the harness
-files, argv, logs, or the process argument list. Enroll also writes
-`~/.hboard/env/<role>.env` (mode 600, directory 700) so `hboard launch` can
-pass it to the child. That file is proposed in DN-50 and is not an accepted
-control. `--env-file agent.env` writes the shell block to that path (mode 600)
-and prints only the path. `--json` prints one object and no launch command.
+Enroll never prints the token or writes it to harness settings. `--env-file
+agent.env` also writes the neutral assignments to that path with mode 600.
+`--json` returns `env_file` instead of `token`, and no launch command.
 `--env-file` does not combine with `--all`. Enrolling a role and machine that
 already has a token exits 4 with a `--rotate` hint. With `--rotate` the old
 token is replaced and refused on its next call. With no daemon, `enroll`

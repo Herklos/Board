@@ -194,8 +194,8 @@ pub fn build_engine(
 /// Documented mapping from a role's tool grants to board tools, using the
 /// shared table in hboard-mcp (`hboard_mcp::tools::TOOLS`) so the shim's
 /// tools/list and the generated grants share one source:
-/// `write` -> submit, `test` -> verify, `coordinate` -> `answer_question` and
-/// `pass_up`, product write -> `propose_document`, neither -> neither (planner);
+/// `test` -> verify, `coordinate` -> `answer_question` and `pass_up`,
+/// product write -> `propose_document`; submit requires holding a step.
 /// every role gets the `All` tools, including experimental `ask`. Landing tools
 /// require an explicit `land` capability. Loop tools stay out of generated grants (DN-84).
 /// The shipped examples do not list `coordinate`. Item domain grants are
@@ -207,7 +207,6 @@ pub fn board_tools_for(role: &hboard_core::config::workflows::Role) -> Vec<Strin
         .iter()
         .filter(|t| match t.gate {
             ToolGate::All => true,
-            ToolGate::Write => role.tools.iter().any(|g| g == "write"),
             ToolGate::Test => role.tools.iter().any(|g| g == "test"),
             ToolGate::Landing => role.tools.iter().any(|g| g == "land"),
             ToolGate::Loop => false,

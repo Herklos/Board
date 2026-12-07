@@ -65,13 +65,14 @@ pub(crate) fn codex_project_config(
     domains: Option<&str>,
 ) -> String {
     use std::fmt::Write as _;
+    let writes = role.tools.iter().any(|t| t == "write");
     let tools = board_tools_for(role);
     let tools_list = tools
         .iter()
+        .filter(|tool| writes || tool.as_str() != "submit")
         .map(|t| format!("\"{t}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let writes = role.tools.iter().any(|t| t == "write");
     let (mode, note) = if writes {
         (
             "workspace-write",

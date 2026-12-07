@@ -171,7 +171,7 @@ When `version_pin` is declared, it compares the `X-HBoard-Adapter-Version`
 response header without printing either version value.
 
 `hboard runner stop` creates the same owner-local marker as a manual stop
-file, `~/.hboard/runner/runner.stop`. Remove it to permit starts again. A stop
+file, `~/.hboard/runner/runner.stop`. Run `hboard runner resume` to clear it after the runner has exited, then `hboard runner run` to start again. A launch with the marker still present reports its path and does not start. A stop
 request is not evidence that a session ended. The runner requests interrupt,
 then stop, and polls for terminal confirmation. Attempt counters and live
 references are recorded in the runner's private intent file (PL-117).
@@ -418,3 +418,8 @@ verifiable credential cleanup. Restart recovery has not been tested.
 - Whether Anthropic accepts T3 Code's statement that it is within the terms. The legal page says an end user signing in to unmodified Claude Code is fine; it does not name T3.
 - Whether ACP's Streamable HTTP transport, still a draft, will matter. (OpenCode's server, events and MCP configuration: see the next section.)
 - Whether Codex has an equivalent of `/loop` or `/goal`.
+
+`hboard runner` lists the `PROJECT`, `ROLE`, and `CLAIMABLE` columns.
+Both `hboard doctor` and `hboard-runner doctor` exit 0 for `ok`,
+`info`, and `warn` checks; any `fail` check raises the exit code to 2.
+Warnings remain visible in text and JSON, including before the first `hboard up`.

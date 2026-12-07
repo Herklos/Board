@@ -185,7 +185,7 @@ pub enum Commands {
         /// Print one JSON object instead of the env block.
         #[arg(long)]
         json: bool,
-        /// Shell of the printed environment lines: `bash` or `fish`.
+        /// Shell for the printed environment loader: `bash`, `zsh`, or `fish`.
         /// Defaults to fish when `$SHELL` ends in `fish`, otherwise bash.
         #[arg(long)]
         shell: Option<String>,
@@ -379,6 +379,8 @@ pub enum RunnerAction {
     Run,
     /// Create the persistent runner stop marker.
     Stop,
+    /// Clear the stop marker so a subsequent run can start.
+    Resume,
 }
 
 /// `mirror` subcommands.

@@ -149,6 +149,44 @@ async fn owner_routes_gate_credentials() {
     assert_eq!(v.json_field("error").json_field("code"), "foreign_origin");
 }
 
+#[test]
+fn neutral_env_loads_without_evaluating_shell_syntax() {
+    use hboard::first_run::{detect_shell, env_assignments, env_load_line};
+    let home = temp_dir("neutral-env");
+    let path = home.join("with 'quote and \\ backslash.env");
+    let value = r"a b=$(false) 'quoted' \tail=";
+    let block = env_assignments(&[("HBOARD_PROJECT", value)]).unwrap();
+    assert_eq!(block, format!("HBOARD_PROJECT={value}\n"));
+    std::fs::write(&path, block).unwrap();
+    for shell in ["bash", "zsh", "fish"] {
+        let line = env_load_line(detect_shell(Some(shell)).unwrap(), &path);
+        let output = std::process::Command::new(shell)
+            .args([
+                "-c",
+                &format!("{line}\ntest \"$HBOARD_PROJECT\" = \"$EXPECTED\""),
+            ])
+            .env("EXPECTED", value)
+            .env("HOME", &home)
+            .env_remove("HBOARD_PROJECT")
+            .output();
+        match output {
+            Ok(output) => assert!(output.status.success(), "{shell} loader failed"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && shell != "bash" => {}
+            Err(error) => panic!("cannot run {shell}: {error}"),
+        }
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+fn enrolled_token(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("HBOARD_TOKEN="))
+        .unwrap()
+        .to_owned()
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -630,28 +668,11 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             out.contains("enrolled builder/lap in project default"),
             "out: {out}"
         );
-        assert!(
-            out.contains("export HBOARD_TOKEN='hb-builder-"),
-            "out: {out}"
-        );
-        assert!(
-            !out.contains("set -gx "),
-            "bash output must not include the fish block: {out}"
-        );
-        assert!(out.contains("export HBOARD_URL="), "out: {out}");
-        assert!(
-            out.contains("export HBOARD_PROJECT='default'"),
-            "out: {out}"
-        );
+        let env_path = d.home.join(".hboard/env/builder.env");
+        let tok = enrolled_token(&env_path);
+        assert!(!out.contains(&tok));
+        assert!(out.contains(env_path.to_str().unwrap()));
         assert!(out.contains("wrote "), "out: {out}");
-        let tok = out
-            .lines()
-            .find_map(|l| {
-                l.strip_prefix("export HBOARD_TOKEN='")
-                    .map(|s| s.trim_end_matches('\''))
-            })
-            .unwrap()
-            .to_string();
         let mcp_json = std::fs::read_to_string(dir.join(".mcp.json")).unwrap();
         assert!(mcp_json.contains("mcpServers"), "file: {mcp_json}");
         assert!(
@@ -691,14 +712,8 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             &env,
         );
         assert_eq!(code, 0, "stderr: {err}");
-        let tok2 = out
-            .lines()
-            .find_map(|l| {
-                l.strip_prefix("export HBOARD_TOKEN='")
-                    .map(|s| s.trim_end_matches('\''))
-            })
-            .unwrap()
-            .to_string();
+        let tok2 = enrolled_token(&env_path);
+        assert!(!out.contains(&tok2));
         assert_ne!(tok, tok2);
         let v = call_list_items(&d.base, &tok, "builder").await;
         assert_eq!(v.json_field("error").json_field("code"), "bad_token");
@@ -752,8 +767,8 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
         );
         let content = std::fs::read_to_string(&env_file).unwrap();
         assert!(
-            content.contains("HBOARD_TOKEN='hb-planner-"),
-            "file: {content}"
+            content.contains("HBOARD_TOKEN=hb-planner-"),
+            "expected a neutral planner assignment"
         );
         #[cfg(unix)]
         {
@@ -761,7 +776,7 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
             let mode = std::fs::metadata(&env_file).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "env file mode {mode:o}");
         }
-        // --json: one JSON object with the token.
+        // --json: one JSON object with the env file path.
         let (code, out, err) = run_in(
             &d.home,
             &d.project,
@@ -782,11 +797,8 @@ async fn enroll_flow_exit_codes_files_env_block_and_json() {
         assert_eq!(v.json_field("role"), "builder");
         assert_eq!(v.json_field("machine"), "lap");
         assert_eq!(v.json_field("project"), "default");
-        assert!(v
-            .json_field("token")
-            .as_str()
-            .unwrap()
-            .starts_with("hb-builder-"));
+        assert!(v.get("token").is_none());
+        assert_eq!(v.json_field("env_file"), env_path.to_str().unwrap());
         assert_eq!(*v.json_field("url"), d.base);
     })
     .await
@@ -880,7 +892,7 @@ async fn enrolled_token_passes_shim_probe() {
         );
         assert_eq!(code, 0, "stderr: {err}");
         let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
-        let token = v.json_field("token").as_str().unwrap().to_string();
+        let token = enrolled_token(std::path::Path::new(v.json_field("env_file").as_str().unwrap()));
         // initialize + tools/list + a real join call through `hboard mcp`.
         let call = tools_call_args(
             3,

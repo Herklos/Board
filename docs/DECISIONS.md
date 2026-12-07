@@ -2209,3 +2209,17 @@ The message keeps the sentence the command already produced. A listen
 address that is already in use is `E-RUN-038` and names that address; the
 daemon binds before it creates schedules or starts the sweeper. A filesystem
 error is `E-CLI-004` and names the path. Codes live in `docs/CONFIG_ERRORS.md`.
+
+## DN-374 — Runner stop, diagnostics, and submit permissions
+
+`hboard runner resume` clears the persistent stop marker after the previous
+runner has exited. It is idempotent and does not launch a process. `run`
+remains the explicit foreground launch command and honors the stop marker,
+including when a supervisor attempts to restart the runner.
+
+Both doctor commands return 0 for warnings alone and 2 for failures.
+Warnings remain visible in the diagnostic output.
+
+OpenCode allows `hboard_submit` for all roles because the daemon authorizes
+submission against the current lease. Generated Codex profiles keep their
+static write-grant requirement for exposing `submit`.

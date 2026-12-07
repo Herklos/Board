@@ -259,18 +259,6 @@ fn shell_ok(shell: &str, source: &str) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-fn token_from_export(stdout: &str) -> String {
-    stdout
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("export HBOARD_TOKEN='")
-                .or_else(|| line.strip_prefix("set -gx HBOARD_TOKEN '"))
-                .and_then(|rest| rest.strip_suffix('\''))
-        })
-        .unwrap_or_else(|| panic!("no token line in {stdout}"))
-        .to_string()
-}
-
 #[test]
 fn stale_daemon_is_reported_on_up_status_and_doctor() {
     let stub =
@@ -647,7 +635,13 @@ fn enroll_prints_bash_and_fish_and_launch_hides_the_token() {
     ]);
     assert_ok(&bash, "enroll bash");
     let bash_out = text(&bash.stdout);
-    shell_ok("bash", &bash_out);
+    shell_ok(
+        "bash",
+        bash_out
+            .lines()
+            .find(|line| line.starts_with("while "))
+            .unwrap(),
+    );
     assert!(
         bash_out.lines().any(|line| line
             .contains("claude --settings ./.hboard/harness/builder.settings.json")
@@ -690,8 +684,14 @@ fn enroll_prints_bash_and_fish_and_launch_hides_the_token() {
     ]);
     assert_ok(&fish, "enroll fish");
     let fish_out = text(&fish.stdout);
-    shell_ok("fish", &fish_out);
-    assert!(fish_out.contains("set -gx HBOARD_TOKEN '"), "{fish_out}");
+    shell_ok(
+        "fish",
+        fish_out
+            .lines()
+            .find(|line| line.starts_with("while "))
+            .unwrap(),
+    );
+    assert!(fish_out.contains("set -gx $hboard_pair[1]"));
     assert!(
         fish_out
             .lines()
@@ -721,8 +721,13 @@ fn enroll_prints_bash_and_fish_and_launch_hides_the_token() {
         .join(".codex/hboard-builder.config.toml")
         .exists());
 
-    // Names are sorted, so the first token is the builder's.
-    let builder_token = token_from_export(&fish_out);
+    let env = std::fs::read_to_string(layout.home.join(".hboard/env/builder.env")).unwrap();
+    let builder_token = env
+        .lines()
+        .find_map(|line| line.strip_prefix("HBOARD_TOKEN="))
+        .unwrap()
+        .to_owned();
+    assert!(!fish_out.contains(&builder_token));
 
     let record = layout.root.join("launch-record");
     let fake_bin = layout.root.join("fake-bin");

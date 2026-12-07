@@ -114,13 +114,13 @@ impl Check {
     }
 }
 
-/// Exit code: 0 clean, 1 warnings, 2 failures.
+/// Exit code: 0 for ok, info, or warnings only; 2 for failures.
 #[must_use]
 pub fn exit_code(checks: &[Check]) -> i32 {
     if checks.iter().any(|c| c.level == Level::Fail) {
         2
     } else {
-        i32::from(checks.iter().any(|c| c.level == Level::Warn))
+        0
     }
 }
 
@@ -1148,7 +1148,7 @@ mod tests {
     #[test]
     fn exit_code_rules() {
         assert_eq!(exit_code(&[Check::ok("a")]), 0);
-        assert_eq!(exit_code(&[Check::ok("a"), Check::warn("b", "fix")]), 1);
+        assert_eq!(exit_code(&[Check::ok("a"), Check::warn("b", "fix")]), 0);
         assert_eq!(
             exit_code(&[Check::warn("b", "fix"), Check::fail("c", "fix")]),
             2

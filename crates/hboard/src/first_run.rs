@@ -128,12 +128,14 @@ pub enum Shell {
 ///
 /// # Errors
 ///
-/// Returns an error when `--shell` is not `bash` or `fish`.
+/// Returns an error when `--shell` is not `bash`, `zsh`, or `fish`.
 pub fn detect_shell(explicit: Option<&str>) -> Result<Shell, String> {
     match explicit {
-        Some("bash") => Ok(Shell::Bash),
+        Some("bash" | "zsh") => Ok(Shell::Bash),
         Some("fish") => Ok(Shell::Fish),
-        Some(other) => Err(format!("unsupported shell '{other}'; use bash or fish")),
+        Some(other) => Err(format!(
+            "unsupported shell '{other}'; use bash, zsh, or fish"
+        )),
         None => {
             let shell = std::env::var("SHELL").unwrap_or_default();
             let base = Path::new(&shell)
@@ -149,21 +151,42 @@ pub fn detect_shell(explicit: Option<&str>) -> Result<Shell, String> {
     }
 }
 
-/// Environment lines for one shell. Values must not contain a single quote.
-#[must_use]
-pub fn shell_env_block(shell: Shell, pairs: &[(&str, &str)]) -> String {
-    use std::fmt::Write;
+/// Render shell-neutral assignments (one per line).
+///
+/// # Errors
+/// Values containing line breaks or NUL cannot be stored.
+pub fn env_assignments(pairs: &[(&str, &str)]) -> std::io::Result<String> {
+    use std::fmt::Write as _;
     let mut out = String::new();
     for (key, value) in pairs {
-        let line = match shell {
-            Shell::Bash => writeln!(out, "export {key}='{value}'"),
-            Shell::Fish => writeln!(out, "set -gx {key} '{value}'"),
-        };
-        // A `String` writer only fails on a formatting error, which these
-        // literals cannot produce.
-        let _ = line;
+        if value.contains(['\n', '\r', '\0']) {
+            return Err(std::io::Error::other(format!(
+                "{key} cannot be stored as a single assignment"
+            )));
+        }
+        let _ = writeln!(out, "{key}={value}");
     }
-    out
+    Ok(out)
+}
+
+/// Load the neutral file as data, without executing its contents as shell code.
+#[must_use]
+pub fn env_load_line(shell: Shell, path: &Path) -> String {
+    let path = path.to_string_lossy();
+    match shell {
+        Shell::Bash => {
+            let path = path.replace('\'', "'\\''");
+            format!(
+                r#"while IFS= read -r hboard_line; do case "$hboard_line" in HBOARD_*=*) export "$hboard_line";; esac; done < '{path}'"#
+            )
+        }
+        Shell::Fish => {
+            let path = path.replace('\\', "\\\\").replace('\'', "\\'");
+            format!(
+                r#"while read -l hboard_line; set -l hboard_pair (string split -m 1 '=' -- "$hboard_line"); if string match -q 'HBOARD_*' -- "$hboard_pair[1]"; set -gx $hboard_pair[1] "$hboard_pair[2]"; end; end < '{path}'"#
+            )
+        }
+    }
 }
 
 /// Parse `export KEY='v'`, `set -gx KEY 'v'`, and `KEY=v` without a shell.
