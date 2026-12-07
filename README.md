@@ -146,7 +146,7 @@ hboard stop
 
 `hboard up` creates anything missing, probes the resolved URL, then attaches (`started: false`) or spawns `hboard daemon` in its own process group. Logs append to `~/.hboard/daemon.log` (mode 600). Exit codes: `0` started or attached, `1` the daemon died at start (a log tail is printed), `3` the address answers but is not this daemon, `2` a command that needs a daemon found none. After binding, the daemon writes `~/.hboard/daemon.addr` (mode 600, removed on graceful exit).
 
-`hboard up` and `hboard daemon --check` print each loaded project: name, directory, and role names. An empty `projects:` list means the current directory is the project. With `--json`, project lines, reachability, and warnings go to stderr so stdout stays one JSON object (`url`, `pid`, `started`, `version`, `stale`).
+`hboard up` and `hboard daemon --check` print each loaded project: name, directory, and role names. An empty `projects:` list means the current directory is the project. One stderr line from `hboard up` says whether other devices can reach the daemon. With `--json`, project lines, reachability, and warnings go to stderr so stdout stays one JSON object (`url`, `pid`, `started`, `version`, `stale`).
 
 `hboard up`, `hboard status`, and `hboard doctor` compare the running daemon's version and commit (`GET /v1/status`) with this binary. A mismatch is one stderr line that names both and says to run `hboard restart`. Exit codes of `hboard up` stay 0, 1, 2, and 3.
 
@@ -248,7 +248,7 @@ hboard explain E-CLI-004
 
 `hboard status` is one screen: version, uptime, records per state, open approvals, active holds and leases, last sweeper run, database size, schema version. `--json` is the same object. Exit 0 when healthy, 2 when the daemon is unreachable.
 
-`hboard doctor` checks config, `ui-secret` and token-store permissions, listen address and tailnet advice, schema version, generated harness files against the roles file, and a placeholder bundle. Exit 0 when no check fails. Warnings alone do not fail it. Exit 2 when any check fails. One stderr line says whether other devices can reach the daemon. If `public_url` is not loopback but the daemon is bound to loopback only, or the running bind differs from `~/.hboard/daemon.yaml`, the warning names `hboard restart`. A configured port of 0 is not a bind mismatch.
+`hboard doctor` checks config, `ui-secret` and token-store permissions, listen address and tailnet advice, schema version, generated harness files against the roles file, and a placeholder bundle. Exit 0 when no check fails. Warnings alone do not fail it. Exit 2 when any check fails. If `public_url` is not loopback but the daemon is bound to loopback only, or the running bind differs from `~/.hboard/daemon.yaml`, the warning names `hboard restart`. A configured port of 0 is not a bind mismatch.
 
 `status`, `backup`, `restore`, `doctor`, and `export` are owner operations. They use `~/.hboard/ui-secret` or the local daemon home, never a role token.
 
@@ -355,15 +355,7 @@ Owner guides (install HBoard first):
 - T3 Code and Cursor: [`docs/T3_GETTING_STARTED.md`](docs/T3_GETTING_STARTED.md)
 - ACP agents such as `opencode acp`: [`docs/ACP_GETTING_STARTED.md`](docs/ACP_GETTING_STARTED.md)
 
-An ACP role reads its enrolled role token from the environment variable named by `agent_token_env`. The runner does not mint tokens; enroll one with `hboard enroll`. A missing field or an empty variable stops the session with `E-RUN-149` (`hboard explain E-RUN-149`).
-
-```yaml
-projects:
-  demo:
-    builder:
-      harness: acp
-      agent_token_env: HBOARD_ROLE_TOKEN
-```
+`agent_token_env` is a field of the ACP role under `projects.<project>.<role>` in `~/.hboard/runner.yaml`. It names the environment variable that holds the enrolled token. The runner does not mint tokens; enroll one with `hboard enroll`. A missing field or an empty variable stops the session with `E-RUN-149` (`hboard explain E-RUN-149`). The complete runner.yaml example is in [`docs/ACP_GETTING_STARTED.md`](docs/ACP_GETTING_STARTED.md).
 
 Runner error codes (`E-RUN-*`), including OpenCode `max_seconds` and `daily_tokens` and ACP limits, are in [`docs/CONFIG_ERRORS.md`](docs/CONFIG_ERRORS.md). An unconfigured runner names `~/.hboard/runner.yaml` and `hboard explain E-RUN-001`.
 
