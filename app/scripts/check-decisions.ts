@@ -82,7 +82,46 @@ await withWorld('overnight', async world => {
       console.log(JSON.stringify({ scenario: 'paired race', verb, status: result.map(r => r.status), decisions: decisions.length }));
     }
 
-    await race(inbox.approvals[0], 'Approve');
+    const first = inbox.approvals[0];
+    const page = pages[0];
+    const panel = detail(page);
+    const criterion = panel.getByTestId('approval-criterion');
+    const unavailable = panel.getByText('Criterion unavailable.', { exact: true });
+    const approveButton = panel.getByRole('button', { name: 'Approve', exact: true });
+    const recordRead = (url: URL) => url.pathname === '/v1/records/' + encodeURIComponent(first.record.id);
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(recordRead, async route => {
+      await held;
+      await route.continue();
+    });
+    try {
+      await Promise.all([
+        page.waitForRequest(request => recordRead(new URL(request.url()))),
+        page.goto(new URL('/app/needs/approval:' + encodeURIComponent(first.id), world.url).href),
+      ]);
+      await approveButton.waitFor();
+      assert.equal(await unavailable.count(), 0, 'Criterion unavailable must not render while the record request is held');
+      await criterion.getByText('Loading criterion and evidence…', { exact: true }).waitFor();
+      assert.equal(await criterion.getAttribute('aria-busy'), 'true');
+      assert(await approveButton.isDisabled());
+    } finally {
+      release();
+    }
+    const loaded = criterion.getByText('The world verification passes', { exact: true });
+    await loaded.waitFor();
+    assert.equal(await unavailable.count(), 0);
+    assert(await approveButton.isEnabled());
+    await page.unroute(recordRead);
+    await page.route(recordRead, route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+    await page.reload();
+    await unavailable.waitFor();
+    await panel.getByRole('button', { name: 'Retry', exact: true }).click();
+    await loaded.waitFor();
+    assert.equal(await unavailable.count(), 0);
+    console.log(JSON.stringify({ scenario: 'approval criterion', loading: true, retry: true }));
+
+    await race(first, 'Approve');
     await race(inbox.approvals[1], 'Reject');
 
     const item = inbox.approvals[2];

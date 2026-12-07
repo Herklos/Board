@@ -1092,6 +1092,8 @@ component Ui
     refresh boardData
   action retryRecord
     refresh recordData
+  action retryVerdict
+    refresh verdict
   action retryInbox
     slow = false
     refresh inbox
@@ -1241,7 +1243,7 @@ component Ui
               else
                 if inbox.fallback
                   text labels.inboxAllUnavailable role="status" overflow-wrap="anywhere" testId="inbox-all-fallback"
-                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, project=session.project, projectQuery=filterQuery, verdict=verdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision, retryInbox=retryInbox, lostSession=retry)
+                InboxView(data=inbox, labels=labels, selected=selected, wide=wide, project=session.project, projectQuery=filterQuery, verdict=verdict, loadingVerdict=pending(verdict), retryVerdict=retryVerdict, result=decisionView, busy=pending(decision), decide=decide, retryDecision=retryDecision, retryInbox=retryInbox, lostSession=retry)
             else if current.name == "record"
               link class=NavLink href=(path("board") + projectQuery) align-self="start"
                 text labels.backToBoard
@@ -1428,6 +1430,8 @@ component InboxView
     project: string
     projectQuery: string
     verdict: Verdict
+    loadingVerdict: bool
+    retryVerdict: action
     result: option<Decision>
     busy: bool
     decide: action
@@ -1554,21 +1558,29 @@ component InboxView
                 text item.title role="heading" aria-level=2 font-size=26 font-weight=600 overflow-wrap="anywhere"
                 if item.flow != ""
                   text item.flow font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
-                if verdict.decision != ""
+                if not loadingVerdict and verdict.decision != ""
                   column background-color="ground" padding=12 border-radius=12 gap=6
                     text labels.verifier font-weight=600
                     text verdict.decision align-self="start" background-color=(verdict.decision == "Accepted" or verdict.decision == "accept" or verdict.decision == "accepted" ? "accent-wash" : "amber-wash") color=(verdict.decision == "Accepted" or verdict.decision == "accept" or verdict.decision == "accepted" ? "accent-ink" : "amber-ink") padding=6 border-radius=999 font-weight=600 overflow-wrap="anywhere"
                     if verdict.note != ""
                       text verdict.note overflow-wrap="anywhere" white-space="pre-wrap"
                 if item.kind == "approval"
-                  column gap=6
+                  column gap=6 aria-busy=loadingVerdict testId="approval-criterion"
                     text "Criterion" font-weight=600
-                    text (verdict.criterion == "" ? "Criterion unavailable." : verdict.criterion) white-space="pre-wrap" overflow-wrap="anywhere"
-                    if not item.hasDiff
-                      text "Spec text" font-weight=600
-                      text (verdict.body == "" ? "No spec text available." : verdict.body) white-space="pre-wrap" overflow-wrap="anywhere"
-                    text labels.untrusted color="ink-3" font-size=13
-                if item.evidence != ""
+                    if loadingVerdict
+                      text "Loading criterion and evidence…" color="muted"
+                    else
+                      if verdict.criterion == ""
+                        text "Criterion unavailable."
+                        button class=Secondary press=retryVerdict align-self="start"
+                          text "Retry"
+                      else
+                        text verdict.criterion white-space="pre-wrap" overflow-wrap="anywhere"
+                      if not item.hasDiff
+                        text "Spec text" font-weight=600
+                        text (verdict.body == "" ? "No spec text available." : verdict.body) white-space="pre-wrap" overflow-wrap="anywhere"
+                      text labels.untrusted color="ink-3" font-size=13
+                if item.evidence != "" and not (item.kind == "approval" and loadingVerdict)
                   column background-color="ground" padding=12 border-radius=12 gap=6
                     text labels.testEvidence font-weight=600
                     text item.evidence font-family="ui-monospace" white-space="pre-wrap" overflow-wrap="anywhere"
@@ -1594,7 +1606,7 @@ component InboxView
                 if item.hash != ""
                   text `${labels.fingerprint} ${item.hash.slice(0, 12)}` color="muted" font-family="ui-monospace" font-size=12
                 InheritanceImpact(impact=item.impact, pending=true)
-                DecisionControls(item=item, labels=labels, busy=busy, decide=decide)
+                DecisionControls(item=item, labels=labels, busy=busy, loadingApproval=(item.kind == "approval" and loadingVerdict), decide=decide)
               case none
                 if not selected.startsWith("question:")
                   match selectedStuck
@@ -1615,6 +1627,7 @@ component DecisionControls
     item: InboxItem
     labels: Labels
     busy: bool
+    loadingApproval: bool
     decide: action
   state intent = ""
   state approvalHash = ""
@@ -1651,7 +1664,7 @@ component DecisionControls
     if key == "Escape"
       cancelApproval()
   action confirmApproval
-    if editing and not busy
+    if editing and not busy and not loadingApproval
       decide(item.key, item.id, "approve", approvalHash, "")
       cancelApproval()
   action sendNote
@@ -1670,7 +1683,7 @@ component DecisionControls
         row gap=8 flex-wrap="wrap"
           button class=Secondary id="cancel-approval" press=cancelApproval key=approvalKey disabled=busy
             text labels.cancel
-          button class=DecisionPrimary press=confirmApproval key=approvalKey disabled=busy
+          button class=DecisionPrimary press=confirmApproval key=approvalKey disabled=(busy or loadingApproval)
             text "Confirm approval"
       else if editing
         text (intent == "decline" ? labels.changeNote : labels.reason) font-weight=600
@@ -1687,7 +1700,7 @@ component DecisionControls
           if item.kind == "approval"
             button class=Secondary min-height=48 press=begin("decline") disabled=busy
               text labels.reject
-            button class=DecisionPrimary id="approve-action" press=beginApproval disabled=busy testId="approve"
+            button class=DecisionPrimary id="approve-action" press=beginApproval disabled=(busy or loadingApproval) testId="approve"
               text labels.approve
           else
             button class=Secondary min-height=48 color="danger" border-color="danger" press=begin("withdraw") disabled=busy
