@@ -2136,3 +2136,23 @@ Render the status as text. Copy the literal `hboard runner run`; do not
 assemble or execute a command. Verify rendering against native fixture
 responses, separately from the runner lifecycle test with a fake server.
 See [PL-93](notes/PL-93-opencode-agents-view.md).
+
+## DN-365 — Keep ACP fixture evidence separate from agent qualification
+
+PL-110 phase 1 demonstrates the stdio exchange and owned-child lifecycle
+with a scripted fixture. It does not qualify real MCP, persistence,
+authentication, billing or runner integration. Phase 2 needs explicit
+owner approval, an owner-provided key and a verified spend cap.
+
+## DN-366 — Start with the narrow ACP v1 stdio client
+
+For PL-45, start with existing dependencies and declare file and terminal
+capabilities unsupported. Reassess the SDK if the supported surface grows.
+Track permission waits locally and distinguish turn cancellation from
+process shutdown. Stop and reap only owned children.
+
+## DN-367 — Qualify ACP agents individually before replacing adapters
+
+Use OpenCode as the first candidate. Keep native adapters and attach
+until the required workflows are verified per agent. Registry presence
+does not establish billing or feature parity. See [PL-110](notes/PL-110-acp.md).
