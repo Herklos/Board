@@ -1,13 +1,13 @@
-# Release checklist (by hand; no CI)
+# Release checklist
 
 `bash scripts/release.sh` and `fish scripts/release.fish` build a host archive.
-They do not tag, push, or publish. Publishing is an owner action.
+They are for local builds. The repository owner starts publication by pushing an annotated release tag.
 
 ## What the scripts do
 
 1. The tracked tree must be clean (`git diff --quiet` and `git diff --cached --quiet`). Untracked files are left alone.
 2. The UI is built first with `bash app/scripts/setup.sh` and `bash app/scripts/build.sh`. A missing `app/dist/index.html` stops the script. `cargo build --release --locked -p hboard --bins` follows. The binary must report `app.source` `dist`. A placeholder bundle is not a release.
-3. `bash scripts/verify.sh` runs next. The script stops when verify fails.
+3. The default local build runs the local gate next and stops on failure. For release sign-off, run the gate in stages as described below so the live launchd test is excluded.
 4. The archive is `dist-release/hboard-<version>-<os>-<arch>.tar.gz` plus `dist-release/SHA256SUMS`. The version is the hboard package version. `uname` names the OS and the arch. There is no cross build. Both executables are in `bin/` with mode 0755 and individual entries in the inner `SHA256SUMS`; the outer `SHA256SUMS` covers the archive.
 5. `bash scripts/install.sh` or `fish scripts/install.fish` installs from that archive or from an unpacked directory. It verifies both executable checksums and matching `--version` output before installing the pair side by side in `<prefix>/bin` or writing a unit. Install or update using a release that contains both executables. It does not use the network. The default prefix is ~/.local. `--prefix` overrides it. `--project-dir` is the service working directory. A second run is safe. `--force` backs up an existing unit and still does not replace the daemon config, the token store, or a database.
 6. The service is user-level. No sudo. macOS: `~/Library/LaunchAgents/dev.hboard.daemon.plist`. Linux: `systemctl --user` and `~/.config/systemd/user/hboard.service`. If a daemon for this home is already running, the installer leaves it running and prints `hboard restart` and `hboard stop`. Uninstall is `bash scripts/uninstall.sh` or `fish scripts/uninstall.fish`. The runner is not a service. Uninstall removes both executables and retains `~/.hboard`, including the runner configuration.
@@ -40,16 +40,45 @@ with the same options.
 
 ## Checklist (owner)
 
-1. `git pull --ff-only` on main; working tree clean.
-2. `bash scripts/verify.sh` prints `VERIFY OK <n> tests` on this exact tree.
-3. Clean-clone proof: clone into a temp dir, `cargo test --workspace` three
-   times, all green (R1).
-4. `hboard doctor` on the example config exits 0; review any warnings before releasing.
-5. Update CHANGELOG.md: move `0.1.0-dev` under a version heading, add the
-   release date, keep the keep-a-changelog sections.
-6. Bump `version` in the workspace crates' Cargo.toml (all four at once) and
-   commit `release: <version>`.
-7. Run verify again on the bumped tree.
-8. Tag: `git tag -a v<version> -m "HBoard <version>"` and push the tag.
-   Do not publish crates or change repository settings from an agent session;
-   publishing is an owner action.
+1. Update main with `git pull --ff-only` and confirm the working tree is clean.
+2. Run the full local gate on this tree in stages. Follow the order in [the verification script](../scripts/verify.sh) for workspace tests, the failpoints pass, formatting, both Clippy passes, dependency checks, and daemon configuration and shim probes. Defer the packaging and README checks to the end. In the workspace and failpoints passes, exclude the entire packaging test target by skipping its test names. Run only the safe packaging cases by exact name, using isolated homes, ephemeral loopback ports, and service-manager shims where applicable. Never run `launchd_restarts_the_daemon_it_started`. Then run the README checks, with the UI gate immediately before them if the release touches the app.
+3. Repeat the workspace test pass three times in a temporary clean clone (R1), with the same packaging exclusions. All three passes must be green.
+4. Run `hboard doctor` on the example configuration. Require exit 0 and review any warnings.
+5. Update [the changelog](../CHANGELOG.md) with a dated heading in the form `## [<version>] - YYYY-MM-DD`. The workflow extracts the release notes from this section.
+6. Set the same version in all four crate manifests, update the lockfile, and commit as `release: <version>`.
+7. Repeat the staged local gate on the versioned commit. The repository owner runs this gate locally even when CI passes.
+8. The repository owner creates and pushes an annotated tag on the checked commit.
+
+   ```sh
+   version=0.1.0 # Set to the version being released.
+   git tag -a "v$version" -m "HBoard $version"
+   git push origin "refs/tags/v$version"
+   ```
+
+## GitHub release workflow
+
+The [release workflow](../.github/workflows/release.yml) checks the tag against all four crate versions and requires the dated changelog entry. It runs the Rust checks, builds the UI, and packages and smoke-tests four archives for `darwin-arm64`, `darwin-x86_64`, `linux-x86_64`, and `linux-aarch64`.
+
+After the checks pass, the workflow generates `SHA256SUMS` and validates it against the archives. It attests all four archives and the checksum file, uploads the five files to a draft release, and compares GitHub's asset names and sizes with the expected list. It publishes automatically only after that comparison succeeds. A failed asset check leaves the release in draft.
+
+A manual run (`workflow_dispatch`) is a dry run. It runs verification, builds the UI and all four archives, and uploads build artifacts to the workflow run. Attestation and release publication run only on a tag push.
+
+## Verify the published release
+
+Use a fresh directory to download the five public assets. Check their hashes and verify the provenance for every file against the release workflow.
+
+```sh
+version=0.1.0 # Set to the published version.
+gh release view "v$version" --repo Herklos/Board --json isDraft,assets,url
+gh release download "v$version" --repo Herklos/Board --pattern 'hboard-*.tar.gz' --pattern SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+for file in hboard-*.tar.gz SHA256SUMS; do
+  gh attestation verify "$file" --repo Herklos/Board --signer-workflow Herklos/Board/.github/workflows/release.yml || exit 1
+done
+```
+
+Confirm that the release is public and lists exactly the four platform archives and `SHA256SUMS`. On a supported host, try the [installer](../README.md#install) with `--version` and `--verify-attestation` in an isolated home and confirm that both executables report the released version.
+
+## Withdraw a bad release
+
+The repository owner returns a published release to draft with `gh release edit "v$version" --repo Herklos/Board --draft`. Keep the tag at its original commit. Never move or delete it. Fix the issue in the next version, then run the checklist and publish under a new tag.

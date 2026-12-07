@@ -19,7 +19,41 @@
 - Workflows are YAML. Roles, flows, loops, and guards live in `.hboard/*.yaml`. Each run stays pinned to the workflow snapshot it started with.
 - Built for restarts: one writer (the daemon) commits every move in one SQLite transaction, with idempotency keys, leases, and a sweeper.
 
+## Install
+
+Release archives are available for macOS (arm64 and x86_64) and Linux (x86_64 and aarch64). The Linux archives are built on Ubuntu 22.04 and require glibc 2.35 or later and OpenSSL 3 (`libssl.so.3`). Ubuntu 20.04 and Debian 11 do not meet those requirements.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Herklos/Board/main/install.sh | bash
+```
+
+This installs `hboard` and `hboard-runner` from the latest release to `~/.local/bin` by default, without sudo. Add that directory to `PATH` if prompted. For options, use `bash -s -- <command>` after the pipe followed by any options. For example, to update:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Herklos/Board/main/install.sh | bash -s -- update
+```
+
+| Command or option | Behavior |
+| --- | --- |
+| `update` | Installs the selected release and keeps the previous executable pair when one is installed. If an installed pair and `~/.hboard/daemon.yaml` exist, the installer backs up all project databases under `~/.hboard/backups` before replacing the binaries, unless you pass `--no-backup`. Use `--version VERSION` to select a release. |
+| `rollback` | Reinstalls the previous executable pair from the local `.prev` files. Databases stay at their current schema. A schema migration may require restoring a backup separately. |
+| `install --service --project-dir DIR` | Configures a per-user daemon service with an existing project directory as its working directory. The same options work with `update`. The installer restarts a detected active service when replacing the binaries and prompts you to restart a detected manual daemon. |
+| `install --verify-attestation` | Requires `gh` and verifies the archive with `gh attestation verify` for `Herklos/Board` before unpacking it. Verification failure stops the install. This option also works with `update`. |
+| `uninstall` | Removes the user service definition and its `.bak*` copies, the two executables and their `.prev` copies, and the installation manifest at `${XDG_DATA_HOME:-$HOME/.local/share}/hboard/install.manifest`. Keeps `~/.hboard`. |
+| `uninstall --purge` | Also removes `~/.hboard` (including local databases, configuration, tokens, and backups) and files matching `hboard-*.config.toml` in the Codex configuration directory (`$CODEX_HOME` or `~/.codex`). Use `--dry-run` to preview the paths. Type `purge` at the confirmation prompt or pass `--yes` for noninteractive use. |
+| `uninstall --purge --keep-backups` | Preserves `~/.hboard/backups` and removes the remaining contents of `~/.hboard`, including hidden entries. |
+
+The purge does not target project repositories' `.hboard/` directories (including their harness files), the configured backup target outside the daemon home, `hooks.json`, or `~/.cargo/bin/hboard`. Keep the backup target outside `~/.hboard` so it is outside the directory being purged. Purge refuses a configured project inside the daemon home. If the daemon still answers after service removal, uninstall stops before deleting files.
+
+HBoard releases have no Apple distribution signature or notarization. A download via `curl` does not add the macOS quarantine attribute, and the installer tries to clear it on both binaries. If you download the archive in a browser and unpack it manually, use `xattr -d com.apple.quarantine` on each extracted executable if it has that attribute.
+
+The installer checks the archive against the published `SHA256SUMS`, then checks the files against the archive's own checksum list. These checks detect corruption but do not protect against a compromised repository that can replace both the files and the checksums. Provenance attestations verified by `gh attestation verify` identify which workflow built the archive.
+
+**Licence.** HBoard is distributed under the [MIT licence](LICENSE). See the [third-party notices](THIRD_PARTY_NOTICES.md) for bundled components.
+
 ## Quickstart (60 seconds)
+
+If you installed a release above, skip the source build and start in your project directory.
 
 Prerequisites: the pinned Rust toolchain, `git`, a C compiler (SQLite is bundled), and Bun **1.4.2** on `PATH`, at `$HOME/.bun-1.4.2/bin/bun`, or in `BUN`. Details: [`app/docs/UI.md`](app/docs/UI.md).
 
@@ -438,7 +472,7 @@ bash app/scripts/e2e-ui.sh layout
 
 The quality gate for agents working in this repo is [`AGENTS.md`](AGENTS.md).
 
-No GitHub CI: these checks are run by hand before pushing.
+The release workflow runs its own checks before publishing. The repository owner runs the full local gate before tagging. See the [release checklist](docs/RELEASE.md).
 
 The E2E runner reports temporary entries left by each test file. The default volume run measures inbox latency at 5,000 pending approvals and keeps the debug p95 budget at 200 ms. To measure 500 pending approvals: `HBOARD_E3_PENDING=500 cargo test -p hboard --test e2e_volume -- --ignored --nocapture`.
 
@@ -487,7 +521,3 @@ Reading order: [`docs/README.md`](docs/README.md).
 | [`app/README.md`](app/README.md) | Building and testing the web app |
 
 Filing, crash tests, backup and restore, `hboard doctor`, limits, export, and token lifecycle are built ([`docs/CONFORMANCE.md`](docs/CONFORMANCE.md)). Next is the field test, then the items in [`docs/BACKLOG.md`](docs/BACKLOG.md).
-
-## Licence
-
-No licence has been chosen yet. Until one is added, all rights are reserved.
