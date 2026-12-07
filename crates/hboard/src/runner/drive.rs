@@ -304,7 +304,7 @@ fn run_until_stopped(root: PathBuf, plan: config::Plan, stop: &AtomicBool) -> io
                     .daily_tokens
                     .and_then(|tokens| u64::try_from(tokens).ok()),
                 "hboard".into(),
-                queue_secret.clone(),
+                role.agent_token_env().map(str::to_owned),
                 queue.endpoint().to_owned(),
                 role.queue_key().project.clone(),
                 role.acp_env().to_vec(),

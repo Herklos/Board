@@ -18,7 +18,10 @@ That run does not qualify unattended paid work.
   `--env-file`, and an absolute path, plus an empty `env` array. The runner
   writes `HBOARD_TOKEN`, `HBOARD_URL`, and `HBOARD_PROJECT` to that file
   (mode 0600, parent directory mode 0700) and deletes it when the child
-  stops. The token is not an argument, an ACP field, or a child variable
+  stops. `HBOARD_TOKEN` in that file is the role's enrolled agent token,
+  read from the variable named by `agent_token_env`. It is not the runner
+  queue token. The runner does not mint tokens (`E-RUN-149`, DN-390).
+  The token is not an argument, an ACP field, or a child variable
   (`E-RUN-147`). The fixture records the message and does not launch
   `hboard`. A live MCP session is not verified.
 - `session/prompt` and `session/update` notifications are read with a frame
@@ -77,11 +80,22 @@ projects:
         cooldown_seconds: 30
         consecutive_failures: 3
       env: [PATH, HOME, LANG, TERM]
+      agent_token_env: HBOARD_ROLE_TOKEN
 ```
 
 `env` is optional. When it is omitted, the allowlist is `PATH`, `HOME`,
 `LANG`, and `TERM`. A listed name is copied only when it is set on the
 runner.
+
+`agent_token_env` is required for an ACP role that starts a session. It
+is the name of an environment variable, not the token. Enroll that token
+yourself before `hboard runner run`, for example with `hboard enroll` for
+the project and role, or `hboard token create --role <role> --machine
+<machine> --project <project>`. Export it as the named variable. If the
+field is absent, or the variable is missing or empty, the session does
+not start (`E-RUN-149`). The message names the role and the variable.
+Doctor reports the same fact and does not print the value. A malformed
+name, or this field on an adapter that is not `acp`, is also `E-RUN-149`.
 
 ## Observed once on a real ACP agent
 

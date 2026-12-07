@@ -2339,3 +2339,23 @@ After the runner stopped the child it had launched, that process group
 had no remaining members. This is one stop of one agent. It does not
 prove a model stopped, and it does not search the machine for unrelated
 processes.
+
+## DN-389 — `tools/list` is uncached and private
+
+OpenCode 2.4.5 requires `ttlMs` and `cacheScope` on the `tools/list`
+result, beside `tools`, not on each tool. `ttlMs` is `0` so the client
+does not cache the list: the tools a role may call can change.
+`cacheScope` is `private` because the list follows the grants of the
+calling role. Each tool entry stays `name`, `description`, and
+`inputSchema`. The daemon still authorizes every call.
+
+## DN-390 — The runner does not mint ACP agent tokens
+
+The MCP env file for an ACP session receives the token of the mapped
+role, read from the environment variable named by that role's
+`agent_token_env`. The operator enrolls that token. The runner does not
+create tokens and does not write the queue token into the file, into
+`session/new`, or into the child environment. A missing field or an
+empty variable refuses the session with `E-RUN-149`, naming the role
+and the variable. A malformed name, or the field on an adapter that
+does not use it, is the same code at configuration time.

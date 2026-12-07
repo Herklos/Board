@@ -56,7 +56,14 @@ pub(in crate::runner) struct Agent {
     max_seconds: u64,
     daily_tokens: Option<u64>,
     mcp_command: String,
+    /// Environment variable holding the role agent token. The runner does not mint one.
+    token_env: Option<String>,
+    /// Test and doctor dry-run token. A real session leaves this empty and reads `token_env`.
+    supplied_token: Option<String>,
     mcp_token: String,
+    /// E-RUN-149 text naming the role and variable. Never includes a token value.
+    #[cfg(test)]
+    refusal: Option<String>,
     mcp_url: String,
     mcp_project: String,
     env_allow: Vec<String>,
@@ -84,7 +91,7 @@ impl Agent {
         max_seconds: u64,
         daily_tokens: Option<u64>,
         mcp_command: String,
-        mcp_token: String,
+        token_env: Option<String>,
         mcp_url: String,
         mcp_project: String,
         env_allow: Vec<String>,
@@ -96,7 +103,11 @@ impl Agent {
             max_seconds,
             daily_tokens,
             mcp_command,
-            mcp_token,
+            token_env,
+            supplied_token: None,
+            mcp_token: String::new(),
+            #[cfg(test)]
+            refusal: None,
             mcp_url,
             mcp_project,
             env_allow,
@@ -111,6 +122,19 @@ impl Agent {
             tokens: 0,
             started: None,
         }
+    }
+
+    /// Use a caller-supplied MCP token. Production sessions read `agent_token_env` instead.
+    pub(in crate::runner) fn with_supplied_token(mut self, token: String) -> Self {
+        self.supplied_token = Some(token);
+        self
+    }
+
+    /// Refusal text for a missing agent token. It names the role and variable, never a value.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
     }
 
     /// Run initialize and session creation, then report the credential file and environment.
@@ -130,11 +154,12 @@ impl Agent {
             600,
             None,
             "hboard".into(),
-            token.clone(),
+            None,
             "http://127.0.0.1:1".into(),
             "audit".into(),
             env_allow.to_vec(),
-        );
+        )
+        .with_supplied_token(token.clone());
         let cwd = std::env::temp_dir();
         let session = agent.start(StartSpec {
             role: "audit",
@@ -185,7 +210,7 @@ impl Agent {
             600,
             None,
             "hboard".into(),
-            format!("probe-{}", rand::random::<u64>()),
+            None,
             "http://127.0.0.1:1".into(),
             "probe".into(),
             default_env(),
@@ -484,6 +509,45 @@ fn signal_own_group(pid: u32, signal: rustix::process::Signal) -> bool {
     rustix::process::kill_process_group(group, signal).is_ok()
 }
 
+impl Agent {
+    fn resolve_token(&mut self, role: &str) -> Result<String, Failure> {
+        let token = if let Some(token) = self.supplied_token.clone() {
+            token
+        } else if let Some(name) = self.token_env.clone() {
+            match std::env::var(&name) {
+                Ok(value) if !value.is_empty() => value,
+                _ => {
+                    return Err(self.missing_token(role, Some(&name)));
+                }
+            }
+        } else {
+            return Err(self.missing_token(role, None));
+        };
+        let unsafe_line =
+            |text: &str| text.is_empty() || text.bytes().any(|byte| byte == 0 || byte == b'\n');
+        if unsafe_line(&token) {
+            return Err(Failure::Acp("E-RUN-147"));
+        }
+        Ok(token)
+    }
+
+    fn missing_token(&mut self, role: &str, variable: Option<&str>) -> Failure {
+        let message = match variable {
+            Some(name) => {
+                format!("E-RUN-149: role {role} agent_token_env {name} is unset or empty")
+            }
+            None => format!("E-RUN-149: role {role} agent_token_env is absent"),
+        };
+        eprintln!("{message}");
+        let _ = self.token_env.as_deref();
+        #[cfg(test)]
+        {
+            self.refusal = Some(message);
+        }
+        Failure::Acp("E-RUN-149")
+    }
+}
+
 impl Drop for Agent {
     fn drop(&mut self) {
         self.shutdown();
@@ -508,6 +572,7 @@ impl Adapter for Agent {
 
     fn start(&mut self, spec: StartSpec<'_>) -> Result<SessionRef, Failure> {
         self.tokens = 0;
+        self.mcp_token = self.resolve_token(spec.role)?;
         if self.child.is_none() {
             self.spawn()?;
         }

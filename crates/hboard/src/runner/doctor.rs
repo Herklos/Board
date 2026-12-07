@@ -268,11 +268,33 @@ fn acp_binary(command: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     })
 }
 
+fn acp_token_checks(name: &str, roles: &[(String, Option<String>)], checks: &mut Vec<Check>) {
+    for (role, variable) in roles {
+        match variable {
+            None => checks.push(check(
+                Level::Fail,
+                format!("E-RUN-149: runner {name} role {role} agent_token_env is absent"),
+            )),
+            Some(variable) => {
+                let set = std::env::var(variable).is_ok_and(|value| !value.is_empty());
+                let state = if set { "is set" } else { "is unset or empty" };
+                checks.push(check(
+                    if set { Level::Ok } else { Level::Fail },
+                    format!(
+                        "E-RUN-149: runner {name} role {role} agent_token_env {variable} {state}"
+                    ),
+                ));
+            }
+        }
+    }
+}
+
 fn acp_checks(
     name: &str,
     instance: &config::Instance,
     path: Option<&OsStr>,
     allow: &[String],
+    token_envs: &[(String, Option<String>)],
     checks: &mut Vec<Check>,
 ) {
     let Some(command) = instance.command.as_deref() else {
@@ -348,6 +370,7 @@ fn acp_checks(
             format!("E-RUN-145: runner {name} ACP dry run"),
         )),
     }
+    acp_token_checks(name, token_envs, checks);
 }
 
 /// Inspect configuration and probe health without starting or authenticating a session.
@@ -399,7 +422,8 @@ async fn inspect_with_path(path: &Path, owner_path: Option<&OsStr>) -> Vec<Check
         }
         if kind == "acp" {
             let allow = config.acp_env(instance_name);
-            acp_checks(name, instance, owner_path, &allow, &mut checks);
+            let token_envs = config.acp_token_envs(instance_name);
+            acp_checks(name, instance, owner_path, &allow, &token_envs, &mut checks);
             continue;
         }
         if kind == "t3" {
@@ -1021,5 +1045,56 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains(&marker), "{text}");
+    }
+
+    #[tokio::test]
+    async fn acp_doctor_names_the_agent_token_variable_without_its_value() {
+        let dir = std::env::temp_dir().join(format!("acp-doctor-token-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let fixture = dir.join("fixture.py");
+        std::fs::write(&fixture, include_str!("acp/fixture.py")).unwrap();
+        let variable = format!("HBOARD_ROLE_{}", rand::random::<u64>());
+        let secret = format!("{:032x}", rand::random::<u128>());
+        let path = dir.join("runner.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "adapters:\n  script:\n    url: http://127.0.0.1\n    kind: acp\n    billing: local\n    command: python3\n    args: ['{}']\nprojects:\n  demo:\n    builder:\n      adapter: script\n      harness: acp\n      cwd: '{}'\n      team: implementation\n      model_family: local\n      acknowledged_untested: true\n      agent_token_env: {variable}\n",
+                fixture.display(),
+                dir.display()
+            ),
+        )
+        .unwrap();
+        std::env::remove_var(&variable);
+        let missing = inspect_with_path(&path, std::env::var_os("PATH").as_deref()).await;
+        let missing_text = missing
+            .iter()
+            .map(|check| check.subject.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::env::set_var(&variable, &secret);
+        let present = inspect_with_path(&path, std::env::var_os("PATH").as_deref()).await;
+        std::env::remove_var(&variable);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let present_text = present
+            .iter()
+            .map(|check| check.subject.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            missing_text.contains(&format!(
+                "E-RUN-149: runner script role builder agent_token_env {variable} is unset or empty"
+            )),
+            "{missing_text}"
+        );
+        assert!(
+            present_text.contains(&format!(
+                "E-RUN-149: runner script role builder agent_token_env {variable} is set"
+            )),
+            "{present_text}"
+        );
+        assert!(present_text.contains("MCP credential file mode 0600"));
+        assert!(!present_text.contains(&secret));
+        assert!(!missing_text.contains(&secret));
     }
 }

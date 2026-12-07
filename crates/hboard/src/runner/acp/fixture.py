@@ -12,6 +12,7 @@ USAGE = []
 WAIT_CANCEL = False
 GRANDCHILD = None
 SESSION_OUT = None
+FORBIDDEN_FILE = None
 args = sys.argv[1:]
 while args:
     item = args.pop(0)
@@ -25,6 +26,8 @@ while args:
         GRANDCHILD = args.pop(0)
     elif item == "--session-out" and args:
         SESSION_OUT = args.pop(0)
+    elif item == "--forbidden-file" and args:
+        FORBIDDEN_FILE = args.pop(0)
     elif item == "--usage" and args:
         USAGE.append(int(args.pop(0)))
     else:
@@ -38,6 +41,13 @@ if GRANDCHILD:
 if ENV_OUT:
     with open(ENV_OUT, "w", encoding="utf-8") as handle:
         handle.write("\n".join(sorted(os.environ)) + "\n")
+
+if FORBIDDEN_FILE:
+    with open(FORBIDDEN_FILE, encoding="utf-8") as handle:
+        forbidden = handle.read()
+    hit = forbidden != "" and any(forbidden in value for value in os.environ.values())
+    with open(FORBIDDEN_FILE + ".hit", "w", encoding="utf-8") as handle:
+        handle.write("1\n" if hit else "0\n")
 
 
 def send(value):

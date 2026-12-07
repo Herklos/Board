@@ -145,6 +145,10 @@ struct Mapping {
     /// ACP child environment allowlist. Empty means PATH, HOME, LANG, and TERM.
     #[serde(default)]
     env: Vec<String>,
+    /// Name of the environment variable holding this role's enrolled agent token.
+    /// The runner reads it into the MCP env file and does not mint a token.
+    #[serde(default)]
+    agent_token_env: Option<String>,
 }
 
 pub(super) fn identifier(text: &str) -> bool {
@@ -189,6 +193,18 @@ impl Config {
 
     pub(super) fn parse(text: &str) -> Result<Self, &'static str> {
         serde_yaml::from_str(text).map_err(|_redacted| "E-RUN-002")
+    }
+
+    pub(super) fn acp_token_envs(&self, adapter: &str) -> Vec<(String, Option<String>)> {
+        self.projects
+            .values()
+            .flat_map(|roles| {
+                roles
+                    .iter()
+                    .filter(|(role, mapping)| mapping.adapter == adapter && !role.is_empty())
+                    .map(|(role, mapping)| (role.clone(), mapping.agent_token_env.clone()))
+            })
+            .collect()
     }
 
     pub(super) fn acp_env(&self, adapter: &str) -> Vec<String> {
@@ -312,6 +328,13 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
             {
                 return Err("E-RUN-148");
             }
+            if mapping
+                .agent_token_env
+                .as_deref()
+                .is_some_and(|name| kind != "acp" || !env_name(name))
+            {
+                return Err("E-RUN-149");
+            }
             if mapping.limits.daily_starts == 0
                 || mapping.limits.cooldown_seconds == 0
                 || mapping.limits.consecutive_failures == 0
@@ -339,6 +362,7 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
             if !mapping.env.is_empty() {
                 runner.acp_env = mapping.env;
             }
+            runner.agent_token_env = mapping.agent_token_env;
             roles.push((mapping.adapter, runner));
         }
     }
@@ -542,6 +566,45 @@ mod tests {
             code("adapters: {fake: {url: 'http://localhost', secret_env: 'KEY=CANARY_VALUE'}}\nprojects: {}"),
             Some("E-RUN-004")
         );
+    }
+
+    #[test]
+    fn agent_token_env_is_only_a_name_on_acp() {
+        let cwd = std::env::temp_dir();
+        let unused = format!(
+            "adapters: {{fake: {{url: 'http://localhost', billing: local}}}}\n\
+             projects:\n  p:\n    r: {{adapter: fake, harness: fake, cwd: '{}', \
+             team: t, model_family: local, agent_token_env: HBOARD_ROLE_TOKEN}}",
+            cwd.display()
+        );
+        assert_eq!(code(&unused), Some("E-RUN-149"));
+        let malformed = format!(
+            "adapters: {{script: {{url: 'http://127.0.0.1', kind: acp, billing: local, command: python3}}}}\n\
+             projects:\n  p:\n    r: {{adapter: script, harness: acp, cwd: '{}', team: t, \
+             model_family: local, acknowledged_untested: true, agent_token_env: '1BAD'}}",
+            cwd.display()
+        );
+        assert_eq!(code(&malformed), Some("E-RUN-149"));
+        let home = std::env::temp_dir().join(format!("acp-token-env-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(home.join(".hboard")).unwrap();
+        std::fs::write(
+            home.join(".hboard/roles.yaml"),
+            "roles:\n  builder: {skill: s, tools: [write]}\n",
+        )
+        .unwrap();
+        let accepted = format!(
+            "adapters: {{script: {{url: 'http://127.0.0.1', kind: acp, billing: local, command: python3}}}}\n\
+             projects:\n  p:\n    builder: {{adapter: script, harness: acp, cwd: '{}', team: t, \
+             model_family: local, acknowledged_untested: true, agent_token_env: HBOARD_ROLE_TOKEN}}",
+            home.display()
+        );
+        let plan = validate(&accepted).unwrap();
+        let stored = plan
+            .roles
+            .first()
+            .map(|(_, role)| role.agent_token_env.as_deref());
+        assert_eq!(stored, Some(Some("HBOARD_ROLE_TOKEN")));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

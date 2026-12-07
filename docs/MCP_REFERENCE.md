@@ -1,5 +1,18 @@
 # MCP tool reference
 
+## `tools/list`
+
+The result object carries `tools`, `ttlMs`, and `cacheScope`. `ttlMs` is the
+integer `0`: clients must not cache the list, because the tools a role may
+call can change. `cacheScope` is `private`: the list follows the tools
+granted to the calling role. Each entry is still only `name`, `description`,
+and `inputSchema`. Listing a tool does not grant it. The daemon checks the
+role on every call.
+
+OpenCode 2.4.5 reads `ttlMs` and `cacheScope` on this result, next to
+`tools`, and rejects the list when `ttlMs` is missing or `cacheScope` is
+not `public` or `private`.
+
 ## `submit`
 
 Send `session_id`, `step_id`, and `evidence` as the current lease holder.
