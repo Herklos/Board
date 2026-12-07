@@ -1,20 +1,3 @@
-## DN-371 — claim_next names why its own queue is empty
-
-An empty `claim_next` stays `{ "step_id": null }` and adds `reason`:
-`blocked_by:<clause>`, `no_team_match`, `awaiting_human_gate`, or `no_work`.
-The clause is the guard name (`spec_rows_approved`, `after_pending`). The
-value is computed only from the caller's role, project, and team, and only
-from items whose domains that session holds. Another project or domain does
-not change the reason. A busy resource is still a tool error.
-
-## DN-370 — Reject submissions that cannot be verified without a commit
-
-Validate `commit` in `submit` before applying workflow guards or changing the
-step when the workflow would send it to verification. Return `no_commit` and
-leave the lease with the submitter so they can retry with the exact commit hash.
-Steps that advance directly remain commit-optional. Existing verification
-checks and lease expiry behavior stay unchanged.
-
 ## DN-358 — Publish the OpenCode owner guide with qualification limits (PL-95)
 
 Use the [OpenCode owner guide](OPENCODE_GETTING_STARTED.md) for a first
@@ -2188,3 +2171,27 @@ and passes it to the server. Another process can take the port in that window
 (E-RUN-035). Accepted for now: the failure is reported and nothing is
 corrupted. If test fixture diagnostics show this race, revisit the launch
 path by letting the server choose and publish its port.
+
+## DN-370 — Reject submissions that cannot be verified without a commit
+
+Validate `commit` in `submit` before applying workflow guards or changing the
+step when the workflow would send it to verification. Return `no_commit` and
+leave the lease with the submitter so they can retry with the exact commit hash.
+Steps that advance directly remain commit-optional. Existing verification
+checks and lease expiry behavior stay unchanged.
+
+## DN-371 — claim_next names why its own queue is empty
+
+An empty `claim_next` stays `{ "step_id": null }` and adds `reason`:
+`blocked_by:<clause>`, `no_team_match`, `awaiting_human_gate`, or `no_work`.
+The clause is the guard name (`spec_rows_approved`, `after_pending`). The
+value is computed only from the caller's role, project, and team, and only
+from items whose domains that session holds. Another project or domain does
+not change the reason. A busy resource is still a tool error.
+
+Two consequences are accepted. First, the cases that returned the tool errors
+`unapproved_spec_row` or `after_pending` when nothing else was claimable now
+return this success result with `blocked_by:<clause>`; a client that tested
+for those errors sees `step_id: null` instead. Second, `no_team_match` tells
+the caller that work for its role exists in another team of the same project
+and in domains it holds; it reveals nothing about other projects or domains.
