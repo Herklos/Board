@@ -67,6 +67,7 @@ are checked to be the same set by `every_error_code_is_documented`
 | E-CFG-065 | An inheritance rule has an empty kinds list | List at least one product kind |
 | E-CFG-066 | A project lists a source more than once | Combine the kinds under one source rule |
 | E-CFG-067 | An inheritance rule contains an unknown key | Use the keys `from` and `kinds` |
+| E-CFG-076 | `duplicate entry` while parsing the domain catalog; the catalog is rejected | Remove the duplicate YAML key in the file named by the error |
 | E-CFG-078 | A role declares an invalid class | Use `manager`, `executor`, or `validator`, or omit `class` |
 
 ### Domain grants
@@ -152,6 +153,12 @@ URLs, or parser details.
 | E-RUN-080 | Doctor could not find an executable `opencode` on the owner's PATH. Install the pinned version and make it available to the runner. |
 | E-RUN-081 | Doctor found an OpenCode version other than the exact pin. Use the pinned version, or rerun the [PL-87 probe](notes/PL-87-opencode-serve.md) before revising the pin. |
 | E-RUN-082 | Doctor could not read the OpenCode version within the deadline. Check that `opencode --version` works on the owner's PATH. |
+| E-RUN-083 | `invalid OpenCode configuration`: doctor rejected the rendered configuration; no config file was written. Check the mapped role's configuration, including ordered allow/deny rules and token interpolation. |
+| E-RUN-084 | `invalid OpenCode state file`: doctor could not validate the published state. Check its owner-only permissions, JSON fields, and OpenCode version pin. |
+| E-RUN-085 | `stale OpenCode state file`: doctor warns that the recorded process is no longer current. Check whether the runner still owns a live process matching the record. |
+| E-RUN-086 | `OpenCode health unreachable`: doctor's direct loopback health probe failed. Check whether the recorded OpenCode server is reachable on its published port. |
+| E-RUN-087 | `OpenCode health accepts unauthenticated requests`: doctor failed because the unauthenticated health probe succeeded. Check loopback authentication; the probe must receive HTTP 401. |
+| E-RUN-088 | `unexpected OpenCode health status`: doctor received neither HTTP 401 nor a success response. Check the response from the published server's health endpoint. |
 | E-RUN-032 | OpenCode does not report the `hboard` MCP server connected. |
 | E-RUN-033 | OpenCode rejected the request or returned an unexpected response. |
 | E-RUN-034 | The OpenCode instance configuration is invalid or could not be written. |
@@ -171,6 +178,7 @@ URLs, or parser details.
 | E-RUN-070 | Instance domains are empty, malformed, or conflict with mapping domains. |
 | E-RUN-071 | The daemon did not confirm the requested agent scope. |
 | E-RUN-072 | The agent scope was confirmed, but the launcher cannot forward it. |
+| E-RUN-073 | The runner could not publish the owner-only OpenCode state file. Check whether the child is still running and whether the runner can atomically write state in its runtime directory. |
 | E-RUN-100 | The runner could not establish its private runtime storage or read/write the private OpenCode usage ledger. |
 | E-RUN-101 | The durable intent and quota record is unreadable, invalid, or has an unknown version. Quota is not reset. |
 | E-RUN-102 | The runner could not atomically update its durable intent and quota record. |
