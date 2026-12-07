@@ -14,7 +14,7 @@ pub(crate) async fn cmd_questions(
     action: QuestionsAction,
     url: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let resolved = hboard::up::resolve_url(url);
+    let resolved = hboard::up::resolve_url(url)?;
     if !hboard::up::url_answers(&resolved) {
         exit_no_daemon(&resolved);
     }

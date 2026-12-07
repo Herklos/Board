@@ -347,11 +347,14 @@ fn restart_unsupervised_is_unchanged() {
         text(&attach.stderr)
     );
 
-    layout.project_yaml("listen: 10.1.2.3:9\n");
+    // 10.1.2.3 is refused by E-CFG-043 before the probe. A tailnet address
+    // still differs from the running daemon and is accepted, so `up` warns
+    // and leaves the unsupervised daemon in place.
+    layout.project_yaml("listen: 100.64.1.2:9\n");
     let drifted = layout.run(&["up", "--json"]);
     assert_ok(&drifted, "drifted up");
     assert!(
-        text(&drifted.stderr).contains("daemon.yaml says 10.1.2.3:9"),
+        text(&drifted.stderr).contains("daemon.yaml says 100.64.1.2:9"),
         "{}",
         text(&drifted.stderr)
     );

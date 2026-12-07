@@ -165,7 +165,26 @@ mod tests {
         );
         assert!(marker.is_file());
         drop(owner);
-        assert!(super::clear_stop_marker(&root, &marker).unwrap());
+        // A concurrent fork can still own the flock's open file description
+        // until exec closes the inherited close-on-exec descriptor.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match super::clear_stop_marker(&root, &marker) {
+                Ok(removed) => {
+                    assert!(
+                        removed,
+                        "the first successful resume must remove the marker"
+                    );
+                    break;
+                }
+                Err(error)
+                    if error.to_string() == "E-RUN-052" && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => panic!("could not clear the stop marker after owner drop: {error}"),
+            }
+        }
         assert!(!super::clear_stop_marker(&root, &marker).unwrap());
         std::fs::remove_dir_all(root).unwrap();
     }

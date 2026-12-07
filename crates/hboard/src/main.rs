@@ -155,10 +155,14 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
                 .status()?;
             std::process::exit(status.code().unwrap_or(1));
         }
-        Commands::Mcp { env_file } => match env_file {
-            Some(path) => mcp_env::run(&path).await?,
-            None => hboard_mcp::run_shim().await?,
-        },
+        Commands::Mcp { env_file } => {
+            if let Some(path) = env_file {
+                mcp_env::run(&path).await?;
+            } else {
+                let url = hboard::up::resolve_url(None)?;
+                hboard_mcp::run_shim_at(&url).await?;
+            }
+        }
         Commands::Hook { action, harness } => {
             let code = hboard::hook::run(action, &harness).await;
             std::process::exit(code);
@@ -269,16 +273,26 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
             hboard::first_run::ensure_project_cwd();
             let home = home_dir();
             let mut checks = hboard::doctor::run_doctor(&home, project.as_deref());
-            checks.extend(runner_doctor());
-            if let Some(status) = session_cmd::fetch_status_ok(&hboard::up::resolve_url(None)).await
-            {
-                if let Ok(cfg) = config::DaemonConfig::load(&home.join(".hboard/daemon.yaml")) {
-                    checks.extend(hboard::doctor::live_daemon_checks(
-                        &status,
-                        &cfg.listen,
-                        cfg.public_url.as_deref(),
-                    ));
+            match hboard::up::load_probe_config(&home) {
+                Ok(cfg) => {
+                    checks.extend(runner_doctor());
+                    let url = hboard::up::resolve_validated_url(&home, &cfg, None);
+                    if let Some(status) = session_cmd::fetch_status_ok(&url).await {
+                        checks.extend(hboard::doctor::live_daemon_checks(
+                            &status,
+                            &cfg.listen,
+                            cfg.public_url.as_deref(),
+                        ));
+                    }
                 }
+                Err(error) if !checks.iter().any(|check| check.remedy.contains(&error)) => {
+                    checks.push(hboard::doctor::Check {
+                        level: hboard::doctor::Level::Fail,
+                        subject: "daemon probe skipped".into(),
+                        remedy: error,
+                    });
+                }
+                Err(_) => {}
             }
             if json {
                 let arr: Vec<serde_json::Value> =
@@ -318,8 +332,7 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
                 include_papercuts,
             }) => cmd_export_evals(&domain, since.as_deref(), include_papercuts)?,
             None => {
-                let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-                    .map_err(|e| format!("daemon.yaml: {e}"))?;
+                let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
                 let projects = daemon_projects(&cfg);
                 let names: Vec<&str> = projects.iter().map(|p| p.name.as_str()).collect();
                 let name = hboard::report::select_project(&names, project.as_deref())?;
@@ -337,8 +350,7 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Devices { action, url } => cmd_devices(action, url.as_deref()).await?,
         Commands::Backup { project, all, out } => {
-            let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-                .map_err(|e| format!("daemon.yaml: {e}"))?;
+            let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
             if all {
                 return backup_all(&cfg, std::path::Path::new(&out));
             }
@@ -426,8 +438,7 @@ fn cmd_export_evals(
     use std::io::Write as _;
 
     let since = since.map(hboard::export::evals_since).transpose()?;
-    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
     let mut projects = Vec::new();
     for project in daemon_projects(&cfg) {
         let board = config::workflows::BoardConfig::load_with_library(
@@ -483,8 +494,7 @@ fn cmd_export(
     out: &str,
     since: Option<i64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
     let p = daemon_projects(&cfg)
         .into_iter()
         .find(|p| p.name == project)
@@ -523,6 +533,9 @@ fn home_dir() -> std::path::PathBuf {
 async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error::Error>> {
     let version = env!("CARGO_PKG_VERSION");
     hboard::up::init_missing()?;
+    let home = home_dir();
+    let cfg = hboard::up::load_probe_config(&home)?;
+    config_preflight::check(&cfg, &daemon_projects(&cfg))?;
     if foreground {
         let (tx, rx) = tokio::sync::oneshot::channel::<String>();
         let task =
@@ -532,7 +545,6 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
         let addr = rx
             .await
             .map_err(|_err| "daemon exited before listening".to_string())?;
-        let home = home_dir();
         let url = format!("http://{addr}");
         print_up_display(&UpView {
             url: &url,
@@ -548,8 +560,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
         return Ok(0);
     }
     // Probe the resolved URL with the file secret.
-    let url = hboard::up::resolve_url(None);
-    let home = home_dir();
+    let url = hboard::up::resolve_validated_url(&home, &cfg, None);
     let secret = std::fs::read_to_string(home.join(".hboard/ui-secret")).unwrap_or_default();
     let secret = secret.trim().to_string();
     let client = reqwest::Client::builder()
@@ -615,11 +626,16 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
     }
     match start_background(&home).await? {
         Started::Failed(code) => Ok(code),
-        Started::Running { url, pid, bound } => {
+        Started::Running {
+            url,
+            pid,
+            bound,
+            started,
+        } => {
             print_up_display(&UpView {
                 url: &url,
                 pid: Some(pid),
-                started: true,
+                started,
                 version,
                 json,
                 home: &home,
@@ -633,11 +649,13 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
 
 /// A daemon this process started, or a start that already printed its failure.
 enum Started {
-    /// Bound address, the URL to print, and the child pid.
+    /// Bound address and the daemon pid. `started` is false when this
+    /// process lost the database lock and attached to the daemon that won it.
     Running {
         url: String,
         pid: u32,
         bound: String,
+        started: bool,
     },
     /// Exit code. The failure line is already on stderr.
     Failed(i32),
@@ -678,6 +696,14 @@ async fn start_background(home: &std::path::Path) -> Result<Started, Box<dyn std
     let start = std::time::Instant::now();
     let addr = loop {
         if let Some(st) = child.try_wait()? {
+            // The child lost the database lock after this process had already
+            // spawned it. The winner may still be starting; attach to it
+            // instead of reporting that child's exit as a failed `up`.
+            if st.code() == Some(3) {
+                if let Some(attached) = wait_for_database_owner(home, &log_path, log_len).await {
+                    return Ok(attached);
+                }
+            }
             eprintln!(
                 "daemon exited with {:?} before listening; last log lines:\n{}",
                 st.code(),
@@ -706,6 +732,55 @@ async fn start_background(home: &std::path::Path) -> Result<Started, Box<dyn std
         url: format!("http://{addr}"),
         pid: child.id(),
         bound: addr,
+        started: true,
+    })
+}
+
+/// Poll until the daemon that holds the database lock is listening.
+///
+/// A concurrent `hboard up` can spawn a child that exits 3 because another
+/// child already holds `*.db.lock`. That winner publishes `daemon.addr` and
+/// a `listening on` line only after migrations, so the loser has to wait.
+async fn wait_for_database_owner(
+    home: &std::path::Path,
+    log_path: &std::path::Path,
+    log_len: u64,
+) -> Option<Started> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(found) = database_owner(home, log_path, log_len) {
+            return Some(found);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+fn database_owner(
+    home: &std::path::Path,
+    log_path: &std::path::Path,
+    log_len: u64,
+) -> Option<Started> {
+    let pid = lock_pid(home)?;
+    if !hboard::first_run::pid_alive(pid) {
+        return None;
+    }
+    let from_log = std::fs::read(log_path)
+        .ok()
+        .and_then(|bytes| scan_new_listening(&bytes, log_len));
+    let bound = from_log.clone().or_else(|| bound_from_addr_file(home))?;
+    // A line appended during this start is the winner. A pre-existing
+    // daemon.addr is trusted only once that address accepts a connection.
+    if from_log.is_none() && !hboard::up::url_answers(&format!("http://{bound}")) {
+        return None;
+    }
+    Some(Started::Running {
+        url: format!("http://{bound}"),
+        pid,
+        bound,
+        started: false,
     })
 }
 
@@ -894,7 +969,8 @@ fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     stdout_println(format_args!("hboard up"));
-    stdout_println(format_args!("Open: {}/app/", hboard::up::resolve_url(None)));
+    let url = hboard::up::resolve_url(None)?;
+    stdout_println(format_args!("Open: {url}/app/"));
     stdout_println(format_args!("hboard enroll"));
     Ok(())
 }
@@ -928,8 +1004,11 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let daemon_err = match daemon.as_ref() {
+        // Loader diagnostics already name the file (and sometimes the line).
         Err(error) => Some(error.clone()),
-        Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg)).err(),
+        Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg))
+            .err()
+            .map(|error| format!("{}: {error}", daemon_path.display())),
     };
     let routing = daemon.as_ref().map_or_else(
         |_| Vec::new(),
@@ -953,7 +1032,7 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("{}:{}: {}", p.file, p.line, p.message);
         }
         if let Some(e) = daemon_err {
-            eprintln!("{}: {}", daemon_path.display(), e);
+            eprintln!("{e}");
         }
         std::process::exit(1);
     }
@@ -983,8 +1062,7 @@ fn cmd_restore(
     from_mirror: Option<&str>,
     force: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
     let p = daemon_projects(&cfg)
         .into_iter()
         .find(|p| p.name == project)
@@ -1016,8 +1094,7 @@ fn cmd_restore(
 fn cmd_mirror(action: &MirrorAction) -> Result<(), Box<dyn std::error::Error>> {
     let home = home_dir();
     let data_dir = home.join(".hboard");
-    let cfg = config::DaemonConfig::load(&data_dir.join("daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let cfg = config::DaemonConfig::load(&data_dir.join("daemon.yaml"))?;
     let projects = daemon_projects(&cfg);
     let dbs: Vec<hboard::mirror::ProjectDb> = projects
         .iter()
@@ -1053,7 +1130,7 @@ async fn cmd_usage(
     project: Option<&str>,
     url: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let url = hboard::up::resolve_url(url);
+    let url = hboard::up::resolve_url(url)?;
     let secret = std::fs::read_to_string(home_dir().join(".hboard/ui-secret"))?;
     let query: Vec<_> = [("domain", domain), ("project", project)]
         .into_iter()
@@ -1082,7 +1159,7 @@ async fn cmd_validator_metrics(
     project: Option<&str>,
     url: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let url = hboard::up::resolve_url(url);
+    let url = hboard::up::resolve_url(url)?;
     let secret = read_ui_secret()?;
     let query: Vec<_> = [("domain", domain), ("project", project)]
         .into_iter()
@@ -1227,7 +1304,7 @@ async fn cmd_token(action: TokenAction) -> Result<i32, Box<dyn std::error::Error
             },
         ),
     };
-    let url = hboard::up::resolve_url(None);
+    let url = hboard::up::resolve_url(None)?;
     let daemon_up = hboard::up::url_answers(&url);
     if !direct && daemon_up {
         // The daemon stopped answering mid-call: fall through to direct.
@@ -1491,8 +1568,7 @@ fn direct_token_catalog(
     reason = "create, revoke, list, and rotate share one database path"
 )]
 fn cmd_token_direct(op: &TokenOp) -> Result<i32, Box<dyn std::error::Error>> {
-    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
-        .map_err(|e| format!("daemon.yaml: {e}"))?;
+    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
     let projects = daemon_projects(&cfg);
     let now = engine::clock::format_epoch(real_clock().now_epoch());
     match op {
@@ -1829,7 +1905,7 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
     }
     let secret = std::fs::read_to_string(&secret_path)?.trim().to_string();
     // S2: shared resolution order (--url, HBOARD_URL, daemon.addr, listen, default).
-    let base = hboard::up::resolve_url(url);
+    let base = hboard::up::resolve_url(url)?;
     // W8-2: documented exit 2 when no daemon answers (F-002).
     if !hboard::up::url_answers(&base) {
         exit_no_daemon(&base);
@@ -1899,7 +1975,7 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
 )]
 async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     // S2: shared resolution order (--url, HBOARD_URL, daemon.addr, listen, default).
-    let url = hboard::up::resolve_url(url);
+    let url = hboard::up::resolve_url(url)?;
     let secret_path = home_dir().join(".hboard/ui-secret");
     let secret = std::fs::read_to_string(&secret_path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -2060,7 +2136,7 @@ async fn cmd_pair(
     no_qr: bool,
     url: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let resolved = hboard::up::resolve_url(url);
+    let resolved = hboard::up::resolve_url(url)?;
     if !hboard::up::url_answers(&resolved) {
         exit_no_daemon(&resolved);
     }
@@ -2146,7 +2222,7 @@ async fn cmd_devices(
     action: DevicesAction,
     url: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let resolved = hboard::up::resolve_url(url);
+    let resolved = hboard::up::resolve_url(url)?;
     if !hboard::up::url_answers(&resolved) {
         exit_no_daemon(&resolved);
     }

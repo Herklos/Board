@@ -282,13 +282,28 @@ fn tool_arguments(req: &Value, name: &str) -> Value {
 ///
 /// Returns an error when `HBOARD_TOKEN` is not set.
 pub async fn run_shim() -> Result<(), String> {
-    let token = std::env::var("HBOARD_TOKEN").map_err(|_err| "HBOARD_TOKEN is not set")?;
     let env_url = std::env::var("HBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:7878".into());
+    run_shim_at(&env_url).await
+}
+
+/// Run the environment-authenticated shim against a caller-selected URL.
+///
+/// # Errors
+///
+/// Returns an error when `HBOARD_TOKEN` is not set.
+pub async fn run_shim_at(url: &str) -> Result<(), String> {
+    let token = std::env::var("HBOARD_TOKEN").map_err(|_err| "HBOARD_TOKEN is not set")?;
     // S3: HBOARD_AUTOSTART=1 may start the daemon first; stdout stays pure MCP.
-    let url = maybe_autostart(&env_url).await.unwrap_or(env_url);
+    let started = maybe_autostart(url).await;
     // C8: optional project selection, sent as X-HBoard-Project.
     let project = std::env::var("HBOARD_PROJECT").ok();
-    shim_loop(&token, &url, project.as_deref(), false).await;
+    shim_loop(
+        &token,
+        started.as_deref().unwrap_or(url),
+        project.as_deref(),
+        false,
+    )
+    .await;
     Ok(())
 }
 

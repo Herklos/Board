@@ -17,8 +17,7 @@ pub fn export_approved(
     format: &str,
     revision: Option<&str>,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let cfg = DaemonConfig::load(&home.join(".hboard/daemon.yaml"))
-        .map_err(|error| format!("daemon.yaml: {error}"))?;
+    let cfg = DaemonConfig::load(&home.join(".hboard/daemon.yaml"))?;
     let projects = daemon_projects(home, &cfg);
     let selected = projects
         .into_iter()

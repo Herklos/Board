@@ -228,14 +228,10 @@ async fn e7_ten_concurrent_up_exactly_one_daemon() {
         let mut pids = std::collections::BTreeSet::new();
         for h in handles {
             let (code, stdout, stderr) = h.await.unwrap();
-            assert!(
-                code == 0 || code == 3,
-                "up exit code {code}: {stdout} {stderr}"
+            assert_eq!(
+                code, 0,
+                "up must attach when it loses the database lock, not exit {code}: {stdout} {stderr}"
             );
-            // Exit 3 prints the refusal on stderr and no JSON object.
-            if code != 0 {
-                continue;
-            }
             let v: serde_json::Value = serde_json::from_str(stdout.trim())
                 .unwrap_or_else(|_| panic!("up --json not JSON: {stdout}"));
             if v.json_field("started") == true {
@@ -252,7 +248,10 @@ async fn e7_ten_concurrent_up_exactly_one_daemon() {
                 }
             }
         }
-        assert!(started >= 1, "at least one up started the daemon");
+        assert_eq!(
+            started, 1,
+            "exactly one up starts the daemon; the others attach to it"
+        );
         // Every successful up names the same pid: one daemon for this home,
         // not every `hboard daemon` on the machine.
         assert_eq!(

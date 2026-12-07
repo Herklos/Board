@@ -349,10 +349,13 @@ fn e8_cli_misuse_exit_codes_no_daemon() {
             String::from_utf8_lossy(&out.stderr)
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("start it with: hboard up"),
-            "start hint missing for {args:?}: {stderr}"
-        );
+        // status reports E-CLI-001 ("daemon unreachable … -> run hboard up").
+        // file, pair, devices, and enroll still use the W8-2 pre-check line.
+        let hints_start = (stderr.contains("E-CLI-001")
+            && stderr.contains("daemon unreachable")
+            && stderr.contains("-> run hboard up"))
+            || stderr.contains("start it with: hboard up");
+        assert!(hints_start, "start hint missing for {args:?}: {stderr}");
         let all = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),

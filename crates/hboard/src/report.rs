@@ -18,6 +18,16 @@ pub fn render(err: &(dyn std::error::Error + 'static)) -> String {
     if is_rendered(&text) {
         return text;
     }
+    if let Some((code, message)) = text.split_once([':', ' ']) {
+        if code.starts_with("E-CFG-") && is_code(code) {
+            return line(
+                "-",
+                code,
+                message.trim_start(),
+                &format!("see hboard explain {code}"),
+            );
+        }
+    }
     if let Some(io) = err.downcast_ref::<std::io::Error>() {
         if io.kind() == std::io::ErrorKind::AddrInUse {
             return line(
@@ -200,5 +210,14 @@ mod tests {
     fn render_keeps_a_line_that_already_uses_the_format() {
         let err = std::io::Error::other(line("-", "E-CLI-001", "same", "next"));
         assert_eq!(render(&err), "-: E-CLI-001: same -> next");
+    }
+
+    #[test]
+    fn render_preserves_the_configuration_code() {
+        let err = std::io::Error::other("E-CFG-082: daemon.yaml: unknown field");
+        assert_eq!(
+            render(&err),
+            "-: E-CFG-082: daemon.yaml: unknown field -> see hboard explain E-CFG-082"
+        );
     }
 }

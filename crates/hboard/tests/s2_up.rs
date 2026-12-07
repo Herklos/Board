@@ -16,6 +16,48 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+#[test]
+fn invalid_daemon_config_prevents_probe() {
+    let fixture = Fixture::new("invalid-config");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::fs::write(fixture.home.join(".hboard/daemon.yaml"), "typo: true\n").unwrap();
+    std::fs::write(hboard::up::daemon_addr_path(&fixture.home), &url).unwrap();
+    for args in [
+        &["up"][..],
+        &["up", "--foreground"],
+        &["status", "--url", &url],
+        &["doctor"],
+        &["stop"],
+        &["restart"],
+    ] {
+        let output = fixture
+            .command(env!("CARGO_BIN_EXE_hboard"))
+            .env("HBOARD_URL", &url)
+            .args(args)
+            .output()
+            .unwrap();
+        let mut connections = 0;
+        loop {
+            match listener.accept() {
+                Ok(_) => connections += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("accept: {error}"),
+            }
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        eprintln!("{args:?}: connections={connections}; {stderr}{stdout}");
+        assert_eq!(connections, 0, "{args:?}");
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            stderr.contains("E-CFG-082") || stdout.contains("E-CFG-082"),
+            "{args:?}: {stderr}{stdout}"
+        );
+    }
+}
+
 fn repo_root() -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
 }

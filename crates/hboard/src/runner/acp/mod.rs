@@ -81,6 +81,12 @@ mod tests {
         )
     }
 
+    fn write_fixture(dir: &Path) -> PathBuf {
+        let fixture = dir.join("fixture.py");
+        std::fs::write(&fixture, include_str!("fixture.py")).unwrap();
+        fixture
+    }
+
     fn spec(cwd: &Path) -> StartSpec<'_> {
         StartSpec {
             role: "builder",
@@ -96,7 +102,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("acp-{}", rand::random::<u64>()));
         std::fs::create_dir(&root).unwrap();
         let env_out = root.join("env");
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let fixture = write_fixture(&root);
         let mut agent = agent(
             vec![
                 fixture.display().to_string(),
@@ -136,7 +142,7 @@ mod tests {
     fn cancel_ends_the_turn_locally() {
         let root = std::env::temp_dir().join(format!("acp-cancel-{}", rand::random::<u64>()));
         std::fs::create_dir(&root).unwrap();
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let fixture = write_fixture(&root);
         let mut agent = agent(
             vec![fixture.display().to_string(), "--wait-cancel".into()],
             None,
@@ -159,8 +165,11 @@ mod tests {
 
     #[test]
     fn unanswered_initialize_times_out() {
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let root = std::env::temp_dir().join(format!("acp-hang-{}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let fixture = write_fixture(&root);
         let error = Agent::probe(&python(), &[fixture.display().to_string(), "--hang".into()]);
+        std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(error, Err(Failure::Acp("E-RUN-142")));
     }
 }
