@@ -235,6 +235,27 @@ fn projects_of(cfg: &DaemonConfig, home: &Path) -> Vec<hboard_core::config::daem
     }
 }
 
+/// Bytes of a SQLite database plus its WAL file, when that file exists.
+#[must_use]
+pub fn database_bytes(path: &std::path::Path) -> u64 {
+    fn len(path: &std::path::Path) -> u64 {
+        std::fs::metadata(path).map_or(0, |meta| meta.len())
+    }
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    len(path).saturating_add(len(std::path::Path::new(&wal)))
+}
+
+/// One duration for status. `1s` stays `1s` instead of `1s (1s)`.
+#[must_use]
+pub fn uptime_phrase(seconds: i64) -> String {
+    if seconds >= 60 {
+        format!("{}m{}s", seconds / 60, seconds % 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
 /// Reports whether the embedded UI bundle is the real build or the placeholder.
 #[must_use]
 pub fn embedded_app_check(source: &str) -> Check {
@@ -1100,6 +1121,19 @@ fn check_identity_memberships(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn database_bytes_include_the_wal_and_uptime_is_not_repeated() {
+        let dir = std::env::temp_dir().join(format!("hboard-bytes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("board.db");
+        std::fs::write(&db, [1, 2, 3, 4]).unwrap();
+        std::fs::write(dir.join("board.db-wal"), [9, 9]).unwrap();
+        assert_eq!(database_bytes(&db), 6);
+        assert_eq!(uptime_phrase(1), "1s");
+        assert_eq!(uptime_phrase(61), "1m1s");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parse_epoch_known_values() {

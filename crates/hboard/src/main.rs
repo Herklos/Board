@@ -1931,24 +1931,21 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
     }
     let up = v.json_field("uptime_secs").as_i64().unwrap_or(0);
     stdout_println(format_args!(
-        "hboard {} — up {} ({}s), started {}, last sweeper {}",
+        "hboard {} — up {}, started {}, last sweeper {}",
         v.json_field("version").as_str().unwrap_or("?"),
-        if up >= 60 {
-            format!("{}m{}s", up / 60, up % 60)
-        } else {
-            format!("{up}s")
-        },
-        up,
+        hboard::doctor::uptime_phrase(up),
         v.json_field("started_at").as_str().unwrap_or("?"),
         v.json_field("last_sweep_at").as_str().unwrap_or("never"),
     ));
     if let Some(source) = v.json_field("app").json_field("source").as_str() {
-        stdout_println(format_args!("app.source: {source}"));
         let embedded = v
             .json_field("app")
             .json_field("embedded_source")
             .as_str()
             .unwrap_or(if source == "dir" { "unknown" } else { source });
+        if source != embedded {
+            stdout_println(format_args!("app.source: {source}"));
+        }
         stdout_println(format_args!(
             "{}",
             hboard::doctor::embedded_app_check(embedded).line()

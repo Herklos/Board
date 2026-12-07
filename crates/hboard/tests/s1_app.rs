@@ -617,12 +617,14 @@ fn assert_bundle_cli(home: &Path, addr: &str, served: &str) {
         }
         if args.first().copied() == Some("status") {
             assert!(out.status.success(), "status command failed");
-            assert!(
-                stdout
-                    .lines()
-                    .any(|line| line == format!("app.source: {served}")),
-                "missing app.source line"
-            );
+            if served != embedded {
+                assert!(
+                    stdout
+                        .lines()
+                        .any(|line| line == format!("app.source: {served}")),
+                    "missing app.source line"
+                );
+            }
         }
     }
 }
