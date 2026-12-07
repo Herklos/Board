@@ -1318,6 +1318,10 @@ component Ui
                   text labels.thisDevice color="ink-3" overflow-wrap="anywhere"
               else if current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsAbout"
                 SettingsBody(data=settingsData, labels=labels, loading=pending(settingsData), section=(current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : "about"), retry=retrySettings)
+            else if current.name == "notfound"
+              text "Page not found" role="heading" aria-level=1 testId="page-title" class=PageTitle
+              link class=NavLink href=(path("home") + projectQuery)
+                text "Back to Needs you"
           if not wide
             Navigation(labels=labels, projectQuery=projectQuery, filterQuery=filterQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
       else

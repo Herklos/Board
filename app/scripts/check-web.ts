@@ -175,6 +175,10 @@ try {
     fail = false;
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await page.getByText('Nothing needs you right now.', { exact: true }).waitFor();
+    await page.goto(new URL('/app/nosuchpage', root).href);
+    await page.getByRole('heading', { name: 'Page not found', exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Back to Needs you', exact: true }).click();
+    await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor();
     await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
     await signedIn.close();
     console.log('Inbox error, retry, empty and Live checks passed.');
