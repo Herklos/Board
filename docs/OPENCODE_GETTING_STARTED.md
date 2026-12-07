@@ -129,7 +129,7 @@ MCP entry that runs `hboard mcp` with the enrolled role environment
 credential. Join and claim manually. In this mode the runner does not
 supervise turns or apply its caps.
 
-**Plugin recipe: non vérifié.** The
+**Plugin recipe: unverified.** The
 [adapter plan](plans/11-session-adapters.md#opencode-through-opencode-serve-read-and-tried-on-2026-12-04) records that
 `session.idle` with `client.session.promptAsync` produced follow-up turns.
 That is not an end-to-end test of the manual `attach` recipe: a plugin
