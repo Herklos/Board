@@ -8,6 +8,8 @@ The walkthrough used a temporary HOME under `/tmp` and left the account's `~/.hb
 
 Pairing A enrolls every role for Claude Code and prints bash. Pairing B enrolls every role for Codex, on a second machine name, and prints fish. Launch then execs the harness recorded in that role's env file. The recorded argv is what the stand-in executable received. It does not include the token.
 
+After filing a record, `hboard file` prints an `open:` link using the same daemon URL as the filing request.
+
 ```
 ## init and validate
 

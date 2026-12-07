@@ -178,6 +178,10 @@ async fn real_daemon_port_zero_and_full_coding_task_over_http() {
             ],
         );
         let rec_id = field(&f_out, "record: ").to_string();
+        assert_eq!(
+            field(&f_out, "open: "),
+            format!("{base}/app/board?item={rec_id}")
+        );
 
         let client = reqwest::Client::new();
         // Join a builder (anthropic family) and a reviewer (openai family).

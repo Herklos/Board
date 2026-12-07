@@ -1783,6 +1783,9 @@ async fn cmd_file(f: FileArgs) -> Result<(), Box<dyn std::error::Error>> {
             "step: {}",
             r.json_field("step_id").as_str().unwrap_or("")
         ));
+        if let Some(item) = r.json_field("record_id").as_str() {
+            stdout_println(format_args!("open: {base}/app/board?item={item}"));
+        }
         Ok(())
     } else {
         let e = v.json_field("error");
