@@ -92,7 +92,16 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
     let Some(command) = cli.command else {
         use clap::CommandFactory as _;
         let mut cmd = Cli::command();
-        cmd.print_help()?;
+        if let Err(error) = cmd.print_help() {
+            let closed = std::error::Error::source(&error).is_some_and(|source| {
+                source
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+            });
+            if !closed {
+                return Err(error.into());
+            }
+        }
         stdout_println(format_args!(""));
         std::process::exit(2);
     };
@@ -451,8 +460,15 @@ fn cmd_export_evals(
     }
     let mut stdout = std::io::stdout().lock();
     for row in rows {
-        serde_json::to_writer(&mut stdout, &row)?;
-        stdout.write_all(b"\n")?;
+        let write = serde_json::to_writer(&mut stdout, &row)
+            .map_err(|error| {
+                std::io::Error::new(
+                    error.io_error_kind().unwrap_or(std::io::ErrorKind::Other),
+                    error,
+                )
+            })
+            .and_then(|()| stdout.write_all(b"\n"));
+        hboard::report::ignore_closed_pipe(write)?;
     }
     stdout.flush()?;
     Ok(())

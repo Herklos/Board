@@ -10,11 +10,11 @@ use runner::QueueSource as _;
 fn main() -> Result<(), io::Error> {
     let action = std::env::args_os().nth(1);
     if action.as_deref().is_some_and(|arg| arg == "--version") {
-        return writeln!(
+        return hboard::report::ignore_closed_pipe(writeln!(
             io::stdout().lock(),
             "hboard-runner {}",
             hboard::VERSION_STRING
-        );
+        ));
     }
     let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("E-RUN-001"))?;
     let root = std::path::PathBuf::from(home).join(".hboard");
@@ -29,12 +29,16 @@ fn main() -> Result<(), io::Error> {
             .is_some_and(|arg| arg == "--json")
         {
             let rows: Vec<_> = checks.iter().map(hboard::doctor::Check::to_json).collect();
-            serde_json::to_writer(io::stdout().lock(), &rows)?;
+            hboard::report::ignore_closed_pipe(
+                serde_json::to_writer(io::stdout().lock(), &rows).map_err(|error| {
+                    io::Error::new(error.io_error_kind().unwrap_or(io::ErrorKind::Other), error)
+                }),
+            )?;
         } else {
             use io::Write as _;
             let mut out = io::stdout().lock();
             for check in &checks {
-                writeln!(out, "{}", check.line())?;
+                hboard::report::ignore_closed_pipe(writeln!(out, "{}", check.line()))?;
             }
         }
         std::process::exit(hboard::doctor::exit_code(&checks));
@@ -67,7 +71,7 @@ fn main() -> Result<(), io::Error> {
     }
     let mut output = io::stdout().lock();
     for (project, role, count) in counts {
-        writeln!(output, "{project}/{role}: {count}")?;
+        hboard::report::ignore_closed_pipe(writeln!(output, "{project}/{role}: {count}"))?;
     }
     Ok(())
 }

@@ -87,6 +87,17 @@ pub fn select_project<'a>(names: &'a [&str], requested: Option<&str>) -> Result<
     Err("project_required: pass --project <name> (daemon.yaml lists several)".to_string())
 }
 
+/// A closed stdout pipe is a successful end of output. Any other write error is kept.
+///
+/// # Errors
+/// Returns `result` when it is not a broken pipe.
+pub fn ignore_closed_pipe(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
+}
+
 /// The direct-database notice. Callers pass stderr so it is not a result line.
 ///
 /// # Errors
@@ -150,6 +161,17 @@ mod tests {
         let text = render(&err);
         assert!(
             text.contains(": E-CLI-001: .hboard/ not found; run hboard init -> run hboard init")
+        );
+    }
+
+    #[test]
+    fn closed_stdout_is_not_a_failure() {
+        let closed = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe");
+        ignore_closed_pipe(Err(closed)).unwrap();
+        let other = std::io::Error::other("disk");
+        assert_eq!(
+            ignore_closed_pipe(Err(other)).unwrap_err().kind(),
+            std::io::ErrorKind::Other
         );
     }
 
