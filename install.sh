@@ -292,6 +292,36 @@ cleanup() {
     exit "$status"
 }
 
+prepare_service() (
+    [[ ! -d "$unit" ]] || die "service destination is a directory: $unit"
+    # Use the verified archive's renderer and templates, including for older releases.
+    source "$release/packaging-common.sh"
+    local template
+    case "$os" in
+        darwin) template="$release/packaging/dev.hboard.daemon.plist" ;;
+        linux) template="$release/packaging/hboard.service" ;;
+    esac
+    project=$(abs_existing_dir "$project")
+    if is_daemon_home_dir "$project"; then
+        die "install: refusing --project-dir $project (it is the daemon home)"
+    fi
+    render_unit "$template" "$temp/new-unit" "$prefix" "$project" "$HOME"
+)
+
+install_unit() {
+    if [[ -f "$unit" ]]; then
+        if [[ "$force" -eq 0 ]]; then
+            printf 'unit already installed, left unchanged: %s\n' "$unit"
+            return
+        fi
+        local backup="$unit.bak"
+        if [[ -e "$backup" ]]; then backup="$backup.$(date +%Y%m%d%H%M%S)"; fi
+        cp "$unit" "$backup"
+    fi
+    mkdir -p "$(dirname "$unit")"
+    install -m 644 "$temp/new-unit" "$unit"
+}
+
 swap_bins() {
     local file enable=0
     snapshot_bins
@@ -314,6 +344,7 @@ swap_bins() {
         printf 'prefix=%s\nfile=%s\nfile=%s\nversion=%s\n' "$prefix" "$bin/hboard" "$bin/hboard-runner" "$version"
         if [[ "$with_service" -eq 1 || -f "$unit" ]]; then printf 'unit=%s\n' "$unit"; fi
     } > "$manifest_stage"
+    if [[ "$with_service" -eq 1 && -f "$unit" ]]; then cp -p "$unit" "$temp/unit"; fi
     if service_active; then
         stop_service
         restart=1
@@ -324,11 +355,8 @@ swap_bins() {
         mv -f "$stage/new-$file" "$bin/$file"
     done
     if [[ "$with_service" -eq 1 ]]; then
-        if [[ -f "$unit" ]]; then cp -p "$unit" "$temp/unit"; fi
         service_changed=1
-        local service_args=(--service-only --no-enable --prefix "$prefix" --project-dir "$project")
-        if [[ "$force" -eq 1 ]]; then service_args+=(--force); fi
-        bash "$release/install.sh" "${service_args[@]}" "$release"
+        install_unit
         enable=1
     fi
     if [[ "$restart" -eq 1 ]]; then
@@ -480,6 +508,7 @@ install_or_update() {
         printf 'Would %s %s in %s\n' "$command" "$version" "$bin"
         return
     fi
+    if [[ "$with_service" -eq 1 ]]; then prepare_service; fi
     if [[ -n "$current" && "$no_backup" -eq 0 && -f "$daemon_home/daemon.yaml" ]]; then
         backup_dir="$daemon_home/backups/$(date -u +%Y%m%dT%H%M%SZ)"
         [[ ! -e "$backup_dir" ]] || die "backup destination already exists: $backup_dir"

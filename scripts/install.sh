@@ -2,6 +2,7 @@
 # Install from an unpacked release directory or a .tar.gz archive.
 # User-level only. No network. Checksums are verified before any install write.
 set -euo pipefail
+unset HBOARD_URL || true
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=packaging-common.sh
@@ -21,7 +22,6 @@ prefix="${HOME:?HOME is required}/.local"
 project=""
 force=0
 do_enable=1
-service_only=0
 release=""
 
 while [[ $# -gt 0 ]]; do
@@ -38,10 +38,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --force)
             force=1
-            shift
-            ;;
-        --service-only)
-            service_only=1
             shift
             ;;
         --no-enable)
@@ -64,10 +60,6 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
-
-if [[ "$service_only" -eq 1 && "$do_enable" -eq 1 ]]; then
-    die "install: --service-only requires --no-enable"
-fi
 
 [[ -n "$project" ]] || die "install: --project-dir is required"
 [[ -n "$release" ]] || die "install: pass an unpacked release directory or a .tar.gz archive"
@@ -135,17 +127,15 @@ reject_odd_path project "$project"
 reject_odd_path home "${HOME:?}"
 
 # Writes start here. Checksums and the daemon-home check have already passed.
-if [[ "$service_only" -eq 0 ]]; then
-    mkdir -p "$prefix/bin"
-    for destination in "$prefix/bin/hboard" "$prefix/bin/hboard-runner"; do
-        [[ ! -d "$destination" ]] || die "install: destination is a directory: $destination"
-    done
-    stage=$(mktemp -d "$prefix/bin/.hboard-install-XXXXXX")
-    install -m 755 "$release/bin/hboard" "$release/bin/hboard-runner" "$stage/"
-    mv -f "$stage/hboard-runner" "$prefix/bin/hboard-runner"
-    mv -f "$stage/hboard" "$prefix/bin/hboard"
-    rmdir "$stage"
-fi
+mkdir -p "$prefix/bin"
+for destination in "$prefix/bin/hboard" "$prefix/bin/hboard-runner"; do
+    [[ ! -d "$destination" ]] || die "install: destination is a directory: $destination"
+done
+stage=$(mktemp -d "$prefix/bin/.hboard-install-XXXXXX")
+install -m 755 "$release/bin/hboard" "$release/bin/hboard-runner" "$stage/"
+mv -f "$stage/hboard-runner" "$prefix/bin/hboard-runner"
+mv -f "$stage/hboard" "$prefix/bin/hboard"
+rmdir "$stage"
 
 dest=$(unit_dest "$HOME")
 mkdir -p "$(dirname "$dest")"
@@ -163,11 +153,6 @@ else
     chmod 644 "$dest"
 fi
 
-if [[ "$service_only" -eq 1 ]]; then
-    exit 0
-fi
-
-unset HBOARD_URL || true
 mkdir -p "$HOME/.hboard"
 
 listen_busy() {

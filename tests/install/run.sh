@@ -85,6 +85,11 @@ printf 'gh %s %s %s %s\n' "$1" "$2" "$4" "$5" >> "$SHIM_LOG"
 [[ "$1 $2 $4 $5" == 'attestation verify --repo Herklos/Board' && -f "$3" ]] || exit 20
 [[ "${TEST_GH_FAIL:-0}" == 0 ]]
 SHIM
+cat > "$work/shims/xattr" <<'SHIM'
+#!/bin/bash
+[[ "$#" -eq 3 && "$1 $2" == '-d com.apple.quarantine' && -x "$3" ]] || exit 20
+printf 'xattr %s\n' "${3##*/}" >> "$SHIM_LOG"
+SHIM
 cat > "$work/shims/curl" <<'SHIM'
 #!/bin/bash
 for url; do :; done
@@ -163,7 +168,9 @@ version_is "$bin/hboard" hboard 1.0.0
 version_is "$bin/hboard-runner" hboard-runner 1.0.0
 grep -qx 'version=1.0.0' "$manifest"
 grep -Fq 'to PATH' "$work/output"
-pass 'clean install'
+grep -qx 'xattr new-hboard' "$SHIM_LOG"
+grep -qx 'xattr new-hboard-runner' "$SHIM_LOG"
+pass 'clean install clears macOS quarantine on both binaries'
 
 mkdir -p "$daemon"
 cat > "$daemon/daemon.yaml" <<YAML
@@ -257,14 +264,31 @@ version_is "$bin/hboard-runner" hboard-runner 2.0.0
 grep -Fq 'Migrated databases' "$work/output"
 pass 'rollback restores a pair and warns about migrations'
 
+# Stage the pre-curl offline installer, which rejects --service-only.
+if grep -q -- --service-only "$work/staging/scripts/install.sh"; then exit 1; fi
+tar -xOf "$release/$archive" "$bundle/install.sh" > "$work/archive-installer"
+cmp "$work/staging/scripts/install.sh" "$work/archive-installer"
+
+sum "$bin/hboard" "$bin/hboard-runner" "$manifest" > "$work/service.before"
+reject 'it is the daemon home' update --version 1.0.0 --service --project-dir "$HOME"
+shasum -a 256 -c "$work/service.before"
+[[ ! -e "$unit" && ! -e "$SERVICE_STATE" ]]
+pass 'invalid service project leaves the installation intact'
+
 run update --version 2.0.0 --force --no-backup --service --project-dir "$project"
+grep -qx 'update 2.0.0' "$work/output"
+version_is "$bin/hboard.prev" hboard 2.0.0
+version_is "$bin/hboard-runner.prev" hboard-runner 2.0.0
+grep -Fq "$project" "$unit"
 grep -q '^launchctl bootstrap ' "$SHIM_LOG"
 [[ -f "$unit" && -f "$SERVICE_STATE" ]]
 [[ "$(cat "$manifest")" == *"unit=$unit"* ]]
-run update --version 1.0.0 --no-backup
+run update --version 1.0.0 --no-backup --service --project-dir "$project"
+version_is "$bin/hboard" hboard 1.0.0
+version_is "$bin/hboard-runner" hboard-runner 1.0.0
 grep -q '^launchctl bootout ' "$SHIM_LOG"
 [[ -f "$SERVICE_STATE" ]]
-pass 'active macOS service stops and starts through the shim'
+pass 'legacy macOS archive supports forced same-version update and service restart'
 
 run uninstall
 [[ ! -e "$bin/hboard" && ! -e "$bin/hboard.prev" && ! -e "$unit" && ! -e "$manifest" ]]
@@ -275,7 +299,15 @@ TEST_OS=Linux run install --version 3.0.0 --service --project-dir "$project"
 grep -qx 'systemctl --user enable --now hboard.service' "$SHIM_LOG"
 TEST_OS=Linux run uninstall
 grep -qx 'systemctl --user disable --now hboard.service' "$SHIM_LOG"
-pass 'Linux service install and uninstall use the shim'
+pass 'legacy Linux archive supports service install and uninstall'
+
+printf '%s\n' "$HBOARD_URL" > "$daemon/daemon.addr"
+run install --version 2.0.0
+grep -Fxq "Restart the daemon with $bin/hboard restart." "$work/output"
+[[ ! -e "$SERVICE_STATE" ]]
+rm "$daemon/daemon.addr"
+run uninstall
+pass 'manual daemon prompts for restart'
 
 run install --service --project-dir "$project"
 cp "$unit" "$unit.bak"
