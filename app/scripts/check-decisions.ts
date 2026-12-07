@@ -54,10 +54,12 @@ await withWorld('overnight', async world => {
           await detail(page).getByRole('button', { name: 'Reject', exact: true }).click();
           await detail(page).getByRole('textbox').fill('Review again: 非ラテン 👩🏽‍💻');
         }));
+      } else {
+        await Promise.all(pages.map(page => detail(page).getByRole('button', { name: 'Approve', exact: true }).click()));
       }
       const path = '/v1/approvals/' + encodeURIComponent(approval.id) + '/decide';
       const pending = pages.map(page => responseFor(page, path));
-      const button = verb === 'Approve' ? 'Approve' : 'Send rejection';
+      const button = verb === 'Approve' ? 'Confirm approval' : 'Send rejection';
       await Promise.all(pages.map(page => detail(page).getByRole('button', { name: button, exact: true }).click()));
       const result = await Promise.all((await Promise.all(pending)).map(reply));
       assert.deepEqual(result.map(row => row.status).sort(), [200, 409]);
@@ -93,7 +95,8 @@ await withWorld('overnight', async world => {
       if (new URL(request.url()).pathname === path && request.method() === 'POST') sends += 1;
     });
     const approved = responseFor(pages[0], path);
-    await approve.evaluate((element: HTMLButtonElement) => { element.click(); element.click(); });
+    await approve.click();
+    await detail(pages[0]).getByRole('button', { name: 'Confirm approval', exact: true }).evaluate((element: HTMLButtonElement) => { element.click(); element.click(); });
     assert.equal((await approved).status(), 200);
     await pages[0].getByText('Approved. The run moves to its next step.', { exact: true }).waitFor();
     assert.equal(sends, 1);
@@ -166,6 +169,7 @@ await withWorld('overnight', async world => {
       });
       const replaced = responseFor(pages[0], changedPath);
       await detail(pages[0]).getByRole('button', { name: 'Approve', exact: true }).click();
+      await detail(pages[0]).getByRole('button', { name: 'Confirm approval', exact: true }).click();
       replacementResponse = await replaced;
     } finally {
       refresh.resolve();
@@ -202,6 +206,11 @@ await withWorld('overnight', async world => {
     });
     const done = responseFor(pages[1], keyboardPath);
     await detail(pages[1]).getByRole('button', { name: 'Approve', exact: true }).focus();
+    await pages[1].keyboard.press('Enter');
+    const cancel = detail(pages[1]).getByRole('button', { name: 'Cancel', exact: true });
+    assert.equal(await cancel.evaluate(el => el === document.activeElement), true);
+    assert.equal(keyboardSends, 0);
+    await pages[1].keyboard.press('Tab');
     await pages[1].keyboard.down('Enter');
     await pages[1].keyboard.down('Enter');
     await pages[1].keyboard.up('Enter');

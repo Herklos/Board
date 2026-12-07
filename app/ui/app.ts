@@ -10,7 +10,7 @@ import { documentTemplates, presentDocument, presentDocuments, presentTheme } fr
 import { presentPmDraft, presentReleasePage, presentReleases, presentRoadmap } from './roadmap';
 import { presentSettings } from './settings';
 import { timingRefusal } from './timing';
-import { asObject, sanitizeText, type JsonObject } from './text';
+import { asObject, parseObject, sanitizeText, type JsonObject } from './text';
 import { presentInboxAll, presentInbox, recordTitle } from './inbox';
 import { runAnswer } from './questions';
 import { finishPoll, startPolling, type PollState } from './polling';
@@ -211,12 +211,14 @@ const sources: Sources = {
   decision: ([project, key, id, action, hash, note, nextKey]) =>
     runDecision(api, project, key, id, action, hash, note, nextKey),
   verdict: async ([project, recordId]) => {
-    const empty = { decision: '', note: '' };
+    const empty = { decision: '', note: '', criterion: '', body: '' };
     if (!project || !recordId) return empty;
     const reply = await api.record(project, recordId);
     if (!reply.ok) return empty;
     const latest = (reply.data.verdicts ?? []).slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
-    return latest ? { decision: sanitizeText(latest.decision), note: sanitizeText(latest.note ?? '') } : empty;
+    const fields = parseObject(reply.data.record?.fields_json ?? '');
+    const text = (value: unknown) => typeof value === 'string' ? sanitizeText(value) : '';
+    return { decision: text(latest?.decision), note: text(latest?.note), criterion: text(fields.criterion), body: text(fields.body) };
   },
   inbox: async ([project, allProjects, domain]) => {
     if (!project) return emptyInbox;

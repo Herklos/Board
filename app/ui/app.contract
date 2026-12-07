@@ -395,6 +395,8 @@ shape Decision
 shape Verdict
   decision: string
   note: string
+  criterion: string
+  body: string
 
 shape Clock
   epochAtZero: number
@@ -1540,6 +1542,14 @@ component InboxView
                     text verdict.decision align-self="start" background-color=(verdict.decision == "Accepted" or verdict.decision == "accept" or verdict.decision == "accepted" ? "accent-wash" : "amber-wash") color=(verdict.decision == "Accepted" or verdict.decision == "accept" or verdict.decision == "accepted" ? "accent-ink" : "amber-ink") padding=6 border-radius=999 font-weight=600 overflow-wrap="anywhere"
                     if verdict.note != ""
                       text verdict.note overflow-wrap="anywhere" white-space="pre-wrap"
+                if item.kind == "approval"
+                  column gap=6
+                    text "Criterion" font-weight=600
+                    text (verdict.criterion == "" ? "Criterion unavailable." : verdict.criterion) white-space="pre-wrap" overflow-wrap="anywhere"
+                    if not item.hasDiff
+                      text "Spec text" font-weight=600
+                      text (verdict.body == "" ? "No spec text available." : verdict.body) white-space="pre-wrap" overflow-wrap="anywhere"
+                    text labels.untrusted color="ink-3" font-size=13
                 if item.evidence != ""
                   column background-color="ground" padding=12 border-radius=12 gap=6
                     text labels.testEvidence font-weight=600
@@ -1588,11 +1598,12 @@ component DecisionControls
     busy: bool
     decide: action
   state intent = ""
+  state approvalHash = ""
   state note = ""
   state active = ""
   state confirm = false
   state missing = false
-  derive editing = active == item.key and intent != ""
+  derive editing = active == item.key and intent != "" and (intent != "approve" or approvalHash == item.hash)
   action begin(value: string)
     active = item.key
     intent = value
@@ -1610,6 +1621,20 @@ component DecisionControls
   action keydown(key: string)
     if key == "Escape"
       cancel()
+  action beginApproval
+    begin("approve")
+    approvalHash = item.hash
+    focus("cancel-approval")
+  action cancelApproval
+    cancel()
+    focus("approve-action")
+  action approvalKey(key: string)
+    if key == "Escape"
+      cancelApproval()
+  action confirmApproval
+    if editing and not busy
+      decide(item.key, item.id, "approve", approvalHash, "")
+      cancelApproval()
   action sendNote
     if not busy
       if note.trim() == ""
@@ -1621,7 +1646,14 @@ component DecisionControls
         cancel()
   view
     column gap=10 margin-top="auto" padding-top=12 border-top-color="border" border-top-width=1 border-top-style="solid"
-      if editing
+      if editing and intent == "approve"
+        text ("Approve “" + item.title + "” and let the run continue?") role="status" overflow-wrap="anywhere"
+        row gap=8 flex-wrap="wrap"
+          button class=Secondary id="cancel-approval" press=cancelApproval key=approvalKey disabled=busy
+            text labels.cancel
+          button class=DecisionPrimary press=confirmApproval key=approvalKey disabled=busy
+            text "Confirm approval"
+      else if editing
         text (intent == "decline" ? labels.changeNote : labels.reason) font-weight=600
         textarea class=Field aria-label=(intent == "decline" ? labels.changeNote : labels.reason) value=note input=write key=keydown disabled=busy rows=4
         if missing
@@ -1636,7 +1668,7 @@ component DecisionControls
           if item.kind == "approval"
             button class=Secondary min-height=48 press=begin("decline") disabled=busy
               text labels.reject
-            button class=DecisionPrimary press=decide(item.key, item.id, "approve", item.hash, "") disabled=busy testId="approve"
+            button class=DecisionPrimary id="approve-action" press=beginApproval disabled=busy testId="approve"
               text labels.approve
           else
             button class=Secondary min-height=48 color="danger" border-color="danger" press=begin("withdraw") disabled=busy

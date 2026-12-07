@@ -18,11 +18,17 @@ function contextTitle(record: RecordContext | undefined): string | undefined {
 const first = (value: string) => value.split(/\r?\n/, 1)[0].trim();
 const sliceTitle = (value: string) => [...sanitizeText(first(value))].slice(0, 90).join('');
 
+function approvalRequest(title: string, role: string, workflow: unknown): string {
+  const requester = role && role !== 'gate' && role !== 'human' ? role
+    : typeof workflow === 'string' && workflow ? `The ${workflow} workflow` : 'The workflow';
+  return sanitizeText(`${requester} requests approval for “${title}”.`);
+}
+
 function approvalNotes(summary: string): { evidence: string; notes: string } {
   const parsed = parseObject(summary);
-  if (typeof parsed.evidence === 'string') {
-    const { evidence, ...notes } = parsed;
-    return { evidence: sanitizeText(evidence), notes: Object.keys(notes).length ? JSON.stringify(notes, null, 2) : '' };
+  if (Object.keys(parsed).length) {
+    return { evidence: typeof parsed.evidence === 'string' ? sanitizeText(parsed.evidence) : '',
+      notes: typeof parsed.notes === 'string' ? sanitizeText(parsed.notes) : '' };
   }
   const line = /^test evidence:[^\S\r\n]*(.+)$/im;
   return { evidence: line.exec(summary)?.[1]?.trim() ?? '', notes: summary.replace(line, '').trim() };
@@ -83,15 +89,17 @@ export function presentInbox(
 ) {
   const approvals = (inbox.approvals ?? []).map(approval => {
     const summary = sanitizeText(approval.summary);
-    const title = contextTitle(approval.record) ?? sliceTitle(summary);
-    const why = first(summary.slice(summary.indexOf('\n') + 1).trim());
+    const metadata = parseObject(summary);
+    const fallbackTitle = typeof metadata.title === 'string' ? metadata.title : Object.keys(metadata).length ? '' : summary;
+    const title = contextTitle(approval.record) ?? (sliceTitle(fallbackTitle) || 'Untitled item');
+    const why = approvalRequest(title, approval.step?.role ?? '', metadata.workflow ?? approval.record?.workflow);
     const { evidence, notes } = approvalNotes(summary);
     const diff = presentDiff(approval.pm_diff);
     return {
       key: 'approval:' + approval.id, id: approval.id, kind: 'approval', title, why: why === title ? '' : why,
       flow: sanitizeText(approval.step?.name || approval.step_id),
       age: approval.created_at ? relativeAge(approval.created_at, now) : '',
-      summary: notes, hash: approval.summary_hash, recordId: approval.record?.id ?? '',
+      summary: notes, hash: approval.summary_hash, recordId: approval.record?.id ?? (typeof metadata.record_id === 'string' ? metadata.record_id : ''),
       evidence, impact: inheritedBy(approval.inherited_by),
       hasDiff: diff.has, diff: diff.lines, diffSummary: diff.summary, diffMore: diff.more,
     };
@@ -160,7 +168,12 @@ export function presentInboxAll(value: unknown, now = Date.now) {
           if (!id) return [];
           route = 'needsItem';
           target = (section === 'approvals' ? 'approval:' : 'hold:') + id;
-          detail = section === 'holds' ? holdExplanation(string(item.reason)) : '';
+          if (section === 'holds') detail = holdExplanation(string(item.reason));
+          else {
+            const metadata = parseObject(string(item.summary));
+            title = string(record.title || item.title || metadata.title) || (Object.keys(metadata).length ? 'Untitled item' : title);
+            detail = approvalRequest(title, string(asObject(item.step).role), metadata.workflow ?? record.workflow);
+          }
         } else if (section === 'questions') {
           route = 'home';
           target = '';

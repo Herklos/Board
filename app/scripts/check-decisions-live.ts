@@ -46,9 +46,10 @@ await withWorld('overnight', async world => {
         sent.push(request.postDataJSON().summary_hash);
       }
     });
+    await detail.getByRole('button', { name: 'Approve', exact: true }).click();
     const [response] = await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'POST'),
-      detail.getByRole('button', { name: 'Approve', exact: true }).click(),
+      detail.getByRole('button', { name: 'Confirm approval', exact: true }).click(),
     ]);
     const reply = await response.json();
     console.log(JSON.stringify({ scenario: 'live update before click', method: 'POST', status: response.status(),

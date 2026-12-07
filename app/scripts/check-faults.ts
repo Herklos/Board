@@ -106,6 +106,7 @@ await withWorld('solo-day', async world => {
     active = () => jsonError(503, 'unavailable');
     const failed = page.waitForResponse(response => response.status() === 503 && new URL(response.url()).pathname.includes('/decide'));
     await approve.click();
+    await page.getByRole('button', { name: 'Confirm approval', exact: true }).click();
     await failed;
     assert((await world.owner('/v1/needs-you')).approvals.some((row: { id: string }) => row.id === approval.id));
     assert.equal(await page.getByText('Approved. The run moves to its next step.').isVisible(), false);

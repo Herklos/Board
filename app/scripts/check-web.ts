@@ -201,14 +201,21 @@ try {
       }
     });
     await page.route(/\/v1\/needs-you/, async route => {
-      if (!changed) return route.continue();
       const response = await route.fetch();
       const inbox = await response.json();
+      if (!changed) {
+        inbox.approvals[0].summary = JSON.stringify({ evidence: 'drafted', gate: 'human.approve', record_id: 'r0' });
+        return route.fulfill({ response, json: inbox });
+      }
       inbox.approvals[0].summary += '\nUpdated evidence.\n<script>alert(1)</script>\n# Heading\n[x](http://example.com)\u202e';
       inbox.approvals[0].summary_hash = 'updated-hash';
       await route.fulfill({ response, json: inbox });
     });
     await page.goto(new URL('/app/needs/approval%3Aa0?project=default', root).href);
+    await page.getByTestId('inbox-approval:a0').getByText('The coding-task workflow requests approval for “Publish the release notes”.', { exact: true }).waitFor();
+    await page.getByText('Fixture release criterion.', { exact: true }).waitFor();
+    await page.getByText('Fixture release spec.', { exact: true }).waitFor();
+    await page.getByText('drafted', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Reject', exact: true }).click();
     const note = page.getByLabel('Tell the agent what to change');
     await note.fill('   ');
@@ -218,7 +225,16 @@ try {
     await note.press('Escape');
     await note.waitFor({ state: 'hidden' });
     const approve = page.getByRole('button', { name: 'Approve', exact: true });
-    await approve.evaluate((element: HTMLButtonElement) => {
+    const confirm = page.getByRole('button', { name: 'Confirm approval', exact: true });
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+    await approve.press('Enter');
+    await cancel.waitFor();
+    assert.equal(await cancel.evaluate(el => el === document.activeElement), true);
+    assert.equal(writes, 0);
+    await cancel.press('Escape');
+    assert.equal(await approve.evaluate(el => el === document.activeElement), true);
+    await approve.click();
+    await confirm.evaluate((element: HTMLButtonElement) => {
       element.click();
       element.click();
     });
@@ -231,6 +247,7 @@ try {
     assert.equal(await detail.locator('script, a[href*="example.com"]').count(), 0);
     assert.equal(writes, 1);
     await approve.click();
+    await confirm.click();
     await page.getByText('Approved. The run moves to its next step.').waitFor();
     assert.equal(writes, 2);
     assert.equal(await page.locator('#decision-status').evaluate(el => el === document.activeElement), true);
