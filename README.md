@@ -12,7 +12,7 @@
 
 **v0, under active development.** Open gaps: [`docs/KNOWN_GAPS.md`](docs/KNOWN_GAPS.md). The engine, shim, daemon, and web app (served at `/app/`) are tested. A real two-machine Claude Code and Codex run is the next milestone ([`docs/FIELD_TEST.md`](docs/FIELD_TEST.md)).
 
-- You already run agent sessions on several machines. HBoard is what they report to. It does not start those sessions and holds no provider credentials.
+- You already run agent sessions on several machines. HBoard is what they report to. The daemon does not start agent sessions and holds no provider credentials. An optional owner-local runner can launch configured sessions; agents still join and pull work over MCP.
 - Pull, not push. A session joins, calls `claim_next`, works, and calls `submit`. Nothing is pushed into a session you did not open.
 - An independent verifier from a different model family checks the work. The builder cannot verify itself, and one model family cannot sign off on the same family.
 - Humans approve from the web UI behind a secret cookie. Agents cannot.
@@ -45,23 +45,26 @@ hboard up
 
 Open the URL `hboard up` prints (`/` redirects to `/app/`), or set `HBOARD_URL` to that address. `hboard init`, and `hboard up` when `~/.hboard/daemon.yaml` is missing, write a free loopback port into that file. Log in with `~/.hboard/ui-secret`.
 
-File a spec row. Shipped `spec-change` runs `planner.draft_spec`, then `reviewer.critique`, then `gate: human.approve`. A planner session on team `product` drafts it and a reviewer on that team checks it. The approval then appears in the web UI. Only after that approval can a `coding-task` that cites the row be claimed:
+File a spec row. Shipped `spec-change` is team `product`: `planner.draft_spec`, then `reviewer.critique`, then `gate: human.approve`. Enroll `planner` and `reviewer` on different model families and launch them. `join` uses team `product`. The approval then appears in the web UI. Independence is the family in the project's roles file (`claude` is anthropic; `gpt` and `codex` are openai). The same family is refused when the reviewer verifies (`same_family`).
 
 ```sh
 hboard file --kind spec_row --title 'Ping response' --criterion '[test] GET /ping returns 200' --workflow spec-change
-hboard file --kind task --title 'Ping endpoint' --criterion '[test] GET /ping returns 200' --workflow coding-task --cited '<spec-row record id>'
-```
-
-Enroll two roles on different model families and launch them. Independence is the family in the project's roles file (`claude` is anthropic; `gpt` and `codex` are openai). The same family is refused when the reviewer verifies (`same_family`).
-
-```sh
-hboard enroll builder --machine laptop-a --harness claude-code
+hboard enroll planner --machine laptop-a --harness claude-code
 hboard enroll reviewer --machine laptop-b --harness codex
-hboard launch builder --harness claude-code
+hboard launch planner --harness claude-code
 hboard launch reviewer --harness codex
 ```
 
-Each session follows its skill under `.hboard/skills/` (`plan`, `build`, `verify`).
+The planner follows `.hboard/skills/plan`. The reviewer follows `.hboard/skills/verify`.
+
+Only after that approval can a `coding-task` that cites the row be claimed. That workflow is team `implementation` (`builder`, then `reviewer`). Enroll `builder` and launch it with the reviewer already enrolled. A second `enroll` of that reviewer and machine exits 4. `join` uses team `implementation`. The builder follows `.hboard/skills/build`.
+
+```sh
+hboard file --kind task --title 'Ping endpoint' --criterion '[test] GET /ping returns 200' --workflow coding-task --cited '<spec-row record id>'
+hboard enroll builder --machine laptop-a --harness claude-code
+hboard launch builder --harness claude-code
+hboard launch reviewer --harness codex
+```
 
 A throwaway of init through filing: `bash scripts/demo.sh` (or `fish scripts/demo.fish`). Stop it with the isolated home the script prints:
 
@@ -201,7 +204,7 @@ Claiming the verifying step can succeed when both roles share a family. The refu
 
 ### File work
 
-A `coding-task` claims only after each cited spec row is approved. File the row, let `spec-change` run `planner.draft_spec` and `reviewer.critique`, approve the gate in the web UI, then file the task with `--cited` (see the quickstart). `hboard file` posts to `POST /v1/records` with the UI secret from `~/.hboard/ui-secret`. Role tokens are refused there. The same action is the new-item form in the app. `--url` or `HBOARD_URL` selects a daemon. When none answers, `file` exits 2 and prints `start it with: hboard up`, like `status`, `pair`, `devices`, and `enroll`.
+A `coding-task` claims only after each cited spec row is approved. File the row, let `spec-change` run `planner.draft_spec` and `reviewer.critique`, approve the gate in the web UI, then file the task with `--cited` (see the quickstart). `hboard file` posts to `POST /v1/records` with the UI secret from `~/.hboard/ui-secret`. Role tokens are refused there. The same action is the new-item form in the app. `--url` or `HBOARD_URL` selects a daemon. When none answers, `file` exits 2 and prints `start it with: hboard up`, like `pair`, `devices`, and `enroll`.
 
 ### Browser and phone
 
