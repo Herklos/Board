@@ -88,8 +88,7 @@ export HBOARD_URL='http://127.0.0.1:18080'
 export HBOARD_PROJECT='scratch'
 ```
 
-Follow [PL-131 route B](notes/PL-131-t3-fullaccess-scope.md#3-option-b--add-verify-and-remove-one-local-project-entry):
-identify the project by title **and** workspace root on the environment
+For a manual project-local registration, identify the project by title **and** workspace root on the environment
 host, coordinate a quiet settings window, and merge one fresh member into
 `projectSettingsOverrides[project-id].mcpServers` in that host's
 `userdata/settings.json`. Do not add a global entry or overwrite other
@@ -112,18 +111,17 @@ settings. Use an absolute executable path if the service cannot resolve
 
 Do not pass an inherited `HBOARD_TOKEN` to the shim when using `--env-file`.
 Read back the exact member and verify the name is absent from the global
-map, as in PL-131. Use a fresh thread: disk readback alone does not prove
-Cursor discovered the tools. Route B needs no writer pairing. PL-112
+map. Use a fresh thread: disk readback alone does not prove
+Cursor discovered the tools. Manual registration needs no writer pairing. The qualification run
 verified live delivery using the same project-local entry shape staged
 through a writer session, not a separate live run of the manual edit route.
 
-[PL-131 also documents the writer procedure](notes/PL-131-t3-fullaccess-scope.md#1-why-consent-failed).
-Use it only if explicitly authorized: a separate short-lived code with
+Use the writer interface only if explicitly authorized: a separate short-lived code with
 `orchestration:read`, `orchestration:operate`, `settings:write`, and
 `source-control:write`, selecting **Full access** at consent. Add/read back
 only the named project member, revoke the writer session, and use
 `server: null` for that same project and name when removing through the
-writer interface. If writer access is gone, remove it via route B. Never
+writer interface. If writer access is gone, remove it via the manual project-local edit. Never
 use a full-access writer session as the runner credential.
 
 ## Pair, check, and run
@@ -202,6 +200,6 @@ See [the runner error reference](CONFIG_ERRORS.md) for individual codes.
   public client registrations remained after qualification; their
   deletion was not verified.
 
-See the [PL-112 run report](notes/PL-112-t3-run.md),
+See the [T3 qualification decision](DECISIONS.md#dn-340--publish-the-t3-owner-guide-with-qualification-limits-pl-113),
 [session adapter plan](plans/11-session-adapters.md),
 [task tracker](plans/06-tasks.md), and [decision log](DECISIONS.md).

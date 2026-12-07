@@ -31,7 +31,7 @@ systems: `ended done` describes a turn, not an accepted submission.
   A start can make multiple provider calls. `daily_starts` counts runner
   attempts, `daily_tokens` counts observed usage, and `max_seconds` limits
   local turn time; none caps money or guarantees provider cancellation.
-  [PL-94](notes/PL-94-opencode-real.md) used an optional loopback counting
+  The qualification run used an optional loopback counting
   proxy: only the proxy held the real key (`BOARD_XAI_API_KEY`), while
   OpenCode used a placeholder via `PL94_PLACEHOLDER_KEY`. The proxy reserved
   estimated spend before forwarding and bounded requests and output.
@@ -104,7 +104,7 @@ entry and permission policy.
    launching anything, then `hboard runner run` in the foreground.
    Expect `started` and a fixed startup prompt. Confirm `join`,
    `claim_next` and `submit` on the board. An accepted submission in
-   PL-94b reached `verifying`; `ended done` also occurred without a claim.
+   The supervised submission trial reached `verifying`; `ended done` also occurred without a claim.
 3. If the session goes idle and work is still eligible, the runner can
    send a fixed re-prompt to the same session, subject to admission limits.
    With no further work, expect `OpenCode server idle stop` after the idle
@@ -119,7 +119,7 @@ entry and permission policy.
 |---|---|
 | `E-RUN-139` | The turn reached `max_seconds` (1–600, default 600). The runner requests abort and closes locally; an unconfirmed abort can trigger child shutdown. This does not release a board lease or prove provider cancellation. |
 | `E-RUN-140` | Observed per-role tokens reached `limits.daily_tokens`. On an active turn the runner requests abort and closes locally; new starts are blocked until the next UTC day. The usage ledger survives restart, and reported usage can overshoot the cap. |
-| Server exits while a step is leased | The status poll can relaunch the server and reattach to the stored session with the original deadline. PL-94b observed the same lease owner and attempt and no prompt replay. Automatic continuation was not demonstrated. Check the original lease and session before intervening. |
+| Server exits while a step is leased | The status poll can relaunch the server and reattach to the stored session with the original deadline. The recovery trial observed the same lease owner and attempt and no prompt replay. Automatic continuation was not demonstrated. Check the original lease and session before intervening. |
 
 ## Manual `attach` fallback
 
@@ -138,16 +138,16 @@ work was not verified. Until then, check for work and re-prompt manually.
 
 ## Qualification and references
 
-[PL-94](notes/PL-94-opencode-real.md) observed idle re-prompt, marker stop,
+The initial supervised trial observed idle re-prompt, marker stop,
 idle shutdown and the daily start guard; the failure breaker was tested
-only in a focused unit test. [PL-94b](notes/PL-94b-opencode-real.md)
+only in a focused unit test. The follow-up trial
 observed accepted submission, both active guards, admission blocking
 after restart and reattachment without replay. The proxy also supplied
 fixture instructions and tool-schema constraints. These runs do not
 establish native billing provenance, provider-side cancellation, automatic
 continuation after reattach, or end-to-end review and landing.
 
-See [DN-340 through DN-342](DECISIONS.md) for the documentation precedent
-and recovery and qualification decisions, the [T3 owner guide](T3_GETTING_STARTED.md)
+See the [recovery decision](DECISIONS.md#dn-341--a-status-poll-relaunches-an-opencode-server-that-died-mid-turn) and
+[qualification decision](DECISIONS.md#dn-342--pl-94b-qualifies-a-proxied-opencode-submission-and-runner-guards), the [T3 owner guide](T3_GETTING_STARTED.md)
 for the other driven adapter, the [runner errors](CONFIG_ERRORS.md) and
 [known gaps](KNOWN_GAPS.md#opencode-turn-status-and-board-leases).
