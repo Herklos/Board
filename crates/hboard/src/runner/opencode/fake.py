@@ -13,6 +13,18 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 
+if sys.platform.startswith("linux"):
+    # On Linux the kernel reports the interpreter as the process name for a
+    # script run through a shebang line. The runner identifies OpenCode by that
+    # name, so present the fixture under the name of the script that was run,
+    # as macOS does.
+    try:
+        import ctypes
+
+        ctypes.CDLL(None).prctl(15, os.path.basename(sys.argv[0]).encode()[:15], 0, 0, 0)
+    except (OSError, AttributeError):
+        pass
+
 
 if sys.argv[1:] == ["--version"]:
     print("1.19.6")

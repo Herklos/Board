@@ -60,6 +60,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Install process inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lsof procps
       - name: Check workflows and Rust
         run: |
           bash scripts/check-workflows.sh
@@ -77,7 +81,7 @@ jobs:
             [[ "$test" =~ ^[a-zA-Z_][a-zA-Z_0-9]*$ ]]
             skips+=(--skip "$test")
           done
-          cargo test --workspace --locked -- "${skips[@]}"
+          cargo test --workspace --locked --no-fail-fast -- "${skips[@]}"
       - name: Sweep failpoints
         run: cargo test -p hboard --locked --features failpoints --test h1_crash
 
@@ -163,7 +167,7 @@ jobs:
             done
             wc -c "${archives[0]}"
             echo '~~~'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-${{ matrix.platform }}
