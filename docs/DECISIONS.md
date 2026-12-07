@@ -1,4 +1,4 @@
-## DN-375 — Reject unknown top-level daemon configuration keys
+## DN-378 — Reject unknown top-level daemon configuration keys
 
 Validation, doctor, and daemon startup share a strict top-level daemon.yaml
 schema. A misspelled setting must not silently fall back to a default.
