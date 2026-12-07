@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "HBoard stdio MCP shim (standalone)"
 license = "MIT"
+authors = ["HERKLOS"]
 
 [lints]
 workspace = true

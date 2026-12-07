@@ -18,7 +18,7 @@ stage_release() {
     rm -rf "$stage"
     mkdir -p "$stage/packaging" "$stage/bin"
     install -m 755 "$bin/hboard" "$bin/hboard-runner" "$stage/bin/"
-    cp "$root/README.md" "$stage/README.md"
+    cp "$root/README.md" "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$stage/"
     cp "$root/docs/RELEASE.md" "$stage/RELEASE.md"
     cp "$root/packaging/hboard.service" "$stage/packaging/hboard.service"
     cp "$root/packaging/dev.hboard.daemon.plist" "$stage/packaging/dev.hboard.daemon.plist"

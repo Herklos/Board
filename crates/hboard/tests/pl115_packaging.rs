@@ -94,6 +94,16 @@ fn release_archive_seals_both_executables() {
             .any(|line| line.ends_with(&format!("  {member}"))));
     }
 
+    for name in ["LICENSE", "THIRD_PARTY_NOTICES.md"] {
+        assert_eq!(
+            fs::read(tree.join(name)).unwrap(),
+            fs::read(Path::new(ROOT).join(name)).unwrap()
+        );
+        assert!(sums
+            .lines()
+            .any(|line| line.ends_with(&format!("  {name}"))));
+    }
+
     let common = Path::new(ROOT).join("scripts/packaging-common.sh");
     let check = r#"source "$1"; sha256_check_file "$2" && sha256_check_file "$3""#;
     run(Command::new("bash")

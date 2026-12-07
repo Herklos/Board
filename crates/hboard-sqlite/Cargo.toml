@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "HBoard SQLite storage adapter (the only crate using rusqlite)"
 license = "MIT"
+authors = ["HERKLOS"]
 
 [lints]
 workspace = true
