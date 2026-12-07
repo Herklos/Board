@@ -59,12 +59,18 @@ pub struct Instance {
     pub t3_target: Option<super::t3::Target>,
     /// Optional `OpenCode` active-turn duration, in seconds.
     pub max_seconds: Option<i64>,
+    /// ACP executable. Ignored by other adapters.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Arguments for the ACP executable.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 /// Refusal and exact owner-facing opt-in text.
 pub const SUBSCRIPTION_REFUSAL: &str = "E-RUN-022: Unattended Claude on a subscription raises an unresolved Anthropic terms-of-service question (plans 09 and 11). Review the current terms and, if you decide to proceed, set subscription_optin: true on this role.";
 
-const UNVERIFIED: &[&str] = &["opencode", "t3"];
+const UNVERIFIED: &[&str] = &["acp", "opencode", "t3"];
 
 impl Instance {
     /// Parse only the declaration, never the credential environment.
@@ -195,7 +201,7 @@ impl Instance {
     pub(super) fn opencode_max_seconds(&self, name: &str) -> Result<u64, &'static str> {
         match self.max_seconds {
             None => Ok(super::opencode::DEFAULT_MAX_SECONDS),
-            Some(seconds) if self.kind.as_deref().unwrap_or(name) == "opencode" => {
+            Some(seconds) if matches!(self.kind.as_deref().unwrap_or(name), "opencode" | "acp") => {
                 u64::try_from(seconds)
                     .ok()
                     .filter(|seconds| (1..=600).contains(seconds))
@@ -244,6 +250,7 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
         instance.validate_endpoint()?;
         instance.billing_mode()?;
         instance.opencode_max_seconds(name)?;
+        acp_command(name, instance)?;
     }
     let mut roles = Vec::new();
     for (project, mappings) in config.projects {
@@ -265,9 +272,12 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
             }
             let instance = config.adapters.get(&mapping.adapter).ok_or("E-RUN-005")?;
             let mode = instance.guard(&mapping)?;
-            if mapping.limits.daily_tokens.is_some_and(|tokens| {
-                tokens <= 0 || instance.kind.as_deref().unwrap_or(&mapping.adapter) != "opencode"
-            }) {
+            let kind = instance.kind.as_deref().unwrap_or(&mapping.adapter);
+            if mapping
+                .limits
+                .daily_tokens
+                .is_some_and(|tokens| tokens <= 0 || !matches!(kind, "opencode" | "acp"))
+            {
                 return Err("E-RUN-006");
             }
             if instance.domains.is_some() && !mapping.domains.is_empty() {
@@ -305,6 +315,19 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
         adapters: config.adapters,
         roles,
     })
+}
+
+fn acp_command(name: &str, instance: &Instance) -> Result<(), &'static str> {
+    if instance.kind.as_deref().unwrap_or(name) != "acp" {
+        return Ok(());
+    }
+    let command = instance.command.as_deref().ok_or("E-RUN-141")?;
+    let unsafe_text =
+        |text: &str| text.is_empty() || text.bytes().any(|byte| byte == 0 || byte == b'\n');
+    if unsafe_text(command) || instance.args.iter().any(|arg| unsafe_text(arg)) {
+        return Err("E-RUN-141");
+    }
+    Ok(())
 }
 
 fn validate(text: &str) -> Result<Plan, &'static str> {
@@ -415,7 +438,7 @@ mod tests {
 
     #[test]
     fn unverified_registry_requires_acknowledgement() {
-        assert_eq!(UNVERIFIED, ["opencode", "t3"]);
+        assert_eq!(UNVERIFIED, ["acp", "opencode", "t3"]);
         let mut config: Config =
             serde_yaml::from_str(&mapping(&std::env::temp_dir(), "fake", 1)).unwrap();
         let instance = config.adapters.get_mut("fake").unwrap();

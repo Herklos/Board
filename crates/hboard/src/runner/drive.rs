@@ -228,7 +228,7 @@ fn run_until_stopped(root: PathBuf, plan: config::Plan, stop: &AtomicBool) -> io
     for (name, instance) in &plan.adapters {
         if !matches!(
             instance.kind.as_deref().unwrap_or(name),
-            "fake" | "opencode" | "t3"
+            "fake" | "opencode" | "t3" | "acp"
         ) {
             return Err(error("E-RUN-050"));
         }
@@ -293,7 +293,19 @@ fn run_until_stopped(root: PathBuf, plan: config::Plan, stop: &AtomicBool) -> io
         let mut source = queue.source()?;
         let kind = instance.kind.as_deref().unwrap_or(&name);
         role.declare_queue(&mut source, kind, &name);
-        let mut adapter: opencode::DrivenAdapter = if kind == "t3" {
+        let mut adapter: opencode::DrivenAdapter = if kind == "acp" {
+            let command = instance.command.clone().ok_or_else(|| error("E-RUN-141"))?;
+            opencode::DrivenAdapter::Other(Box::new(super::acp::Agent::new(
+                command.into(),
+                instance.args.clone(),
+                instance.billing_mode().map_err(error)?,
+                instance.opencode_max_seconds(&name).map_err(error)?,
+                role.limits
+                    .daily_tokens
+                    .and_then(|tokens| u64::try_from(tokens).ok()),
+                "hboard".into(),
+            )))
+        } else if kind == "t3" {
             t3_adapter(&mut t3_connections, &name, instance, &queue_secret)?
         } else if kind == "fake" {
             opencode::DrivenAdapter::Other(Box::new(Fake))
