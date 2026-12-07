@@ -98,7 +98,7 @@
 | validator_never_panics_seeded | crates/hboard-core/tests/b2_validator.rs (500 mutations, HBOARD_SEED) | pass |
 | validator_errors_name_file_and_path | crates/hboard-core/tests/b2_validator.rs | pass |
 | config_error_catalogue | crates/hboard-core/tests/config_errors.rs (32 bad configs, one per code) | pass |
-| every_error_code_is_documented | crates/hboard-core/tests/config_errors.rs | pass |
+| config_errors_reference_covers_every_code | crates/hboard-core/tests/config_errors.rs | pass |
 | export_counts_match_db_and_no_token_hash | crates/hboard/tests/h10_export.rs | pass |
 | export_two_runs_identical_except_exported_at | crates/hboard/tests/h10_export.rs | pass |
 | export_since_filters_events_only | crates/hboard/tests/h10_export.rs | pass |
@@ -309,7 +309,7 @@
 | PL-12 E-CFG-053 credential in the file, env name allowed | `credential_written_in_the_file`, `environment_variable_name_is_allowed` | pass |
 | PL-12 E-CFG-054 unknown content kind | `content_group_names_an_unknown_kind` | pass |
 | PL-12 E-CFG-055 type not built | `adapter_type_is_not_built` | pass |
-| PL-12 codes match CONFIG_ERRORS.md | crates/hboard-core/tests/config_errors.rs `every_error_code_is_documented` | pass |
+| PL-12: CONFIG_ERRORS.md covers every stable Rust source error code | crates/hboard-core/tests/config_errors.rs `config_errors_reference_covers_every_code` | pass |
 | PL-13 outside edit drifts and canon excludes it | crates/hboard/tests/pl13_drift.rs `outside_edit_drifts_and_canon_excludes_it` | pass |
 | PL-13 adopt leaves approved content | `adopt_proposes_the_outside_text_and_leaves_approved_content` | pass |
 | PL-13 overwrite republishes and clears the flag | `overwrite_republishes_the_approved_revision_and_clears_the_flag` | pass |
@@ -530,3 +530,9 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 |---|---|---|
 | proposed_reports_drifted_when_the_base_moved | crates/hboard/tests/d1_product.rs | HTTP document response preserves the captured proposal when the published digest drifts |
 | pm_diff_read_error_today_returns_no_diff | crates/hboard/tests/wo27_proposals.rs | A healthy read returns a diff; a forced SQLite read error returns `None` |
+
+## Interface change gate (DN-368)
+
+| Check | Command | When |
+|---|---|---|
+| UI build, contracts, script tests, and browser checks | `bash app/scripts/ui-verify.sh` | Changes touching `app/`; immediately before `b1_readme` |

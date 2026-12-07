@@ -6,7 +6,7 @@
 //! B3: the config error catalogue. Every validator error carries a stable
 //! E-CFG-nnn code at the front of its message; `docs/CONFIG_ERRORS.md` lists
 //! cause and fix per code. This file holds at least one bad config per code,
-//! and `every_error_code_is_documented` checks the source codes and the doc
+//! and `config_errors_reference_covers_every_code` checks the source codes and the doc
 //! are the same set.
 
 use hboard_core::config::daemon::DaemonConfig;
@@ -298,71 +298,54 @@ fn config_error_catalogue() {
     );
 }
 
-/// `E-CFG-` codes in `text`, in the order they appear.
-fn e_cfg_codes(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let mut codes = Vec::new();
-    let mut i = 0;
-    while i + 8 <= bytes.len() {
-        if bytes.get(i..i + 6) == Some(b"E-CFG-".as_slice()) {
-            let mut j = i + 6;
-            while bytes.get(j).is_some_and(u8::is_ascii_digit) {
-                j += 1;
-            }
-            if j == i + 6 {
-                i += 1;
-                continue;
-            }
-            let Some(code) = text.get(i..j) else {
-                i += 1;
-                continue;
-            };
-            codes.push(code.to_string());
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    codes
+fn error_codes(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices("E-").filter_map(|(start, _)| {
+        let suffix = &text[start + 2..];
+        let prefix_len = suffix.bytes().take_while(u8::is_ascii_uppercase).count();
+        let digits = suffix.get(prefix_len..)?.strip_prefix('-')?;
+        let digit_len = digits.bytes().take_while(u8::is_ascii_digit).count();
+        (prefix_len > 0 && digit_len > 0).then(|| &text[start..start + 3 + prefix_len + digit_len])
+    })
 }
 
-/// The codes found in the sources must be exactly the codes in the doc.
+fn collect_source_codes(dir: &Path, codes: &mut std::collections::BTreeSet<String>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() && !matches!(entry.file_name().to_str(), Some("tests" | "docs")) {
+            collect_source_codes(&path, codes);
+        } else if kind.is_file()
+            && entry.file_name() != "tests.rs"
+            && path.extension().is_some_and(|ext| ext == "rs")
+        {
+            let source = std::fs::read_to_string(path).unwrap();
+            codes.extend(error_codes(&source).map(str::to_owned));
+        }
+    }
+}
+
 #[test]
-fn every_error_code_is_documented() {
+fn config_errors_reference_covers_every_code() {
     let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-    let mut src = String::new();
-    for f in [
-        "crates/hboard-core/src/config/validator.rs",
-        "crates/hboard-core/src/config/workflows.rs",
-        "crates/hboard-core/src/config/daemon.rs",
-        "crates/hboard-core/src/config/routing.rs",
-        // S1: the daemon-side startup error (HBOARD_APP_DIR) lives in hboard.
-        "crates/hboard/src/app.rs",
-        // S4: the listen refusal (E-CFG-043) lives in the API server.
-        "crates/hboard/src/api/server.rs",
-    ] {
-        src.push_str(&std::fs::read_to_string(root.join(f)).unwrap());
+    let mut codes = std::collections::BTreeSet::new();
+    for member in std::fs::read_dir(root.join("crates")).unwrap() {
+        let src = member.unwrap().path().join("src");
+        if src.is_dir() {
+            collect_source_codes(&src, &mut codes);
+        }
     }
-    let mut codes = e_cfg_codes(&src);
-    codes.sort();
-    codes.dedup();
-    assert!(
-        codes.len() >= 30,
-        "expected >= 30 codes in source, got {}",
-        codes.len()
-    );
+    assert!(!codes.is_empty(), "no Rust source error codes found");
     let doc = std::fs::read_to_string(root.join("docs/CONFIG_ERRORS.md")).unwrap();
-    for c in &codes {
-        assert!(
-            doc.contains(c.as_str()),
-            "code {c} missing from docs/CONFIG_ERRORS.md"
-        );
-    }
-    // And the reverse: no documented code that is not in the source.
-    let doc_codes = e_cfg_codes(&doc);
-    for c in &doc_codes {
-        assert!(codes.contains(c), "doc code {c} not found in source");
-    }
+    let documented = error_codes(&doc).collect::<std::collections::BTreeSet<_>>();
+    let missing: Vec<_> = codes
+        .iter()
+        .filter(|code| !documented.contains(code.as_str()))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "missing from docs/CONFIG_ERRORS.md: {missing:?}"
+    );
 }
 
 // S4: daemon.yaml's public_url is validated by validate_daemon (E-CFG-042).

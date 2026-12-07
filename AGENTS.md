@@ -15,6 +15,10 @@ Lint levels live in the workspace `Cargo.toml`. Every member opts in with `[lint
 
 An outer `#[allow]` is a hard error. The exception form is `#[expect(lint, reason = "why this item is an exception")]` on the narrowest item. `#[expect]` warns when the lint stops firing, so the exception expires. A crate-level `#![allow]` is only for integration tests under `tests/`, and it still needs a `reason`.
 
+When running the gate in stages, keep `n7_packaging` and `b1_readme` last.
+For changes touching `app/`, run `bash app/scripts/ui-verify.sh` immediately
+before `b1_readme`.
+
 ## Panic policy
 
 `unwrap` and `expect` are denied in library and application code. Inline `#[cfg(test)]` modules may `unwrap` (`allow-unwrap-in-tests` in `clippy.toml`). `expect` stays denied there. Integration tests under `tests/` may panic. That exception is the attribute already at the top of those files. Do not copy it into `src/`.

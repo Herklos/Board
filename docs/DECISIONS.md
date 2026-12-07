@@ -2156,3 +2156,10 @@ process shutdown. Stop and reap only owned children.
 Use OpenCode as the first candidate. Keep native adapters and attach
 until the required workflows are verified per agent. Registry presence
 does not establish billing or feature parity. See [PL-110](notes/PL-110-acp.md).
+
+## DN-368 — Gate interface changes and check error code coverage
+
+Run the UI verification script as part of the gate for changes touching `app/`,
+immediately before `b1_readme`. Every stable error code in the Rust sources
+must appear in CONFIG_ERRORS.md; the integration test checks this requirement
+across crates and reports all missing codes together.

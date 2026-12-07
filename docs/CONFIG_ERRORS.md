@@ -1,9 +1,7 @@
 # CONFIG ERRORS — stable codes
 
-Every configuration error starts with a stable `E-CFG-nnn` code. The codes in
-`crates/hboard-core/src/config/{validator,workflows,daemon,routing}.rs` and this table
-are checked to be the same set by `every_error_code_is_documented`
-(crates/hboard-core/tests/config_errors.rs).
+Every configuration error starts with a stable `E-CFG-nnn` code. The integration test `config_errors_reference_covers_every_code`
+requires every stable error code found in Rust sources to appear in this reference.
 
 | Code | Cause | Fix |
 |---|---|---|
