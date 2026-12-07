@@ -84,6 +84,17 @@ fn config_error_catalogue() {
     std::fs::write(d.join("daemon.yaml"), "listen: [unclosed\n").unwrap();
     let e = DaemonConfig::load(&d.join("daemon.yaml")).unwrap_err();
     assert!(e.contains("E-CFG-002"), "daemon parse code: {e}");
+    std::fs::write(d.join("daemon.yaml"), "listen_all_interface: true\n").unwrap();
+    for result in [
+        DaemonConfig::load(&d.join("daemon.yaml")),
+        DaemonConfig::load_for_doctor(&d.join("daemon.yaml")),
+    ] {
+        let error = result.unwrap_err();
+        assert!(error.contains("E-CFG-082"), "{error}");
+        assert!(error.contains("daemon.yaml"), "{error}");
+        assert!(error.contains("`listen_all_interface`"), "{error}");
+        assert!(error.contains("listen_all_interfaces"), "{error}");
+    }
     let _ = std::fs::remove_dir_all(&d);
 
     // E-CFG-010: no roles.

@@ -88,7 +88,7 @@ mod timing_tests {
 
 /// Daemon configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct DaemonConfig {
     /// Address the daemon binds, as `host:port` (default `127.0.0.1:7878`).
     pub listen: String,
@@ -404,6 +404,12 @@ impl DaemonConfig {
             .map_err(|e| format!("E-CFG-001: read {}: {}", path.display(), e))?;
         let mut cfg: Self = serde_yaml::from_str(&text).map_err(|e| {
             let message = e.to_string();
+            if message.starts_with("unknown field `") {
+                return format!(
+                    "E-CFG-082: {}: {message}; correct or remove the top-level key",
+                    path.display()
+                );
+            }
             let code = if message.contains(".inherits[") && message.contains("unknown field") {
                 "E-CFG-067"
             } else {

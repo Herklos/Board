@@ -27,11 +27,7 @@ pub fn entries() -> impl Iterator<Item = Entry> {
 }
 
 fn parse_row(line: &str) -> Option<Entry> {
-    let mut cells = line
-        .trim()
-        .trim_matches('|')
-        .split('|')
-        .map(str::trim);
+    let mut cells = line.trim().trim_matches('|').split('|').map(str::trim);
     let code = cells.next()?.trim_matches('`');
     if !is_code(code) {
         return None;

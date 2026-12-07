@@ -1,3 +1,10 @@
+## DN-375 — Reject unknown top-level daemon configuration keys
+
+Validation, doctor, and daemon startup share a strict top-level `daemon.yaml`
+schema. A misspelled setting must not silently fall back to a default.
+E-CFG-082 names the file and unknown key and lists the accepted names.
+This change does not tighten the schemas for nested settings.
+
 ## DN-358 — Publish the OpenCode owner guide with qualification limits (PL-95)
 
 Use the [OpenCode owner guide](OPENCODE_GETTING_STARTED.md) for a first

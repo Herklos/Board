@@ -71,6 +71,7 @@ requires every stable error code found in Rust sources to appear in this referen
 | E-CFG-079 | Unknown key in roles, domains, teams, or workflows | Correct or remove the unknown key using the accepted keys in the diagnostic |
 | E-CFG-080 | Malformed daemon `listen` address | Specify `HOST:PORT`, using brackets around an IPv6 address |
 | E-CFG-081 | A project's repository or database path is not usable | Use a readable, traversable repository directory and a writable database file or location |
+| E-CFG-082 | Unknown top-level key in `daemon.yaml` | Correct the key using the accepted names in the diagnostic, or remove it |
 
 ### Domain grants
 
