@@ -358,7 +358,11 @@ Owner guides (install HBoard first):
 An ACP role reads its enrolled role token from the environment variable named by `agent_token_env`. The runner does not mint tokens; enroll one with `hboard enroll`. A missing field or an empty variable stops the session with `E-RUN-149` (`hboard explain E-RUN-149`).
 
 ```yaml
-agent_token_env: HBOARD_ROLE_TOKEN
+projects:
+  demo:
+    builder:
+      harness: acp
+      agent_token_env: HBOARD_ROLE_TOKEN
 ```
 
 Runner error codes (`E-RUN-*`), including OpenCode `max_seconds` and `daily_tokens` and ACP limits, are in [`docs/CONFIG_ERRORS.md`](docs/CONFIG_ERRORS.md). An unconfigured runner names `~/.hboard/runner.yaml` and `hboard explain E-RUN-001`.
