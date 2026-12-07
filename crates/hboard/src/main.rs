@@ -23,20 +23,19 @@ use std::sync::Arc;
 /// Missing object fields read as null, the same value `Value`'s index operator yields.
 const JSON_NULL: serde_json::Value = serde_json::Value::Null;
 
-#[expect(
-    clippy::print_stdout,
-    reason = "the hboard CLI writes user-facing results to stdout"
-)]
 fn stdout_println(args: std::fmt::Arguments<'_>) {
-    println!("{args}");
+    stdout_print(format_args!("{args}\n"));
 }
 
-#[expect(
-    clippy::print_stdout,
-    reason = "the hboard CLI writes user-facing results to stdout"
-)]
 fn stdout_print(args: std::fmt::Arguments<'_>) {
-    print!("{args}");
+    use std::io::Write as _;
+    if let Err(error) = std::io::stdout().lock().write_fmt(args) {
+        if error.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        eprintln!("stdout: {error}");
+        std::process::exit(1);
+    }
 }
 
 fn runner_command() -> std::io::Result<std::process::Command> {
