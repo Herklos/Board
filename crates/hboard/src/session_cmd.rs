@@ -137,9 +137,7 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
         match enroll_one(&ctx, name, role).await? {
             Step::Stop(code) => return Ok(code),
             Step::Ready(one) => {
-                if !a.json {
-                    emit_human(&ctx, &one, a.env_file.as_deref())?;
-                }
+                finish_enrollment(&a, &ctx, &one)?;
                 done.push(one);
             }
         }
@@ -274,7 +272,7 @@ async fn enroll_one(
         kept,
     };
     let pairs = env_pairs(ctx, &one);
-    let block = hboard::first_run::shell_env_block(ctx.shell, &pairs);
+    let block = hboard::first_run::env_assignments(&pairs)?;
     hboard::first_run::write_private_file(
         &hboard::first_run::launch_env_path(role_name),
         block.as_bytes(),
@@ -311,18 +309,33 @@ fn print_api_error(value: &serde_json::Value) {
     );
 }
 
+fn finish_enrollment(
+    args: &EnrollArgs,
+    ctx: &EnrollCtx<'_>,
+    one: &OneEnroll,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(path) = &args.env_file {
+        let block = hboard::first_run::env_assignments(&env_pairs(ctx, one))?;
+        hboard::first_run::write_secret_file(Path::new(path), block.as_bytes())?;
+    }
+    if !args.json {
+        emit_human(ctx, one, args.env_file.as_deref())?;
+    }
+    Ok(())
+}
+
 fn emit_human(
     ctx: &EnrollCtx<'_>,
     one: &OneEnroll,
     env_file: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let pairs = env_pairs(ctx, one);
     let multi = ctx.projects.len() > 1;
-    let block = hboard::first_run::shell_env_block(ctx.shell, &pairs);
-    if let Some(path) = env_file {
-        hboard::first_run::write_secret_file(Path::new(path), block.as_bytes())?;
-        super::stdout_println(format_args!("env file: {path}"));
-        return Ok(());
+    let path = env_file.map_or_else(
+        || hboard::first_run::launch_env_path(&one.role),
+        PathBuf::from,
+    );
+    if env_file.is_some() {
+        super::stdout_println(format_args!("env file: {}", path.display()));
     }
     super::stdout_println(format_args!(
         "enrolled {}/{} in project {}",
@@ -340,11 +353,10 @@ fn emit_human(
     for path in &one.kept {
         super::stdout_println(format_args!("kept {path}"));
     }
-    super::stdout_print(format_args!("{block}"));
+    let load = hboard::first_run::env_load_line(ctx.shell, &path);
+    super::stdout_println(format_args!("{load}"));
     if let Some(line) = launch_line(ctx.harness, &one.role, ctx.dir)? {
-        let path = hboard::first_run::launch_env_path(&one.role);
-        let path = path.to_string_lossy().replace('\'', "'\\''");
-        super::stdout_println(format_args!("source '{path}' && {line}"));
+        super::stdout_println(format_args!("{line}"));
     }
     Ok(())
 }
@@ -397,7 +409,10 @@ fn print_enroll_json(args: &EnrollArgs, url: &str, done: &[OneEnroll]) {
         .iter()
         .map(|one| {
             let mut result = serde_json::json!({
-                "token": one.token,
+                "env_file": args.env_file.as_ref().map_or_else(
+                    || hboard::first_run::launch_env_path(&one.role),
+                    PathBuf::from,
+                ),
                 "role": one.role,
                 "machine": args.machine,
                 "project": one.project,

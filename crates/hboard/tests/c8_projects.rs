@@ -2416,7 +2416,12 @@ async fn enroll_writes_golden_project_configs_and_one_credential_per_harness() {
             result.json_field("projects"),
             &serde_json::json!(["alpha", "beta"])
         );
-        let token = result.json_field("token").as_str().unwrap();
+        assert!(result.get("token").is_none());
+        let env = std::fs::read_to_string(result.json_field("env_file").as_str().unwrap()).unwrap();
+        let token = env
+            .lines()
+            .find_map(|line| line.strip_prefix("HBOARD_TOKEN="))
+            .unwrap();
         let generated = std::fs::read_to_string(home.join(harness).join(path)).unwrap();
         assert!(
             !generated.contains(token),
