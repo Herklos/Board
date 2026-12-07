@@ -75,6 +75,7 @@ fn cfg_with(workflows: Vec<WorkflowFile>, teams: TeamsFile) -> BoardConfig {
         roles: base_roles(),
         teams,
         workflows,
+        workflow_files: Vec::new(),
         resources: ResourcesFile::default(),
         domains: hboard_core::config::domains::DomainsFile::default(),
     }

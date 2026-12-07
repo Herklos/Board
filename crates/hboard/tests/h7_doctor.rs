@@ -240,8 +240,15 @@ fn doctor_bad_daemon_yaml_fails() {
 fn doctor_warns_about_unclassified_roles() {
     let (home, project) = make_home("unclassified", "127.0.0.1:0");
     let roles = project.join(".hboard/roles.yaml");
-    let contents = std::fs::read_to_string(&roles).unwrap();
-    std::fs::write(&roles, contents.replacen("class: manager, ", "", 1)).unwrap();
+    let mut contents: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&roles).unwrap()).unwrap();
+    assert!(contents
+        .get_mut("roles")
+        .and_then(|roles| roles.get_mut("planner"))
+        .and_then(serde_yaml::Value::as_mapping_mut)
+        .and_then(|planner| planner.remove("class"))
+        .is_some());
+    std::fs::write(&roles, serde_yaml::to_string(&contents).unwrap()).unwrap();
 
     let checks = run_doctor(&home, None);
     assert!(has(&checks, &Level::Ok, ".hboard validates"));
@@ -363,18 +370,16 @@ fn doctor_invalid_project_config_fails() {
     let (home, project) = make_home("badcfg", "127.0.0.1:0");
     // Duplicate step name in the shipped workflow breaks the validator.
     let wf = project.join(".hboard/workflows/coding-task.yaml");
-    let text = std::fs::read_to_string(&wf).unwrap();
-    std::fs::write(&wf, format!("{text}\n# broken: duplicate flow name\n")).unwrap();
     std::fs::write(
         &wf,
-        "roles: {}\nworkflows:\n  coding-task:\n    flow:\n      - name: a\n        role: builder\n      - name: a\n        role: builder\n",
+        "name: coding-task\napplies_to: task\nflow:\n  - step: builder.implement\n  - step: builder.implement\n  - gate: human.approve\n",
     )
     .unwrap();
     let checks = run_doctor(&home, None);
     assert!(
         checks.iter().any(|c| c.level == Level::Fail
             && c.subject.starts_with("project default:")
-            && (c.subject.contains("validates") || c.subject.contains(".hboard loads"))),
+            && c.subject.contains("E-CFG-015")),
         "expected a config fail, got: {:?}",
         lines(&checks)
     );

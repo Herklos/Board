@@ -106,12 +106,12 @@ fn domain_errors_name_the_setting_and_use_stable_codes() {
         ),
         (
             format!("{valid}    unexpected: true\n"),
-            "002",
+            "079",
             "unexpected",
         ),
         (
             format!("{valid}    skills: {{builder: build}}\n"),
-            "002",
+            "079",
             "builder",
         ),
     ] {

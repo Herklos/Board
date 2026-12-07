@@ -1332,17 +1332,17 @@ fn doctor_warns_when_pm_kinds_have_no_drafter() {
         "name: pm-note\napplies_to: epic,release,milestone,risk,idea\nflow:\n  - step: planner.draft\n  - gate: human.approve\n",
     )
     .unwrap();
-    let roles = std::fs::read_to_string(bare.join(".hboard/roles.yaml")).unwrap();
-    let roles = roles
-        .lines()
-        .filter(|line| {
-            !line.contains("roadmapper:")
-                && !line.contains("releaser:")
-                && !line.contains("challenger:")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    std::fs::write(bare.join(".hboard/roles.yaml"), format!("{roles}\n")).unwrap();
+    let path = bare.join(".hboard/roles.yaml");
+    let mut contents: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let roles = contents
+        .get_mut("roles")
+        .and_then(serde_yaml::Value::as_mapping_mut)
+        .unwrap();
+    for role in ["roadmapper", "releaser", "challenger"] {
+        assert!(roles.remove(role).is_some());
+    }
+    std::fs::write(path, serde_yaml::to_string(&contents).unwrap()).unwrap();
     std::fs::write(
         bare.join(".hboard/teams.yaml"),
         "teams:\n  product: { roles: [planner, reviewer], workflows: [roadmap-planning, spec-change, roadmap-review, pm-note] }\n  implementation: { roles: [builder, reviewer], workflows: [coding-task] }\n",

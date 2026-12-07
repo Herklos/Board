@@ -371,3 +371,114 @@ fn inheritance_configuration_reports_each_invalid_rule() {
     DaemonConfig::load(&path).unwrap();
     std::fs::remove_file(path).unwrap();
 }
+
+struct RemoveConfigFixture(std::path::PathBuf);
+
+impl Drop for RemoveConfigFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn validate_matches_daemon_preflight_without_starting_it() {
+    let root = std::env::temp_dir().join(format!("hboard-preflight-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = RemoveConfigFixture(root.clone());
+    let home = root.join("home");
+    let repo = root.join("repo");
+    let board = repo.join(".hboard");
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::create_dir_all(&board).unwrap();
+    std::fs::write(
+        board.join("roles.yaml"),
+        "roles: {builder: {skill: build}}\n",
+    )
+    .unwrap();
+    let daemon = home.join(".hboard/daemon.yaml");
+    let blocker = root.join("not-a-directory");
+    std::fs::write(&blocker, "").unwrap();
+    let db = root.join("new-dir/board.db");
+    let missing_repo = root.join("missing");
+    let invalid_db = blocker.join("board.db");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_hboard"))
+            .args(args)
+            .env("HOME", &home)
+            .env_remove("HBOARD_TOKEN")
+            .env_remove("HBOARD_URL")
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+    };
+    for (listen, repo_path, db_path, diagnostic) in [
+        ("not-an-address", &repo, &db, "E-CFG-080"),
+        ("0.0.0.0:0", &repo, &db, "E-CFG-043"),
+        ("127.0.0.1:0", &missing_repo, &db, "repo_path"),
+        ("127.0.0.1:0", &repo, &invalid_db, "db_path"),
+        ("127.0.0.1:0", &repo, &db, ""),
+    ] {
+        std::fs::write(
+            &daemon,
+            format!(
+            "listen: {listen}\nprojects:\n  - name: default\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            repo_path.display(), db_path.display()
+        ),
+        )
+        .unwrap();
+        for args in [&["validate"][..], &["daemon", "--check"][..]] {
+            let output = run(args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.success(),
+                diagnostic.is_empty(),
+                "{args:?}: {stderr}"
+            );
+            if !diagnostic.is_empty() {
+                assert!(
+                    stderr.contains(daemon.to_str().unwrap()) && stderr.contains(diagnostic),
+                    "{args:?}: {stderr}"
+                );
+            } else if args == ["validate"] {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(stdout.contains("OK\nNot checked here:"), "{stdout}");
+            }
+        }
+    }
+    assert!(!db.parent().unwrap().exists());
+}
+
+#[test]
+fn init_writes_block_roles_that_validate() {
+    let root = std::env::temp_dir().join(format!("hboard-init-roles-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = RemoveConfigFixture(root.clone());
+    let home = root.join("home");
+    let project = root.join("project");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let run = |arg: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_hboard"))
+            .arg(arg)
+            .env("HOME", &home)
+            .env_remove("HBOARD_TOKEN")
+            .env_remove("HBOARD_URL")
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{arg}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run("init");
+    let generated = std::fs::read_to_string(project.join(".hboard/roles.yaml")).unwrap();
+    assert_eq!(
+        generated,
+        include_str!("../../../examples/hboard/roles.yaml")
+    );
+    assert!(generated.contains("\n  builder:\n    class: executor\n"));
+    assert!(generated.lines().all(|line| line.len() <= 100));
+    run("validate");
+}

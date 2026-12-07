@@ -5,6 +5,7 @@ use hboard::cli::{
     Cli, Commands, DevicesAction, ExportAction, MirrorAction, TokenAction, TokensAction,
 };
 
+mod config_preflight;
 mod mcp_env;
 mod questions;
 mod session_cmd;
@@ -867,11 +868,26 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .ok()
         .and_then(|cfg| cfg.roles_library.as_deref());
-    let board = config::workflows::BoardConfig::load_with_library(&dir, library)?;
-    let problems = hboard::first_run::qualify_problems(&dir, config::validator::validate(&board));
+    let mut dirs = vec![dir];
+    if let Ok(cfg) = &daemon {
+        dirs.extend(
+            cfg.projects
+                .iter()
+                .filter(|project| std::path::Path::new(&project.repo_path).is_dir())
+                .map(hboard::config_dir_of),
+        );
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut project_ok = true;
+    for dir in dirs {
+        let dir = dir.canonicalize().unwrap_or(dir);
+        if seen.insert(dir.clone()) {
+            project_ok &= print_board_problems(&dir, library);
+        }
+    }
     let daemon_err = match daemon.as_ref() {
         Err(error) => Some(error.clone()),
-        Ok(cfg) => config::validator::validate_daemon(cfg).err(),
+        Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg)).err(),
     };
     let routing = daemon.as_ref().map_or_else(
         |_| Vec::new(),
@@ -885,12 +901,12 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
             )
         },
     );
-    if problems.is_empty() && daemon_err.is_none() && routing.is_empty() {
+    if project_ok && daemon_err.is_none() && routing.is_empty() {
         stdout_println(format_args!("OK"));
+        stdout_println(format_args!(
+            "Not checked here: address resolution and binding, database locks and SQLite startup, and runtime state."
+        ));
     } else {
-        for p in problems {
-            eprintln!("{}:{}: {}", p.file, p.line, p.message);
-        }
         for p in routing {
             eprintln!("{}:{}: {}", p.file, p.line, p.message);
         }
@@ -900,6 +916,23 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+fn print_board_problems(dir: &std::path::Path, library: Option<&std::path::Path>) -> bool {
+    match config::workflows::BoardConfig::load_with_library(dir, library) {
+        Ok(board) => {
+            let problems =
+                hboard::first_run::qualify_problems(dir, config::validator::validate(&board));
+            for p in &problems {
+                eprintln!("{}:{}: {}", p.file, p.line, p.message);
+            }
+            problems.is_empty()
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            false
+        }
+    }
 }
 
 fn cmd_restore(
@@ -2214,13 +2247,13 @@ async fn run_daemon(
     check: bool,
     announce: Option<tokio::sync::oneshot::Sender<String>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))?;
-    // S4: validate daemon.yaml itself (public_url shape) with B3-style codes.
-    if let Err(e) = config::validator::validate_daemon(&cfg) {
-        eprint!("{e}");
+    let daemon_path = home_dir().join(".hboard/daemon.yaml");
+    let cfg = config::DaemonConfig::load(&daemon_path)?;
+    let projects = daemon_projects(&cfg);
+    if let Err(e) = config_preflight::check(&cfg, &projects) {
+        eprintln!("{}: {e}", daemon_path.display());
         std::process::exit(2);
     }
-    let daemon_path = home_dir().join(".hboard/daemon.yaml");
     let daemon_text = std::fs::read_to_string(&daemon_path).unwrap_or_default();
     let routing = config::routing::validate_routing(
         &daemon_path.display().to_string(),
@@ -2232,11 +2265,6 @@ async fn run_daemon(
         for problem in routing {
             eprintln!("{}:{}: {}", problem.file, problem.line, problem.message);
         }
-        std::process::exit(2);
-    }
-    // S4: the listen rule is decided BEFORE binding; a refusal binds nothing.
-    if let Err(e) = api::server::check_listen(&cfg.listen, cfg.listen_all_interfaces) {
-        eprint!("{e}");
         std::process::exit(2);
     }
     let file_config = cfg;
@@ -2251,7 +2279,6 @@ async fn run_daemon(
         }
         Err(_) => eprintln!("settings.db could not be read; using daemon.yaml timing values"),
     }
-    let projects = daemon_projects(&cfg);
     let lease = LeaseConfig {
         lease_build_secs: cfg.lease_build_minutes * 60,
         lease_review_secs: cfg.lease_review_minutes * 60,
