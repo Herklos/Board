@@ -1,0 +1,12 @@
+Backup mirror status, a manual snapshot, or a verify
+
+Usage: mirror <COMMAND>
+
+Commands:
+  status  Print each target's name, type, and the newest set
+  run     Snapshot every project database now
+  verify  Restore the newest set into a temporary directory and check it
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help

@@ -1,0 +1,8 @@
+start the daemon, or attach to the one that runs, and print where it is. Exit 0 started/attached, 1 daemon died at start, 3 the resolved address answers but is not this daemon, 2 no daemon for commands that need one
+
+Usage: up [OPTIONS]
+
+Options:
+      --foreground  Run the daemon in this process (for service managers)
+      --json        Print {"url","pid","started","version","stale"} and nothing else on stdout
+  -h, --help        Print help

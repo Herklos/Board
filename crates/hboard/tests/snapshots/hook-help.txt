@@ -1,0 +1,12 @@
+Answer a harness Stop or `SessionStart` hook on stdout
+
+Usage: hook [OPTIONS] <COMMAND>
+
+Commands:
+  stop           Decide whether the harness may stop
+  session-start  Print standing context when a session starts, resumes, or compacts
+  help           Print this message or the help of the given subcommand(s)
+
+Options:
+      --harness <HARNESS>  `auto`, `claude-code`, or `codex` [default: auto]
+  -h, --help               Print help

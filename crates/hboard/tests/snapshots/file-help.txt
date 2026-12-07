@@ -1,0 +1,14 @@
+File a new item on the board via the running daemon (UI secret, not a role token)
+
+Usage: file [OPTIONS] --title <TITLE> --criterion <CRITERION>
+
+Options:
+      --title <TITLE>          Title of the new item
+      --criterion <CRITERION>  Acceptance criterion of the new item
+      --kind <KIND>            Record kind. Defaults to `task` [default: task]
+      --workflow <WORKFLOW>    Workflow name. Empty uses the daemon default [default: ""]
+      --cited <CITED>          Cited spec row ids, comma separated [default: ""]
+      --source <SOURCE>        Source note stored with the item [default: ""]
+      --project <PROJECT>      Project to file into when the daemon hosts several
+      --url <URL>              Daemon base URL; defaults to `HBOARD_URL` or <http://127.0.0.1:7878>
+  -h, --help                   Print help

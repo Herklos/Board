@@ -1,0 +1,10 @@
+rotate: issue a new token for role+machine and revoke the old one
+
+Usage: rotate [OPTIONS] --role <ROLE> --machine <MACHINE>
+
+Options:
+      --role <ROLE>        Role whose token is rotated
+      --machine <MACHINE>  Machine whose token is rotated
+      --project <PROJECT>  Project the new token belongs to
+      --direct             force the direct database path
+  -h, --help               Print help

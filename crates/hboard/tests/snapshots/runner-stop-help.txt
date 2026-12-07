@@ -1,0 +1,6 @@
+Create the persistent runner stop marker
+
+Usage: stop
+
+Options:
+  -h, --help  Print help

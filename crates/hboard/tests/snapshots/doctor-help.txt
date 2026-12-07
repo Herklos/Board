@@ -1,0 +1,8 @@
+health checks on the daemon home and project databases
+
+Usage: doctor [OPTIONS]
+
+Options:
+      --project <PROJECT>  Check only this project (from daemon.yaml)
+      --json               Print the checks as a JSON array
+  -h, --help               Print help

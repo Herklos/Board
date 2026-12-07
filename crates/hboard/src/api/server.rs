@@ -4383,11 +4383,9 @@ async fn status(
                     })
                 })
                 .collect();
-            let db_bytes = state
-                .db_paths
-                .get(&p)
-                .and_then(|d| std::fs::metadata(d).ok().map(|m| m.len()))
-                .unwrap_or(0);
+            let db_bytes = state.db_paths.get(&p).map_or(0, |path| {
+                crate::doctor::database_bytes(std::path::Path::new(path))
+            });
             let schema = e.store.schema_version().unwrap_or(0);
             json!({
                 "name": p,

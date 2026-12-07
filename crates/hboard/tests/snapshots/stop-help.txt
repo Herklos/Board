@@ -1,0 +1,6 @@
+Stop the running daemon after proving it is this user's hboard. A no-op (exit 0) when nothing is listening
+
+Usage: stop
+
+Options:
+  -h, --help  Print help

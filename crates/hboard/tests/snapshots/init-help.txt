@@ -1,0 +1,6 @@
+Create .hboard/ in the current repo with examples
+
+Usage: init
+
+Options:
+  -h, --help  Print help

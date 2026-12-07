@@ -1,0 +1,6 @@
+Restore the newest set into a temporary directory and check it
+
+Usage: verify
+
+Options:
+  -h, --help  Print help

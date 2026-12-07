@@ -24,20 +24,19 @@ use std::sync::Arc;
 /// Missing object fields read as null, the same value `Value`'s index operator yields.
 const JSON_NULL: serde_json::Value = serde_json::Value::Null;
 
-#[expect(
-    clippy::print_stdout,
-    reason = "the hboard CLI writes user-facing results to stdout"
-)]
 fn stdout_println(args: std::fmt::Arguments<'_>) {
-    println!("{args}");
+    stdout_print(format_args!("{args}\n"));
 }
 
-#[expect(
-    clippy::print_stdout,
-    reason = "the hboard CLI writes user-facing results to stdout"
-)]
 fn stdout_print(args: std::fmt::Arguments<'_>) {
-    print!("{args}");
+    use std::io::Write as _;
+    if let Err(error) = std::io::stdout().lock().write_fmt(args) {
+        if error.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        eprintln!("stdout: {error}");
+        std::process::exit(1);
+    }
 }
 
 fn runner_command() -> std::io::Result<std::process::Command> {
@@ -73,9 +72,16 @@ fn runner_doctor() -> Vec<hboard::doctor::Check> {
     }]
 }
 
-#[expect(clippy::too_many_lines, reason = "subcommand dispatch is one match")]
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() {
+    if let Err(err) = cli_main().await {
+        eprintln!("{}", hboard::report::render(err.as_ref()));
+        std::process::exit(1);
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "subcommand dispatch is one match")]
+async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
     hboard::log::init();
 
     let cli = Cli::parse();
@@ -87,7 +93,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Some(command) = cli.command else {
         use clap::CommandFactory as _;
         let mut cmd = Cli::command();
-        cmd.print_help()?;
+        if let Err(error) = cmd.print_help() {
+            let closed = std::error::Error::source(&error).is_some_and(|source| {
+                source
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+            });
+            if !closed {
+                return Err(error.into());
+            }
+        }
         stdout_println(format_args!(""));
         std::process::exit(2);
     };
@@ -232,6 +247,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             project,
             url,
         } => cmd_validator_metrics(domain.as_deref(), project.as_deref(), url.as_deref()).await?,
+        Commands::Explain { code } => match hboard::explain::lookup(&code) {
+            Some(entry) => {
+                stdout_println(format_args!("{}: {}", entry.code, entry.meaning));
+                if !entry.next.is_empty() {
+                    stdout_println(format_args!("-> {}", entry.next));
+                }
+            }
+            None => {
+                return Err(hboard::report::line(
+                    "-",
+                    "E-CLI-001",
+                    &format!("unknown error code {code}"),
+                    "see docs/CONFIG_ERRORS.md",
+                )
+                .into());
+            }
+        },
         Commands::Doctor { project, json } => {
             hboard::first_run::ensure_project_cwd();
             let home = home_dir();
@@ -284,11 +316,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 since,
                 include_papercuts,
             }) => cmd_export_evals(&domain, since.as_deref(), include_papercuts)?,
-            None => cmd_export(
-                project.as_deref().ok_or("--project is required")?,
-                out.as_deref().ok_or("--out is required")?,
-                since,
-            )?,
+            None => {
+                let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
+                    .map_err(|e| format!("daemon.yaml: {e}"))?;
+                let projects = daemon_projects(&cfg);
+                let names: Vec<&str> = projects.iter().map(|p| p.name.as_str()).collect();
+                let name = hboard::report::select_project(&names, project.as_deref())?;
+                cmd_export(name, out.as_deref().ok_or("--out is required")?, since)?;
+            }
         },
         Commands::Pair {
             label,
@@ -300,17 +335,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             questions::cmd_questions(action, url.as_deref()).await?;
         }
         Commands::Devices { action, url } => cmd_devices(action, url.as_deref()).await?,
-        Commands::Backup {
-            project,
-            all: _,
-            out,
-        } => {
+        Commands::Backup { project, all, out } => {
             let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
                 .map_err(|e| format!("daemon.yaml: {e}"))?;
-            let Some(project) = project else {
+            if all {
                 return backup_all(&cfg, std::path::Path::new(&out));
-            };
-            let p = daemon_projects(&cfg)
+            }
+            let projects = daemon_projects(&cfg);
+            let names: Vec<&str> = projects.iter().map(|p| p.name.as_str()).collect();
+            let project = hboard::report::select_project(&names, project.as_deref())?.to_string();
+            let p = projects
                 .into_iter()
                 .find(|p| p.name == project)
                 .ok_or_else(|| format!("no project '{project}' in daemon.yaml"))?;
@@ -427,8 +461,15 @@ fn cmd_export_evals(
     }
     let mut stdout = std::io::stdout().lock();
     for row in rows {
-        serde_json::to_writer(&mut stdout, &row)?;
-        stdout.write_all(b"\n")?;
+        let write = serde_json::to_writer(&mut stdout, &row)
+            .map_err(|error| {
+                std::io::Error::new(
+                    error.io_error_kind().unwrap_or(std::io::ErrorKind::Other),
+                    error,
+                )
+            })
+            .and_then(|()| stdout.write_all(b"\n"));
+        hboard::report::ignore_closed_pipe(write)?;
     }
     stdout.flush()?;
     Ok(())
@@ -1196,7 +1237,7 @@ async fn cmd_token(action: TokenAction) -> Result<i32, Box<dyn std::error::Error
     if direct && daemon_up {
         eprintln!("warning: a daemon answers at {url}; --direct uses the database anyway");
     }
-    eprintln!("{}", serde_json::json!({"event": "direct_db"}));
+    hboard::report::write_direct_db(std::io::stderr())?;
     cmd_token_direct(&op)
 }
 
@@ -1861,12 +1902,21 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
     let secret_path = home_dir().join(".hboard/ui-secret");
     let secret = std::fs::read_to_string(&secret_path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            eprintln!("daemon has never been started; run hboard up");
+            eprintln!(
+                "{}",
+                hboard::report::line(
+                    ".hboard/ui-secret",
+                    "E-CLI-003",
+                    "daemon has never been started; run hboard up",
+                    "run hboard up",
+                )
+            );
             std::process::exit(2);
         }
-        format!(
-            "read {}: {e} (start the daemon once to create it)",
-            secret_path.display()
+        hboard::report::path_failure(
+            &secret_path.display().to_string(),
+            &e,
+            "start the daemon once to create it",
         )
     })?;
     let client = reqwest::Client::new();
@@ -1881,7 +1931,15 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
     {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("daemon unreachable at {url} ({e}); start it with: hboard up");
+            eprintln!(
+                "{}",
+                hboard::report::line(
+                    &url,
+                    "E-CLI-001",
+                    &format!("daemon unreachable at {url} ({e}); start it with: hboard up"),
+                    "run hboard up",
+                )
+            );
             std::process::exit(2);
         }
     };
@@ -1906,24 +1964,21 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
     }
     let up = v.json_field("uptime_secs").as_i64().unwrap_or(0);
     stdout_println(format_args!(
-        "hboard {} — up {} ({}s), started {}, last sweeper {}",
+        "hboard {} — up {}, started {}, last sweeper {}",
         v.json_field("version").as_str().unwrap_or("?"),
-        if up >= 60 {
-            format!("{}m{}s", up / 60, up % 60)
-        } else {
-            format!("{up}s")
-        },
-        up,
+        hboard::doctor::uptime_phrase(up),
         v.json_field("started_at").as_str().unwrap_or("?"),
         v.json_field("last_sweep_at").as_str().unwrap_or("never"),
     ));
     if let Some(source) = v.json_field("app").json_field("source").as_str() {
-        stdout_println(format_args!("app.source: {source}"));
         let embedded = v
             .json_field("app")
             .json_field("embedded_source")
             .as_str()
             .unwrap_or(if source == "dir" { "unknown" } else { source });
+        if source != embedded {
+            stdout_println(format_args!("app.source: {source}"));
+        }
         stdout_println(format_args!(
             "{}",
             hboard::doctor::embedded_app_check(embedded).line()
@@ -2302,6 +2357,10 @@ async fn run_daemon(
         stdout_println(format_args!("ok"));
         return Ok(());
     }
+    let listener = match tokio::net::TcpListener::bind(&cfg.listen).await {
+        Ok(listener) => listener,
+        Err(error) => return Err(hboard::report::listen_failure(&cfg.listen, &error).into()),
+    };
     let clock = real_clock();
     // C8: one store + one engine per project. H3: one lock file per database,
     // held for the daemon's lifetime; a second daemon on the same database
@@ -2311,7 +2370,13 @@ async fn run_daemon(
     let mut locks: Vec<std::fs::File> = vec![];
     for project_cfg in &projects {
         if let Some(parent) = std::path::Path::new(&project_cfg.db_path).parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent).map_err(|error| {
+                hboard::report::path_failure(
+                    &parent.display().to_string(),
+                    &error,
+                    "create the parent directory",
+                )
+            })?;
         }
         let lock_path = format!("{}.lock", project_cfg.db_path);
         let lock_file = std::fs::OpenOptions::new()
@@ -2355,7 +2420,14 @@ async fn run_daemon(
                 );
                 continue;
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Err(hboard::report::path_failure(
+                    &project_cfg.db_path,
+                    &error,
+                    "check the database path",
+                )
+                .into())
+            }
         };
         // W4-2: one log line when this start wrote a pre-migration backup copy.
         if let Some(bak) = store.pre_migration_backup() {
@@ -2543,8 +2615,7 @@ async fn run_daemon(
             None
         }
     };
-    // Bind first: H8's Origin/Host check on UI POSTs matches the bound address.
-    let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
+    // Bound before schedules and the sweeper. H8 matches the bound address.
     let addr = listener.local_addr()?;
     let stopping = hboard::work_wait::new_stopping();
     let work_wake = hboard::work_wait::new_wake();

@@ -1,0 +1,6 @@
+Decide whether the harness may stop
+
+Usage: stop
+
+Options:
+  -h, --help  Print help

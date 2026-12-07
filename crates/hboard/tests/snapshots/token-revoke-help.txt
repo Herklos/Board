@@ -1,0 +1,9 @@
+Revoke the active token for a role and machine
+
+Usage: revoke [OPTIONS] --machine <MACHINE>
+
+Options:
+      --role <ROLE>        Role whose token is revoked
+      --machine <MACHINE>  Machine whose token is revoked [alias: --name]
+      --direct             force the direct database path
+  -h, --help               Print help

@@ -1,0 +1,6 @@
+Stop the running daemon after proving it is this user's hboard, then start one
+
+Usage: restart
+
+Options:
+  -h, --help  Print help

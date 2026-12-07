@@ -1,0 +1,8 @@
+list role tokens (never prints a secret, only hashes stay in the db)
+
+Usage: list [OPTIONS]
+
+Options:
+      --project <PROJECT>  Limit the list to this project
+      --direct             force the direct database path
+  -h, --help               Print help

@@ -1,0 +1,39 @@
+HBoard v0: a self-hosted work board for AI agents
+
+Usage: hboard [COMMAND]
+
+Commands:
+  runner             Validate or stop the owner-local session runner
+  usage              Read the last 30 UTC days of usage for one domain as JSON
+  validator-metrics  Read the last 30 UTC days of validator metrics for one domain as JSON
+  daemon             Run the owner daemon
+  up                 start the daemon, or attach to the one that runs, and print where it is. Exit 0 started/attached, 1 daemon died at start, 3 the resolved address answers but is not this daemon, 2 no daemon for commands that need one
+  restart            Stop the running daemon after proving it is this user's hboard, then start one
+  stop               Stop the running daemon after proving it is this user's hboard. A no-op (exit 0) when nothing is listening
+  demo               Manage an isolated demo daemon
+  mcp                Run the stdio MCP shim (started by a harness)
+  hook               Answer a harness Stop or `SessionStart` hook on stdout
+  init               Create .hboard/ in the current repo with examples
+  validate           Validate .hboard/ configuration
+  token              Manage role tokens. When a daemon answers, these call its owner routes; otherwise they use the database directly (S3)
+  enroll             one-command agent setup — create (or rotate) a role token through the running daemon, write the harness files and the grants file, and print the launch command for one shell
+  launch             Exec a harness with the role token in the environment only
+  grants             Write per-role harness settings
+  mcp-config         Print the MCP server config that starts hboard mcp
+  file               File a new item on the board via the running daemon (UI secret, not a role token)
+  status             one status screen from the running daemon's owner-only /v1/status (UI secret as cookie). Exit 0 healthy, 2 unreachable
+  backup             consistent backup of a project database (VACUUM INTO)
+  restore            restore a project database from a backup file
+  mirror             Backup mirror status, a manual snapshot, or a verify
+  explain            Print the meaning of one stable error code from the embedded reference
+  doctor             health checks on the daemon home and project databases
+  tokens             Export approved design tokens from the project database
+  export             Export a project snapshot or domain evaluation examples
+  pair               mint a pairing code on the running daemon and print the link (and optionally a QR code) to open on another device
+  questions          List passed questions, or answer one, through the owner routes
+  devices            list paired devices, or revoke one
+  help               Print this message or the help of the given subcommand(s)
+
+Options:
+      --version  Print `<name> <semver> (<short git sha>[-dirty], schema <n>)` and exit
+  -h, --help     Print help

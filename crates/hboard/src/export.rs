@@ -91,7 +91,6 @@ pub fn export_project(
     exported_at: &str,
     schema_version: i64,
 ) -> Result<Manifest, String> {
-    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let records: Vec<Record> = store
         .list_records(&hboard_core::store::RecordFilter::default())
         .map_err(|e| e.to_string())?
@@ -234,6 +233,45 @@ pub fn export_project(
     }
 
     let record_rows: Vec<_> = records.iter().map(RecordOutput).collect();
+    if out_dir.extension().is_some_and(|ext| ext == "json") {
+        if let Some(parent) = out_dir.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        let body = json!({
+            "schema_version": schema_version,
+            "exported_at": exported_at,
+            "project": project,
+            "records": record_rows,
+            "runs": runs,
+            "steps": steps,
+            "verdicts": verdicts,
+            "approvals": approvals,
+            "facts": facts,
+            "sessions": sessions,
+            "events": events,
+        });
+        let text = serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?;
+        std::fs::write(out_dir, text.as_bytes()).map_err(|e| {
+            format!(
+                "{}: E-CLI-004: {e} -> choose a file path for --out",
+                out_dir.display()
+            )
+        })?;
+        return Ok(Manifest {
+            files: vec![(
+                out_dir.file_name().map_or_else(
+                    || "export.json".to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+                records.len(),
+                String::new(),
+            )],
+            value: body,
+        });
+    }
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let (count, digest) = write_ndjson(&out_dir.join("records.ndjson"), &record_rows)?;
     let mut files = vec![("records.ndjson".into(), count, digest)];
     let mut write = |name: &str, rows: &[Value]| -> Result<(), String> {
@@ -505,4 +543,25 @@ pub fn eval_rows(
         }
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::export_with_clock;
+    use hboard_core::engine::clock::real_clock;
+
+    #[test]
+    fn json_out_path_writes_a_file() {
+        let dir = std::env::temp_dir().join(format!("hboard-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("p.db");
+        let store = hboard_sqlite::SqliteStore::open(db.to_str().unwrap()).unwrap();
+        let out = dir.join("x.json");
+        let schema = store.schema_version().unwrap();
+        export_with_clock(&store, "p", &out, None, real_clock().as_ref(), schema).unwrap();
+        assert!(out.is_file());
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(text.contains("\"project\": \"p\""));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

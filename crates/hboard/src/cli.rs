@@ -100,7 +100,7 @@ pub enum Commands {
         #[arg(long)]
         check: bool,
     },
-    /// S2: start the daemon, or attach to the one that runs, and print where
+    /// start the daemon, or attach to the one that runs, and print where
     /// it is. Exit 0 started/attached, 1 daemon died at start, 3 the resolved
     /// address answers but is not this daemon, 2 no daemon for commands that
     /// need one.
@@ -152,7 +152,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: TokenAction,
     },
-    /// S3: one-command agent setup — create (or rotate) a role token through
+    /// one-command agent setup — create (or rotate) a role token through
     /// the running daemon, write the harness files and the grants file, and
     /// print the launch command for one shell.
     Enroll {
@@ -246,7 +246,7 @@ pub enum Commands {
         #[arg(long)]
         url: Option<String>,
     },
-    /// B5: one status screen from the running daemon's owner-only
+    /// one status screen from the running daemon's owner-only
     /// /v1/status (UI secret as cookie). Exit 0 healthy, 2 unreachable.
     Status {
         /// Print the raw JSON instead of the screen.
@@ -256,10 +256,10 @@ pub enum Commands {
         #[arg(long)]
         url: Option<String>,
     },
-    /// H6: consistent backup of a project database (VACUUM INTO).
+    /// consistent backup of a project database (VACUUM INTO).
     Backup {
-        /// Project whose database is backed up.
-        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        /// Project whose database is backed up. Inferred when only one project is configured.
+        #[arg(long, conflicts_with = "all")]
         project: Option<String>,
         /// Back up every configured project and the device store.
         #[arg(long)]
@@ -268,7 +268,7 @@ pub enum Commands {
         #[arg(long)]
         out: String,
     },
-    /// H6: restore a project database from a backup file.
+    /// restore a project database from a backup file.
     Restore {
         /// Project database to replace from the backup.
         #[arg(long)]
@@ -289,7 +289,12 @@ pub enum Commands {
         #[command(subcommand)]
         action: MirrorAction,
     },
-    /// H7: health checks on the daemon home and project databases.
+    /// Print the meaning of one stable error code from the embedded reference.
+    Explain {
+        /// Code such as `E-CFG-043` or `E-RUN-007`.
+        code: String,
+    },
+    /// health checks on the daemon home and project databases.
     Doctor {
         /// Check only this project (from daemon.yaml).
         #[arg(long)]
@@ -310,17 +315,17 @@ pub enum Commands {
         /// Export format other than the project snapshot.
         #[command(subcommand)]
         action: Option<ExportAction>,
-        /// Project whose board is exported.
-        #[arg(long, required = true)]
+        /// Project whose board is exported. Inferred when only one project is configured.
+        #[arg(long)]
         project: Option<String>,
-        /// Output directory (created if missing).
+        /// Output directory, or a .json file when the path ends in .json.
         #[arg(long, required = true)]
         out: Option<String>,
         /// Export only events with seq greater than this.
         #[arg(long)]
         since: Option<i64>,
     },
-    /// S5: mint a pairing code on the running daemon and print the link (and
+    /// mint a pairing code on the running daemon and print the link (and
     /// optionally a QR code) to open on another device.
     Pair {
         /// Label for the device being paired, e.g. "phone".
@@ -345,7 +350,7 @@ pub enum Commands {
         #[arg(long, global = true)]
         url: Option<String>,
     },
-    /// S5: list paired devices, or revoke one.
+    /// list paired devices, or revoke one.
     Devices {
         /// List paired devices, or revoke one.
         #[command(subcommand)]
@@ -436,8 +441,8 @@ pub enum TokenAction {
         /// Allowed domains. Repeat or use a comma-separated list.
         #[arg(long)]
         domain: Vec<String>,
-        /// S3: force the direct database path even when a daemon answers
-        /// (prints a stderr warning and one {"`event":"direct_db`"} line).
+        /// force the direct database path even when a daemon answers
+        /// (prints a stderr warning and one `{"event":"direct_db"}` line).
         #[arg(long)]
         direct: bool,
     },
@@ -449,21 +454,21 @@ pub enum TokenAction {
         /// Machine whose token is revoked.
         #[arg(long, visible_alias = "name")]
         machine: String,
-        /// S3: force the direct database path.
+        /// force the direct database path.
         #[arg(long)]
         direct: bool,
     },
-    /// B8: list role tokens (never prints a secret, only hashes stay in the db).
+    /// list role tokens (never prints a secret, only hashes stay in the db).
     #[command(visible_alias = "show")]
     List {
         /// Limit the list to this project.
         #[arg(long)]
         project: Option<String>,
-        /// S3: force the direct database path.
+        /// force the direct database path.
         #[arg(long)]
         direct: bool,
     },
-    /// B8: rotate: issue a new token for role+machine and revoke the old one.
+    /// rotate: issue a new token for role+machine and revoke the old one.
     Rotate {
         /// Role whose token is rotated.
         #[arg(long)]
@@ -474,8 +479,44 @@ pub enum TokenAction {
         /// Project the new token belongs to.
         #[arg(long)]
         project: Option<String>,
-        /// S3: force the direct database path.
+        /// force the direct database path.
         #[arg(long)]
         direct: bool,
     },
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::Cli;
+    use clap::{Command, CommandFactory as _};
+
+    fn collect(cmd: &Command, prefix: &str, out: &mut Vec<(String, String)>) {
+        let mut owned = cmd.clone();
+        let text = owned.render_help().to_string();
+        out.push((prefix.to_string(), text));
+        for sub in cmd.get_subcommands() {
+            let name = if prefix.is_empty() {
+                sub.get_name().to_string()
+            } else {
+                format!("{prefix}-{}", sub.get_name())
+            };
+            collect(sub, &name, out);
+        }
+    }
+
+    #[test]
+    fn help_snapshots_hide_ticket_labels_and_broken_markdown() {
+        let mut pages = Vec::new();
+        collect(&Cli::command(), "", &mut pages);
+        // Cargo runs unit tests from the package root.
+        let dir = std::path::Path::new("tests/snapshots");
+        for (name, text) in pages {
+            for label in ["S2:", "S3:", "S5:", "B5:", "H6:", "H7:", "B8:", "{`"] {
+                assert!(!text.contains(label), "{name} contains {label}");
+            }
+            let file = if name.is_empty() { "root" } else { &name };
+            let path = dir.join(format!("{file}-help.txt"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{file}");
+        }
+    }
 }

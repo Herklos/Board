@@ -1,0 +1,11 @@
+Exec a harness with the role token in the environment only
+
+Usage: launch [OPTIONS] <ROLE>
+
+Arguments:
+  <ROLE>  Role whose `~/.hboard/env/<role>.env` is read
+
+Options:
+      --harness <HARNESS>    `claude-code` or `codex`. Defaults to the harness recorded at enroll
+      --env-file <ENV_FILE>  Env file to read. Defaults to `~/.hboard/env/<role>.env`
+  -h, --help                 Print help

@@ -1,0 +1,6 @@
+List every paired device (id, label, created, last seen, revoked)
+
+Usage: list
+
+Options:
+  -h, --help  Print help

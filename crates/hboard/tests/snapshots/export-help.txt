@@ -1,0 +1,14 @@
+Export a project snapshot or domain evaluation examples
+
+Usage: export [OPTIONS] --out <OUT>
+       export <COMMAND>
+
+Commands:
+  evals  Write evaluation examples as JSON lines to stdout
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --project <PROJECT>  Project whose board is exported. Inferred when only one project is configured
+      --out <OUT>          Output directory, or a .json file when the path ends in .json
+      --since <SINCE>      Export only events with seq greater than this
+  -h, --help               Print help

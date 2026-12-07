@@ -1,0 +1,10 @@
+restore a project database from a backup file
+
+Usage: restore [OPTIONS] --project <PROJECT>
+
+Options:
+      --project <PROJECT>          Project database to replace from the backup
+      --from <FROM>                Path of the backup file to restore
+      --from-mirror <FROM_MIRROR>  Target name whose newest mirror set is restored
+      --force                      Restore even when a daemon holds the database lock
+  -h, --help                       Print help

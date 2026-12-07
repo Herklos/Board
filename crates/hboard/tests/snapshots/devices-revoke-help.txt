@@ -1,0 +1,9 @@
+Revoke a device by exact id or unique id prefix; its next call is refused. The device is not logged out instantly — its session is refused on the next request
+
+Usage: revoke <TARGET>
+
+Arguments:
+  <TARGET>  Device id or unique prefix
+
+Options:
+  -h, --help  Print help

@@ -1,0 +1,12 @@
+List passed questions, or answer one, through the owner routes
+
+Usage: questions [OPTIONS] <COMMAND>
+
+Commands:
+  list    List questions that have been passed up to the person
+  answer  Answer one passed question. The answer is `--answer` or stdin
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --url <URL>  Daemon base URL; defaults to the running daemon or `HBOARD_URL`
+  -h, --help       Print help

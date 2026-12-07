@@ -1,0 +1,6 @@
+Print each target's name, type, and the newest set
+
+Usage: status
+
+Options:
+  -h, --help  Print help

@@ -2200,3 +2200,12 @@ and in domains it holds; it reveals nothing about other projects or domains.
 
 Unknown keys in role, domain, team, and workflow configuration are errors.
 Run `hboard validate` before restarting after an upgrade.
+
+## DN-373 — One CLI error line
+
+`hboard` prints a failed command as `<path>: <CODE>: <message> -> <next>`
+on stderr and exits non-zero. `-` is the path when the failure has none.
+The message keeps the sentence the command already produced. A listen
+address that is already in use is `E-RUN-038` and names that address; the
+daemon binds before it creates schedules or starts the sweeper. A filesystem
+error is `E-CLI-004` and names the path. Codes live in `docs/CONFIG_ERRORS.md`.

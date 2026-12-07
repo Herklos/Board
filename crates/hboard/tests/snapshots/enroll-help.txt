@@ -1,0 +1,19 @@
+one-command agent setup — create (or rotate) a role token through the running daemon, write the harness files and the grants file, and print the launch command for one shell
+
+Usage: enroll [OPTIONS] --machine <MACHINE> [ROLE]
+
+Arguments:
+  [ROLE]  The role to enroll (must exist in roles.yaml). Omit with `--all`
+
+Options:
+      --all                  Enroll every role in roles.yaml, one token each
+      --machine <MACHINE>    This machine's name, e.g. laptop
+      --project <PROJECT>    Project to enroll in. Repeat to assign one identity to several projects
+      --domain <DOMAIN>      Allowed domains. Repeat or use a comma-separated list
+      --harness <HARNESS>    Harness files to write: claude-code, codex, or none [default: none]
+      --dir <DIR>            Directory for the harness files (default: `./.hboard/harness`)
+      --rotate               Replace an existing token for this role/machine instead of exiting 4
+      --env-file <ENV_FILE>  Write the env block to this file (mode 600) instead of printing it
+      --json                 Print one JSON object instead of the env block
+      --shell <SHELL>        Shell of the printed environment lines: `bash` or `fish`. Defaults to fish when `$SHELL` ends in `fish`, otherwise bash
+  -h, --help                 Print help
