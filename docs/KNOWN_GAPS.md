@@ -16,6 +16,9 @@ duration abort was unconfirmed, so the runner closed the server.
 Neither that fallback nor an abort response proves provider-side
 termination.
 
+OpenCode releases its reserved loopback port before the server binds it.
+Another process can take it in that window (E-RUN-035; DN-369).
+
 ## T3 OAuth client lifecycle
 
 Each runner run that pairs without `oauth_client_id_env` registers a client
