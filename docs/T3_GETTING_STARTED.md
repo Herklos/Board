@@ -24,6 +24,15 @@ A completed T3 thread does not prove that the board accepted its work.
 
 ## Configure the runner
 
+On the board host, the owner can issue the read-only queue credential
+with `hboard token create --role runner --machine <name>`. Add
+`--project <project>` for a multi-project daemon and `--domain <name>`
+for each required domain. The command writes the token once to stdout:
+capture stdout privately (for example, redirect it into a new mode-600
+file with `umask 077`). Do not echo it or paste it into the runner YAML.
+Load the token as `BOARD_QUEUE_TOKEN` in the runner's private launch
+environment; `token_env` below names that variable, not its value.
+
 Save this as `$HOME/.hboard/runner.yaml` in the runner owner's home,
 outside the repository. Replace the illustrative ports, workspace, project
 ID and role details. The outer project key is the **HBoard** project;
@@ -78,15 +87,12 @@ rejected by T3 is not replaced automatically.
 
 ## Give Cursor project-local HBoard tools
 
-Make an owner-only file (mode `0600`) outside the checkout with the enrolled
-role credential and the daemon/project mapping. This is a separate file
-from the runner configuration. Substitute the placeholders privately:
-
-```sh
-export HBOARD_TOKEN='<enrolled role token>'
-export HBOARD_URL='http://127.0.0.1:18080'
-export HBOARD_PROJECT='scratch'
-```
+Use the owner-only file (mode `0600`) created by `hboard enroll` for the
+Cursor role. It contains shell-neutral `KEY=value` assignments and is
+separate from the runner configuration and queue token. To load it into
+an interactive shell, use the loader line enrollment prints for that shell;
+do not source the file directly. The shim can read it directly with
+`--env-file`, as shown below.
 
 For a manual project-local registration, identify the project by title **and** workspace root on the environment
 host, coordinate a quiet settings window, and merge one fresh member into
