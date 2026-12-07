@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(test)]
+mod acp;
+
 /// Owner-local configuration loader.
 pub mod config;
 /// Read-only runner diagnostics.
@@ -248,7 +251,6 @@ pub struct RoleRunner {
 mod durable;
 
 /// Publish the owner-local stop marker.
-///
 /// # Errors
 /// Returns an error when the private runtime directory or marker cannot be written.
 pub fn request_stop(root: &Path) -> std::io::Result<()> {
