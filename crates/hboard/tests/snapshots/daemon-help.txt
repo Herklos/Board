@@ -1,0 +1,7 @@
+Run the owner daemon
+
+Usage: daemon [OPTIONS]
+
+Options:
+      --check  Validate config, build the engine, print ok and exit 0
+  -h, --help   Print help

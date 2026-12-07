@@ -1,0 +1,8 @@
+one status screen from the running daemon's owner-only /v1/status (UI secret as cookie). Exit 0 healthy, 2 unreachable
+
+Usage: status [OPTIONS]
+
+Options:
+      --json       Print the raw JSON instead of the screen
+      --url <URL>  Daemon base URL; defaults to `HBOARD_URL` or <http://127.0.0.1:7878>
+  -h, --help       Print help

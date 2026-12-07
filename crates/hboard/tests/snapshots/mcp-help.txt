@@ -1,0 +1,7 @@
+Run the stdio MCP shim (started by a harness)
+
+Usage: mcp [OPTIONS]
+
+Options:
+      --env-file <PATH>  Read shim credentials from an absolute, owner-only file (0600; parent 0700)
+  -h, --help             Print help (see more with '--help')

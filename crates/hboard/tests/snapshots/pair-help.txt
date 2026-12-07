@@ -1,0 +1,10 @@
+mint a pairing code on the running daemon and print the link (and optionally a QR code) to open on another device
+
+Usage: pair [OPTIONS]
+
+Options:
+      --label <LABEL>  Label for the device being paired, e.g. "phone"
+      --qr             Always print a QR code (needs qrencode on PATH)
+      --no-qr          Never print a QR code, even on a terminal
+      --url <URL>      Daemon base URL; defaults to the running daemon or `HBOARD_URL`
+  -h, --help           Print help

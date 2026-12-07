@@ -1,0 +1,6 @@
+Validate .hboard/ configuration
+
+Usage: validate
+
+Options:
+  -h, --help  Print help

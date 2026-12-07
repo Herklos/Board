@@ -1,0 +1,9 @@
+Print the meaning of one stable error code from the embedded reference
+
+Usage: explain <CODE>
+
+Arguments:
+  <CODE>  Code such as `E-CFG-043` or `E-RUN-007`
+
+Options:
+  -h, --help  Print help

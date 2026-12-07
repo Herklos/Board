@@ -1,0 +1,11 @@
+Create a role token and print it once
+
+Usage: create [OPTIONS] --machine <MACHINE>
+
+Options:
+      --role <ROLE>        Role the token is for. Must exist in `roles.yaml`
+      --machine <MACHINE>  Machine name stamped on the token, for example `laptop` [alias: --name]
+      --project <PROJECT>  The project this token belongs to (C8). Required when the daemon configures several projects
+      --domain <DOMAIN>    Allowed domains. Repeat or use a comma-separated list
+      --direct             force the direct database path even when a daemon answers (prints a stderr warning and one `{"event":"direct_db"}` line)
+  -h, --help               Print help

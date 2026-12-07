@@ -1,0 +1,9 @@
+Write evaluation examples as JSON lines to stdout
+
+Usage: evals [OPTIONS] --domain <DOMAIN>
+
+Options:
+      --domain <DOMAIN>    Domain membership to export
+      --since <SINCE>      Include decisions and reports on or after this UTC date (YYYY-MM-DD)
+      --include-papercuts  Include filed papercuts
+  -h, --help               Print help

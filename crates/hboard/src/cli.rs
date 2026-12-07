@@ -484,3 +484,38 @@ pub enum TokenAction {
         direct: bool,
     },
 }
+
+#[cfg(test)]
+mod help_tests {
+    use super::Cli;
+    use clap::{Command, CommandFactory as _};
+
+    fn collect(cmd: &Command, prefix: &str, out: &mut Vec<(String, String)>) {
+        let mut owned = cmd.clone();
+        let text = owned.render_help().to_string();
+        out.push((prefix.to_string(), text));
+        for sub in cmd.get_subcommands() {
+            let name = if prefix.is_empty() {
+                sub.get_name().to_string()
+            } else {
+                format!("{prefix}-{}", sub.get_name())
+            };
+            collect(sub, &name, out);
+        }
+    }
+
+    #[test]
+    fn help_snapshots_hide_ticket_labels_and_broken_markdown() {
+        let mut pages = Vec::new();
+        collect(&Cli::command(), "", &mut pages);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
+        for (name, text) in pages {
+            for label in ["S2:", "S3:", "S5:", "B5:", "H6:", "H7:", "B8:", "{`"] {
+                assert!(!text.contains(label), "{name} contains {label}");
+            }
+            let file = if name.is_empty() { "root" } else { &name };
+            let path = dir.join(format!("{file}-help.txt"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{file}");
+        }
+    }
+}

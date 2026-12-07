@@ -1,0 +1,11 @@
+Write per-role harness settings
+
+Usage: grants [OPTIONS] <ROLE>
+
+Arguments:
+  <ROLE>  Role whose harness settings are written
+
+Options:
+      --harness <HARNESS>  Harness to write: `claude-code` or `codex` [default: claude-code]
+      --out <OUT>          File to write. Prints to stdout when omitted
+  -h, --help               Print help

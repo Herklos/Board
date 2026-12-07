@@ -1,0 +1,6 @@
+Drive configured sessions until stopped
+
+Usage: run
+
+Options:
+  -h, --help  Print help

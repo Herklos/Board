@@ -1,0 +1,6 @@
+Print standing context when a session starts, resumes, or compacts
+
+Usage: session-start
+
+Options:
+  -h, --help  Print help

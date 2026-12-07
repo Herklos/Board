@@ -1,0 +1,9 @@
+Read the last 30 UTC days of usage for one domain as JSON
+
+Usage: usage [OPTIONS]
+
+Options:
+      --domain <DOMAIN>    Domain name; defaults to the project's default domain
+      --project <PROJECT>  Project name when the daemon serves multiple projects
+      --url <URL>          Daemon URL
+  -h, --help               Print help

@@ -1,0 +1,6 @@
+Snapshot every project database now
+
+Usage: run
+
+Options:
+  -h, --help  Print help

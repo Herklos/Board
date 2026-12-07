@@ -1,0 +1,7 @@
+Print the MCP server config that starts hboard mcp
+
+Usage: mcp-config [OPTIONS]
+
+Options:
+      --harness <HARNESS>  Harness whose MCP config is printed: `claude-code` or `codex` [default: claude-code]
+  -h, --help               Print help

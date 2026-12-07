@@ -1,0 +1,10 @@
+Answer one passed question. The answer is `--answer` or stdin
+
+Usage: answer [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Question id
+
+Options:
+      --answer <ANSWER>  Answer text. When omitted, one line is read from stdin
+  -h, --help             Print help

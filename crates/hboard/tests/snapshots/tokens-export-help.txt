@@ -1,0 +1,9 @@
+Write the approved design tokens to stdout
+
+Usage: export [OPTIONS] --project <PROJECT> --format <FORMAT>
+
+Options:
+      --project <PROJECT>    Project whose approved design is exported
+      --format <FORMAT>      Output format: `json`, `css`, or `dtcg`
+      --revision <REVISION>  Approved revision id. Required when several designs are approved
+  -h, --help                 Print help

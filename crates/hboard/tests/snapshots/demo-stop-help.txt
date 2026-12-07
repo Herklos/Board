@@ -1,0 +1,7 @@
+Stop the daemon belonging to a home created by the demo script
+
+Usage: stop --home <HOME>
+
+Options:
+      --home <HOME>  Isolated home printed by the demo script
+  -h, --help         Print help
