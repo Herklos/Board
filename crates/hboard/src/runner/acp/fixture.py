@@ -7,7 +7,7 @@ import sys
 
 ENV_OUT = None
 HANG = False
-USAGE = None
+USAGE = []
 WAIT_CANCEL = False
 args = sys.argv[1:]
 while args:
@@ -19,7 +19,7 @@ while args:
     elif item == "--wait-cancel":
         WAIT_CANCEL = True
     elif item == "--usage" and args:
-        USAGE = int(args.pop(0))
+        USAGE.append(int(args.pop(0)))
     else:
         sys.exit(2)
 
@@ -94,14 +94,14 @@ for raw in sys.stdin:
         )
     elif method == "session/prompt":
         prompt_id = ident
-        if USAGE is not None:
+        for used in USAGE:
             send(
                 {
                     "jsonrpc": "2.0",
                     "method": "session/update",
                     "params": {
                         "sessionId": session,
-                        "update": {"sessionUpdate": "usage_update", "used": USAGE},
+                        "update": {"sessionUpdate": "usage_update", "used": used},
                     },
                 }
             )

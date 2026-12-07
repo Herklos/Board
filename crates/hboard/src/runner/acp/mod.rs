@@ -133,6 +133,26 @@ mod tests {
     }
 
     #[test]
+    fn usage_updates_measure_context_without_accumulating() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let mut agent = agent(
+            vec![
+                fixture.display().to_string(),
+                "--usage".into(),
+                "2".into(),
+                "--usage".into(),
+                "4".into(),
+                "--usage".into(),
+                "6".into(),
+            ],
+            Some(7),
+        );
+        let session = agent.start(spec(Path::new(env!("CARGO_MANIFEST_DIR")))).unwrap();
+        assert!(matches!(agent.status(&session).unwrap(), Status::Done));
+        agent.stop(&session).unwrap();
+    }
+
+    #[test]
     fn cancel_ends_the_turn_locally() {
         let root = std::env::temp_dir().join(format!("acp-cancel-{}", rand::random::<u64>()));
         std::fs::create_dir(&root).unwrap();

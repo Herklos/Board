@@ -241,6 +241,13 @@ impl Agent {
     }
 
     fn note_usage(&mut self, value: &Value) {
+        if value.get("method").and_then(Value::as_str) != Some("session/update")
+            || self.session_id.is_none()
+            || value.pointer("/params/sessionId").and_then(Value::as_str)
+                != self.session_id.as_deref()
+        {
+            return;
+        }
         let update = value.pointer("/params/update");
         if update
             .and_then(|item| item.get("sessionUpdate"))
@@ -253,7 +260,7 @@ impl Agent {
             .and_then(|item| item.get("used"))
             .and_then(Value::as_u64)
         {
-            self.tokens = self.tokens.saturating_add(used);
+            self.tokens = used;
         }
     }
 
@@ -323,9 +330,7 @@ impl Adapter for Agent {
     }
 
     fn start(&mut self, spec: StartSpec<'_>) -> Result<SessionRef, Failure> {
-        if self.daily_tokens.is_some_and(|limit| self.tokens >= limit) {
-            return Err(TOKENS);
-        }
+        self.tokens = 0;
         if self.child.is_none() {
             self.spawn()?;
         }

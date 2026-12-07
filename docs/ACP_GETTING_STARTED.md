@@ -27,9 +27,10 @@ sources. No real ACP agent, provider key, or paid call is qualified.
   the owned child.
 - `daily_starts`, `cooldown_seconds`, and `consecutive_failures` are the
   existing role limits. `max_seconds` uses the same 1–600 second range as
-  OpenCode, and defaults to 600. `daily_tokens` counts only a
-  `usage_update` field `used`. If the agent reports no usage, the token
-  limit does not trip (`E-RUN-146`).
+  OpenCode, and defaults to 600. For ACP, `daily_tokens` limits the
+  observed context size, not daily spend or billed tokens. The latest
+  `usage_update.used` for the session replaces the previous observation.
+  If the agent reports no usage, this limit does not trip (`E-RUN-146`).
 - Billing still requires `acknowledged_untested: true` (`E-RUN-023`). The
   adapter is unverified for unattended paid work.
 - The role harness must be `acp`.

@@ -2233,7 +2233,7 @@ passed. `session/new` names `hboard` with arguments `mcp` and an empty
 `env` array; the binary name is not rewritten to a host path. A permission
 request selects a reject option, or cancels when none is offered. The role
 harness is `acp`. The shared `url` field stays required and is not
-contacted. `daily_tokens` counts `usage_update.used` only.
+contacted. DN-379 supersedes the original `daily_tokens` interpretation.
 
 ## DN-376 — ACP cancel and doctor are local observations
 
@@ -2255,3 +2255,10 @@ Validation, doctor, and daemon startup share a strict top-level daemon.yaml
 schema. A misspelled setting must not silently fall back to a default.
 E-CFG-082 names the file and unknown key and lists the accepted names.
 This change does not tighten the schemas for nested settings.
+
+## DN-379 — ACP usage is an observed context size
+
+ACP v1 `usage_update.used` is a snapshot, not an increment. Keep the latest
+observation for the active session and compare it with `daily_tokens`. This
+does not estimate billing or give a spending cap; missing usage cannot
+trigger the limit.
