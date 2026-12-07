@@ -216,7 +216,9 @@ URLs, or parser details.
 | E-RUN-143 | ACP `session/request_permission` had no reject option. The client cancelled the request and did not select an allow option. |
 | E-RUN-144 | The runner sent `session/cancel` or hit `max_seconds` and closed the turn locally. This does not show that the model stopped. |
 | E-RUN-145 | ACP doctor could not finish a dry `initialize` against the configured executable. |
-| E-RUN-146 | Reported ACP usage reached `limits.daily_tokens`. Usage the agent does not report is not counted, so this limit does not trip until a `usage_update` arrives. |
+| E-RUN-146 | Reported ACP usage reached `limits.daily_tokens`. Usage the agent does not report is not counted, so this limit does not trip until a `usage_update` arrives. For ACP this limit is the observed context size, not billed tokens. |
+| E-RUN-147 | The ACP MCP credential file was missing, not mode 0600, not in a mode 0700 directory, or the token appeared in `session/new`. The runner names `hboard mcp --env-file` and deletes the file when the child stops. |
+| E-RUN-148 | An ACP role environment allowlist entry is not a valid name, or the child received a variable from the parent that the role did not list. The default list is `PATH`, `HOME`, `LANG`, and `TERM`. |
 
 ## Command-line rendering
 

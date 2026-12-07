@@ -272,6 +272,7 @@ fn acp_checks(
     name: &str,
     instance: &config::Instance,
     path: Option<&OsStr>,
+    allow: &[String],
     checks: &mut Vec<Check>,
 ) {
     let Some(command) = instance.command.as_deref() else {
@@ -295,12 +296,48 @@ fn acp_checks(
             binary.to_string_lossy().escape_debug()
         ),
     ));
-    match super::acp::Agent::probe(&binary, &instance.args) {
-        Ok(()) => {
+    match super::acp::Agent::audit(&binary, &instance.args, allow) {
+        Ok(audit) => {
             checks.push(check(
                 Level::Ok,
                 format!("runner {name} ACP protocol version 1"),
             ));
+            if audit.file_mode_ok && audit.token_occurrences == 0 {
+                checks.push(check(
+                    Level::Ok,
+                    format!(
+                        "E-RUN-147: runner {name} MCP credential file mode 0600; token occurrences {}",
+                        audit.token_occurrences
+                    ),
+                ));
+            } else {
+                checks.push(check(
+                    Level::Fail,
+                    format!("E-RUN-147: runner {name} MCP credential file"),
+                ));
+            }
+            if !audit.env_observed {
+                checks.push(check(
+                    Level::Warn,
+                    format!("E-RUN-148: runner {name} ACP environment was not observed"),
+                ));
+            } else if audit.unexpected_env.is_empty() {
+                checks.push(check(
+                    Level::Ok,
+                    format!(
+                        "E-RUN-148: runner {name} ACP environment allowlist {}",
+                        allow.join(",")
+                    ),
+                ));
+            } else {
+                checks.push(check(
+                    Level::Fail,
+                    format!(
+                        "E-RUN-148: runner {name} ACP environment {}",
+                        audit.unexpected_env.join(",")
+                    ),
+                ));
+            }
             checks.push(check(
                 Level::Warn,
                 format!("E-RUN-144: runner {name} ACP model stop after cancel is not verified"),
@@ -361,7 +398,8 @@ async fn inspect_with_path(path: &Path, owner_path: Option<&OsStr>) -> Vec<Check
             }
         }
         if kind == "acp" {
-            acp_checks(name, instance, owner_path, &mut checks);
+            let allow = config.acp_env(instance_name);
+            acp_checks(name, instance, owner_path, &allow, &mut checks);
             continue;
         }
         if kind == "t3" {
@@ -945,16 +983,23 @@ mod tests {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
         let dir = std::env::temp_dir().join(format!("acp-doctor-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
+        let env_out = dir.join("env");
+        let session_out = dir.join("session");
         let path = dir.join("runner.yaml");
         std::fs::write(
             &path,
             format!(
-                "adapters:\n  script:\n    url: http://127.0.0.1\n    kind: acp\n    billing: local\n    command: python3\n    args: ['{}']\nprojects: {{}}\n",
-                fixture.display()
+                "adapters:\n  script:\n    url: http://127.0.0.1\n    kind: acp\n    billing: local\n    command: python3\n    args: ['{}', '--env-out', '{}', '--session-out', '{}']\nprojects: {{}}\n",
+                fixture.display(),
+                env_out.display(),
+                session_out.display()
             ),
         )
         .unwrap();
+        let marker = format!("ACP_DOCTOR_UNLISTED_{}", rand::random::<u64>());
+        std::env::set_var(&marker, "present");
         let checks = inspect_with_path(&path, std::env::var_os("PATH").as_deref()).await;
+        std::env::remove_var(&marker);
         std::fs::remove_dir_all(&dir).unwrap();
         let text = checks
             .iter()
@@ -964,5 +1009,16 @@ mod tests {
         assert!(text.contains("ACP protocol version 1"), "{text}");
         assert!(text.contains("E-RUN-144"), "{text}");
         assert!(text.contains("ACP executable:"), "{text}");
+        assert!(
+            text.contains(
+                "E-RUN-147: runner script MCP credential file mode 0600; token occurrences 0"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("E-RUN-148: runner script ACP environment allowlist PATH,HOME,LANG,TERM"),
+            "{text}"
+        );
+        assert!(!text.contains(&marker), "{text}");
     }
 }

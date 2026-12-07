@@ -304,6 +304,10 @@ fn run_until_stopped(root: PathBuf, plan: config::Plan, stop: &AtomicBool) -> io
                     .daily_tokens
                     .and_then(|tokens| u64::try_from(tokens).ok()),
                 "hboard".into(),
+                queue_secret.clone(),
+                queue.endpoint().to_owned(),
+                role.queue_key().project.clone(),
+                role.acp_env().to_vec(),
             )))
         } else if kind == "t3" {
             t3_adapter(&mut t3_connections, &name, instance, &queue_secret)?

@@ -4,7 +4,7 @@ mod client;
 
 use std::io::{self, BufRead};
 
-pub(in crate::runner) use client::Agent;
+pub(in crate::runner) use client::{default_env, Agent};
 
 const MAX_FRAME: usize = 1024 * 1024;
 
@@ -40,6 +40,7 @@ pub(super) fn read_frame(reader: &mut impl BufRead) -> io::Result<serde_json::Va
 mod tests {
     use super::super::{Adapter, Failure, StartSpec, Status};
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -71,6 +72,10 @@ mod tests {
     }
 
     fn agent(args: Vec<String>, tokens: Option<u64>) -> Agent {
+        agent_with(args, tokens, "fixture-token")
+    }
+
+    fn agent_with(args: Vec<String>, tokens: Option<u64>, mcp_token: &str) -> Agent {
         Agent::new(
             python(),
             args,
@@ -78,6 +83,10 @@ mod tests {
             600,
             tokens,
             "hboard".into(),
+            mcp_token.into(),
+            "http://127.0.0.1:1".into(),
+            "fixture".into(),
+            super::default_env(),
         )
     }
 
@@ -113,15 +122,22 @@ mod tests {
         let status = agent.status(&session).unwrap();
         assert!(matches!(status, Status::Failed(Failure::Acp("E-RUN-146"))));
         let names = std::fs::read_to_string(&env_out).unwrap();
-        let allowed = ["PATH", "LC_CTYPE", "__CF_USER_TEXT_ENCODING"];
+        let allowed = [
+            "PATH",
+            "HOME",
+            "LANG",
+            "TERM",
+            "LC_CTYPE",
+            "__CF_USER_TEXT_ENCODING",
+        ];
         assert!(
             names.lines().all(|line| allowed.contains(&line)),
             "{names} from {}",
             python().display()
         );
         assert!(names.lines().any(|line| line == "PATH"));
+        assert!(names.lines().any(|line| line == "HOME"));
         assert!(!names.contains("HBOARD_TOKEN"));
-        assert!(!names.contains("HOME"));
         let pid = agent.child_id().unwrap();
         agent.stop(&session).unwrap();
         let listed = std::process::Command::new("/bin/ps")
@@ -147,9 +163,80 @@ mod tests {
             ],
             Some(7),
         );
-        let session = agent.start(spec(Path::new(env!("CARGO_MANIFEST_DIR")))).unwrap();
+        let session = agent
+            .start(spec(Path::new(env!("CARGO_MANIFEST_DIR"))))
+            .unwrap();
         assert!(matches!(agent.status(&session).unwrap(), Status::Done));
         agent.stop(&session).unwrap();
+    }
+
+    #[test]
+    fn unlisted_variables_do_not_reach_the_child() {
+        let root = std::env::temp_dir().join(format!("acp-env-{}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let env_out = root.join("env");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let marker = format!("ACP_UNLISTED_{}", rand::random::<u64>());
+        std::env::set_var(&marker, "present");
+        let mut agent = Agent::new(
+            python(),
+            vec![
+                fixture.display().to_string(),
+                "--env-out".into(),
+                env_out.display().to_string(),
+            ],
+            super::super::Billing::Local,
+            600,
+            None,
+            "hboard".into(),
+            "fixture-token".into(),
+            "http://127.0.0.1:1".into(),
+            "fixture".into(),
+            vec!["PATH".into()],
+        );
+        let session = agent.start(spec(&root)).unwrap();
+        let names = std::fs::read_to_string(&env_out).unwrap();
+        std::env::remove_var(&marker);
+        assert!(names.lines().any(|line| line == "PATH"));
+        assert!(!names.lines().any(|line| line == "HOME"));
+        assert!(!names.lines().any(|line| line == marker));
+        agent.stop(&session).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn session_new_keeps_the_canary_out_of_acp_and_removes_the_file() {
+        let root = std::env::temp_dir().join(format!("acp-mcp-{}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let session_out = root.join("session");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let canary = format!("canary-{}", rand::random::<u64>());
+        let mut agent = agent_with(
+            vec![
+                fixture.display().to_string(),
+                "--session-out".into(),
+                session_out.display().to_string(),
+            ],
+            None,
+            &canary,
+        );
+        let session = agent.start(spec(&root)).unwrap();
+        let file = agent.credential_file().unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        let parent_mode = std::fs::metadata(file.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(parent_mode, 0o700);
+        let stored = std::fs::read_to_string(&file).unwrap();
+        let recorded = std::fs::read_to_string(&session_out).unwrap();
+        assert_eq!(stored.matches(&canary).count(), 1);
+        assert_eq!(recorded.matches(&canary).count(), 0);
+        agent.stop(&session).unwrap();
+        assert!(!file.exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
