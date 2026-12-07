@@ -50,7 +50,7 @@ export SHIM_LOG="$work/shims.log" SERVICE_STATE="$work/service-active"
 export TEST_OS=Darwin
 mkdir -p "$HOME" "$TMPDIR" "$work/shims" "$work/releases/releases/download"
 mkdir -p "$work/staging/crates/hboard"
-cp -R "$root/scripts" "$root/packaging" "$root/docs" "$root/README.md" "$work/staging/"
+cp -R "$root/scripts" "$root/packaging" "$root/docs" "$root/README.md" "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$work/staging/"
 
 cat > "$work/shims/uname" <<'SHIM'
 #!/bin/bash
