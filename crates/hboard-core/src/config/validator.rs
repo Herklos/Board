@@ -52,20 +52,27 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
         });
     }
 
+    let workflow_file = |index: usize, name: &str| {
+        cfg.workflow_files.get(index).map_or_else(
+            || format!("workflows/{name}.yaml"),
+            |path| path.display().to_string(),
+        )
+    };
     // Two workflows with the same name.
     let mut seen = std::collections::HashSet::new();
-    for w in &cfg.workflows {
+    for (index, w) in cfg.workflows.iter().enumerate() {
         if !seen.insert(&w.name) {
             problems.push(Problem {
-                file: format!("workflows/{}.yaml", w.name),
+                file: workflow_file(index, &w.name),
                 line: 1,
                 message: format!("E-CFG-011: duplicate workflow name '{}'", w.name),
             });
         }
     }
 
-    for wf in &cfg.workflows {
-        let file = format!("workflows/{}.yaml", wf.name);
+    for (index, wf) in cfg.workflows.iter().enumerate() {
+        let file = workflow_file(index, &wf.name);
+        let start = problems.len();
         // Trigger: created, or schedule: <cron> the in-tree parser accepts.
         if wf.trigger != "created" {
             match wf.trigger.strip_prefix("schedule: ") {
@@ -95,7 +102,7 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
             problems.push(Problem {
                 file,
                 line: 1,
-                message: "E-CFG-014: flow is empty".into(),
+                message: format!("E-CFG-014: workflow {:?}: flow is empty", wf.name),
             });
             continue;
         }
@@ -432,13 +439,19 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
             if let Some(FlowEntry::Step(last)) = wf.flow.last() {
                 if last.on_reject.is_none() {
                     problems.push(Problem {
-                        file,
+                        file: file.clone(),
                         line: wf.flow.len() + 1,
                         message:
                             "E-CFG-034: flow does not end in a gate, land or loop-exhausted step"
                                 .into(),
                     });
                 }
+            }
+        }
+        for problem in problems.iter_mut().skip(start) {
+            if problem.file == file {
+                use std::fmt::Write as _;
+                let _ = write!(problem.message, " (workflow {:?})", wf.name);
             }
         }
     }
@@ -587,16 +600,22 @@ pub(super) fn validate_domains(cfg: &BoardConfig, dir: &Path) -> Result<(), Stri
                 ),
             ));
         }
-        validate_domain(domain, dir, cfg).map_err(|problem| error(name, problem))?;
+        if let Some(workflow) = domain.workflows.iter().find(|reference| {
+            !cfg.workflows
+                .iter()
+                .any(|workflow| &workflow.name == *reference)
+        }) {
+            return Err(format!(
+                "E-CFG-070: {}: domain {name:?}, workflows: unknown workflow {workflow:?}",
+                file.display()
+            ));
+        }
+        validate_domain(domain, dir).map_err(|problem| error(name, problem))?;
     }
     Ok(())
 }
 
-fn validate_domain(
-    domain: &super::domains::Domain,
-    dir: &Path,
-    cfg: &BoardConfig,
-) -> Result<(), DomainProblem> {
+fn validate_domain(domain: &super::domains::Domain, dir: &Path) -> Result<(), DomainProblem> {
     for (key, text) in [
         ("title", &domain.title),
         ("summary", &domain.summary),
@@ -609,13 +628,6 @@ fn validate_domain(
     }
     if !super::domains::DOMAIN_ICONS.contains(&domain.icon.as_str()) {
         return Err(("073", "icon", "unknown glyph"));
-    }
-    if domain
-        .workflows
-        .iter()
-        .any(|name| !cfg.workflows.iter().any(|workflow| &workflow.name == name))
-    {
-        return Err(("070", "workflows", "unknown workflow"));
     }
     for (key, skill) in [
         ("skills.manager", &domain.skills.manager),

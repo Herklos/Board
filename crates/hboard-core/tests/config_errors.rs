@@ -459,6 +459,7 @@ fn shared_roles_only_narrow_and_inherit_display_text() {
     for (local, code) in [
         ("use: builder\n    tools: [shell]", "E-CFG-046"),
         ("use: other", "E-CFG-047"),
+        ("use: builder\n    tols: [read]", "E-CFG-079"),
     ] {
         std::fs::write(
             dir.join("roles.yaml"),
@@ -469,6 +470,16 @@ fn shared_roles_only_narrow_and_inherit_display_text() {
             .unwrap_err()
             .contains(code));
     }
+    std::fs::write(
+        dir.join("roles.yaml"),
+        "roles:\n  local:\n    use: builder\n  other:\n    skill: build\n    tols: [read]\n",
+    )
+    .unwrap();
+    let error = BoardConfig::load_with_library(&dir, Some(&library)).unwrap_err();
+    assert!(
+        error.contains("E-CFG-079") && error.contains("roles.other") && error.contains("tols"),
+        "{error}"
+    );
     std::fs::write(
         dir.join("roles.yaml"),
         "roles:\n  local:\n    use: builder\n",
@@ -591,5 +602,28 @@ fn unknown_config_fields_name_their_location() {
         std::fs::write(dir.join(file), original).unwrap();
     }
     BoardConfig::load(&dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn diagnostics_name_actual_workflow_file_and_workflow() {
+    let dir = dir_with(
+        ROLES,
+        TEAMS,
+        &[("custom-file.yaml", "name: w\napplies_to: task\nflow: []\n")],
+    );
+    let out = run(&dir);
+    assert!(
+        out.contains("workflows/custom-file.yaml") && out.contains("workflow \"w\""),
+        "{out}"
+    );
+    std::fs::write(dir.join("domains.yaml"), "default_domain: code\ndomains:\n  code: {title: Code, summary: Code, icon: code, workflows: [missing-flow]}\n").unwrap();
+    let error = BoardConfig::load(&dir).unwrap_err();
+    assert!(
+        error.contains("E-CFG-070")
+            && error.contains("domains.yaml")
+            && error.contains("missing-flow"),
+        "{error}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

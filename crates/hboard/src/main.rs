@@ -868,8 +868,23 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .ok()
         .and_then(|cfg| cfg.roles_library.as_deref());
-    let board = config::workflows::BoardConfig::load_with_library(&dir, library)?;
-    let problems = hboard::first_run::qualify_problems(&dir, config::validator::validate(&board));
+    let mut dirs = vec![dir];
+    if let Ok(cfg) = &daemon {
+        dirs.extend(
+            cfg.projects
+                .iter()
+                .filter(|project| std::path::Path::new(&project.repo_path).is_dir())
+                .map(hboard::config_dir_of),
+        );
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut project_ok = true;
+    for dir in dirs {
+        let dir = dir.canonicalize().unwrap_or(dir);
+        if seen.insert(dir.clone()) {
+            project_ok &= print_board_problems(&dir, library);
+        }
+    }
     let daemon_err = match daemon.as_ref() {
         Err(error) => Some(error.clone()),
         Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg)).err(),
@@ -886,15 +901,12 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
             )
         },
     );
-    if problems.is_empty() && daemon_err.is_none() && routing.is_empty() {
+    if project_ok && daemon_err.is_none() && routing.is_empty() {
         stdout_println(format_args!("OK"));
         stdout_println(format_args!(
             "Not checked here: address resolution and binding, database locks and SQLite startup, and runtime state."
         ));
     } else {
-        for p in problems {
-            eprintln!("{}:{}: {}", p.file, p.line, p.message);
-        }
         for p in routing {
             eprintln!("{}:{}: {}", p.file, p.line, p.message);
         }
@@ -904,6 +916,23 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+fn print_board_problems(dir: &std::path::Path, library: Option<&std::path::Path>) -> bool {
+    match config::workflows::BoardConfig::load_with_library(dir, library) {
+        Ok(board) => {
+            let problems =
+                hboard::first_run::qualify_problems(dir, config::validator::validate(&board));
+            for p in &problems {
+                eprintln!("{}:{}: {}", p.file, p.line, p.message);
+            }
+            problems.is_empty()
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            false
+        }
+    }
 }
 
 fn cmd_restore(
