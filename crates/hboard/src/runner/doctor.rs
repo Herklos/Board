@@ -257,6 +257,62 @@ fn t3_checks(instance: &config::Instance, checks: &mut Vec<Check>) {
     ));
 }
 
+fn acp_binary(command: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    let candidate = PathBuf::from(command);
+    if candidate.components().count() != 1 {
+        return candidate.is_file().then_some(candidate);
+    }
+    std::env::split_paths(path?).find_map(|dir| {
+        let candidate = dir.join(command);
+        candidate.is_file().then_some(candidate)
+    })
+}
+
+fn acp_checks(
+    name: &str,
+    instance: &config::Instance,
+    path: Option<&OsStr>,
+    checks: &mut Vec<Check>,
+) {
+    let Some(command) = instance.command.as_deref() else {
+        checks.push(check(
+            Level::Fail,
+            format!("E-RUN-141: runner {name} ACP executable not found"),
+        ));
+        return;
+    };
+    let Some(binary) = acp_binary(command, path) else {
+        checks.push(check(
+            Level::Fail,
+            format!("E-RUN-141: runner {name} ACP executable not found"),
+        ));
+        return;
+    };
+    checks.push(check(
+        Level::Ok,
+        format!(
+            "runner {name} ACP executable: {}",
+            binary.to_string_lossy().escape_debug()
+        ),
+    ));
+    match super::acp::Agent::probe(&binary, &instance.args) {
+        Ok(()) => {
+            checks.push(check(
+                Level::Ok,
+                format!("runner {name} ACP protocol version 1"),
+            ));
+            checks.push(check(
+                Level::Warn,
+                format!("E-RUN-144: runner {name} ACP model stop after cancel is not verified"),
+            ));
+        }
+        Err(_) => checks.push(check(
+            Level::Fail,
+            format!("E-RUN-145: runner {name} ACP dry run"),
+        )),
+    }
+}
+
 /// Inspect configuration and probe health without starting or authenticating a session.
 pub async fn inspect(path: &Path) -> Vec<Check> {
     let owner_path = std::env::var_os("PATH");
@@ -300,9 +356,13 @@ async fn inspect_with_path(path: &Path, owner_path: Option<&OsStr>) -> Vec<Check
                 Level::Fail,
                 format!("{code}: runner {name} endpoint"),
             ));
-            if !is_opencode && kind != "t3" {
+            if !is_opencode && kind != "t3" && kind != "acp" {
                 continue;
             }
+        }
+        if kind == "acp" {
+            acp_checks(name, instance, owner_path, &mut checks);
+            continue;
         }
         if kind == "t3" {
             t3_checks(instance, &mut checks);
@@ -359,10 +419,14 @@ fn append_validation(config: config::Config, checks: &mut Vec<Check>) {
         let is_opencode = instance.kind.as_deref().unwrap_or(instance_name) == "opencode";
         let name = display_name(instance_name);
         match instance.opencode_max_seconds(instance_name) {
-            Ok(seconds) if is_opencode => checks.push(check(
-                Level::Info,
-                format!("runner {name} max_seconds={seconds}"),
-            )),
+            Ok(seconds)
+                if is_opencode || instance.kind.as_deref().unwrap_or(instance_name) == "acp" =>
+            {
+                checks.push(check(
+                    Level::Info,
+                    format!("runner {name} max_seconds={seconds}"),
+                ));
+            }
             Err(code) => checks.push(check(
                 Level::Fail,
                 format!("{code}: runner {name} max_seconds"),
@@ -874,5 +938,31 @@ mod tests {
                 .iter()
                 .any(|c| c.level == level && c.subject == expected));
         }
+    }
+
+    #[tokio::test]
+    async fn acp_doctor_dry_run_reports_version() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let dir = std::env::temp_dir().join(format!("acp-doctor-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("runner.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "adapters:\n  script:\n    url: http://127.0.0.1\n    kind: acp\n    billing: local\n    command: python3\n    args: ['{}']\nprojects: {{}}\n",
+                fixture.display()
+            ),
+        )
+        .unwrap();
+        let checks = inspect_with_path(&path, std::env::var_os("PATH").as_deref()).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        let text = checks
+            .iter()
+            .map(|check| check.subject.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("ACP protocol version 1"), "{text}");
+        assert!(text.contains("E-RUN-144"), "{text}");
+        assert!(text.contains("ACP executable:"), "{text}");
     }
 }

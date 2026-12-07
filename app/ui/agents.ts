@@ -10,6 +10,7 @@ export interface AgentRole {
   driveMode: string;
   runnerState: string;
   openCodeStatus: string;
+  acpStatus: string;
   runnerCaps: string;
   startCommand: string;
   key: string;
@@ -244,6 +245,7 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
       openCodeStatus: driven && runner.adapter === 'opencode'
         ? `OpenCode · Server: ${serverLabel} · Version: ${versionLabel}`
         : '',
+      acpStatus: driven && runner.adapter === 'acp' ? `ACP · Version: ${versionLabel}` : '',
       runnerCaps: driven ? [
         ['daily_starts', 'starts/day'],
         ['cooldown_seconds', 'seconds cooldown'],

@@ -55,6 +55,7 @@ impl Observation {
         let adapter = match single(headers, "x-hboard-runner-adapter")? {
             "t3" => "t3",
             "opencode" => "opencode",
+            "acp" => "acp",
             "fake" => "fake",
             _ => return None,
         };
@@ -98,7 +99,7 @@ impl Observation {
             } else {
                 None
             },
-            version: if adapter == "opencode" {
+            version: if adapter == "opencode" || adapter == "acp" {
                 single(headers, "x-hboard-runner-version")
                     .filter(|value| version(value))
                     .map(str::to_owned)
