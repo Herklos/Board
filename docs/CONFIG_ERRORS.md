@@ -210,6 +210,12 @@ URLs, or parser details.
 | E-RUN-138 | T3 rejected an OAuth authorization or token request using the configured client. Check the client registration, redirect URI, and pairing credential. The runner does not register a replacement. |
 | E-RUN-139 | An OpenCode turn reached the adapter's `max_seconds` limit (default 600). The runner requests abort and closes the turn locally even if abort is not confirmed. |
 | E-RUN-140 | The OpenCode role reached `limits.daily_tokens`. The runner defers new turns until the next UTC day and requests abort if it observes the limit during a turn. |
+| E-RUN-141 | The ACP executable is missing or the command or an argument is empty or contains a NUL or newline. |
+| E-RUN-142 | An ACP frame was invalid, the stream ended, the response timed out, or the negotiated protocol version was not 1. |
+| E-RUN-143 | ACP `session/request_permission` had no reject option. The client cancelled the request and did not select an allow option. |
+| E-RUN-144 | The runner sent `session/cancel` or hit `max_seconds` and closed the turn locally. This does not show that the model stopped. |
+| E-RUN-145 | ACP doctor could not finish a dry `initialize` against the configured executable. |
+| E-RUN-146 | Reported ACP usage reached `limits.daily_tokens`. Usage the agent does not report is not counted, so this limit does not trip until a `usage_update` arrives. |
 
 ## Command-line rendering
 

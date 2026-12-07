@@ -1,3 +1,28 @@
+## DN-375 — ACP milestone 1 keeps the stdio client narrow
+
+The runner speaks ACP v1 on stdio with the dependencies it already has.
+`initialize` sends empty client capabilities, so file and terminal methods
+are unsupported. The child environment is cleared and only `PATH` is
+passed. `session/new` names `hboard` with arguments `mcp` and an empty
+`env` array; the binary name is not rewritten to a host path. A permission
+request selects a reject option, or cancels when none is offered. The role
+harness is `acp`. The shared `url` field stays required and is not
+contacted. `daily_tokens` counts `usage_update.used` only.
+
+## DN-376 — ACP cancel and doctor are local observations
+
+`session/cancel` and the `max_seconds` deadline end the runner turn with
+`E-RUN-144`. Doctor's dry run is `initialize` against the configured
+command, then the owned child is reaped. Neither check shows that a model
+stopped. Real agents stay out of milestone 1. See
+[ACP getting started](ACP_GETTING_STARTED.md).
+
+## DN-377 — Show ACP like the other driven adapters
+
+Runner metadata accepts `acp` and a dotted protocol label `1.0.0` for ACP
+v1. The Agents view prints that label and does not invent a server state.
+The label is the protocol pin, not an agent build.
+
 ## DN-358 — Publish the OpenCode owner guide with qualification limits (PL-95)
 
 Use the [OpenCode owner guide](OPENCODE_GETTING_STARTED.md) for a first

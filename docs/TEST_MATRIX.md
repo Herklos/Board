@@ -523,6 +523,9 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | PL-81 session adapter parsing, wire order and storage naming | `session_adapter_round_trips`, `joined_sessions_expose_attach_in_wire_order` | Typed rejection, string serde, two joined harnesses and settings collision guard |
 | PL-91 OpenCode admission, warmup, idle stop and RSS | `on_demand_warmup_and_idle_stop_release_capacity` | No launch without an offer; config before MCP; unchanged offer retries without consuming quota; idle stop aborts and releases a slot; RSS is rate-limited; canary absent from fixture files |
 | PL-91 OpenCode human wait | `human_wait_keeps_server_past_idle_deadline` | Injected time crosses the idle deadline without stopping or aborting the live session |
+| PL-45 ACP frames, scripted turn, cancel, timeout | `bounded_frames`, `scripted_turn_denies_permission_and_reaps`, `cancel_ends_the_turn_locally`, `unanswered_initialize_times_out` | Fixture only; no real agent |
+| PL-45 ACP doctor dry run | `acp_doctor_dry_run_reports_version` | `initialize` against the fixture, then reap |
+| PL-45 Agents ACP label | `app/scripts/agents.test.ts`, `check-agent-runner.ts` | Protocol label `1.0.0`; no server state |
 
 ## WO-35
 
