@@ -33,7 +33,7 @@ sources. No real ACP agent, provider key, or paid call is qualified.
 - Billing still requires `acknowledged_untested: true` (`E-RUN-023`). The
   adapter is unverified for unattended paid work.
 - The role harness must be `acp`.
-- `hboard runner doctor` resolves the executable, runs `initialize`, and
+- `hboard-runner doctor` resolves the executable, runs `initialize`, and
   prints one finding per line. A failed dry run is `E-RUN-145`.
 
 ## Configuration shape
