@@ -459,6 +459,23 @@ The shim exposes 10 MCP tools by default: `join`, `claim_next`, `heartbeat`, `re
 | `HBOARD_TRACE=<path>` | Log shim methods and protocol versions only (mode 0600, no arguments, no token) |
 | `HBOARD_APP_DIR=<folder>` | Serve this folder under `/app/` instead of the embedded bundle (must contain `index.html`) |
 
+`hboard init` writes the [shipped block-format roles](examples/hboard/roles.yaml).
+For example, a planner can declare its tools and record access like this:
+
+```yaml
+roles:
+  planner:
+    class: manager
+    skill: plan
+    tools: [read, spec]
+    reads: [spec_row, roadmap_phase, task, decision]
+    writes: [spec_row, roadmap_phase, decision]
+    check: "hboard validate"
+```
+
+Run `hboard validate` before restarting after a configuration change or upgrade.
+See the [configuration migration notes](docs/CONFIG_MIGRATION.md) for unknown keys.
+
 A change to `.hboard/` takes effect when the daemon restarts, and runs already in flight keep the
 workflow they started with.
 

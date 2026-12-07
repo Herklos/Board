@@ -372,17 +372,19 @@ fn inheritance_configuration_reports_each_invalid_rule() {
     std::fs::remove_file(path).unwrap();
 }
 
+struct RemoveConfigFixture(std::path::PathBuf);
+
+impl Drop for RemoveConfigFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn validate_matches_daemon_preflight_without_starting_it() {
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
     let root = std::env::temp_dir().join(format!("hboard-preflight-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let _cleanup = RemoveConfigFixture(root.clone());
     let home = root.join("home");
     let repo = root.join("repo");
     let board = repo.join(".hboard");
@@ -444,4 +446,39 @@ fn validate_matches_daemon_preflight_without_starting_it() {
         }
     }
     assert!(!db.parent().unwrap().exists());
+}
+
+#[test]
+fn init_writes_block_roles_that_validate() {
+    let root = std::env::temp_dir().join(format!("hboard-init-roles-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = RemoveConfigFixture(root.clone());
+    let home = root.join("home");
+    let project = root.join("project");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let run = |arg: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_hboard"))
+            .arg(arg)
+            .env("HOME", &home)
+            .env_remove("HBOARD_TOKEN")
+            .env_remove("HBOARD_URL")
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{arg}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run("init");
+    let generated = std::fs::read_to_string(project.join(".hboard/roles.yaml")).unwrap();
+    assert_eq!(
+        generated,
+        include_str!("../../../examples/hboard/roles.yaml")
+    );
+    assert!(generated.contains("\n  builder:\n    class: executor\n"));
+    assert!(generated.lines().all(|line| line.len() <= 100));
+    run("validate");
 }
