@@ -2307,10 +2307,6 @@ async fn run_daemon(
         Err(_) => eprintln!("settings.db could not be read; using daemon.yaml timing values"),
     }
     let projects = daemon_projects(&cfg);
-    let listener = match tokio::net::TcpListener::bind(&cfg.listen).await {
-        Ok(listener) => listener,
-        Err(error) => return Err(hboard::report::listen_failure(&cfg.listen, &error).into()),
-    };
     let lease = LeaseConfig {
         lease_build_secs: cfg.lease_build_minutes * 60,
         lease_review_secs: cfg.lease_review_minutes * 60,
@@ -2334,6 +2330,10 @@ async fn run_daemon(
         stdout_println(format_args!("ok"));
         return Ok(());
     }
+    let listener = match tokio::net::TcpListener::bind(&cfg.listen).await {
+        Ok(listener) => listener,
+        Err(error) => return Err(hboard::report::listen_failure(&cfg.listen, &error).into()),
+    };
     let clock = real_clock();
     // C8: one store + one engine per project. H3: one lock file per database,
     // held for the daemon's lifetime; a second daemon on the same database
