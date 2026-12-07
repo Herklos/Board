@@ -107,7 +107,7 @@ fn runner_stop_command_and_canary_diagnostic() {
     assert!(!rejected.status.success());
     assert_eq!(
         String::from_utf8(rejected.stderr).unwrap().trim(),
-        "Error: Custom { kind: Other, error: \"E-RUN-003\" }"
+        "E-RUN-003"
     );
     let empty: [u8; 0] = [];
     assert_eq!(rejected.stdout, empty);

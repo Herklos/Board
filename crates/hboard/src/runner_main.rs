@@ -7,7 +7,30 @@ use std::time::Duration;
 
 use runner::QueueSource as _;
 
-fn main() -> Result<(), io::Error> {
+fn main() -> std::process::ExitCode {
+    match execute() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn configuration(path: &std::path::Path) -> io::Result<()> {
+    if path
+        .try_exists()
+        .map_err(|_redacted| io::Error::other("E-RUN-001"))?
+    {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "Runner not configured: {}; see hboard explain E-RUN-001",
+        path.display()
+    )))
+}
+
+fn execute() -> io::Result<()> {
     let action = std::env::args_os().nth(1);
     if action.as_deref().is_some_and(|arg| arg == "--version") {
         return writeln!(
@@ -42,7 +65,9 @@ fn main() -> Result<(), io::Error> {
     if action.as_deref().is_some_and(|arg| arg == "stop") {
         return runner::request_stop(&root);
     }
-    let plan = runner::config::load(&root.join("runner.yaml"))?;
+    let path = root.join("runner.yaml");
+    configuration(&path)?;
+    let plan = runner::config::load(&path)?;
     if action.as_deref().is_some_and(|arg| arg == "run") {
         return runner::drive::run(root, plan);
     }
@@ -70,4 +95,20 @@ fn main() -> Result<(), io::Error> {
         writeln!(output, "{project}/{role}: {count}")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn missing_configuration_names_expected_file() {
+        let path = std::env::temp_dir().join(format!("missing-runner-{}.yaml", std::process::id()));
+        let error = super::configuration(&path).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Runner not configured: {}; see hboard explain E-RUN-001",
+                path.display()
+            )
+        );
+    }
 }

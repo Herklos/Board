@@ -120,7 +120,7 @@ URLs, or parser details.
 
 | Code | Meaning |
 |---|---|
-| E-RUN-001 | Owner home, runner configuration, or stop marker is inaccessible. |
+| E-RUN-001 | Owner home or runner configuration is missing or inaccessible, or the stop marker is inaccessible. An unconfigured runner names the expected `runner.yaml` file. |
 | E-RUN-002 | Runner YAML does not match the closed configuration schema. |
 | E-RUN-003 | Adapter or queue URL is not a bare HTTP(S) origin. Put no credentials, query, fragment, or path in it. |
 | E-RUN-004 | An adapter secret or OAuth client ID reference is not an environment variable name, or `max_seconds` is not an OpenCode adapter setting in the range 1–600. |
