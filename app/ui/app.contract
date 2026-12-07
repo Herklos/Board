@@ -1004,6 +1004,8 @@ component Ui
     after(1, toSettingsAccount)
   task refreshAgents when session.signedIn and agentsRoute and page.visibilityState == "visible"
     every(10000, reloadAgents)
+  action skipToContent
+    focus("page-content")
   action flagSlow
     if pending(inbox)
       slow = true
@@ -1172,6 +1174,10 @@ component Ui
             button class=Primary press=signIn disabled=(pending(auth) or secretDraft == "") testId="sign-in"
               text labels.signIn
       else if session.signedIn
+        button class=Secondary position="absolute" top=8 left=8 z-index=2 opacity=0 role="link" press=skipToContent testId="skip-content"
+          :focus-visible
+            opacity = 1
+          text "Skip to content"
         row min-height="100dvh" flex-direction=(wide ? "row" : "column")
           column background-color="surface" width=(wide ? "232px" : "auto") min-width=(wide ? 232 : 0) padding=(wide ? 16 : 6) gap=(wide ? 16 : 6) flex-direction=(wide ? "column" : "row") align-items=(wide ? "stretch" : "center") box-sizing="border-box" border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="border" position=(wide ? "sticky" : "static") top=0 height=(wide ? "100dvh" : "auto") align-self=(wide ? "start" : "stretch")
             row gap=10 align-items="center"
@@ -1186,7 +1192,7 @@ component Ui
                 option name value=name
             if wide
               Navigation(labels=labels, projectQuery=projectQuery, filterQuery=filterQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
-          column flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
+          column id="page-content" tabindex=-1 flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
             column aria-live="polite"
               if unreachableSince != ""
                 text ("Daemon unreachable since " + unreachableSince + ". Displayed data is frozen.") background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 testId="daemon-offline"
@@ -1475,6 +1481,7 @@ component InboxView
           if filter == "all" and data.waiting.length > 0
             column gap=8 padding=12
               text labels.waiting role="heading" aria-level=2 font-weight=600
+              text "These steps and specs are waiting for checks before they are ready for a decision." color="ink-3"
               for item in data.waiting key=item.id
                 text item.title color="ink-3" overflow-wrap="anywhere"
           if data.stuckUnknown
@@ -1594,7 +1601,8 @@ component InboxView
                     case some(item)
                       box
                     case none
-                      text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
+                      if selected != "" or shown.length > 0 or ((filter == "all" or filter == "question") and data.questions.length > 0) or ((filter == "all" or filter == "stuck") and data.stuckSessions.length > 0)
+                        text (selected == "" ? labels.selectItem : labels.itemGone) color="muted"
 
 style Secondary
   background-color="surface" color="ink" border-width=1 border-style="solid" border-color="control-edge" border-radius=10 min-height=44 padding-left=12 padding-right=12
@@ -1850,7 +1858,6 @@ component BoardView
               for record in group.rows.slice(0, (group.status == "done" ? (showDone ? group.rows.length : 3) : max(0, limit - (status == "" ? group.offset : 0)))) key=record.id
                 link class=InboxCard href=(path("record", record.id) + projectQuery) testId=`board-record-${record.id}` background-color=(record.id == highlight and highlight != "" ? "accent-wash" : "surface")
                   text record.title font-size=15 font-weight=600 overflow-wrap="anywhere"
-                  text record.id font-family="ui-monospace" font-size=12 color="muted" overflow-wrap="anywhere"
                   if record.held
                     text labels.waitingOwner align-self="start" background-color="amber-wash" color="amber-ink" padding=6 border-radius=999 font-size=12 overflow-wrap="anywhere"
                   if record.id == highlight and highlight != ""
@@ -1893,6 +1900,7 @@ component RecordView
             text data.id font-family="ui-monospace" font-size=13 color="muted" overflow-wrap="anywhere" testId="record-id"
           row flex-direction=(wide ? "row" : "column") gap=16 align-items=(wide ? "start" : "stretch") min-width=0
             column gap=16 flex=2 min-width=0
+              text ("Record ID: " + data.id) font-family="ui-monospace" color="muted" overflow-wrap="anywhere"
               if data.fields.length > 0
                 column class=Card padding=20 gap=0 min-width=0
                   text labels.fields role="heading" aria-level=2 font-size=16 font-weight=600 padding-bottom=10
@@ -3233,6 +3241,8 @@ component TimingScreen
               row justify-content="space-between" align-items="center" gap=12 flex-wrap="wrap" padding-bottom=16
                 text "Timing and approvals" class=SectionTitle role="heading" aria-level=2
                 text "An existing lease keeps the time it was granted with." color="ink-3" font-size=14 overflow-wrap="anywhere"
+              if data.timing.filter(row => row.source == "file").length > 0
+                text "File: configured in the daemon configuration file." color="ink-3" font-size=14 padding-bottom=12 overflow-wrap="anywhere"
               if data.timingError != ""
                 column gap=4 padding=12 border-radius=12 background-color="amber-wash" margin-bottom=12 testId="timing-error"
                   text "The saved timing changes could not be read." color="amber-ink" font-weight=600 overflow-wrap="anywhere"
@@ -3256,7 +3266,7 @@ component TimingScreen
                       text row.original font-family="ui-monospace" font-size=16 font-weight=600 testId=`timing-value-${row.key}`
                     text row.unit color="ink-3" font-size=14 overflow-wrap="anywhere"
                   column gap=4 align-items="flex-start" flex="0 1 170px" min-width=0
-                    text row.sourceLabel background-color=(row.source == "app" ? "accent-wash" : "ground") color=(row.source == "app" ? "accent-ink" : "ink-2") border-width=1 border-style="solid" border-color=(row.source == "app" ? "accent-wash" : "border") border-radius=999 padding="4px 10px" font-size=13 font-weight=600 overflow-wrap="anywhere" testId=`timing-source-${row.key}`
+                    text row.sourceLabel background-color=(row.source == "app" ? "accent-wash" : "ground") color=(row.source == "app" ? "accent-ink" : "ink-2") border-width=1 border-style="solid" border-color=(row.source == "app" ? "accent-wash" : "border") border-radius=999 padding="4px 10px" font-size=13 font-weight=600 overflow-wrap="anywhere" title=(row.source == "file" ? "Configured in the daemon configuration file" : row.sourceLabel) testId=`timing-source-${row.key}`
                     if row.restartRequired
                       text `Restart required. Running with ${row.running} ${row.unit}.` color="amber-ink" font-size=13 font-weight=600 overflow-wrap="anywhere" testId=`timing-restart-${row.key}`
                     else

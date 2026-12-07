@@ -163,6 +163,9 @@ export async function checkTiming(browser: Browser, origin: string | URL) {
     await page.getByText('Reset to the file values. The change applies after the daemon restarts.').waitFor();
     assert.deepEqual(patches.at(-1)?.body, { lease_build_minutes: null, lease_review_minutes: null });
     await page.waitForFunction(() => document.querySelector('[data-testid="timing-source-lease_review_minutes"]')?.textContent === 'File');
+    assert.equal(await page.getByText('File', { exact: true }).and(page.getByTestId('timing-source-lease_review_minutes')).getAttribute('title'),
+      'Configured in the daemon configuration file');
+    await page.getByText('File: configured in the daemon configuration file.', { exact: true }).waitFor();
     assert.deepEqual(await Promise.all(keys.map(key => page.getByTestId('timing-input-' + key).inputValue())),
       ['120', '20', '30', '2', '24', '90']);
     assert.equal(await page.getByTestId('timing-restart').count(), 0, 'No restart note when running matches saved');
