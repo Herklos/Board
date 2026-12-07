@@ -71,9 +71,16 @@ fn runner_doctor() -> Vec<hboard::doctor::Check> {
     }]
 }
 
-#[expect(clippy::too_many_lines, reason = "subcommand dispatch is one match")]
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() {
+    if let Err(err) = cli_main().await {
+        eprintln!("{}", hboard::report::render(err.as_ref()));
+        std::process::exit(1);
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "subcommand dispatch is one match")]
+async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
     hboard::log::init();
 
     let cli = Cli::parse();
@@ -1827,12 +1834,21 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
     let secret_path = home_dir().join(".hboard/ui-secret");
     let secret = std::fs::read_to_string(&secret_path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            eprintln!("daemon has never been started; run hboard up");
+            eprintln!(
+                "{}",
+                hboard::report::line(
+                    ".hboard/ui-secret",
+                    "E-CLI-003",
+                    "daemon has never been started; run hboard up",
+                    "run hboard up",
+                )
+            );
             std::process::exit(2);
         }
-        format!(
-            "read {}: {e} (start the daemon once to create it)",
-            secret_path.display()
+        hboard::report::path_failure(
+            &secret_path.display().to_string(),
+            &e,
+            "start the daemon once to create it",
         )
     })?;
     let client = reqwest::Client::new();
@@ -1847,7 +1863,15 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
     {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("daemon unreachable at {url} ({e}); start it with: hboard up");
+            eprintln!(
+                "{}",
+                hboard::report::line(
+                    &url,
+                    "E-CLI-001",
+                    &format!("daemon unreachable at {url} ({e}); start it with: hboard up"),
+                    "run hboard up",
+                )
+            );
             std::process::exit(2);
         }
     };
@@ -2251,6 +2275,10 @@ async fn run_daemon(
         Err(_) => eprintln!("settings.db could not be read; using daemon.yaml timing values"),
     }
     let projects = daemon_projects(&cfg);
+    let listener = match tokio::net::TcpListener::bind(&cfg.listen).await {
+        Ok(listener) => listener,
+        Err(error) => return Err(hboard::report::listen_failure(&cfg.listen, &error).into()),
+    };
     let lease = LeaseConfig {
         lease_build_secs: cfg.lease_build_minutes * 60,
         lease_review_secs: cfg.lease_review_minutes * 60,
@@ -2283,7 +2311,13 @@ async fn run_daemon(
     let mut locks: Vec<std::fs::File> = vec![];
     for project_cfg in &projects {
         if let Some(parent) = std::path::Path::new(&project_cfg.db_path).parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent).map_err(|error| {
+                hboard::report::path_failure(
+                    &parent.display().to_string(),
+                    &error,
+                    "create the parent directory",
+                )
+            })?;
         }
         let lock_path = format!("{}.lock", project_cfg.db_path);
         let lock_file = std::fs::OpenOptions::new()
@@ -2327,7 +2361,14 @@ async fn run_daemon(
                 );
                 continue;
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Err(hboard::report::path_failure(
+                    &project_cfg.db_path,
+                    &error,
+                    "check the database path",
+                )
+                .into())
+            }
         };
         // W4-2: one log line when this start wrote a pre-migration backup copy.
         if let Some(bak) = store.pre_migration_backup() {
@@ -2515,8 +2556,7 @@ async fn run_daemon(
             None
         }
     };
-    // Bind first: H8's Origin/Host check on UI POSTs matches the bound address.
-    let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
+    // Bound before schedules and the sweeper. H8 matches the bound address.
     let addr = listener.local_addr()?;
     let stopping = hboard::work_wait::new_stopping();
     let work_wake = hboard::work_wait::new_wake();

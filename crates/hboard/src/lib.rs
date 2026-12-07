@@ -11,6 +11,7 @@ pub mod grants;
 pub mod hook;
 pub mod log;
 pub mod mirror;
+pub mod report;
 pub mod store;
 pub mod tokens;
 pub mod up;

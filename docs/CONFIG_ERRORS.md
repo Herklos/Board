@@ -206,3 +206,17 @@ URLs, or parser details.
 | E-RUN-138 | T3 rejected an OAuth authorization or token request using the configured client. Check the client registration, redirect URI, and pairing credential. The runner does not register a replacement. |
 | E-RUN-139 | An OpenCode turn reached the adapter's `max_seconds` limit (default 600). The runner requests abort and closes the turn locally even if abort is not confirmed. |
 | E-RUN-140 | The OpenCode role reached `limits.daily_tokens`. The runner defers new turns until the next UTC day and requests abort if it observes the limit during a turn. |
+
+## Command-line rendering
+
+The `hboard` binary prints one error line: `<path>: <CODE>: <message> -> <next>`.
+`-` stands in when no path applies. The message keeps the sentence the command
+already used.
+
+| Code | Meaning |
+|---|---|
+| E-CLI-001 | The command stopped with an error that has no more specific code. The message is that error's text. |
+| E-CLI-003 | Status could not read the UI secret because the daemon has never been started. |
+| E-CLI-004 | A filesystem call failed. The line names the path. |
+| E-RUN-038 | The configured listen address is already in use. The daemon binds before it starts schedules or the sweeper. |
+| E-RUN-039 | The daemon could not bind its listen address for another reason. |

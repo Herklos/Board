@@ -1,0 +1,135 @@
+//! One CLI error line: `<path>: <CODE>: <message> -> <next>`.
+
+/// A line already produced by [`line`].
+#[must_use]
+pub fn line(path: &str, code: &str, message: &str, next: &str) -> String {
+    format!("{path}: {code}: {message} -> {next}")
+}
+
+/// Render any error as one CLI line. A line from [`line`] is kept as-is.
+#[must_use]
+pub fn render(err: &(dyn std::error::Error + 'static)) -> String {
+    let text = err.to_string();
+    if let Some(rest) = text.strip_prefix("backend: ") {
+        if is_rendered(rest) {
+            return rest.to_string();
+        }
+    }
+    if is_rendered(&text) {
+        return text;
+    }
+    if let Some(io) = err.downcast_ref::<std::io::Error>() {
+        if io.kind() == std::io::ErrorKind::AddrInUse {
+            return line(
+                "-",
+                "E-RUN-038",
+                "the listen address is already in use; run hboard status or change listen",
+                "run hboard status or change listen",
+            );
+        }
+        if io.raw_os_error().is_some() {
+            return line(
+                "-",
+                "E-CLI-004",
+                &io.to_string(),
+                "check the path and permissions",
+            );
+        }
+    }
+    let next = text.split_once("; run ").map_or_else(
+        || "see hboard explain E-CLI-001".to_string(),
+        |(_, step)| format!("run {step}"),
+    );
+    line("-", "E-CLI-001", &text, &next)
+}
+
+/// Bind failure, named with the listen address, before any background work.
+#[must_use]
+pub fn listen_failure(listen: &str, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::AddrInUse {
+        line(
+            listen,
+            "E-RUN-038",
+            &format!("{listen} is already in use; run hboard status or change listen"),
+            "run hboard status or change listen",
+        )
+    } else {
+        line(
+            listen,
+            "E-RUN-039",
+            &error.to_string(),
+            "check listen in daemon.yaml",
+        )
+    }
+}
+
+/// Filesystem failure that names the path it touched.
+#[must_use]
+pub fn path_failure(path: &str, error: &dyn std::fmt::Display, next: &str) -> String {
+    line(path, "E-CLI-004", &error.to_string(), next)
+}
+
+fn is_rendered(text: &str) -> bool {
+    let Some((path, rest)) = text.split_once(": ") else {
+        return false;
+    };
+    !path.is_empty()
+        && rest
+            .split_once(": ")
+            .is_some_and(|(code, tail)| is_code(code) && tail.contains(" -> "))
+}
+
+fn is_code(code: &str) -> bool {
+    let Some(rest) = code.strip_prefix("E-") else {
+        return false;
+    };
+    let mut parts = rest.split('-');
+    let prefix = parts.next().unwrap_or("");
+    let digits = parts.next().unwrap_or("");
+    parts.next().is_none()
+        && !prefix.is_empty()
+        && prefix.bytes().all(|b| b.is_ascii_uppercase())
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listen_in_use_names_the_address_and_the_next_step() {
+        let error = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        let text = listen_failure("127.0.0.1:9", &error);
+        assert_eq!(
+            text,
+            "127.0.0.1:9: E-RUN-038: 127.0.0.1:9 is already in use; run hboard status or change listen -> run hboard status or change listen"
+        );
+    }
+
+    #[test]
+    fn path_failure_keeps_the_path_and_the_system_text() {
+        let text = path_failure(
+            "/tmp/missing",
+            &"Read-only file system (os error 30)",
+            "create the directory",
+        );
+        assert!(text.starts_with("/tmp/missing: E-CLI-004: Read-only file system"));
+        assert!(text.ends_with("-> create the directory"));
+    }
+
+    #[test]
+    fn render_wraps_a_plain_sentence_without_rewriting_it() {
+        let err = std::io::Error::other(".hboard/ not found; run hboard init");
+        let text = render(&err);
+        assert!(
+            text.contains(": E-CLI-001: .hboard/ not found; run hboard init -> run hboard init")
+        );
+    }
+
+    #[test]
+    fn render_keeps_a_line_that_already_uses_the_format() {
+        let err = std::io::Error::other(line("-", "E-CLI-001", "same", "next"));
+        assert_eq!(render(&err), "-: E-CLI-001: same -> next");
+    }
+}

@@ -681,7 +681,12 @@ pub fn snapshot(
         let sha = hex::encode(sha2::Sha256::digest(
             std::fs::read(&staging).map_err(sql_err)?,
         ));
-        std::fs::hard_link(&staging, out).map_err(sql_err)?;
+        std::fs::hard_link(&staging, out).map_err(|error| {
+            sql_err(format!(
+                "{}: E-CLI-004: {error} -> choose another backup path",
+                out.display()
+            ))
+        })?;
         Ok((sha, schema))
     })();
     drop(file);

@@ -2195,3 +2195,12 @@ return this success result with `blocked_by:<clause>`; a client that tested
 for those errors sees `step_id: null` instead. Second, `no_team_match` tells
 the caller that work for its role exists in another team of the same project
 and in domains it holds; it reveals nothing about other projects or domains.
+
+## DN-372 — One CLI error line
+
+`hboard` prints a failed command as `<path>: <CODE>: <message> -> <next>`
+on stderr and exits non-zero. `-` is the path when the failure has none.
+The message keeps the sentence the command already produced. A listen
+address that is already in use is `E-RUN-038` and names that address; the
+daemon binds before it creates schedules or starts the sweeper. A filesystem
+error is `E-CLI-004` and names the path. Codes live in `docs/CONFIG_ERRORS.md`.
