@@ -153,6 +153,35 @@ mod tests {
     }
 
     #[test]
+    fn stop_reaps_the_grandchild() {
+        let root = std::env::temp_dir().join(format!("acp-group-{}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let pids = root.join("pids");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
+        let mut agent = agent(
+            vec![
+                fixture.display().to_string(),
+                "--grandchild".into(),
+                pids.display().to_string(),
+            ],
+            None,
+        );
+        let session = agent.start(spec(&root)).unwrap();
+        let text = std::fs::read_to_string(&pids).unwrap();
+        let ids: Vec<u32> = text.lines().map(|line| line.parse().unwrap()).collect();
+        assert_eq!(ids.len(), 2);
+        agent.stop(&session).unwrap();
+        for id in ids {
+            let listed = std::process::Command::new("/bin/ps")
+                .args(["-p", &id.to_string()])
+                .status()
+                .unwrap();
+            assert!(!listed.success(), "pid {id} still listed");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn cancel_ends_the_turn_locally() {
         let root = std::env::temp_dir().join(format!("acp-cancel-{}", rand::random::<u64>()));
         std::fs::create_dir(&root).unwrap();

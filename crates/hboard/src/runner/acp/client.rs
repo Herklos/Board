@@ -1,6 +1,7 @@
 //! Owned ACP v1 child. File and terminal capabilities are not advertised.
 
 use std::io::{BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -112,6 +113,7 @@ impl Agent {
         if let Some(path) = std::env::var_os("PATH") {
             command.env("PATH", path);
         }
+        command.process_group(0);
         let mut child = command
             .spawn()
             .map_err(|_spawn| Failure::Acp("E-RUN-141"))?;
@@ -289,6 +291,10 @@ impl Agent {
     }
 
     fn shutdown(&mut self) {
+        let pid = self.child.as_ref().map(Child::id);
+        if let Some(pid) = pid {
+            signal_own_group(pid, rustix::process::Signal::TERM);
+        }
         self.stdin.take();
         let Some(child) = self.child.as_mut() else {
             return;
@@ -296,15 +302,35 @@ impl Agent {
         let deadline = Instant::now() + REAP_WAIT;
         loop {
             match child.try_wait() {
-                Ok(Some(_)) => return,
+                Ok(Some(_)) => break,
                 Ok(None) if Instant::now() >= deadline => break,
                 Ok(None) => std::thread::sleep(Duration::from_millis(10)),
                 Err(_) => break,
             }
         }
+        if let Some(pid) = pid {
+            signal_own_group(pid, rustix::process::Signal::KILL);
+        }
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+/// Signal `pid`'s group only when that group id is the child this runner spawned.
+fn signal_own_group(pid: u32, signal: rustix::process::Signal) -> bool {
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    let Some(child) = rustix::process::Pid::from_raw(raw) else {
+        return false;
+    };
+    let Ok(group) = rustix::process::getpgid(Some(child)) else {
+        return false;
+    };
+    if group.as_raw_pid() != raw {
+        return false;
+    }
+    rustix::process::kill_process_group(group, signal).is_ok()
 }
 
 impl Drop for Agent {

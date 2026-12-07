@@ -3,12 +3,14 @@
 
 import json
 import os
+import subprocess
 import sys
 
 ENV_OUT = None
 HANG = False
 USAGE = []
 WAIT_CANCEL = False
+GRANDCHILD = None
 args = sys.argv[1:]
 while args:
     item = args.pop(0)
@@ -18,10 +20,17 @@ while args:
         HANG = True
     elif item == "--wait-cancel":
         WAIT_CANCEL = True
+    elif item == "--grandchild" and args:
+        GRANDCHILD = args.pop(0)
     elif item == "--usage" and args:
         USAGE.append(int(args.pop(0)))
     else:
         sys.exit(2)
+
+if GRANDCHILD:
+    child = subprocess.Popen(["/bin/sleep", "60"])
+    with open(GRANDCHILD, "w", encoding="utf-8") as handle:
+        handle.write(f"{os.getpid()}\n{child.pid}\n")
 
 if ENV_OUT:
     with open(ENV_OUT, "w", encoding="utf-8") as handle:
