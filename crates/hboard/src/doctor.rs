@@ -740,6 +740,12 @@ pub fn run_doctor(home: &Path, project: Option<&str>) -> Vec<Check> {
                     )));
                 }
             }
+            Err(_) if !secret.exists() && matches!(db.try_exists(), Ok(false)) => {
+                out.push(Check::warn(
+                    format!("project {name}: daemon has never been started"),
+                    "run hboard up",
+                ));
+            }
             Err(e) => out.push(Check::fail(
                 format!("project {name}: db opens"),
                 format!("{e}; check db_path in daemon.yaml"),

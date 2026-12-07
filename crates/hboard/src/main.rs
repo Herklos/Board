@@ -835,6 +835,9 @@ fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
             stdout_println(format_args!("Created {created}"));
         }
     }
+    stdout_println(format_args!("hboard up"));
+    stdout_println(format_args!("Open: {}/app/", hboard::up::resolve_url(None)));
+    stdout_println(format_args!("hboard enroll"));
     Ok(())
 }
 
@@ -1806,6 +1809,10 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
     let url = hboard::up::resolve_url(url);
     let secret_path = home_dir().join(".hboard/ui-secret");
     let secret = std::fs::read_to_string(&secret_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            eprintln!("daemon has never been started; run hboard up");
+            std::process::exit(2);
+        }
         format!(
             "read {}: {e} (start the daemon once to create it)",
             secret_path.display()

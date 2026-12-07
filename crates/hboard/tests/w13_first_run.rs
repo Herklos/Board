@@ -580,6 +580,14 @@ fn empty_roles_names_the_file() {
 }
 
 #[test]
+fn status_before_first_start_points_to_up() {
+    let layout = Layout::new("never-started");
+    let out = layout.run(&["status", "--url", "http://127.0.0.1:0"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("daemon has never been started; run hboard up"));
+}
+
+#[test]
 fn daemon_check_names_projects_and_an_empty_list() {
     let layout = Layout::with_board("check");
     layout.project_yaml("listen: 127.0.0.1:9\n");

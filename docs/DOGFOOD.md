@@ -4,7 +4,7 @@ Fresh-machine walkthrough of work order 13, run on 2026-12-02.
 
 The walkthrough used a temporary HOME under `/tmp` and left the account's `~/.hboard` unchanged. The temporary home was removed after the run. `claude` and `codex` were stand-in executables on `PATH`. They recorded their arguments and printed `launched`. Token values are redacted below. The live command printed each token once. Nothing listened on port 7878.
 
-`hboard init` writes a daemon config. This run replaced its listen line with `127.0.0.1:0` before `hboard up`, so the daemon picked a free port.
+`hboard init` writes a daemon config with an available loopback port and prints the next commands and URL. Before the first startup, `hboard status` exits 2 and directs you to `hboard up`. The historical run below used `127.0.0.1:0` so the daemon selected the port at startup.
 
 Pairing A enrolls every role for Claude Code and prints bash. Pairing B enrolls every role for Codex, on a second machine name, and prints fish. Launch then execs the harness recorded in that role's env file. The recorded argv is what the stand-in executable received. It does not include the token.
 

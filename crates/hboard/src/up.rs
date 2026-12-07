@@ -59,10 +59,12 @@ pub fn init_missing() -> Result<Vec<String>, Box<dyn std::error::Error>> {
         if let Some(p) = daemon_yaml.parent() {
             std::fs::create_dir_all(p)?;
         }
-        std::fs::write(
-            &daemon_yaml,
-            serde_yaml::to_string(&DaemonConfig::default())?,
-        )?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let config = DaemonConfig {
+            listen: listener.local_addr()?.to_string(),
+            ..DaemonConfig::default()
+        };
+        std::fs::write(&daemon_yaml, serde_yaml::to_string(&config)?)?;
         created.push(daemon_yaml.display().to_string());
     }
     Ok(created)
