@@ -2,284 +2,57 @@
 
 <p align="center">
   <strong>A pull-based work hub for AI coding agents.</strong><br>
-  Your Claude Code, Codex CLI and friends join a board, claim a step, ship it,<br>
-  and a <em>different</em> model checks the work. You approve what matters from a web page.
+  You open the sessions. They claim a step, ship it, and a different model family checks it.<br>
+  You approve from the web UI. Agents cannot.
 </p>
 
 <p align="center">
-  Self-hosted &middot; one binary &middot; SQLite &middot; MCP over stdio &middot; workflows are YAML, enforced by code
+  One binary · SQLite · MCP over stdio · workflows are YAML, enforced by code · self-hosted
 </p>
 
----
+**v0, under active development.** Open gaps: [`docs/KNOWN_GAPS.md`](docs/KNOWN_GAPS.md). The engine, shim, daemon, and web app (served at `/app/`) are tested. A real two-machine Claude Code and Codex run is the next milestone ([`docs/FIELD_TEST.md`](docs/FIELD_TEST.md)).
 
-## What it is
+- You already run agent sessions on several machines. HBoard is what they report to. It does not start those sessions and holds no provider credentials.
+- Pull, not push. A session joins, calls `claim_next`, works, and calls `submit`. Nothing is pushed into a session you did not open.
+- An independent verifier from a different model family checks the work. The builder cannot verify itself, and one model family cannot sign off on the same family.
+- Humans approve from the web UI behind a secret cookie. Agents cannot.
+- Workflows are YAML. Roles, flows, loops, and guards live in `.hboard/*.yaml`. Each run stays pinned to the workflow snapshot it started with.
+- Built for restarts: one writer (the daemon) commits every move in one SQLite transaction, with idempotency keys, leases, and a sweeper.
 
-You already run agent sessions on several machines and with several providers.
-HBoard is the thing they all report to. It does not start agents and holds no
-provider credentials. **You open the sessions; they pull work.**
+## Quickstart (60 seconds)
 
-```
- Computer A                                  Computer B (tailnet)
- +--------------------------------+          +----------------------+
- | Claude Code  (builder)         |          | Codex CLI (reviewer) |
- |      | stdio MCP               |          |      | stdio MCP     |
- |  hboard mcp  (shim)            |          |  hboard mcp (shim)   |
- |      | HTTP + role token       |          |      |               |
- |  hboard daemon <---------------+--tailnet-+------+               |
- |   engine · sweeper · web UI    |          +----------------------+
- |   SQLite                       |                      ^
- +--------------------------------+                      |
-              ^                                   you, in a browser
-              +---------------- approvals -------------- +
-```
+Prerequisites: the pinned Rust toolchain, `git`, a C compiler (SQLite is bundled), and Bun **1.4.2** on `PATH`, at `$HOME/.bun-1.4.2/bin/bun`, or in `BUN`. Details: [`app/docs/UI.md`](app/docs/UI.md).
 
-- **Pull, not push.** A session joins, calls `claim_next`, works, calls `submit`. Nothing is
-  pushed into a session you did not open.
-- **An independent verifier.** The step is accepted by a different session of a *different
-  model family*. The builder can never verify itself, and `claude` cannot sign off on `claude`.
-- **Workflows are data.** Roles, flows, loops and guards live in `.hboard/*.yaml`. Each run is
-  pinned to the workflow snapshot it started with.
-- **Humans approve, agents cannot.** Approvals exist only in the web UI behind a secret cookie.
-  No MCP tool can grant one.
-- **Built for restarts.** One writer (the daemon), every move atomic in one SQLite transaction,
-  idempotency keys on every call, leases with a sweeper, and kill-the-process crash tests with
-  injected failpoints.
-
-> **Status: v0, under active development.** The engine, the shim, the daemon and the web app
-> (served under `/app/`, reachable from a phone browser) are tested, including with a real Chrome. It has
-> **not yet been driven by a real Claude Code or Codex session on two machines**: that field
-> test is the next milestone (`docs/FIELD_TEST.md`). Open gaps are listed in
-> `docs/KNOWN_GAPS.md` and planned work in `docs/BACKLOG.md`. Treat it as a serious prototype.
-
-## Drive an OpenCode session
-
-The [OpenCode owner guide](docs/OPENCODE_GETTING_STARTED.md) covers the
-pinned installation, runner configuration, spend controls and first
-supervised session. Install HBoard using the instructions below first.
-
-## Install
-
-### Prerequisites
-
-- The pinned Rust toolchain, `git`, and a C compiler (SQLite is bundled).
-- Bun **1.4.2** for the web app. Put it on `PATH`, install it at
-  `$HOME/.bun-1.4.2/bin/bun`, or set `BUN` to the executable. Setup fails
-  in a fresh home if it cannot find that version.
-- Allow roughly 2.8 GB for `app/.exact` on a fresh install and more for
-  build caches. A reference run took about 130 seconds to build the UI
-  and 170 seconds for the full install; timings vary by machine.
-  See the [app build guide](app/README.md) for details.
+The UI is embedded when Cargo builds the binary. Build it first. Without `app/dist/index.html` the binary embeds a placeholder that says the app was not built. `hboard doctor` and `hboard status` warn about that.
 
 ```sh
 git clone https://github.com/Herklos/Board.git
 cd Board
-bash app/scripts/setup.sh      # the pinned UI toolchain
-bash app/scripts/build.sh      # builds app/dist
+bash app/scripts/setup.sh
+bash app/scripts/build.sh
 cargo install --path crates/hboard --locked
 hboard --version
 ```
 
-`cargo install --path crates/hboard --locked` replaces the binary in the
-default Cargo install root (`~/.cargo/bin/hboard` when using the default
-Cargo home). If your daemon uses that path, stop it before installing, or
-install side by side with `cargo install --path crates/hboard --locked --root <install-dir>`.
-
-The order matters: the UI is embedded into the binary when Cargo builds it. Without
-`app/dist/index.html` the binary embeds a placeholder page that says the app was not built;
-`hboard doctor` and `hboard status` warn about it. See [The app bundle under /app/](#the-app-bundle-under-app).
-
-A release archive is the other way in. `bash scripts/release.sh` (or `fish scripts/release.fish`) builds the UI first (`bash app/scripts/setup.sh`, then `bash app/scripts/build.sh`), then both release binaries. It stops if `app/dist/index.html` is missing or the binary still embeds the placeholder. The archive lands in `dist-release/` (gitignored). `bash scripts/install.sh` (or `fish scripts/install.fish`) checks SHA256SUMS, installs matching `hboard` and `hboard-runner` executables side by side in `~/.local/bin` unless you pass `--prefix`, and installs a user-level service for the daemon only. Uninstall removes both executables and leaves `~/.hboard`, including the runner configuration, untouched. Pass `--project-dir` for the service working directory. The scripts do not use sudo or the network. Publishing stays an owner action (`docs/RELEASE.md`).
-
-fish and bash both work for everything below.
-
-To rebuild an existing user-level install from this checkout, run
-`bash scripts/rebuild.sh --dry-run` first. Use `--sandbox` for a disposable
-rehearsal. See the [local rebuild runbook](docs/RELEASE.md#rebuild-a-local-install)
-for replacement, backup retention, and rollback.
-
-## Usage
-
-### 1. Set up a project
+`cargo install --path crates/hboard --locked` replaces `~/.cargo/bin/hboard` when that is the Cargo home. Stop a daemon that uses that path first, or install beside it with `--root <install-dir>`.
 
 ```sh
 cd your-repo
-hboard init        # writes .hboard/ (roles, teams, workflows, skills) and ~/.hboard/daemon.yaml
-hboard validate    # checks project and daemon configuration; exits non-zero on failure
+hboard init
+hboard validate
+hboard up
 ```
 
-Validation rejects unknown keys in project files such as the roles configuration. Run
-`hboard validate` before any restart after an upgrade; see the
-[configuration migration guide](docs/CONFIG_MIGRATION.md).
+Open the URL `hboard up` prints (`/` redirects to `/app/`), or set `HBOARD_URL` to that address. `hboard init`, and `hboard up` when `~/.hboard/daemon.yaml` is missing, write a free loopback port into that file. Log in with `~/.hboard/ui-secret`.
 
-Failed commands report `<path>: <CODE>: <message> -> <next>` on stderr
-and exit non-zero. A `-` means no path applies. Look up a code with, for example,
-`hboard explain E-CLI-004`. See [the error format decision](docs/DECISIONS.md#dn-373--one-cli-error-line).
-
-### 2. Start the daemon
-
-```sh
-hboard up           # start the daemon (or attach to the one that runs) and print its URL
-hboard up --json    # print {"url","pid","started","version","stale"} only
-hboard up --foreground   # run the daemon in this process (service managers, terminal logs)
-hboard daemon      # serves http://127.0.0.1:7878 ; run it from the repo root
-hboard daemon --check   # validate the config and build the engine, then exit
-```
-
-`hboard up` creates anything missing (the `.hboard/` tree from the embedded examples, and
-`~/.hboard/daemon.yaml`) without overwriting, probes the resolved URL, then either attaches
-(`started: false`) or spawns
-`hboard daemon` in its own process group with logs appended to `~/.hboard/daemon.log` (mode
-600). Exit codes: `0` started or attached, `1` the daemon died at start (a log tail is
-printed), `3` the resolved address answers but is not this daemon (nothing is started), `2`
-commands that need a running daemon found none (`hboard enroll`). After binding, the daemon
-writes its real address to `~/.hboard/daemon.addr` (mode 600, removed on graceful exit).
-
-URL resolution everywhere (`up`, `enroll`, `status`, `file`, `token`): `--url`, then
-`HBOARD_URL`, then `daemon.addr` if the address answers, then `listen` from
-`~/.hboard/daemon.yaml`, then `http://127.0.0.1:7878`.
-
-It binds to `127.0.0.1` by default. To reach it from another machine, put it on a tailnet
-and set `listen` in `~/.hboard/daemon.yaml` yourself; do not expose it to the internet.
-With a wildcard `listen` (`0.0.0.0`/`::`, needs `listen_all_interfaces: true`), `hboard up`
-never prints `http://0.0.0.0:...` — with no `public_url` it prints a next line asking you to
-set `public_url` to the address other devices use; `hboard doctor` warns about the same.
-
-`hboard up` and `hboard daemon --check` print each project they load: its name, its directory, and its role names. When `projects:` is empty, the line says the current directory is the project. Human `hboard up` prints that after the URL line. With `--json`, project lines, reachability, and warnings go to stderr, so stdout stays one JSON object.
-
-`hboard up`, `hboard status`, and `hboard doctor` compare the running daemon's version and commit (`GET /v1/status`) with this binary. When they differ, one stderr line names both and says to run `hboard restart`. Exit codes of `hboard up` stay 0, 1, 2, and 3.
-`hboard doctor` exits 0 when no check fails (warnings alone do not fail it), and 2 when any check fails.
-
-One stderr line says whether other devices can reach the daemon (listen address and `public_url`). If `public_url` is not a loopback address but the daemon is bound to loopback only, or the running daemon is bound differently from `~/.hboard/daemon.yaml`, the warning names `hboard restart`. A configured port of 0 is not a bind mismatch.
-
-`hboard restart` proves the listener is an hboard daemon owned by the current user, sends SIGTERM, waits for it to exit, then starts a daemon the way `hboard up` does. It prints one line. `hboard stop` uses the same proof. When nothing is listening, stop prints `hboard: no daemon is listening; stop is a no-op` and exits 0. If the process cannot be proved, both commands refuse and change nothing.
-
-### Pair a phone
-
-One daemon on the host, one phone on the same tailnet:
-
-```sh
-# ~/.hboard/daemon.yaml on the host:
-#   listen: 0.0.0.0:7878
-#   listen_all_interfaces: true
-#   public_url: http://<tailnet-address-of-the-host>:7878
-hboard up                # starts the daemon and prints the public_url address
-hboard pair              # run on the host: prints the pairing link and a QR on a terminal
-```
-
-If `qrencode` is missing, stderr names `brew install qrencode` (macOS) and `apt install qrencode` (Debian or Ubuntu). The link on stdout is still the pairing link. It is valid for 5 minutes and works once.
-
-Open the printed link (or scan the QR) on the phone and confirm the pairing. The phone gets a
-device session. At the `public_url` address, `/` opens the app at `/app/`. On a wildcard listen, the daemon
-also accepts UI posts from `127.0.0.1`, `localhost` and `[::1]` on the same port, so the host
-itself can use the UI over loopback. Every non-loopback, non-tailnet peer gets
-`source_not_allowed` (403) on every route, and every cross-site POST gets `foreign_origin`.
-
-### 3. Mint a token per role and generate each harness's settings
-
-```sh
-hboard token create --role builder  --machine laptop-a     # shown once, store it
-hboard token create --role reviewer --machine laptop-b
-
-hboard grants builder  --harness claude-code --out builder.settings.json
-hboard grants reviewer --harness codex       --out reviewer.toml
-hboard mcp-config --harness claude-code      # .mcp.json entry that runs `hboard mcp`
-hboard mcp-config --harness codex            # TOML [mcp_servers.hboard] block
-```
-
-After `hboard up`, one `enroll` per role writes the token, the harness MCP
-wiring, role grants, and Stop and SessionStart hooks for the selected harness.
-The default directory is `./.hboard/harness/`. Existing custom hooks are kept.
-`--all` enrolls every role in the project's roles file, one token each.
-
-```sh
-hboard enroll builder --machine laptop-a --harness claude-code
-hboard enroll reviewer --machine laptop-b --harness codex
-hboard enroll --all --machine laptop --harness claude-code
-```
-
-Enroll writes `~/.hboard/env/<role>.env` as shell-neutral `KEY=value`
-assignments (file mode 600, directory mode 700). Copy the loader line printed
-by enroll to export those assignments in your shell; do not `source` the file.
-The loader uses fish when `$SHELL` is fish and otherwise works in bash and zsh.
-Use `--shell bash`, `--shell zsh`, or `--shell fish` to override detection.
-
-For harnesses, enroll prints a separate launch command. Alternatively,
-`hboard launch` reads the private file and passes the environment to the child
-without changing your shell. For Codex, review the new or changed commands
-with `/hooks` before the loop runs.
-
-Enroll never prints the token or writes it to harness settings. `--env-file
-agent.env` also writes the neutral assignments to that path with mode 600.
-`--json` returns `env_file` instead of `token`, and no launch command.
-`--env-file` does not combine with `--all`. Enrolling a role and machine that
-already has a token exits 4 with a `--rotate` hint. With `--rotate` the old
-token is replaced and refused on its next call. With no daemon, `enroll`
-exits 2 and says `start it with: hboard up`.
-
-```sh
-hboard launch builder --harness claude-code
-hboard launch reviewer --harness codex
-```
-
-`hboard launch` reads the mode 600 env file, sets the variables on the child
-only, and execs the harness. The token is not an argument. Launch looks in
-`./.hboard/harness/`, not in a custom enroll `--dir`.
-
-`hboard token create|revoke|list|rotate` call the daemon's owner routes
-(`POST /v1/owner/tokens`, `GET /v1/owner/tokens`, `POST
-/v1/owner/tokens/revoke`, `POST /v1/owner/tokens/rotate`; UI cookie only, a
-role token gets `wrong_credential`) whenever a daemon answers at the resolved
-URL, and print exactly what they printed before. With no daemon — or with
-`--direct` — they use the database directly and emit one
-`{"event":"direct_db"}` line on stderr. The list route returns role, machine,
-project, created, last seen and revoked — never a token, never a hash.
-
-With `HBOARD_AUTOSTART=1`, `hboard mcp` starts the daemon itself when nothing
-answers at a loopback `HBOARD_URL` (`127.0.0.1`, `::1` or `localhost`) and
-`~/.hboard/daemon.yaml` exists: one line on stderr
-(`hboard: started daemon at <url>`), stdout stays pure MCP.
-
-### 3b. File work
-
-A `coding-task` claims only after each cited spec row is approved. File the
-row, approve it in the web UI, then file the task with `--cited`.
+File a spec row. Shipped `spec-change` runs `planner.draft_spec`, then `reviewer.critique`, then `gate: human.approve`. A planner session on team `product` drafts it and a reviewer on that team checks it. The approval then appears in the web UI. Only after that approval can a `coding-task` that cites the row be claimed:
 
 ```sh
 hboard file --kind spec_row --title 'Ping response' --criterion '[test] GET /ping returns 200' --workflow spec-change
-# Approve that spec row in the web UI (the open: URL printed above).
 hboard file --kind task --title 'Ping endpoint' --criterion '[test] GET /ping returns 200' --workflow coding-task --cited '<spec-row record id>'
 ```
 
-After joining, call the MCP tool [`claim_next`](docs/MCP_REFERENCE.md) to
-lease eligible work. When nothing is claimable it returns
-`{"step_id": null, "reason": ...}`.
-`reason` is `blocked_by:<clause>` (for example `blocked_by:spec_rows_approved`),
-`no_team_match`, `awaiting_human_gate`, or `no_work`. It describes only the
-caller's eligible scope. A resource at capacity can instead return an error.
-
-This posts to the daemon's `POST /v1/records` with the UI secret from
-`~/.hboard/ui-secret` (role tokens are refused on that endpoint). The same
-action is the new-item form in the app after logging in. `--url` or
-`HBOARD_URL` selects a non-default daemon. When no daemon answers, `file`
-exits 2 and prints `start it with: hboard up`, like the other daemon-needing
-subcommands (`status`, `pair`, `devices`, `enroll`).
-
-The generated files are a hint to the harness, not an OS sandbox. See Choosing harnesses.
-
-### 4. Open the sessions
-
-```sh
-hboard launch builder --harness claude-code
-hboard launch reviewer --harness codex
-```
-
-Each session follows the role's skill in `.hboard/skills/` (`plan`, `build`, `verify`).
-
-### Choosing harnesses
-
-A harness is a property of the session, not of the role. Any role can run on Claude Code or on Codex.
-
-Pairing A, builder on Claude Code and reviewer on Codex:
+Enroll two roles on different model families and launch them. Independence is the family in the project's roles file (`claude` is anthropic; `gpt` and `codex` are openai). The same family is refused when the reviewer verifies (`same_family`).
 
 ```sh
 hboard enroll builder --machine laptop-a --harness claude-code
@@ -288,140 +61,45 @@ hboard launch builder --harness claude-code
 hboard launch reviewer --harness codex
 ```
 
-Pairing B, builder on Codex and reviewer on Claude Code:
+Each session follows its skill under `.hboard/skills/` (`plan`, `build`, `verify`).
+
+A throwaway of init through filing: `bash scripts/demo.sh` (or `fish scripts/demo.fish`). Stop it with the isolated home the script prints:
 
 ```sh
-hboard enroll builder --machine laptop-a --harness codex
-hboard enroll reviewer --machine laptop-b --harness claude-code
-hboard launch builder --harness codex
-hboard launch reviewer --harness claude-code
+hboard demo stop --home <demo-home>
 ```
 
-Independence uses the model family in the project's roles file (`claude` is anthropic, `gpt` and `codex` are openai). Builder on one family and reviewer on the other is accepted. Both on the same family is refused when the reviewer verifies (`same_family`). Claiming the verifying step can still succeed. The refusal is on verify.
+Check the shim before attaching a harness: `bash scripts/probe-shim.sh`.
 
-Claude Code evaluates deny, then ask, then allow (checked 2026-12-02, see DN-51). A builder allow of `Edit(.hboard/worktrees/builder/**)` pre-approves that glob. Other edits still prompt. A reviewer `deny` of `Edit` blocks edits in the permission dialog. The file does not set `sandbox.enabled`.
+## How it works
 
-Codex `sandbox_mode` is `workspace-write` for a role with `write`, and `read-only` otherwise. `workspace-write` makes the whole working directory writable. `writable_roots` only adds directories, so the worktree glob is not a write limit. Codex has no allow-list for the role check command. The generated file says so.
-
-### 5. Drive it from the browser
-
-Open `http://127.0.0.1:7878/`; it redirects to the app at `/app/`. On the same machine, the login secret in
-`~/.hboard/ui-secret` works. To use the UI from another device (phone, tablet,
-another laptop over the tailnet), pair it first:
-
-```sh
-hboard pair                 # prints a link (and a QR code on a terminal); open it on the other device
-hboard pair --label phone --no-qr
-hboard devices list          # paired devices: id, label, created, last seen, revoked
-hboard devices revoke dev-1a2b3c4d   # refuse that device on its next request
+```mermaid
+flowchart LR
+  session[Harness session] --> shim["stdio MCP shim"]
+  shim --> daemon[Daemon]
+  daemon --> engine[Engine]
+  daemon --> sweeper[Sweeper]
+  daemon --> db[SQLite]
+  daemon --> api[HTTP API and web UI]
+  browser[Browser or phone] --> api
+  runner[Optional owner-local runner] -.-> daemon
 ```
 
-A pairing code is valid for 5 minutes, works exactly once, and only its SHA-256
-hash is stored in `~/.hboard/devices.db` (mode 600). Opening the printed link
-redirects to `/pair` and keeps the code in a short-lived cookie for that page
-only. The confirmation form posts the code, and the cookie is removed. A link with no code
-answers 400, and a code that is used, expired or unknown answers 403; both show a notice page
-with a link back to `/app/`. Logging in mints a device
-session too: the browser cookie then carries a device token, never the file
-secret. The file secret itself is accepted from loopback only; any other peer
-gets `pair_required`. A device session expires after `device_idle_days` in
-`~/.hboard/daemon.yaml` (default 90) without activity.
+The harness starts `hboard mcp`. The shim speaks MCP on stdio and HTTP plus a role token to the daemon. The daemon runs the engine and the sweeper, stores state in SQLite, and serves the API and the web UI. An optional owner-local runner (`hboard-runner`) drives configured sessions on the same machine. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
-In the app you file new items, approve gates and spec changes, release or
-withdraw holds (reopening or withdrawing an item clears its hold), and see what needs you.
-The `POST /v1/...` actions always answer JSON. `GET /v1/needs-you` lists approvals that
-are older than `approval_reminder_hours` (default 24) first, oldest first, then
-the newer ones, newest first. Holds stay in their previous order.
+Step lifecycle:
 
-### 6. Operate the daemon
-
-```sh
-hboard --version        # version, commit hash and schema version, e.g. "hboard 0.1.0 (f415694, schema 12)"
-hboard status           # one screen: version, uptime, per-project records per state, open approvals,
-                        # active holds and leases, last sweeper run, db size, schema version
-hboard status --json    # the same object as JSON; exit 0 when healthy, 2 when the daemon is unreachable
-hboard doctor           # health checks: config validity, ui-secret and token-store permissions, listen
-                        # address and tailnet advice, schema version, generated harness files vs roles.yaml,
-                        # and a warning when the binary embeds the placeholder instead of the app;
-                        # exit 0 when clean, non-zero with the list of fixes otherwise
-hboard restart          # restart through the user service manager when supervised, otherwise like hboard up
-hboard stop             # stop a proved hboard daemon; no-op (exit 0) when nothing is listening
-hboard backup  --project default --out backup.db     # consistent copy of the project db (VACUUM INTO)
-hboard backup  --all --out backup-set/              # snapshot all configured stores without migrating
-hboard restore --project default --from backup.db    # refuses to overwrite a db used by a running daemon,
-                                                     # a newer schema or a corrupt file
-hboard export  --project default --out export/ --since 1234
-                        # NDJSON (events, records, steps, verdicts, approvals, facts, sessions, runs)
-                        # plus manifest.json with hashes, row counts and schema version;
-                        # drop --since for a full export
+```
+queued -> leased -> verifying -> accepted
+                        |
+                        +-- reject --> queued
+                        +-- too many rejects --> held for a human
+leased -> needs_check
 ```
 
-`status`, `backup`, `restore`, `doctor` and `export` are owner operations: they use
-`~/.hboard/ui-secret` or the local daemon home, never a role token.
+A reject returns the step to `queued` and increments the loop count. Exhausting `max_loops` applies `on_exhausted`: `human` holds the run for a person; `fail` fails it. A lease that expires, or 40 minutes of silence (`inactivity_minutes`, default 40), moves the step to `needs_check`.
 
-Export verifier rejections and owner declines from projects that define the domain.
-When multiple projects define it, the export includes each project's records in
-project-name order. If no configured project defines the domain, the command
-reports an error and exits with a non-zero status.
-
-```sh
-hboard export evals --domain ops --since 2026-01-01 --include-papercuts
-```
-
-Redirect stdout with `> evals.ndjson` to save the JSON lines to a file.
-`--since` includes decisions and reports from midnight UTC on that date. Omit
-`--include-papercuts` to export rejections only. If the domain has no matching
-examples, the file is empty and the command reports that on stderr.
-
-Schema upgrades are one-way. Before running a new binary on an existing database, take a
-backup (`hboard backup --project default --out before-upgrade.db`).
-
-A one-shot demo that does steps 1 to 3 in a throwaway directory: `bash scripts/demo.sh`
-(or `fish scripts/demo.fish`). Stop it with `hboard demo stop --home <demo-home>`,
-using the isolated home printed by the script. Check the shim before attaching
-a harness: `bash scripts/probe-shim.sh`.
-
-After a stopped runner has exited, `hboard runner resume` clears its persistent
-stop marker without launching anything. It is safe to repeat. Start the
-configured runner explicitly with `hboard runner run`. See the
-[runner recovery decision](docs/DECISIONS.md#dn-374--runner-stop-diagnostics-and-submit-permissions).
-
-When you start an agent and it connects through the MCP shim, it uses `attach`,
-the only built-in session adapter. The [session adapters plan](docs/plans/11-session-adapters.md)
-describes possible future adapters.
-
-### The app bundle under /app/
-
-The daemon serves the Exact web app at `/app/`. The bundle is public so the app
-can load before asking for a login. Owner data stays behind authentication.
-
-### Build a binary with the UI
-
-From the repository root, build the pinned UI before compiling HBoard.
-
-For an existing local install, start with `bash scripts/rebuild.sh --dry-run`
-or rehearse with `bash scripts/rebuild.sh --sandbox`. See the
-[rebuild runbook](docs/RELEASE.md#rebuild-a-local-install) for replacement
-and rollback.
-
-```sh
-bash app/scripts/setup.sh
-bash app/scripts/build.sh
-cargo build --release
-```
-
-`crates/hboard/build.rs` embeds `app/dist/` only if it contains an index.html
-when Cargo builds the binary. Otherwise it embeds `app/placeholder/`.
-`/` always redirects to `/app/`. A placeholder build serves a minimal page there that
-says the app was not built.
-On a running daemon, `hboard status --json` or `GET /v1/status` shows
-`app.source` and the bundle hash. The built UI reports `dist`. For development,
-`HBOARD_APP_DIR=<folder>` serves that folder on each request and reports `dir`.
-The folder must contain an index.html. See the [app README](app/README.md).
-
-## How work flows
-
-A workflow is a YAML file. This is the shipped `coding-task`:
+Shipped `coding-task` ([`examples/hboard/workflows/coding-task.yaml`](examples/hboard/workflows/coding-task.yaml)):
 
 ```yaml
 name: coding-task
@@ -435,44 +113,175 @@ flow:
     on_exhausted: human
 ```
 
+Flow entries are `step`, `gate: human.approve`, `file` (follow-up records), and `land`. Steps, verification, loops, guards, and `gate` and `file` run today. A `land` entry parks the run as `awaiting_landing`.
+
+Guards are a fixed list evaluated by code: `spec_rows_approved`, `tests_pass`, `human.approve`, `verifier.accept`, `within_loop_limit`, `links_resolve`, `no_dependency_cycle`, `dates_ordered`, `epic_has_acceptance`, `release_content_done`, `schema_valid`, `references_resolve`, `tokens_valid`, `contrast_ok`, `no_orphan_tokens`.
+
+`tests_pass` records the builder's own test claim. Acceptance still depends on the independent verifier re-running the check.
+
+`join` takes `model_family` and `team`. `team` is a name in [`examples/hboard/teams.yaml`](examples/hboard/teams.yaml) whose `roles` list includes this role (`product` lists `planner` and `reviewer`; `implementation` lists `builder` and `reviewer`). Pass `model_family` when the model is not already in the families list. After `join`, [`claim_next`](docs/MCP_REFERENCE.md) leases eligible work for that role and team. A queued step for the same role on another team yields `no_team_match`. An empty claim is `{"step_id": null, "reason": ...}` with `blocked_by:<clause>` (for example `blocked_by:spec_rows_approved`), `no_team_match`, `awaiting_human_gate`, or `no_work`, only inside the caller's scope. A resource at capacity can return an error instead.
+
+## Usage
+
+### Set up a project
+
+```sh
+hboard init
+hboard validate
 ```
-queued -> leased -> verifying -> accepted
-                        |
-                        +-- reject --> queued   (loop count + 1)
-                        +-- too many rejects --> held for a human   (on_exhausted)
-leased -> needs_check   (lease expired or 40 minutes of silence)
+
+`hboard init` writes `.hboard/` from [`examples/hboard/`](examples/hboard/roles.yaml) (roles, teams, workflows, skills) and `~/.hboard/daemon.yaml`, without overwriting. `hboard validate` checks the project and the daemon configuration and exits non-zero on failure. Unknown keys in project files are rejected. Run it before a restart after an upgrade ([`docs/CONFIG_MIGRATION.md`](docs/CONFIG_MIGRATION.md)).
+
+A change under `.hboard/` applies when the daemon restarts. Runs already in flight keep the workflow they started with.
+
+### Start, stop, restart
+
+```sh
+hboard up
+hboard up --json
+hboard up --foreground
+hboard daemon
+hboard daemon --check
+hboard restart
+hboard stop
 ```
 
-Flow entries are `step`, `gate: human.approve`, `file` (create follow-up records) and `land`.
-Steps, verification stages, loops, guards and `gate` and `file` entries run today. A `land` entry parks
-the run as `awaiting_landing`; landing itself is still to come. The guards are a fixed list evaluated by code: `spec_rows_approved`, `tests_pass`,
-`human.approve`, `verifier.accept`, `within_loop_limit`.
+`hboard up` creates anything missing, probes the resolved URL, then attaches (`started: false`) or spawns `hboard daemon` in its own process group. Logs append to `~/.hboard/daemon.log` (mode 600). Exit codes: `0` started or attached, `1` the daemon died at start (a log tail is printed), `3` the address answers but is not this daemon, `2` a command that needs a daemon found none. After binding, the daemon writes `~/.hboard/daemon.addr` (mode 600, removed on graceful exit).
 
-Honest note on `tests_pass`: the builder reports its own test result. The engine records and checks
-that claim, but it is the independent verifier re-running the check that actually authorises acceptance.
+`hboard up` and `hboard daemon --check` print each loaded project: name, directory, and role names. An empty `projects:` list means the current directory is the project. One stderr line from `hboard up` says whether other devices can reach the daemon. With `--json`, project lines, reachability, and warnings go to stderr so stdout stays one JSON object (`url`, `pid`, `started`, `version`, `stale`).
 
-The shim exposes 10 MCP tools by default: `join`, `claim_next`, `heartbeat`, `request_approval`,
-`record_learning`, `read_item`, `list_items`, `add_fact`, `submit`, `verify`.
-`HBOARD_EXPERIMENTAL=1` adds `ask`, `answer_question`, `pass_up`, and the landing tools.
-`ask` is granted to every role. `answer_question` and `pass_up` are granted only when a role's tools list contains `coordinate`. The shipped examples do not list it. The inbox shape is `docs/N3_UI_CONTRACT.md`.
+`hboard up`, `hboard status`, and `hboard doctor` compare the running daemon's version and commit (`GET /v1/status`) with this binary. A mismatch is one stderr line that names both and says to run `hboard restart`. Exit codes of `hboard up` stay 0, 1, 2, and 3.
 
-## Configuration at a glance
+`hboard restart` proves the listener is an hboard daemon owned by the current user, sends SIGTERM, waits, then starts the way `hboard up` does. `hboard stop` uses the same proof. When nothing is listening, stop prints `hboard: no daemon is listening; stop is a no-op` and exits 0. If the process cannot be proved, both refuse and change nothing. Under a user service manager, `hboard restart` restarts through that manager.
+
+`--foreground` runs the daemon in this process (service managers, terminal logs). `hboard daemon --check` validates the config, builds the engine, and exits.
+
+### Roles, tokens, and harnesses
+
+A harness is a property of the session, not of the role. Any role can run on Claude Code or on Codex.
+
+```sh
+hboard token create --role builder --machine laptop-a
+hboard token create --role reviewer --machine laptop-b
+hboard grants builder --harness claude-code --out builder.settings.json
+hboard grants reviewer --harness codex --out reviewer.toml
+hboard mcp-config --harness claude-code
+hboard mcp-config --harness codex
+hboard enroll builder --machine laptop-a --harness claude-code
+hboard enroll reviewer --machine laptop-b --harness codex
+hboard enroll --all --machine laptop --harness claude-code
+hboard launch builder --harness claude-code
+hboard launch reviewer --harness codex
+```
+
+The token from `hboard token create` is shown once. After `hboard up`, `enroll` writes the token, the harness MCP wiring, role grants, and Stop and SessionStart hooks. The default directory is `./.hboard/harness/`. Existing custom hooks are kept. `--all` enrolls every role in the roles file, one token each.
+
+Enroll writes `~/.hboard/env/<role>.env` as shell-neutral `KEY=value` lines (file mode 600, directory mode 700). Copy the loader line enroll prints. Do not `source` the file. The loader uses fish when `$SHELL` is fish, otherwise bash and zsh. Override with `--shell bash`, `--shell zsh`, or `--shell fish`.
+
+Enroll also prints a launch command. `hboard launch` reads the private file and execs the harness with those variables on the child only. The token is not an argument and is not printed. Launch looks in `./.hboard/harness/`, not in a custom enroll `--dir`. For Codex, review new or changed commands with `/hooks` before the loop runs.
+
+`--env-file agent.env` writes the same assignments to that path (mode 600). `--json` returns `env_file` instead of a token, and no launch command. `--env-file` does not combine with `--all`. Enrolling a role and machine that already has a token exits 4 and hints `--rotate`. With `--rotate` the old token is replaced and refused on its next call. With no daemon, enroll exits 2 and says `start it with: hboard up`.
+
+`hboard token create`, `revoke`, `list`, and `rotate` call the daemon's owner routes when one answers (`POST /v1/owner/tokens`, `GET /v1/owner/tokens`, `POST /v1/owner/tokens/revoke`, `POST /v1/owner/tokens/rotate`). A role token on those routes gets `wrong_credential`. With no daemon, or with `--direct`, they use the database and emit one `{"event":"direct_db"}` line on stderr. `hboard token list` prints one line per active token: `id`, `role`, `machine`, `project`, `last_seen`. Revoked rows are omitted. The owner API JSON from `GET /v1/owner/tokens` also includes `created` and `revoked`. Never a token, never a hash.
+
+With `HBOARD_AUTOSTART=1`, `hboard mcp` starts the daemon when nothing answers at a loopback `HBOARD_URL` (`127.0.0.1`, `::1`, or `localhost`) and `~/.hboard/daemon.yaml` exists. One stderr line: `hboard: started daemon at <url>`. Stdout stays MCP.
+
+The other pairing (builder on Codex, reviewer on Claude Code):
+
+```sh
+hboard enroll builder --machine laptop-a --harness codex
+hboard enroll reviewer --machine laptop-b --harness claude-code
+hboard launch builder --harness codex
+hboard launch reviewer --harness claude-code
+```
+
+Generated files are a hint to the harness, not an OS sandbox. Claude Code evaluates deny, then ask, then allow. A builder allow of `Edit(.hboard/worktrees/builder/**)` pre-approves that glob. Other edits still prompt. A reviewer `deny` of `Edit` blocks edits in the permission dialog. The file does not set `sandbox.enabled`. Codex `sandbox_mode` is `workspace-write` for a role with `write`, and `read-only` otherwise. `workspace-write` makes the whole working directory writable. `writable_roots` only adds directories. Codex has no allow-list for the role check command. The generated file says so.
+
+Claiming the verifying step can succeed when both roles share a family. The refusal (`same_family`) is on verify.
+
+### File work
+
+A `coding-task` claims only after each cited spec row is approved. File the row, let `spec-change` run `planner.draft_spec` and `reviewer.critique`, approve the gate in the web UI, then file the task with `--cited` (see the quickstart). `hboard file` posts to `POST /v1/records` with the UI secret from `~/.hboard/ui-secret`. Role tokens are refused there. The same action is the new-item form in the app. `--url` or `HBOARD_URL` selects a daemon. When none answers, `file` exits 2 and prints `start it with: hboard up`, like `status`, `pair`, `devices`, and `enroll`.
+
+### Browser and phone
+
+On the same machine, the secret in `~/.hboard/ui-secret` logs you in. From another device, pair first.
+
+```sh
+hboard pair
+hboard pair --label phone --no-qr
+hboard devices list
+hboard devices revoke dev-1a2b3c4d
+```
+
+Host `~/.hboard/daemon.yaml` for a phone on the same tailnet:
+
+```yaml
+listen: 0.0.0.0:<port>
+listen_all_interfaces: true
+public_url: http://<tailnet-address-of-the-host>:<port>
+```
+
+Then `hboard up` (prints `public_url`) and `hboard pair` on the host. The link is valid for 5 minutes and works once. If `qrencode` is missing, stderr names `brew install qrencode` (macOS) and `apt install qrencode` (Debian or Ubuntu). The link on stdout is still the pairing link.
+
+At `public_url`, `/` opens `/app/`. On a wildcard listen, the daemon also accepts UI posts from `127.0.0.1`, `localhost`, and `[::1]` on the same port. Every non-loopback, non-tailnet peer gets `source_not_allowed` (403). Every cross-site POST gets `foreign_origin`.
+
+A pairing code's SHA-256 is stored in `~/.hboard/devices.db` (mode 600). Opening the link redirects to `/pair` and keeps the code in a short-lived cookie for that page. The confirmation form posts the code and the cookie is removed. A link with no code answers 400. A used, expired, or unknown code answers 403. Both show a notice with a link back to `/app/`. Logging in mints a device session too: the browser cookie then carries a device token, never the file secret. The file secret is accepted from loopback only. Any other peer gets `pair_required`. A device session expires after `device_idle_days` (default 90) without activity.
+
+In the app you file items, approve gates and spec changes, release or withdraw holds (reopening or withdrawing an item clears its hold), and see what needs you. `POST /v1/...` actions answer JSON. `GET /v1/needs-you` lists approvals older than `approval_reminder_hours` (default 24) first, oldest first, then newer ones, newest first. Holds stay in their previous order.
+
+### Operate
+
+```sh
+hboard --version
+hboard status
+hboard status --json
+hboard doctor
+hboard backup --project default --out backup.db
+hboard backup --all --out backup-set/
+hboard restore --project default --from backup.db
+hboard mirror status
+hboard export --project default --out export/ --since 1234
+hboard export evals --domain ops --since 2026-01-01 --include-papercuts
+hboard explain E-CLI-004
+```
+
+`hboard --version` prints `<name> <semver> (<short git sha>[-dirty], schema 21)`.
+
+`hboard status` is one screen: version, uptime, records per state, open approvals, active holds and leases, last sweeper run, database size, schema version. `--json` is the same object. Exit 0 when healthy, 2 when the daemon is unreachable.
+
+`hboard doctor` checks config, `ui-secret` and token-store permissions, listen address and tailnet advice, schema version, generated harness files against the roles file, and a placeholder bundle. Exit 0 when no check fails. Warnings alone do not fail it. Exit 2 when any check fails. If `public_url` is not loopback but the daemon is bound to loopback only, or the running bind differs from `~/.hboard/daemon.yaml`, the warning names `hboard restart`. A configured port of 0 is not a bind mismatch.
+
+`status`, `backup`, `restore`, `doctor`, and `export` are owner operations. They use `~/.hboard/ui-secret` or the local daemon home, never a role token.
+
+`hboard backup` is a consistent copy (`VACUUM INTO`). `--all` snapshots every configured store without migrating. `hboard restore` refuses a database a running daemon holds, a newer schema, or a corrupt file. Schema upgrades are one-way. Before a new binary touches an existing database:
+
+```sh
+hboard backup --project default --out before-upgrade.db
+```
+
+`hboard mirror status` prints each backup target. `hboard mirror run` snapshots now. `hboard mirror verify` restores the newest set into a temporary directory and checks it.
+
+`hboard export` writes NDJSON (events, records, steps, verdicts, approvals, facts, sessions, runs) plus `manifest.json` with hashes, row counts, and schema version. Drop `--since` for a full export. `hboard export evals` writes verifier rejections and owner declines for projects that define the domain, in project-name order, as JSON lines on stdout. Redirect with `> evals.ndjson`. `--since` is midnight UTC on that date. Omit `--include-papercuts` for rejections only. If no configured project defines the domain, the command errors. If the domain has no matching examples, stdout is empty and stderr says so.
+
+## Advanced
+
+### Configuration
 
 | Where | What |
 | --- | --- |
-| `<repo>/.hboard/roles.yaml` | Roles, their tools, check command, `independent_of`, model families |
-| `<repo>/.hboard/teams.yaml` | Which roles and workflows belong to a team |
-| `<repo>/.hboard/workflows/*.yaml` | The flows |
-| `<repo>/.hboard/skills/` | The instructions each role's session follows |
-| `~/.hboard/daemon.yaml` | Listen address (loopback/tailnet only, else refused), `public_url`, `listen_all_interfaces`, projects, lease and inactivity limits |
-| `HBOARD_TOKEN`, `HBOARD_URL` | Used by the shim: the role token and the daemon address |
-| `HBOARD_PROJECT` | Project the shim talks to (sent as `X-HBoard-Project`) |
-| `HBOARD_AUTOSTART=1` | `hboard mcp` starts the daemon itself when a loopback URL has no answer |
-| `HBOARD_TRACE=<path>` | Log shim methods and protocol versions only (mode 0600, no arguments, no token) |
-| `HBOARD_APP_DIR=<folder>` | Serve this folder under `/app/` instead of the embedded bundle (must contain `index.html`) |
+| `<repo>/.hboard/roles.yaml` | Roles, tools, check command, `independent_of`, model families |
+| `<repo>/.hboard/teams.yaml` | Roles and workflows on a team |
+| `<repo>/.hboard/workflows/*.yaml` | Flows |
+| `<repo>/.hboard/skills/` | Instructions each session follows |
+| `~/.hboard/daemon.yaml` | Bind address, projects, leases, limits, backup mirror |
+| `~/.hboard/runner.yaml` | Owner-local runner (`hboard-runner`) |
+| `~/.hboard/ui-secret` | Web UI login secret (loopback) |
+| `~/.hboard/tokens.db` | Hashed role tokens |
+| `~/.hboard/devices.db` | Paired devices |
+| `~/.hboard/env/<role>.env` | Mode 600 env for `hboard launch` |
 
-`hboard init` writes the [shipped block-format roles](examples/hboard/roles.yaml).
-For example, a planner can declare its tools and record access like this:
+`hboard init` writes the [shipped roles](examples/hboard/roles.yaml). A planner in that shape:
 
 ```yaml
 roles:
@@ -485,123 +294,196 @@ roles:
     check: "hboard validate"
 ```
 
-Run `hboard validate` before restarting after a configuration change or upgrade.
-See the [configuration migration notes](docs/CONFIG_MIGRATION.md) for unknown keys.
+`~/.hboard/daemon.yaml` keys (unknown keys are refused):
 
-A change to `.hboard/` takes effect when the daemon restarts, and runs already in flight keep the
-workflow they started with.
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `listen` | `127.0.0.1:7878` | `host:port` |
+| `projects` | empty | Hosted projects. Empty means the current directory |
+| `roles_library` | unset | Shared roles directory |
+| `lease_build_minutes` | 120 | Builder lease |
+| `lease_review_minutes` | 30 | Other leases |
+| `inactivity_minutes` | 40 | Silence before `needs_check` |
+| `max_leased_per_harness` | 2 | Leases one harness may hold |
+| `approval_reminder_hours` | 24 | Age before a reminder |
+| `token_store` | `~/.hboard/tokens.db` | Token database |
+| `limits` | see code | Rate and size limits |
+| `shutdown_grace_seconds` | 10 | Drain on SIGTERM or SIGINT |
+| `public_url` | unset | `http` or `https` origin, host only |
+| `listen_all_interfaces` | false | Allow `0.0.0.0` or `::` |
+| `device_idle_days` | 90 | Idle device session lifetime. Must be >= 1 |
+| `sweep_interval_secs` | 60 | Sweeper period |
+| `adapters` | empty | Named content adapters; sqlite is used when omitted |
+| `backup` | empty targets | Scheduled backup mirror |
 
-## Developer guide
+| Variable | Use |
+| --- | --- |
+| `HBOARD_TOKEN` | Role token for the shim |
+| `HBOARD_URL` | Daemon base URL |
+| `HBOARD_PROJECT` | Project the shim talks to (`X-HBoard-Project`) |
+| `HBOARD_AUTOSTART=1` | Shim starts a daemon for an unanswered loopback URL |
+| `HBOARD_TRACE=<path>` | Shim method and protocol log only (mode 0600; no arguments, no token) |
+| `HBOARD_APP_DIR=<folder>` | Serve this folder at `/app/` (must contain `index.html`) |
+| `HBOARD_EXPERIMENTAL=1` | List experimental MCP tools |
+| `HBOARD_FAILPOINT=<name>` | Crash-test injection. Present only in a binary built with `--features failpoints` |
+
+### Validate, error lines, explain
+
+Failed commands print one stderr line:
+
+```text
+<path>: <CODE>: <message> -> <next>
+```
+
+A `-` means no path applies. Families: `E-CFG` (configuration), `E-CLI` (the command line and local files), `E-MCP` (shim credential file), `E-RUN` (daemon bind and the owner-local runner). The full table is [`docs/CONFIG_ERRORS.md`](docs/CONFIG_ERRORS.md). Look one code up with `hboard explain` (the embedded reference; the argument is a code such as `E-CFG-043` or `E-RUN-007`). The format decision is [DN-373](docs/DECISIONS.md#dn-373--one-cli-error-line).
+
+### URLs, ports, reachability
+
+Commands that take `--url` (`status`, `file`, `pair`, `devices`, `questions`, `usage`, `validator-metrics`) resolve the daemon as `--url`, then `HBOARD_URL`, then `daemon.addr` if that address answers, then `listen` from `~/.hboard/daemon.yaml`, then `http://127.0.0.1:7878`.
+
+`up`, `enroll`, and `token` have no `--url`. They resolve `HBOARD_URL`, then `daemon.addr` if that address answers, then `listen` from `~/.hboard/daemon.yaml`, then `http://127.0.0.1:7878`.
+
+Use the URL `hboard up` prints, or set `HBOARD_URL`. A fresh `hboard init`, and `hboard up` when `~/.hboard/daemon.yaml` is missing, bind `127.0.0.1:0` and write that free port into `listen`. `http://127.0.0.1:7878` is only the last fallback above, and the `listen` default in the table when that key is omitted.
+
+The daemon binds to `127.0.0.1` by default. Put it on a tailnet and set `listen` yourself. Do not expose it to the internet. A wildcard `listen` (`0.0.0.0` or `::`) needs `listen_all_interfaces: true`. `hboard up` never prints `http://0.0.0.0:...`. With no `public_url` it prints a next line asking you to set `public_url` to the address other devices use. `hboard doctor` warns about the same. Non-loopback, non-tailnet peers are refused before use (`100.64.0.0/10` and `fd7a:115c:a1e0::/48` are the tailnet ranges). Five failed logins from one address within a minute get `429`. An `https` `public_url` sets `Secure` on the UI cookie, and that host is accepted by the Origin check.
+
+### Runners and agents
+
+`hboard-runner` is the owner-local session runner. `hboard runner run` drives configured sessions until stopped. `hboard runner stop` writes a persistent stop marker. After the runner has exited, `hboard runner resume` clears that marker and launches nothing. It is safe to repeat. Start again with `hboard runner run`. Recovery notes: [DN-374](docs/DECISIONS.md#dn-374--runner-stop-diagnostics-and-submit-permissions).
+
+When you start an agent and it connects through the MCP shim, it uses `attach`, the built-in session adapter. Further adapters are described in [`docs/plans/11-session-adapters.md`](docs/plans/11-session-adapters.md).
+
+Owner guides (install HBoard first):
+
+- OpenCode, pinned install, spend and limit controls: [`docs/OPENCODE_GETTING_STARTED.md`](docs/OPENCODE_GETTING_STARTED.md)
+- T3 Code and Cursor: [`docs/T3_GETTING_STARTED.md`](docs/T3_GETTING_STARTED.md)
+- ACP agents such as `opencode acp`: [`docs/ACP_GETTING_STARTED.md`](docs/ACP_GETTING_STARTED.md)
+
+`agent_token_env` is a field of the ACP role under `projects.<project>.<role>` in `~/.hboard/runner.yaml`. It names the environment variable that holds the enrolled token. The runner does not mint tokens; enroll one with `hboard enroll`. A missing field or an empty variable stops the session with `E-RUN-149` (`hboard explain E-RUN-149`). The complete runner.yaml example is in [`docs/ACP_GETTING_STARTED.md`](docs/ACP_GETTING_STARTED.md).
+
+Runner error codes (`E-RUN-*`), including OpenCode `max_seconds` and `daily_tokens` and ACP limits, are in [`docs/CONFIG_ERRORS.md`](docs/CONFIG_ERRORS.md). An unconfigured runner names `~/.hboard/runner.yaml` and `hboard explain E-RUN-001`.
+
+### MCP tools
+
+Default tools (no `HBOARD_EXPERIMENTAL`): `join`, `claim_next`, `heartbeat`, `request_approval`, `record_learning`, `report_papercut`, `read_item`, `list_items`, `add_fact`, `submit`, `verify`, `propose_document`.
+
+`HBOARD_EXPERIMENTAL=1` also lists `ask`, `answer_question`, `pass_up`, `landing_acquire`, `landing_record`, `peek_work`, `wait_for_work`. `ask` is granted to every role. `answer_question` and `pass_up` need `coordinate` on the role. The shipped examples do not list it. Arguments and results: [`docs/MCP_REFERENCE.md`](docs/MCP_REFERENCE.md).
+
+### Failpoints
+
+Crash tests inject a named failpoint and kill the process mid-write. Build with the Cargo feature `failpoints` and set `HBOARD_FAILPOINT`. A production binary has no failpoint path. The gate builds that feature. See `bash scripts/verify.sh`.
+
+### Doctor
+
+`hboard doctor` is the local health check described under Operate. `--json` prints the checks as a JSON array. `--project <name>` limits the check to one project from `~/.hboard/daemon.yaml`.
+
+### Packaging
+
+`bash scripts/release.sh` (or `fish scripts/release.fish`) builds the UI (`bash app/scripts/setup.sh`, then `bash app/scripts/build.sh`), then both release binaries. It stops if `app/dist/index.html` is missing or the binary still embeds the placeholder. The archive lands in `dist-release/` (gitignored).
+
+`bash scripts/install.sh --project-dir <repo> <release-dir-or.tar.gz>` (or `fish scripts/install.fish` with the same arguments) checks `SHA256SUMS`, installs matching `hboard` and `hboard-runner` side by side in `~/.local/bin` unless you pass `--prefix`, and installs a user-level service for the daemon only. Both `--project-dir` (the service working directory) and the release argument (an unpacked release directory or a `.tar.gz`) are required. Uninstall (`bash scripts/uninstall.sh` or `fish scripts/uninstall.fish`) removes both executables and leaves `~/.hboard`, including runner configuration, untouched. The scripts do not use sudo or the network. Publishing stays an owner action ([`docs/RELEASE.md`](docs/RELEASE.md)).
+
+Service files: `packaging/hboard.service` and `packaging/dev.hboard.daemon.plist`.
+
+To rebuild an existing user-level install from this checkout, run `bash scripts/rebuild.sh --dry-run` first. `--sandbox` is a disposable rehearsal. Replacement, backup retention, and rollback: [`docs/RELEASE.md`](docs/RELEASE.md#rebuild-a-local-install).
+
+For a local UI-embedded binary without the release scripts:
+
+```sh
+bash app/scripts/setup.sh
+bash app/scripts/build.sh
+cargo build --release
+```
+
+`crates/hboard/build.rs` embeds `app/dist/` when it contains `index.html`, otherwise `app/placeholder/`. `/` always redirects to `/app/`. On a running daemon, `hboard status --json` or `GET /v1/status` shows `app.source` and the bundle hash. The built UI reports `dist`. `HBOARD_APP_DIR` reports `dir`.
+
+### Security
+
+Role tokens are stored hashed. Approvals need the web UI cookie. Role tokens are refused there. The daemon binds to loopback by default and refuses a non-loopback, non-tailnet `listen` unless `listen_all_interfaces: true`. UI and owner routes answer `403 source_not_allowed` outside loopback and the tailnet ranges. Agent sessions run commands with your rights. HBoard coordinates agents and is not a sandbox. Claude Code permissions are a dialog. Codex `workspace-write` can write the whole working directory. `hboard enroll` writes the role token to `~/.hboard/env/<role>.env` (mode 600). Any same-user process can read that file. The token is not placed in harness files, argv, logs, or the process argument list. Threat model: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md).
+
+### Troubleshooting
+
+| Symptom | What to run |
+| --- | --- |
+| Command says start the daemon | `hboard up` |
+| Address answers but is not this daemon (`up` exits 3) | Check `HBOARD_URL` and `listen` |
+| Version or commit mismatch | `hboard restart` |
+| Placeholder page at `/app/` | `bash app/scripts/build.sh`, then rebuild the binary |
+| Config rejected | `hboard validate`, then `hboard explain <CODE>` |
+| Phone cannot open the UI | Set `public_url` and `listen_all_interfaces`, then `hboard pair` |
+| `same_family` on verify | Enroll the reviewer on the other model family |
+| Enroll exits 4 | `hboard enroll <role> --machine <machine> --rotate` |
+| Runner will not start after a stop | `hboard runner resume`, then `hboard runner run` |
+| ACP session stops with `E-RUN-149` | `hboard explain E-RUN-149` |
+| Unsure the install is healthy | `hboard doctor` |
+| About to upgrade the schema | `hboard backup --project default --out before-upgrade.db` |
+
+## Development and testing
 
 ```sh
 cargo build --workspace
-cargo test --workspace          # run it a few times; tests are meant to be deterministic
-cargo fmt --check
+cargo test --workspace
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-bash scripts/verify.sh          # the full gate (tests + failpoint pass + lint + dependency rules + probes)
-bash scripts/e2e.sh             # the E2E reality scenarios; slow tests run here with --include-ignored
-bash app/scripts/ui-verify.sh   # the UI gate: type check, lint and unit tests of the app
-bash app/scripts/e2e-ui.sh layout   # checks in a real Chrome (also: world, decisions, faults, live, sessions, ...)
+bash scripts/verify.sh
+bash scripts/e2e.sh
+bash app/scripts/ui-verify.sh
+bash app/scripts/e2e-ui.sh layout
 ```
 
-`app/scripts/e2e-ui.sh` needs `HBOARD_BIN` (a binary built with the UI), `BUN` (the pinned Bun) and
-`CHROME`, and the `sqlite3` command line tool. See [app/README.md](app/README.md).
+`bash scripts/verify.sh` is the full gate: tests, the failpoints build, clippy, dependency rules, and a daemon probe. `bash scripts/e2e.sh` runs the end-to-end scenarios. Ignored tests run there. `bash app/scripts/ui-verify.sh` type-checks, lints, and unit-tests the app. `app/scripts/e2e-ui.sh` needs `HBOARD_BIN` (a binary built with the UI), `BUN`, `CHROME`, and `sqlite3`. Scenarios include `layout`, `world`, `decisions`, `faults`, `live`, and `sessions`. See [`app/README.md`](app/README.md).
 
-The E2E runner reports temporary entries left by each test file in an isolated
-temp directory. The default volume run measures inbox latency at 5,000 pending
-approvals and keeps the debug p95 budget at 200 ms. Each approval `created_at`
-is parsed once (DN-91). To measure 500 pending approvals, run
-`HBOARD_E3_PENDING=500 cargo test -p hboard --test e2e_volume -- --ignored --nocapture`.
+The quality gate for agents working in this repo is [`AGENTS.md`](AGENTS.md).
+
+No GitHub CI: these checks are run by hand before pushing.
+
+The E2E runner reports temporary entries left by each test file. The default volume run measures inbox latency at 5,000 pending approvals and keeps the debug p95 budget at 200 ms. To measure 500 pending approvals: `HBOARD_E3_PENDING=500 cargo test -p hboard --test e2e_volume -- --ignored --nocapture`.
 
 ### Layout
 
 ```
 crates/
-  hboard-core/     engine, domain types, the Store trait, config + validator, guards, leases, cron, clock
-  hboard-sqlite/   the SQLite adapter (the only crate that uses rusqlite)
-  hboard-mcp/      the stdio MCP shim and its tool table (also a standalone `hboard-mcp` binary)
-  hboard/          the `hboard` binary: CLI, grants, daemon (HTTP API, pairing and login pages, embedded app)
-app/               the web app (Exact framework), its scripts, tests and docs (`app/docs/`)
-examples/hboard/   the files `hboard init` copies
-docs/              architecture, conformance, decisions, known gaps, backlog, field test
-scripts/           demo and shim probe, each in fish and bash
+  hboard-core/     engine, domain types, Store, config, guards, leases, clock
+  hboard-sqlite/   SQLite adapter (the only crate that uses rusqlite)
+  hboard-mcp/      stdio MCP shim and tool table (also a standalone binary)
+  hboard/          hboard binary: CLI, grants, daemon, pairing, embedded app
+app/               web app, scripts, tests, app/docs/
+examples/hboard/   files hboard init copies
+docs/              architecture, conformance, decisions, gaps, backlog
+scripts/           verify, e2e, demo, release, install (fish and bash)
+packaging/         user service files
 ```
 
-### Rules of the codebase
+### Rules
 
-- `hboard-core` is synchronous and knows nothing about HTTP, MCP or SQLite.
-- `hboard-mcp` depends on no other HBoard crate, and only `hboard-sqlite` depends on rusqlite.
-  Check with `cargo tree -p hboard-mcp` and `cargo tree -i rusqlite`.
-- Time comes from an injectable clock, and tests use a fake one. No test depends on wall-clock time,
-  a fixed port or a fixed path.
-- Fewer dependencies is better: every new one gets a line in `docs/DEPENDENCIES.md`.
-- No `unwrap` or `expect` in non-test code (denied by lint).
-- Every change updates the matching rows of `docs/CONFORMANCE.md` and `docs/TEST_MATRIX.md`.
-- No GitHub CI: the checks above are run by hand before pushing.
+- `hboard-core` is synchronous and does not depend on HTTP, MCP, or SQLite.
+- `hboard-mcp` depends on no other HBoard crate. Only `hboard-sqlite` depends on rusqlite. Check with `cargo tree -p hboard-mcp` and `cargo tree -i rusqlite`.
+- Time comes from an injectable clock. Tests use a fake one. No test depends on wall-clock time, a fixed port, or a fixed path.
+- Every new dependency gets a line in [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md).
+- No `unwrap` or `expect` in non-test code.
+- Every change updates the matching rows of [`docs/CONFORMANCE.md`](docs/CONFORMANCE.md) and [`docs/TEST_MATRIX.md`](docs/TEST_MATRIX.md).
+- Another storage adapter implements `Store` from `hboard-core` and passes the conformance suite on the `testing` feature unchanged.
 
-### Adding a storage adapter
+### Docs map
 
-Implement `Store` from `hboard-core` and run the conformance suite exposed by the `testing` feature.
-An adapter must pass it unchanged.
-
-### Where to read next
-
-See the [public documentation index](docs/README.md) for a suggested reading order.
+Reading order: [`docs/README.md`](docs/README.md).
 
 | File | Why |
 | --- | --- |
-| `docs/ARCHITECTURE.md` | Processes, step lifecycle, guards, crate graph |
-| `docs/CONFORMANCE.md` | What is covered, partial or experimental, by test name |
-| `docs/DECISIONS.md` | Design choices and their reasons |
-| `docs/KNOWN_GAPS.md` | Findings and open gaps |
-| `docs/BACKLOG.md` | Planned work that is not started |
-| `docs/ROADMAP.md` | Order of work, and the plans for settings, agents, project management and product documents |
-| `docs/THREAT_MODEL.md` | What the daemon defends against, and what it does not |
-| `app/README.md` | Building, serving and testing the web app |
-| `docs/FIELD_TEST.md` | The checklist for the first real two-machine run |
-| `docs/DOGFOOD.md` | Running HBoard's own work through HBoard |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Processes, lifecycle, guards, crate graph |
+| [`docs/CONFORMANCE.md`](docs/CONFORMANCE.md) | What is covered, by test name |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Design choices |
+| [`docs/KNOWN_GAPS.md`](docs/KNOWN_GAPS.md) | Open gaps |
+| [`docs/BACKLOG.md`](docs/BACKLOG.md) | Planned work |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Order of work |
+| [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) | What the daemon defends against |
+| [`docs/CONFIG_ERRORS.md`](docs/CONFIG_ERRORS.md) | Stable error codes |
+| [`docs/MCP_REFERENCE.md`](docs/MCP_REFERENCE.md) | MCP tools |
+| [`docs/FIELD_TEST.md`](docs/FIELD_TEST.md) | First real two-machine run |
+| [`docs/DOGFOOD.md`](docs/DOGFOOD.md) | Running this repo's work through HBoard |
+| [`app/README.md`](app/README.md) | Building and testing the web app |
 
-## Working with agents
-
-HBoard is itself built by coding agents (a Rust agent and a UI agent) that a reviewer checks.
-The standing rules, also recorded in `docs/DECISIONS.md`:
-
-- Verify claims independently: run `bash scripts/verify.sh` and probe a real daemon; do not
-  trust a report.
-- No GitHub CI. The Rust agent pushes to `main` after the gate passes. The UI agent pushes
-  only its own `ui/<name>` branch, and a UI branch is merged to `main` on the owner's go.
-- Never stop or kill a process you did not start, and keep tests hermetic: no fixed port, no
-  fixed path, no dependence on a daemon already running on the machine.
-- Back up the database before a schema migration; migrations do not go back.
-- Every change updates `docs/CONFORMANCE.md` and `docs/TEST_MATRIX.md`; known gaps go to
-  `docs/KNOWN_GAPS.md`, ideas to `docs/BACKLOG.md`.
-
-See also `AGENTS.md` for the Rust quality gate.
-
-## Security in one paragraph
-
-Role tokens are stored hashed. Approvals need the web UI secret cookie, and role tokens are refused
-there. The daemon binds to loopback by default and refuses any non-loopback, non-tailnet `listen`
-before binding unless you set `listen_all_interfaces: true`; every UI and owner route also checks the
-caller's real address and answers `403 source_not_allowed` outside loopback and the tailnet ranges
-(`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), and five failed logins from one address within a minute get
-`429`. If the daemon is reached under a tailnet name, set `public_url` in `~/.hboard/daemon.yaml` so
-the Origin check accepts that host (and the cookie gets `Secure` when it is `https`). Agent sessions
-run commands with your rights, so HBoard coordinates agents and is **not a sandbox**; the permission
-files it generates narrow what a harness will try, nothing more. Claude Code permissions are a
-dialog, not an OS boundary. Codex `workspace-write` can write the whole working directory.
-`hboard enroll` writes the role token to `~/.hboard/env/<role>.env` (mode 600) for `hboard launch`.
-That store is proposed in DN-50 and is not an accepted control. Any same-user process can read it.
-The token is not placed in the harness files, in argv, in logs, or in the process argument list.
-
-## Roadmap
-
-Filing (the app and `hboard file`), hardening (crash tests, backup and restore, `hboard doctor`,
-limits, export, token lifecycle) and the first features (M5 pins, `after` ordering, shared
-resources with capacity) are built; see `docs/CONFORMANCE.md`. Next: the first real two-machine
-field test (`docs/FIELD_TEST.md`), then questions up a chain, landing on the exact tree, live
-notifications, capability tiers, workflow templates and stats. `docs/BACKLOG.md` holds the written
-specifications (N3, N6, N7, N9, N13); the other items have no specification yet.
+Filing, crash tests, backup and restore, `hboard doctor`, limits, export, and token lifecycle are built ([`docs/CONFORMANCE.md`](docs/CONFORMANCE.md)). Next is the field test, then the items in [`docs/BACKLOG.md`](docs/BACKLOG.md).
 
 ## Licence
 
