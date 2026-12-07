@@ -88,6 +88,7 @@ struct Daemon {
     ui_secret: String,
     state: Arc<ApiState>,
     requests: RequestLog,
+    restart_listener: Option<std::net::TcpListener>,
     shutdown: tokio::sync::oneshot::Sender<()>,
     server: tokio::task::JoinHandle<()>,
 }
@@ -156,9 +157,16 @@ async fn http_queue_wakes_revokes_and_only_reads_queue() {
     daemon.shutdown.send(()).unwrap();
     daemon.server.await.unwrap();
     let (source, key) = assert_no_work(source, key, false).await;
-    let listener = tokio::net::TcpListener::bind(&daemon.state.own_addr)
-        .await
-        .unwrap();
+    assert_eq!(
+        std::net::TcpListener::bind(&daemon.state.own_addr)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::AddrInUse,
+        "the daemon's address must stay reserved during shutdown",
+    );
+    let listener = daemon.restart_listener.take().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
     let (shutdown, stop) = tokio::sync::oneshot::channel();
     daemon.shutdown = shutdown;
     daemon.server = serve(
@@ -1890,6 +1898,10 @@ async fn start_projects(three: bool) -> Daemon {
     let ui_secret = "test-ui-secret".to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let listener = listener.into_std().unwrap();
+    // Keep the same socket bound when the serving task drops its handle.
+    let restart_listener = listener.try_clone().unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
     let state = ApiState {
         engine: std::sync::Arc::<hboard_core::engine::Engine>::clone(
             engines.first().expect("in range"),
@@ -1933,6 +1945,7 @@ async fn start_projects(three: bool) -> Daemon {
         ui_secret,
         state,
         requests,
+        restart_listener: Some(restart_listener),
         shutdown,
         server,
     }
