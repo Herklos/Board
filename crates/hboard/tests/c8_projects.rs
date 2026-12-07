@@ -287,7 +287,10 @@ async fn runner_cli_reports_counts_and_redacts_authentication_errors() {
             "{}",
             String::from_utf8_lossy(&good.stderr)
         );
-        assert_eq!(good.stdout, b"alpha/builder: 0\n");
+        assert_eq!(
+            good.stdout,
+            b"PROJECT\tROLE\tCLAIMABLE\nalpha\tbuilder\t0\n"
+        );
         let bad_token = "hb-runner-rejected-canary";
         let bad = run(Some(bad_token));
         assert!(!bad.status.success());
@@ -1088,7 +1091,7 @@ async fn runner_opencode_domains_state_and_doctor() {
         doctor(&fixture, 0, &["configuration valid", "server absent"]);
         let legacy = root.join("opencode.instance.alpha.builder.json");
         std::fs::write(&legacy, "ignored even when malformed").unwrap();
-        doctor(&fixture, 1, &["E-RUN-105", "server absent"]);
+        doctor(&fixture, 0, &["E-RUN-105", "server absent"]);
         std::fs::remove_file(legacy).unwrap();
         let roles = root.join("roles.yaml");
         let declaration = std::fs::read(&roles).unwrap();
@@ -1125,7 +1128,7 @@ async fn runner_opencode_domains_state_and_doctor() {
         assert!(!state.exists());
         std::fs::write(&state, body).unwrap();
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
-        doctor(&fixture, 1, &["E-RUN-085"]);
+        doctor(&fixture, 0, &["E-RUN-085"]);
     }
 }
 

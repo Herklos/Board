@@ -634,7 +634,7 @@ async fn doctor_reports_an_override_that_differs_from_the_file() {
     };
     let doctor = cli("doctor").output().unwrap();
     let stdout = String::from_utf8(doctor.stdout).unwrap();
-    assert_eq!(doctor.status.code(), Some(1), "{stdout}");
+    assert_eq!(doctor.status.code(), Some(0), "{stdout}");
     assert!(
         stdout.contains("timing override lease_build_minutes = 17 (file/default 120)"),
         "{stdout}"

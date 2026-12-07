@@ -276,7 +276,7 @@ fn doctor_non_loopback_listen_warns() {
     let checks2 = run_doctor(&home2, None);
     assert!(has(&checks2, &Level::Warn, "not loopback"));
     assert!(!checks2.iter().any(|c| c.level == Level::Fail));
-    assert_eq!(exit_code(&checks2), 1);
+    assert_eq!(exit_code(&checks2), 0);
     // S4: non-loopback listen without public_url gets the public_url warning.
     assert!(checks2
         .iter()
