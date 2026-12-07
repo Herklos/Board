@@ -147,6 +147,7 @@ set `public_url` to the address other devices use; `hboard doctor` warns about t
 `hboard up` and `hboard daemon --check` print each project they load: its name, its directory, and its role names. When `projects:` is empty, the line says the current directory is the project. Human `hboard up` prints that after the URL line. With `--json`, project lines, reachability, and warnings go to stderr, so stdout stays one JSON object.
 
 `hboard up`, `hboard status`, and `hboard doctor` compare the running daemon's version and commit (`GET /v1/status`) with this binary. When they differ, one stderr line names both and says to run `hboard restart`. Exit codes of `hboard up` stay 0, 1, 2, and 3.
+`hboard doctor` exits 0 when no check fails (warnings alone do not fail it), and 2 when any check fails.
 
 One stderr line says whether other devices can reach the daemon (listen address and `public_url`). If `public_url` is not a loopback address but the daemon is bound to loopback only, or the running daemon is bound differently from `~/.hboard/daemon.yaml`, the warning names `hboard restart`. A configured port of 0 is not a bind mismatch.
 
