@@ -355,6 +355,12 @@ Owner guides (install HBoard first):
 - T3 Code and Cursor: [`docs/T3_GETTING_STARTED.md`](docs/T3_GETTING_STARTED.md)
 - ACP agents such as `opencode acp`: [`docs/ACP_GETTING_STARTED.md`](docs/ACP_GETTING_STARTED.md)
 
+An ACP role reads its enrolled role token from the environment variable named by `agent_token_env`. The runner does not mint tokens; enroll one with `hboard enroll`. A missing field or an empty variable stops the session with `E-RUN-149` (`hboard explain E-RUN-149`).
+
+```yaml
+agent_token_env: HBOARD_ROLE_TOKEN
+```
+
 Runner error codes (`E-RUN-*`), including OpenCode `max_seconds` and `daily_tokens` and ACP limits, are in [`docs/CONFIG_ERRORS.md`](docs/CONFIG_ERRORS.md). An unconfigured runner names `~/.hboard/runner.yaml` and `hboard explain E-RUN-001`.
 
 ### MCP tools
@@ -408,6 +414,7 @@ Role tokens are stored hashed. Approvals need the web UI cookie. Role tokens are
 | `same_family` on verify | Enroll the reviewer on the other model family |
 | Enroll exits 4 | `hboard enroll <role> --machine <machine> --rotate` |
 | Runner will not start after a stop | `hboard runner resume`, then `hboard runner run` |
+| ACP session stops with `E-RUN-149` | `hboard explain E-RUN-149` |
 | Unsure the install is healthy | `hboard doctor` |
 | About to upgrade the schema | `hboard backup --project default --out before-upgrade.db` |
 
