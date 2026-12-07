@@ -43,7 +43,9 @@ hboard validate
 hboard up
 ```
 
-Open the printed URL (loopback default `http://127.0.0.1:7878/`, which redirects to `/app/`). Log in with `~/.hboard/ui-secret`. File a spec row, approve it in the UI, then file the task that cites it:
+Open the URL `hboard up` prints (`/` redirects to `/app/`), or set `HBOARD_URL` to that address. `hboard init`, and `hboard up` when `~/.hboard/daemon.yaml` is missing, write a free loopback port into that file. Log in with `~/.hboard/ui-secret`.
+
+File a spec row. Shipped `spec-change` runs `planner.draft_spec`, then `reviewer.critique`, then `gate: human.approve`. A planner session on team `product` drafts it and a reviewer on that team checks it. The approval then appears in the web UI. Only after that approval can a `coding-task` that cites the row be claimed:
 
 ```sh
 hboard file --kind spec_row --title 'Ping response' --criterion '[test] GET /ping returns 200' --workflow spec-change
@@ -95,7 +97,7 @@ queued -> leased -> verifying -> accepted
 leased -> needs_check
 ```
 
-A reject returns the step to `queued` and increments the loop count. Exhausting `max_loops` holds the run for a human (`on_exhausted`). A lease that expires, or 40 minutes of silence (`inactivity_minutes`, default 40), moves the step to `needs_check`.
+A reject returns the step to `queued` and increments the loop count. Exhausting `max_loops` applies `on_exhausted`: `human` holds the run for a person; `fail` fails it. A lease that expires, or 40 minutes of silence (`inactivity_minutes`, default 40), moves the step to `needs_check`.
 
 Shipped `coding-task` ([`examples/hboard/workflows/coding-task.yaml`](examples/hboard/workflows/coding-task.yaml)):
 
@@ -117,7 +119,7 @@ Guards are a fixed list evaluated by code: `spec_rows_approved`, `tests_pass`, `
 
 `tests_pass` records the builder's own test claim. Acceptance still depends on the independent verifier re-running the check.
 
-After `join`, [`claim_next`](docs/MCP_REFERENCE.md) leases eligible work. An empty claim is `{"step_id": null, "reason": ...}` with `blocked_by:<clause>` (for example `blocked_by:spec_rows_approved`), `no_team_match`, `awaiting_human_gate`, or `no_work`, only inside the caller's scope. A resource at capacity can return an error instead.
+`join` takes `model_family` and `team`. `team` is a name in [`examples/hboard/teams.yaml`](examples/hboard/teams.yaml) whose `roles` list includes this role (`product` lists `planner` and `reviewer`; `implementation` lists `builder` and `reviewer`). Pass `model_family` when the model is not already in the families list. After `join`, [`claim_next`](docs/MCP_REFERENCE.md) leases eligible work for that role and team. A queued step for the same role on another team yields `no_team_match`. An empty claim is `{"step_id": null, "reason": ...}` with `blocked_by:<clause>` (for example `blocked_by:spec_rows_approved`), `no_team_match`, `awaiting_human_gate`, or `no_work`, only inside the caller's scope. A resource at capacity can return an error instead.
 
 ## Usage
 
@@ -199,7 +201,7 @@ Claiming the verifying step can succeed when both roles share a family. The refu
 
 ### File work
 
-A `coding-task` claims only after each cited spec row is approved. File the row, approve it in the web UI, then file the task with `--cited` (see the quickstart). `hboard file` posts to `POST /v1/records` with the UI secret from `~/.hboard/ui-secret`. Role tokens are refused there. The same action is the new-item form in the app. `--url` or `HBOARD_URL` selects a daemon. When none answers, `file` exits 2 and prints `start it with: hboard up`, like `status`, `pair`, `devices`, and `enroll`.
+A `coding-task` claims only after each cited spec row is approved. File the row, let `spec-change` run `planner.draft_spec` and `reviewer.critique`, approve the gate in the web UI, then file the task with `--cited` (see the quickstart). `hboard file` posts to `POST /v1/records` with the UI secret from `~/.hboard/ui-secret`. Role tokens are refused there. The same action is the new-item form in the app. `--url` or `HBOARD_URL` selects a daemon. When none answers, `file` exits 2 and prints `start it with: hboard up`, like `status`, `pair`, `devices`, and `enroll`.
 
 ### Browser and phone
 
@@ -215,9 +217,9 @@ hboard devices revoke dev-1a2b3c4d
 Host `~/.hboard/daemon.yaml` for a phone on the same tailnet:
 
 ```yaml
-listen: 0.0.0.0:7878
+listen: 0.0.0.0:<port>
 listen_all_interfaces: true
-public_url: http://<tailnet-address-of-the-host>:7878
+public_url: http://<tailnet-address-of-the-host>:<port>
 ```
 
 Then `hboard up` (prints `public_url`) and `hboard pair` on the host. The link is valid for 5 minutes and works once. If `qrencode` is missing, stderr names `brew install qrencode` (macOS) and `apt install qrencode` (Debian or Ubuntu). The link on stdout is still the pairing link.
@@ -244,7 +246,7 @@ hboard export evals --domain ops --since 2026-01-01 --include-papercuts
 hboard explain E-CLI-004
 ```
 
-`hboard --version` prints name, semver, short git sha, and schema version.
+`hboard --version` prints `<name> <semver> (<short git sha>[-dirty], schema 21)`.
 
 `hboard status` is one screen: version, uptime, records per state, open approvals, active holds and leases, last sweeper run, database size, schema version. `--json` is the same object. Exit 0 when healthy, 2 when the daemon is unreachable.
 
@@ -311,7 +313,7 @@ roles:
 | `listen_all_interfaces` | false | Allow `0.0.0.0` or `::` |
 | `device_idle_days` | 90 | Idle device session lifetime. Must be >= 1 |
 | `sweep_interval_secs` | 60 | Sweeper period |
-| `adapters` | `sqlite` when omitted | Content adapters |
+| `adapters` | empty | Named content adapters; sqlite is used when omitted |
 | `backup` | empty targets | Scheduled backup mirror |
 
 | Variable | Use |
@@ -340,6 +342,8 @@ A `-` means no path applies. Families: `E-CFG` (configuration), `E-CLI` (the com
 Commands that take `--url` (`status`, `file`, `pair`, `devices`, `questions`, `usage`, `validator-metrics`) resolve the daemon as `--url`, then `HBOARD_URL`, then `daemon.addr` if that address answers, then `listen` from `~/.hboard/daemon.yaml`, then `http://127.0.0.1:7878`.
 
 `up`, `enroll`, and `token` have no `--url`. They resolve `HBOARD_URL`, then `daemon.addr` if that address answers, then `listen` from `~/.hboard/daemon.yaml`, then `http://127.0.0.1:7878`.
+
+Use the URL `hboard up` prints, or set `HBOARD_URL`. A fresh `hboard init`, and `hboard up` when `~/.hboard/daemon.yaml` is missing, bind `127.0.0.1:0` and write that free port into `listen`. `http://127.0.0.1:7878` is only the last fallback above, and the `listen` default in the table when that key is omitted.
 
 The daemon binds to `127.0.0.1` by default. Put it on a tailnet and set `listen` yourself. Do not expose it to the internet. A wildcard `listen` (`0.0.0.0` or `::`) needs `listen_all_interfaces: true`. `hboard up` never prints `http://0.0.0.0:...`. With no `public_url` it prints a next line asking you to set `public_url` to the address other devices use. `hboard doctor` warns about the same. Non-loopback, non-tailnet peers are refused before use (`100.64.0.0/10` and `fd7a:115c:a1e0::/48` are the tailnet ranges). Five failed logins from one address within a minute get `429`. An `https` `public_url` sets `Secure` on the UI cookie, and that host is accepted by the Origin check.
 
