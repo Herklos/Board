@@ -54,7 +54,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "claim_next",
         gate: ToolGate::All,
-        description: "Claim the next queued step for your role and team.",
+        description: "Claim the next queued step for your role and team. An empty claim has step_id null and reason blocked_by:<clause>, no_team_match, awaiting_human_gate, or no_work, limited to your role, project, and team.",
         experimental: false,
     },
     ToolSpec {

@@ -73,6 +73,17 @@ fn optional_record(store: &dyn Store, id: &str) -> Result<Option<Record>, Engine
     }
 }
 
+fn blocked_clause(error: &EngineError) -> Option<&'static str> {
+    let EngineError::Tool(error) = error else {
+        return None;
+    };
+    match error.code.as_str() {
+        "unapproved_spec_row" => Some("spec_rows_approved"),
+        "after_pending" => Some("after_pending"),
+        _ => None,
+    }
+}
+
 fn err(code: &str, rule: &str, next: &str) -> EngineError {
     EngineError::Tool(ToolError {
         code: code.to_string(),
@@ -1315,11 +1326,66 @@ impl Engine {
             )?;
             return Ok(result);
         }
-        // Nothing was claimable: surface the first blocking error, if any.
+        // Nothing was claimable. A guard on this session's own queue is a
+        // reason, not a bare null. Other errors (a busy resource) stay errors.
         if let Some(e) = blocked_err {
+            if let Some(clause) = blocked_clause(&e) {
+                return Ok(serde_json::json!({
+                    "step_id": null,
+                    "reason": format!("blocked_by:{clause}"),
+                }));
+            }
             return Err(e);
         }
-        Ok(serde_json::json!({ "step_id": null }))
+        let reason = self.idle_claim_reason(store, &sess, &domains)?;
+        Ok(serde_json::json!({ "step_id": null, "reason": reason }))
+    }
+
+    /// Why this session's own queue is empty. Other projects and domains the
+    /// session does not hold are ignored, so the string cannot name them.
+    fn idle_claim_reason(
+        &self,
+        store: &dyn Store,
+        session: &crate::store::Session,
+        domains: &[String],
+    ) -> Result<String, EngineError> {
+        let waiting = store.list_steps_by_state(&self.config.project, "awaiting_approval")?;
+        for step in &waiting {
+            if step.team != session.team {
+                continue;
+            }
+            if self.step_in_claim_scope(store, step, domains)? {
+                return Ok("awaiting_human_gate".into());
+            }
+        }
+        let queued = store.list_steps_by_state(&self.config.project, "queued")?;
+        for step in &queued {
+            if step.role != session.role || step.team == session.team {
+                continue;
+            }
+            if self.step_in_claim_scope(store, step, domains)? {
+                return Ok("no_team_match".into());
+            }
+        }
+        Ok("no_work".into())
+    }
+
+    fn step_in_claim_scope(
+        &self,
+        store: &dyn Store,
+        step: &Step,
+        domains: &[String],
+    ) -> Result<bool, EngineError> {
+        let Some(record) = optional_record(store, &step.record_id)? else {
+            return Ok(false);
+        };
+        if record.project != self.config.project {
+            return Ok(false);
+        }
+        Ok(crate::config::domains::session_may_claim(
+            domains,
+            self.item_domains(&record),
+        ))
     }
 
     fn freeze_claim_bar(

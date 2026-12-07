@@ -153,8 +153,11 @@ fn spec_change_approval_unblocks_task() {
         "implementation",
         "j1",
     );
-    let e = f.engine.claim_next(&b, None, "c1").unwrap_err();
-    assert_eq!(tool_code(e), "unapproved_spec_row");
+    let blocked = f.engine.claim_next(&b, None, "c1").unwrap();
+    assert_eq!(
+        blocked.json_field("reason").as_str(),
+        Some("blocked_by:spec_rows_approved")
+    );
 
     // Run spec-change on the spec row: planner drafts, reviewer (verification
     // stage) accepts, the human.approve gate is reached.

@@ -134,8 +134,11 @@ fn unapproved_spec_row_blocks_claim() {
         .unwrap();
     step(&store, "s1", "default#1", "builder");
     let b = join(&engine, "bt", "claude-sonnet", "builder", "j1");
-    let r = engine.claim_next(&b, None, "c1");
-    r.unwrap_err();
+    let r = engine.claim_next(&b, None, "c1").unwrap();
+    assert_eq!(
+        r.json_field("reason").as_str(),
+        Some("blocked_by:spec_rows_approved")
+    );
 }
 
 #[test]

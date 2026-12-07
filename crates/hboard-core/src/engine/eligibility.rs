@@ -480,6 +480,9 @@ pub(crate) fn select_queued(
         }
     }
     let record = store.get_record(&step.record_id)?;
+    if record.project != engine.config.project {
+        return Ok(QueuedSelect::PassOver);
+    }
     if !crate::config::domains::session_may_claim(domains, engine.item_domains(&record)) {
         return Ok(QueuedSelect::PassOver);
     }
@@ -543,6 +546,9 @@ pub(crate) fn select_verifying(
         return Ok(VerifyingSelect::PassOver);
     }
     let record = store.get_record(&step.record_id)?;
+    if record.project != engine.config.project {
+        return Ok(VerifyingSelect::PassOver);
+    }
     if !crate::config::domains::session_may_claim(domains, engine.item_domains(&record)) {
         return Ok(VerifyingSelect::PassOver);
     }

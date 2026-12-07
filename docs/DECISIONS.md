@@ -1,3 +1,12 @@
+## DN-371 — claim_next names why its own queue is empty
+
+An empty `claim_next` stays `{ "step_id": null }` and adds `reason`:
+`blocked_by:<clause>`, `no_team_match`, `awaiting_human_gate`, or `no_work`.
+The clause is the guard name (`spec_rows_approved`, `after_pending`). The
+value is computed only from the caller's role, project, and team, and only
+from items whose domains that session holds. Another project or domain does
+not change the reason. A busy resource is still a tool error.
+
 ## DN-358 — Publish the OpenCode owner guide with qualification limits (PL-95)
 
 Use the [OpenCode owner guide](OPENCODE_GETTING_STARTED.md) for a first

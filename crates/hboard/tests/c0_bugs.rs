@@ -283,10 +283,10 @@ fn claim_reports_unapproved_spec_when_nothing_else_claimable() {
         .create_step(&make_step("step-a", "default#a", "builder"))
         .unwrap();
     let builder = join(&f.engine, "builder-token", "claude-sonnet", "builder");
-    let r = f.engine.claim_next(&builder, None, "c-b2-only");
-    assert!(r.is_err());
-    assert!(
-        matches!(r.unwrap_err(), hboard_core::engine::machine::EngineError::Tool(ref t) if t.code == "unapproved_spec_row"),
-        "error must surface when nothing else is claimable"
+    let r = f.engine.claim_next(&builder, None, "c-b2-only").unwrap();
+    assert_eq!(r.json_field("step_id"), &serde_json::json!(null));
+    assert_eq!(
+        r.json_field("reason").as_str(),
+        Some("blocked_by:spec_rows_approved")
     );
 }

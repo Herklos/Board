@@ -621,7 +621,7 @@ async fn verifying_without_item_test_grant_is_skipped_not_held() {
             "peek_work",
             json!({"leased": [], "claimable": 0, "held_back": 0}),
         ),
-        ("claim_next", json!({"step_id": null})),
+        ("claim_next", json!({"step_id": null, "reason": "no_work"})),
     ] {
         let response = daemon
             .permission_call(
@@ -739,7 +739,10 @@ async fn effective_permissions_with_shipped_catalog() {
             json!({"session_id": restricted_session}),
         )
         .await;
-    assert_eq!(scan.json_field("result"), &json!({"step_id": null}));
+    assert_eq!(
+        scan.json_field("result"),
+        &json!({"step_id": null, "reason": "no_work"})
+    );
     let mut legacy = store.get_session(&wide).unwrap();
     legacy.id = "legacy-session".into();
     store.create_session(&legacy).unwrap();
