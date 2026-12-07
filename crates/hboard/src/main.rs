@@ -237,6 +237,23 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
             project,
             url,
         } => cmd_validator_metrics(domain.as_deref(), project.as_deref(), url.as_deref()).await?,
+        Commands::Explain { code } => match hboard::explain::lookup(&code) {
+            Some(entry) => {
+                stdout_println(format_args!("{}: {}", entry.code, entry.meaning));
+                if !entry.next.is_empty() {
+                    stdout_println(format_args!("-> {}", entry.next));
+                }
+            }
+            None => {
+                return Err(hboard::report::line(
+                    "-",
+                    "E-CLI-001",
+                    &format!("unknown error code {code}"),
+                    "see docs/CONFIG_ERRORS.md",
+                )
+                .into());
+            }
+        },
         Commands::Doctor { project, json } => {
             hboard::first_run::ensure_project_cwd();
             let home = home_dir();

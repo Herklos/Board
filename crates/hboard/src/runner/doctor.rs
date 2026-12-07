@@ -232,9 +232,10 @@ fn t3_checks(instance: &config::Instance, checks: &mut Vec<Check>) {
         std::env::var(name)
             .is_ok_and(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic()))
     }) {
+        let variable = instance.secret_env.as_deref().unwrap_or("(unset)");
         checks.push(check(
             Level::Fail,
-            "E-RUN-134: T3 pairing environment variable missing or unusable",
+            format!("E-RUN-134: T3 pairing environment variable {variable} missing or unusable"),
         ));
     }
     if instance
@@ -242,9 +243,12 @@ fn t3_checks(instance: &config::Instance, checks: &mut Vec<Check>) {
         .as_deref()
         .is_some_and(|name| t3::client_id_from_env(name).is_err())
     {
+        let variable = instance.oauth_client_id_env.as_deref().unwrap_or("(unset)");
         checks.push(check(
             Level::Fail,
-            "E-RUN-134: T3 OAuth client ID environment variable missing or unusable",
+            format!(
+                "E-RUN-134: T3 OAuth client ID environment variable {variable} missing or unusable"
+            ),
         ));
     }
     checks.push(check(

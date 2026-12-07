@@ -289,6 +289,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: MirrorAction,
     },
+    /// Print the meaning of one stable error code from the embedded reference.
+    Explain {
+        /// Code such as `E-CFG-043` or `E-RUN-007`.
+        code: String,
+    },
     /// health checks on the daemon home and project databases.
     Doctor {
         /// Check only this project (from daemon.yaml).

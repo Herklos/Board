@@ -91,10 +91,11 @@ impl Check {
             Level::Fail => "fail",
             Level::Info => "info",
         };
+        let subject = crate::explain::doctor_subject(&self.subject);
         if self.remedy.is_empty() {
-            format!("{} {}", lvl, self.subject)
+            format!("{lvl} {subject}")
         } else {
-            format!("{} {} -- {}", lvl, self.subject, self.remedy)
+            format!("{lvl} {subject} -- {}", self.remedy)
         }
     }
     /// Returns this check as JSON with keys `level`, `subject`, and `remedy`.
