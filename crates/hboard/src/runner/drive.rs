@@ -74,6 +74,7 @@ impl Worker {
         let marker = owner.root.join("runner/runner.stop");
         while !stop.load(Ordering::Relaxed) {
             self.adapter.maintain();
+            self.queue.declare_opencode(self.adapter.declaration());
             if marker
                 .try_exists()
                 .map_err(|_redacted| error("E-RUN-053"))?

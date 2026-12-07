@@ -19,6 +19,8 @@ struct Observation {
     adapter: &'static str,
     instance: String,
     limits: Value,
+    server_state: Option<&'static str>,
+    version: Option<String>,
 }
 
 fn single<'a>(headers: &'a HeaderMap, name: &'static str) -> Option<&'a str> {
@@ -37,6 +39,15 @@ fn cap(headers: &HeaderMap, name: &'static str) -> Option<u64> {
     text.parse()
         .ok()
         .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+}
+
+fn version(text: &str) -> bool {
+    let parts = text.split('.');
+    text.len() <= 32
+        && parts.clone().count() == 3
+        && parts
+            .into_iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 impl Observation {
@@ -77,6 +88,23 @@ impl Observation {
             adapter,
             instance: instance.into(),
             limits: Value::Object(limits),
+            server_state: if adapter == "opencode" {
+                match single(headers, "x-hboard-runner-server-state") {
+                    Some("up") => Some("up"),
+                    Some("idle") => Some("idle"),
+                    Some("down") => Some("down"),
+                    _ => None,
+                }
+            } else {
+                None
+            },
+            version: if adapter == "opencode" {
+                single(headers, "x-hboard-runner-version")
+                    .filter(|value| version(value))
+                    .map(str::to_owned)
+            } else {
+                None
+            },
         })
     }
 }
@@ -131,13 +159,26 @@ impl RunnerMetadata {
             let Some(entry) = role["name"].as_str().and_then(|name| entries.get(name)) else {
                 continue;
             };
-            role["runner"] = json!({
-                "mode": "driven",
-                "adapter": entry.adapter,
-                "adapter_instance": entry.instance,
-                "state": if entry.received.elapsed() < entry.lifetime { "active" } else { "stopped" },
-                "limits": entry.limits,
-            });
+            let fresh = entry.received.elapsed() < entry.lifetime;
+            let mut runner = serde_json::Map::from_iter([
+                ("mode".into(), json!("driven")),
+                ("adapter".into(), json!(entry.adapter)),
+                ("adapter_instance".into(), json!(entry.instance)),
+                (
+                    "state".into(),
+                    json!(if fresh { "active" } else { "stopped" }),
+                ),
+                ("limits".into(), entry.limits.clone()),
+            ]);
+            if fresh {
+                if let Some(state) = entry.server_state {
+                    runner.insert("server_state".into(), json!(state));
+                }
+                if let Some(version) = &entry.version {
+                    runner.insert("version".into(), json!(version));
+                }
+            }
+            role["runner"] = Value::Object(runner);
         }
     }
 }

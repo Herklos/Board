@@ -9,6 +9,7 @@ export interface AgentFlag { text: string }
 export interface AgentRole {
   driveMode: string;
   runnerState: string;
+  openCodeStatus: string;
   runnerCaps: string;
   startCommand: string;
   key: string;
@@ -225,6 +226,12 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
     const state = runner.state;
     const caps = asObject(runner.limits);
     const driven = runner.mode === 'driven';
+    const server = runner.server_state;
+    const version = runner.version;
+    const fresh = state === 'active';
+    const serverLabel = fresh && (server === 'up' || server === 'idle' || server === 'down') ? server : 'inconnu';
+    const versionLabel = fresh && typeof version === 'string' && version.length <= 32
+      && /^[0-9]+\.[0-9]+\.[0-9]+$/.test(version) && !/\s/.test(version) ? version : 'inconnu';
     const flags: AgentFlag[] = [];
     const health = asObject(role.health);
     if (health.missing_description === true) flags.push({ text: 'Missing description' });
@@ -234,6 +241,9 @@ export function presentAgents(result: ApiResult<unknown>, now = Date.now(), all?
       driveMode: driven ? `Adapter-driven · ${instance || 'unknown instance'}`
         : runner.mode === 'attach' ? 'Attach' : 'Unknown',
       runnerState: driven && (state === 'active' || state === 'stopped') ? state : 'unknown',
+      openCodeStatus: driven && runner.adapter === 'opencode'
+        ? `OpenCode · Server: ${serverLabel} · Version: ${versionLabel}`
+        : '',
       runnerCaps: driven ? [
         ['daily_starts', 'starts/day'],
         ['cooldown_seconds', 'seconds cooldown'],

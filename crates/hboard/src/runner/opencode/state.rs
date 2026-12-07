@@ -29,7 +29,7 @@ pub(super) struct State {
     pub(super) pid: u32,
     pub(super) port: u16,
     started_at: u64,
-    version: String,
+    pub(super) version: String,
 }
 
 const INSPECT: Failure = Failure::OpenCode("E-RUN-120");

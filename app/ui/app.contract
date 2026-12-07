@@ -486,6 +486,7 @@ shape AgentFlag
 shape AgentRole
   driveMode: string
   runnerState: string
+  openCodeStatus: string
   runnerCaps: string
   startCommand: string
   key: string
@@ -2266,6 +2267,8 @@ component RoleCard
       text role.summary color="ink-3" font-size=13 overflow-wrap="anywhere"
       text `Mode: ${role.driveMode}` font-size=13 overflow-wrap="anywhere"
       text `Runner: ${role.runnerState}` font-size=13
+      if role.openCodeStatus != ""
+        text role.openCodeStatus font-size=13 overflow-wrap="anywhere" testId="runner-opencode-status"
       if role.runnerCaps != ""
         text `Runner limits: ${role.runnerCaps}` font-size=13 overflow-wrap="anywhere"
       if role.startCommand != ""

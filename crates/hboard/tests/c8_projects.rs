@@ -1638,6 +1638,60 @@ async fn reported_runner(request: reqwest::RequestBuilder) -> serde_json::Value 
         .clone()
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn opencode_runner_publishes_observed_server_status() {
+    let daemon = start_two_projects().await;
+    let mut fixture = DriveFixture::new(&daemon, "opencode", 1);
+    fixture.install_opencode(&daemon);
+    fixture.opencode_case(serde_json::json!({"events": "question.asked"}));
+    let store = daemon.stores.first().unwrap();
+    store
+        .create_agent(&agent(
+            "scope-agent",
+            "builder",
+            &fixture.mcp_token,
+            "alpha",
+        ))
+        .unwrap();
+    store
+        .set_agent_domains("scope-agent", &["code".into()])
+        .unwrap();
+    let client = reqwest::Client::new();
+    let wait_for = |state, version| {
+        let request = client
+            .get(format!("{}/v1/agents?project=alpha", daemon.base))
+            .header("Cookie", format!("hboard_ui={}", daemon.ui_secret));
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                loop {
+                    let metadata = reported_runner(request.try_clone().unwrap()).await;
+                    if metadata
+                        .get("server_state")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(state)
+                    {
+                        assert_eq!(
+                            metadata.get("version").and_then(serde_json::Value::as_str),
+                            version
+                        );
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("missing server state {state}"));
+        }
+    };
+    fixture.start();
+    wait_for("down", None).await;
+    drive_work(&daemon);
+    wait_for("up", Some("1.19.6")).await;
+    assert!(fixture.command("stop").status().unwrap().success());
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn runner_metadata_is_scoped_and_advisory() {
     let daemon = start_two_projects().await;
@@ -1739,6 +1793,61 @@ async fn runner_metadata_is_scoped_and_advisory() {
             .json_field("state"),
         "stopped"
     );
+    check_opencode_declarations(|| directory("alpha"), poll, legacy).await;
+}
+
+async fn check_opencode_declarations(
+    directory: impl Fn() -> reqwest::RequestBuilder,
+    poll: impl Fn(&str, &str) -> reqwest::RequestBuilder,
+    legacy: serde_json::Value,
+) {
+    for (adapter, state, version, expected_state, expected_version) in [
+        ("opencode", "up", "1.19.6", Some("up"), Some("1.19.6")),
+        ("opencode", "idle", "<script>", Some("idle"), None),
+        ("opencode", "broken", "1.19.6", None, Some("1.19.6")),
+        ("fake", "up", "1.19.6", None, None),
+    ] {
+        let response = poll(adapter, "fixture")
+            .header("x-hboard-runner-role-token", "a-tok")
+            .header("x-hboard-runner-server-state", state)
+            .header("x-hboard-runner-version", version)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert_eq!(response, legacy, "declaration must not change the queue");
+        let metadata = reported_runner(directory()).await;
+        assert_eq!(
+            metadata
+                .get("server_state")
+                .and_then(serde_json::Value::as_str),
+            expected_state,
+            "unexpected state for {adapter} declaration {state:?}"
+        );
+        assert_eq!(
+            metadata.get("version").and_then(serde_json::Value::as_str),
+            expected_version,
+            "unexpected version for {adapter} declaration {version:?}"
+        );
+    }
+    poll("opencode", "fixture")
+        .header("x-hboard-runner-role-token", "a-tok")
+        .header("x-hboard-runner-server-state", "down")
+        .header("x-hboard-runner-server-state", "up")
+        .header("x-hboard-runner-version", "1.19.6")
+        .header("x-hboard-runner-version", "1.19.7")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let metadata = reported_runner(directory()).await;
+    assert!(metadata.get("server_state").is_none(), "duplicate state");
+    assert!(metadata.get("version").is_none(), "duplicate version");
 }
 
 async fn start_projects(three: bool) -> Daemon {
