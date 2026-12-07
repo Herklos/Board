@@ -980,11 +980,12 @@ mod tests {
 
     #[tokio::test]
     async fn acp_doctor_dry_run_reports_version() {
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/runner/acp/fixture.py");
         let dir = std::env::temp_dir().join(format!("acp-doctor-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         let env_out = dir.join("env");
         let session_out = dir.join("session");
+        let fixture = dir.join("fixture.py");
+        std::fs::write(&fixture, include_str!("acp/fixture.py")).unwrap();
         let path = dir.join("runner.yaml");
         std::fs::write(
             &path,
