@@ -1,6 +1,6 @@
 Export a project snapshot or domain evaluation examples
 
-Usage: export [OPTIONS] --project <PROJECT> --out <OUT>
+Usage: export [OPTIONS] --out <OUT>
        export <COMMAND>
 
 Commands:
@@ -8,7 +8,7 @@ Commands:
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --project <PROJECT>  Project whose board is exported
-      --out <OUT>          Output directory (created if missing)
+      --project <PROJECT>  Project whose board is exported. Inferred when only one project is configured
+      --out <OUT>          Output directory, or a .json file when the path ends in .json
       --since <SINCE>      Export only events with seq greater than this
   -h, --help               Print help

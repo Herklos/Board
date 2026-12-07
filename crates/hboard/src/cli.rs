@@ -258,8 +258,8 @@ pub enum Commands {
     },
     /// consistent backup of a project database (VACUUM INTO).
     Backup {
-        /// Project whose database is backed up.
-        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        /// Project whose database is backed up. Inferred when only one project is configured.
+        #[arg(long, conflicts_with = "all")]
         project: Option<String>,
         /// Back up every configured project and the device store.
         #[arg(long)]
@@ -315,10 +315,10 @@ pub enum Commands {
         /// Export format other than the project snapshot.
         #[command(subcommand)]
         action: Option<ExportAction>,
-        /// Project whose board is exported.
-        #[arg(long, required = true)]
+        /// Project whose board is exported. Inferred when only one project is configured.
+        #[arg(long)]
         project: Option<String>,
-        /// Output directory (created if missing).
+        /// Output directory, or a .json file when the path ends in .json.
         #[arg(long, required = true)]
         out: Option<String>,
         /// Export only events with seq greater than this.

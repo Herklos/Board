@@ -306,11 +306,14 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
                 since,
                 include_papercuts,
             }) => cmd_export_evals(&domain, since.as_deref(), include_papercuts)?,
-            None => cmd_export(
-                project.as_deref().ok_or("--project is required")?,
-                out.as_deref().ok_or("--out is required")?,
-                since,
-            )?,
+            None => {
+                let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
+                    .map_err(|e| format!("daemon.yaml: {e}"))?;
+                let projects = daemon_projects(&cfg);
+                let names: Vec<&str> = projects.iter().map(|p| p.name.as_str()).collect();
+                let name = hboard::report::select_project(&names, project.as_deref())?;
+                cmd_export(name, out.as_deref().ok_or("--out is required")?, since)?;
+            }
         },
         Commands::Pair {
             label,
@@ -322,17 +325,16 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
             questions::cmd_questions(action, url.as_deref()).await?;
         }
         Commands::Devices { action, url } => cmd_devices(action, url.as_deref()).await?,
-        Commands::Backup {
-            project,
-            all: _,
-            out,
-        } => {
+        Commands::Backup { project, all, out } => {
             let cfg = config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
                 .map_err(|e| format!("daemon.yaml: {e}"))?;
-            let Some(project) = project else {
+            if all {
                 return backup_all(&cfg, std::path::Path::new(&out));
-            };
-            let p = daemon_projects(&cfg)
+            }
+            let projects = daemon_projects(&cfg);
+            let names: Vec<&str> = projects.iter().map(|p| p.name.as_str()).collect();
+            let project = hboard::report::select_project(&names, project.as_deref())?.to_string();
+            let p = projects
                 .into_iter()
                 .find(|p| p.name == project)
                 .ok_or_else(|| format!("no project '{project}' in daemon.yaml"))?;
@@ -1186,7 +1188,7 @@ async fn cmd_token(action: TokenAction) -> Result<i32, Box<dyn std::error::Error
     if direct && daemon_up {
         eprintln!("warning: a daemon answers at {url}; --direct uses the database anyway");
     }
-    eprintln!("{}", serde_json::json!({"event": "direct_db"}));
+    hboard::report::write_direct_db(std::io::stderr())?;
     cmd_token_direct(&op)
 }
 

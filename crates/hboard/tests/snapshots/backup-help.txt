@@ -3,7 +3,7 @@ consistent backup of a project database (VACUUM INTO)
 Usage: backup [OPTIONS] --out <OUT>
 
 Options:
-      --project <PROJECT>  Project whose database is backed up
+      --project <PROJECT>  Project whose database is backed up. Inferred when only one project is configured
       --all                Back up every configured project and the device store
       --out <OUT>          Backup file for one project, or a new directory for --all
   -h, --help               Print help

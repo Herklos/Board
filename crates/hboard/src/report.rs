@@ -69,6 +69,32 @@ pub fn path_failure(path: &str, error: &dyn std::fmt::Display, next: &str) -> St
     line(path, "E-CLI-004", &error.to_string(), next)
 }
 
+/// Pick an explicit project, or the only configured one.
+///
+/// # Errors
+/// Returns a message when the name is unknown or several projects exist and none was named.
+pub fn select_project<'a>(names: &'a [&str], requested: Option<&str>) -> Result<&'a str, String> {
+    if let Some(name) = requested {
+        return names
+            .iter()
+            .copied()
+            .find(|item| *item == name)
+            .ok_or_else(|| format!("no project '{name}' in daemon.yaml"));
+    }
+    if let [only] = names {
+        return Ok(*only);
+    }
+    Err("project_required: pass --project <name> (daemon.yaml lists several)".to_string())
+}
+
+/// The direct-database notice. Callers pass stderr so it is not a result line.
+///
+/// # Errors
+/// Returns the write error.
+pub fn write_direct_db(mut out: impl std::io::Write) -> std::io::Result<()> {
+    writeln!(out, "{}", serde_json::json!({"event": "direct_db"}))
+}
+
 fn is_rendered(text: &str) -> bool {
     let Some((path, rest)) = text.split_once(": ") else {
         return false;
@@ -125,6 +151,19 @@ mod tests {
         assert!(
             text.contains(": E-CLI-001: .hboard/ not found; run hboard init -> run hboard init")
         );
+    }
+
+    #[test]
+    fn one_project_is_inferred_and_direct_db_is_one_stderr_line() {
+        assert_eq!(select_project(&["only"], None).unwrap(), "only");
+        assert_eq!(
+            select_project(&["a", "b"], None).unwrap_err(),
+            "project_required: pass --project <name> (daemon.yaml lists several)"
+        );
+        assert_eq!(select_project(&["a", "b"], Some("b")).unwrap(), "b");
+        let mut buf = Vec::new();
+        write_direct_db(&mut buf).unwrap();
+        assert_eq!(buf, b"{\"event\":\"direct_db\"}\n");
     }
 
     #[test]

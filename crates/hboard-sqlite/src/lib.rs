@@ -721,8 +721,11 @@ pub fn restore(
         .open(&lock_path)
         .map_err(|e| format!("open {lock_path}: {e}"))?;
     if lock.try_lock().is_err() && !force {
+        let pid = std::fs::read_to_string(&lock_path).unwrap_or_default();
+        let pid = pid.trim();
+        let pid = if pid.is_empty() { "unknown" } else { pid };
         return Err(format!(
-            "a daemon holds {lock_path} (pid inside); stop it first or pass --force"
+            "a daemon holds {lock_path} (pid {pid}); stop it first or pass --force"
         ));
     }
     // Integrity-check the backup on its own connection.
