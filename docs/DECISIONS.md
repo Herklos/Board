@@ -2359,3 +2359,28 @@ create tokens and does not write the queue token into the file, into
 empty variable refuses the session with `E-RUN-149`, naming the role
 and the variable. A malformed name, or the field on an adapter that
 does not use it, is the same code at configuration time.
+
+## DN-391 — A real ACP agent joined and claimed with the enrolled token
+
+OpenCode 2.4.5 accepted `tools/list` (12 tools) and called `join`
+without a role. The session role was the builder role on the enrolled
+token. `claim_next` leased the fixture step. `submit` with an empty
+commit returned `no_commit`. The runner queue token was absent from the
+journals. See [PL-110 phase 2b](notes/PL-110-phase2b.md).
+
+## DN-392 — Cancel during a stream closed the upstream socket
+
+`session/cancel` sent while a long generation was in flight ended the
+turn `cancelled` with no further client chunk and no further forwarded
+request. The counting proxy recorded a client disconnect and closed the
+upstream connection. That call did not return a measured provider cost.
+The counter's unread-cost rule added $0.50 to `cost_usd` only.
+`measured_usd` did not include it. This does not show a provider invoice
+for generation after the close.
+
+## DN-393 — A missing ACP agent token does not start the process
+
+When `agent_token_env` named an unset variable, the runner printed
+`E-RUN-149` with the role and the variable name, journalled
+`E-RUN-149`, and did not launch the agent. The counting proxy stayed at
+zero requests for that case.
