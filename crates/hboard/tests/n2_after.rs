@@ -117,11 +117,12 @@ fn after_blocks_until_predecessor_done() {
         "claim should pick A: {claim_a}"
     );
     let step_a = claim_a.json_field("step_id").as_str().unwrap().to_string();
-    // Scoped claim on B is refused with after_pending while A's run is not done.
-    let claim_err = engine.claim_next(&bs, Some(&rec_b), "c2").unwrap_err();
-    assert!(
-        format!("{claim_err:?}").contains("after_pending"),
-        "expected after_pending, got {claim_err:?}"
+    // Scoped claim on B finds nothing and says why while A's run is not done (DN-371).
+    let blocked = engine.claim_next(&bs, Some(&rec_b), "c2").unwrap();
+    assert_eq!(*blocked.json_field("step_id"), serde_json::Value::Null);
+    assert_eq!(
+        *blocked.json_field("reason"),
+        serde_json::json!("blocked_by:after_pending")
     );
 
     // Finish A with the same builder session: submit, reviewer accepts.
@@ -224,10 +225,14 @@ fn file_items_after_by_index() {
     let bs = join(&engine, "b-tok", "claude-sonnet", "builder", "j1");
     let c = engine.claim_next(&bs, None, "c1").unwrap();
     assert_eq!(c.json_field("record_id"), ids.first().expect("in range"));
-    let e = engine
+    let blocked = engine
         .claim_next(&bs, Some(ids.get(1).expect("in range")), "c2")
-        .unwrap_err();
-    assert!(format!("{e:?}").contains("after_pending"), "{e:?}");
+        .unwrap();
+    assert_eq!(*blocked.json_field("step_id"), serde_json::Value::Null);
+    assert_eq!(
+        *blocked.json_field("reason"),
+        serde_json::json!("blocked_by:after_pending")
+    );
 }
 
 #[test]
