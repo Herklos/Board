@@ -69,8 +69,8 @@ fn builder_lacks_verify() {
 }
 
 #[test]
-fn reviewer_lacks_submit() {
-    let dir = stage("reviewer_lacks_submit");
+fn claude_reviewer_advertises_lease_based_submit() {
+    let dir = stage("claude_reviewer_advertises_lease_based_submit");
     let json: serde_json::Value =
         serde_json::from_str(&run_grants(&dir, "reviewer", "claude-code")).unwrap();
     let allow = allow_list(&json);

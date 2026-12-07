@@ -6,4 +6,4 @@ sandbox_mode = "read-only"
 command = "hboard"
 args = ["mcp"]
 env_vars = ["HBOARD_TOKEN", "HBOARD_URL", "HBOARD_PROJECT"]
-enabled_tools = ["join", "claim_next", "heartbeat", "request_approval", "record_learning", "report_papercut", "read_item", "list_items", "add_fact", "ask", "submit", "verify"]
+enabled_tools = ["join", "claim_next", "heartbeat", "request_approval", "record_learning", "report_papercut", "read_item", "list_items", "add_fact", "ask", "verify"]
