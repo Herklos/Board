@@ -6,6 +6,7 @@ use std::path::Path;
 
 /// roles.yaml
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct RolesFile {
     /// Roles keyed by name.
     #[serde(default)]
@@ -47,6 +48,7 @@ pub const fn role_class(role: &Role) -> Option<RoleClass> {
 
 /// One role in roles.yaml.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Role {
     /// Optional classification; never grants permissions.
     #[serde(default, deserialize_with = "deserialize_role_class")]
@@ -244,6 +246,7 @@ fn role_text<'de, D: serde::Deserializer<'de>>(
 
 /// One model-family rule in roles.yaml `families`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FamilyEntry {
     /// Fragment matched against the lowercased model name.
     pub contains: String,
@@ -253,6 +256,7 @@ pub struct FamilyEntry {
 
 /// teams.yaml
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct TeamsFile {
     /// Teams keyed by name.
     #[serde(default)]
@@ -261,6 +265,7 @@ pub struct TeamsFile {
 
 /// Roles and workflows that belong to one team.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Team {
     /// Role names that may join this team.
     pub roles: Vec<String>,
@@ -270,6 +275,7 @@ pub struct Team {
 
 /// One workflow file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkflowFile {
     /// Name other config uses to point at this workflow.
     pub name: String,
@@ -280,6 +286,7 @@ pub struct WorkflowFile {
     #[serde(default = "default_trigger")]
     pub trigger: String,
     /// Entries the run walks, in order.
+    #[serde(deserialize_with = "deserialize_flow")]
     pub flow: Vec<FlowEntry>,
 }
 
@@ -287,8 +294,21 @@ fn default_trigger() -> String {
     "created".into()
 }
 
+fn deserialize_flow<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<FlowEntry>, D::Error> {
+    Vec::<serde_yaml::Value>::deserialize(deserializer)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            serde_yaml::from_value(entry)
+                .map_err(|error| serde::de::Error::custom(format_args!("flow[{index}]: {error}")))
+        })
+        .collect()
+}
+
 /// A flow entry: step, gate, file or land.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum FlowEntry {
     /// Work for one role, named `role.action`.
@@ -301,8 +321,38 @@ pub enum FlowEntry {
     Land(LandEntry),
 }
 
+impl<'de> Deserialize<'de> for FlowEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entry = serde_yaml::Value::deserialize(deserializer)?;
+        let text = serde_yaml::to_string(&entry).map_err(serde::de::Error::custom)?;
+        let parsed = if entry.get("step").is_some() {
+            serde_yaml::from_str(&text).map(Self::Step)
+        } else if entry.get("gate").is_some() {
+            serde_yaml::from_str(&text).map(Self::Gate)
+        } else if entry.get("file").is_some() {
+            serde_yaml::from_str(&text).map(Self::File)
+        } else if entry.get("land").is_some() {
+            serde_yaml::from_str(&text).map(Self::Land)
+        } else if let Some(key) = entry.as_mapping().and_then(|map| map.keys().next()) {
+            return Err(serde::de::Error::custom(format_args!(
+                "unknown field {key:?}, expected step, gate, file, or land"
+            )));
+        } else {
+            return Err(serde::de::Error::custom(
+                "expected a step, gate, file, or land mapping",
+            ));
+        };
+        parsed.map_err(|error| {
+            // The outer document supplies the real source location.
+            let message = error.to_string();
+            serde::de::Error::custom(message.split(" at line ").next().unwrap_or(&message))
+        })
+    }
+}
+
 /// One `step` in a workflow flow.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepEntry {
     /// Step name, `role.action`. The role is the text before the first dot.
     pub step: String,
@@ -330,6 +380,7 @@ fn default_max_loops() -> i64 {
 
 /// A `gate: human.approve` entry. Reaching it waits for a person.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GateEntry {
     /// Gate name. Only `human.approve` is accepted.
     pub gate: String,
@@ -342,6 +393,7 @@ pub struct GateEntry {
 
 /// Status applied to the record when a gate is approved.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GateThen {
     /// Record status, such as `approved`. Empty is refused.
     pub status: String,
@@ -349,6 +401,7 @@ pub struct GateThen {
 
 /// A `file` entry. It creates follow-up records from the previous step.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileEntry {
     /// Kind to create and the workflow those records enter.
     pub file: FileSpec,
@@ -356,6 +409,7 @@ pub struct FileEntry {
 
 /// The `file` value of a flow entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileSpec {
     /// Record kind to create. It must match the target workflow's `applies_to`.
     pub kind: String,
@@ -368,6 +422,7 @@ pub struct FileSpec {
 
 /// A `land` entry. Reaching it sets the run to `awaiting_landing`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LandEntry {
     /// Role asked to land the run.
     pub land: LandSpec,
@@ -375,6 +430,7 @@ pub struct LandEntry {
 
 /// The `land` value of a flow entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LandSpec {
     /// Role that lands the run. It must name a role in roles.yaml.
     pub by: String,
@@ -448,7 +504,7 @@ impl BoardConfig {
             let text = std::fs::read_to_string(&teams_path)
                 .map_err(|e| format!("E-CFG-001: {}: {}", teams_path.display(), e))?;
             cfg.teams = serde_yaml::from_str(&text)
-                .map_err(|e| format!("E-CFG-002: {}: {}", teams_path.display(), e))?;
+                .map_err(|e| yaml_error(&teams_path, &e, "E-CFG-002"))?;
         }
         let res_path = dir.join("resources.yaml");
         if res_path.exists() {
@@ -466,7 +522,7 @@ impl BoardConfig {
                     let text = std::fs::read_to_string(&path)
                         .map_err(|e| format!("E-CFG-001: {}: {}", path.display(), e))?;
                     let wf: WorkflowFile = serde_yaml::from_str(&text)
-                        .map_err(|e| format!("E-CFG-002: {}: {}", path.display(), e))?;
+                        .map_err(|e| yaml_error(&path, &e, "E-CFG-002"))?;
                     cfg.workflows.push(wf);
                 }
             }
@@ -490,7 +546,10 @@ fn resolve_roles(text: &str, path: &Path, directory: Option<&Path>) -> Result<Ro
     }
     let mut library = None;
     if let Some(roles) = document.get_mut("roles").and_then(Value::as_mapping_mut) {
-        for local in roles.values_mut().filter_map(Value::as_mapping_mut) {
+        for (local_name, local) in roles {
+            let Some(local) = local.as_mapping_mut() else {
+                continue;
+            };
             let Some(reference) = local.remove("use") else {
                 continue;
             };
@@ -522,7 +581,17 @@ fn resolve_roles(text: &str, path: &Path, directory: Option<&Path>) -> Result<Ro
                     Some("description" | "title") => value.as_str().is_some(),
                     Some("loop") => value.as_mapping().is_some(),
                     Some("class") => true,
-                    _ => false,
+                    Some(
+                        "skill" | "worktree" | "worktree_glob" | "harness" | "machine" | "check",
+                    ) => false,
+                    _ => {
+                        return Err(format!(
+                            "E-CFG-079: {}: roles.{}.{}: unknown field",
+                            path.display(),
+                            local_name.as_str().unwrap_or("?"),
+                            key.as_str().unwrap_or("?")
+                        ));
+                    }
                 };
                 if !allowed {
                     return Err(format!(
@@ -589,5 +658,44 @@ fn roles_parse_error(path: &Path, error: &serde_yaml::Error) -> String {
         let line = error.location().map_or(1, |loc| loc.line());
         return format!("{code}: {}:{}: {message}", path.display(), line);
     }
-    format!("{code}: {}: {message}", path.display())
+    yaml_error(path, error, code)
+}
+
+// serde_yaml includes the parent path and the expected fields for unknown keys.
+pub(super) fn yaml_error(path: &Path, error: &serde_yaml::Error, fallback: &str) -> String {
+    let message = error.to_string();
+    let code = if message.contains("unknown field") {
+        "E-CFG-079"
+    } else {
+        fallback
+    };
+    let mut diagnostic = format!("{code}: {}: {message}", path.display());
+    if let Some((_, fields)) = message.split_once("unknown field `") {
+        let mut fields = fields.split('`').step_by(2);
+        if let Some(candidate) = fields
+            .next()
+            .and_then(|key| fields.find(|candidate| one_edit_apart(key, candidate)))
+        {
+            use std::fmt::Write as _;
+            let _ = write!(diagnostic, "; did you mean `{candidate}`?");
+        }
+    }
+    diagnostic
+}
+
+fn one_edit_apart(key: &str, candidate: &str) -> bool {
+    let (short, long) = if key.len() <= candidate.len() {
+        (key.as_bytes(), candidate.as_bytes())
+    } else {
+        (candidate.as_bytes(), key.as_bytes())
+    };
+    if long.len() - short.len() > 1 {
+        return false;
+    }
+    let common = short.iter().zip(long).take_while(|(a, b)| a == b).count();
+    if short.len() == long.len() {
+        common < short.len() && short.get(common + 1..) == long.get(common + 1..)
+    } else {
+        short.get(common..) == long.get(common + 1..)
+    }
 }

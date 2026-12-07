@@ -136,7 +136,7 @@ fn mutations() -> Vec<Mutation> {
             b"name: fuzz-wf\napplies_to: task\nflow:\n  - step: nosuchrole.doit\n".to_vec()
         }),
         ("cycle", |_| {
-            b"name: fuzz-wf\napplies_to: task\nflow:\n  - step: builder.implement\n    next: self\n"
+            b"name: fuzz-wf\napplies_to: task\nflow:\n  - step: builder.implement\n    on_reject: builder.implement\n"
                 .to_vec()
         }),
         ("missing-name", |_| b"applies_to: task\nflow: []\n".to_vec()),
@@ -182,8 +182,7 @@ fn e9_config_fuzz_seeded_validate_and_doctor_agree() {
             .get(rng.below(targets.len()))
             .expect("target")
             .clone();
-        // daemon.yaml/roles.yaml ignore unknown fields (serde default), so
-        // only structurally broken mutations apply to non-workflow files.
+        // Use structural mutations for non-workflow files.
         let is_workflow = target.parent().unwrap().file_name().unwrap() == "workflows";
         let mi = if is_workflow {
             rng.below(muts.len())

@@ -572,3 +572,24 @@ fn work_loop_settings_are_checked() {
     assert_eq!(reviewer.effective_loop().idle_wait_minutes, 30);
     let _ = std::fs::remove_dir_all(&plain);
 }
+
+#[test]
+fn unknown_config_fields_name_their_location() {
+    let dir = dir_with(ROLES, TEAMS, &[("w.yaml", WF)]);
+    for (file, yaml, original, expected) in [
+        ("roles.yaml", ROLES.replace("tools", "tols"), ROLES, vec!["roles.", "tols", "did you mean `tools`"]),
+        ("teams.yaml", TEAMS.replace("workflows", "bogus_key"), TEAMS, vec!["teams.implementation", "bogus_key"]),
+        ("workflows/w.yaml", WF.replace("status", "stats"), WF, vec!["flow[1]", "then", "stats"]),
+        ("domains.yaml", "default_domain: code\ndomains:\n  code: {title: Code, summary: Code, icon: code, bogus_key: true}\n".into(), "default_domain: code\ndomains:\n  code: {title: Code, summary: Code, icon: code}\n", vec!["domains.code", "bogus_key"]),
+    ] {
+        std::fs::write(dir.join(file), yaml).unwrap();
+        let error = BoardConfig::load(&dir).unwrap_err();
+        assert!(error.starts_with("E-CFG-079:") && error.contains(file), "{error}");
+        for part in expected {
+            assert!(error.contains(part), "missing {part}: {error}");
+        }
+        std::fs::write(dir.join(file), original).unwrap();
+    }
+    BoardConfig::load(&dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

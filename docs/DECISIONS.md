@@ -2195,3 +2195,8 @@ return this success result with `blocked_by:<clause>`; a client that tested
 for those errors sees `step_id: null` instead. Second, `no_team_match` tells
 the caller that work for its role exists in another team of the same project
 and in domains it holds; it reveals nothing about other projects or domains.
+
+## DN-372 — Reject unknown project configuration keys
+
+Unknown keys in role, domain, team, and workflow configuration are errors.
+Run `hboard validate` before restarting after an upgrade.

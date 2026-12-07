@@ -128,7 +128,7 @@ impl DomainsFile {
             } else {
                 "E-CFG-002"
             };
-            format!("{code}: {}: {error}", path.display())
+            super::workflows::yaml_error(&path, &error, code)
         };
         let value = serde_yaml::from_str::<serde_yaml::Value>(&text).map_err(parse_error)?;
         let mut catalog: Self = serde_yaml::from_str(&text).map_err(parse_error)?;

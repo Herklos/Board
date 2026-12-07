@@ -363,18 +363,16 @@ fn doctor_invalid_project_config_fails() {
     let (home, project) = make_home("badcfg", "127.0.0.1:0");
     // Duplicate step name in the shipped workflow breaks the validator.
     let wf = project.join(".hboard/workflows/coding-task.yaml");
-    let text = std::fs::read_to_string(&wf).unwrap();
-    std::fs::write(&wf, format!("{text}\n# broken: duplicate flow name\n")).unwrap();
     std::fs::write(
         &wf,
-        "roles: {}\nworkflows:\n  coding-task:\n    flow:\n      - name: a\n        role: builder\n      - name: a\n        role: builder\n",
+        "name: coding-task\napplies_to: task\nflow:\n  - step: builder.implement\n  - step: builder.implement\n  - gate: human.approve\n",
     )
     .unwrap();
     let checks = run_doctor(&home, None);
     assert!(
         checks.iter().any(|c| c.level == Level::Fail
             && c.subject.starts_with("project default:")
-            && (c.subject.contains("validates") || c.subject.contains(".hboard loads"))),
+            && c.subject.contains("E-CFG-015")),
         "expected a config fail, got: {:?}",
         lines(&checks)
     );

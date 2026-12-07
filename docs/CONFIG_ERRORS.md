@@ -67,6 +67,7 @@ requires every stable error code found in Rust sources to appear in this referen
 | E-CFG-067 | An inheritance rule contains an unknown key | Use the keys `from` and `kinds` |
 | E-CFG-076 | `duplicate entry` while parsing the domain catalog; the catalog is rejected | Remove the duplicate YAML key in the file named by the error |
 | E-CFG-078 | A role declares an invalid class | Use `manager`, `executor`, or `validator`, or omit `class` |
+| E-CFG-079 | Unknown key in roles, domains, teams, or workflows | Correct or remove the unknown key using the accepted keys in the diagnostic |
 
 ### Domain grants
 
