@@ -2230,7 +2230,9 @@ The runner speaks ACP v1 on stdio with the dependencies it already has.
 `initialize` sends empty client capabilities, so file and terminal methods
 are unsupported. The child environment is cleared and only `PATH` is
 passed. `session/new` names `hboard` with arguments `mcp` and an empty
-`env` array; the binary name is not rewritten to a host path. A permission
+`env` array; the binary name is not rewritten to a host path. DN-381
+replaces that empty credential delivery. DN-382 replaces the PATH-only
+child environment. A permission
 request selects a reject option, or cancels when none is offered. The role
 harness is `acp`. The shared `url` field stays required and is not
 contacted. DN-379 supersedes the original `daily_tokens` interpretation.
@@ -2238,8 +2240,9 @@ contacted. DN-379 supersedes the original `daily_tokens` interpretation.
 ## DN-376 — ACP cancel and doctor are local observations
 
 `session/cancel` and the `max_seconds` deadline end the runner turn with
-`E-RUN-144`. Doctor's dry run is `initialize` against the configured
-command, then the owned child is reaped. Neither check shows that a model
+`E-RUN-144`. Doctor's dry run is `initialize` and `session/new` against
+the configured command, then the owned child is reaped. DN-383 adds the
+credential-file and allowlist lines. Neither check shows that a model
 stopped. Real agents stay out of milestone 1. See
 [ACP getting started](ACP_GETTING_STARTED.md).
 
@@ -2262,3 +2265,38 @@ ACP v1 `usage_update.used` is a snapshot, not an increment. Keep the latest
 observation for the active session and compare it with `daily_tokens`. This
 does not estimate billing or give a spending cap; missing usage cannot
 trigger the limit.
+
+## DN-380 — ACP shutdown signals the child process group
+
+The ACP child is started with `process_group(0)`, so its process group id
+is its own pid. Stop sends `SIGTERM` to that group, waits briefly, then
+sends `SIGKILL` to the same group. The runner signals a group only after
+`getpgid` shows that the group id is the child it spawned. This does not
+prove a model stopped, and it does not scan the system for other processes.
+
+## DN-381 — ACP MCP credentials stay in a private env file
+
+`session/new` passes `hboard mcp --env-file` with an absolute path. The
+runner creates that file mode 0600 in a directory mode 0700 for the
+session and deletes it when the child stops. The file holds
+`HBOARD_TOKEN`, `HBOARD_URL`, and `HBOARD_PROJECT`. The token is not an
+argument, not a child environment variable, and not part of an ACP
+message. This follows DN-282 for the shim. It does not open a live MCP
+session or qualify a real agent.
+
+## DN-382 — ACP child environment is an explicit role allowlist
+
+`env_clear` still drops the parent environment. The role then copies only
+its allowlist. The default is `PATH`, `HOME`, `LANG`, and `TERM`. A
+non-empty `env` list on the role replaces that default. There is no
+fallback that inherits everything else. `HBOARD_TOKEN` is not a valid
+allowlist name.
+
+## DN-383 — ACP doctor observes the scripted credential file and allowlist
+
+Doctor's dry run against the configured command checks protocol version 1,
+then the MCP file mode and that a session record contains zero copies of
+the credential value, then the names the scripted peer reports. Each line
+names `E-RUN-147` or `E-RUN-148` and the runner. A peer that does not
+record its environment is a warning, not evidence the allowlist held.
+Real agents stay unverified.
