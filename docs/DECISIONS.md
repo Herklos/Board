@@ -7,6 +7,14 @@ value is computed only from the caller's role, project, and team, and only
 from items whose domains that session holds. Another project or domain does
 not change the reason. A busy resource is still a tool error.
 
+## DN-370 — Reject submissions that cannot be verified without a commit
+
+Validate `commit` in `submit` before applying workflow guards or changing the
+step when the workflow would send it to verification. Return `no_commit` and
+leave the lease with the submitter so they can retry with the exact commit hash.
+Steps that advance directly remain commit-optional. Existing verification
+checks and lease expiry behavior stay unchanged.
+
 ## DN-358 — Publish the OpenCode owner guide with qualification limits (PL-95)
 
 Use the [OpenCode owner guide](OPENCODE_GETTING_STARTED.md) for a first
