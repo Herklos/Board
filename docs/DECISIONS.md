@@ -1,11 +1,3 @@
-## DN-369 — Accept the OpenCode loopback port reservation race
-
-The OpenCode launch path reserves an ephemeral loopback port, releases it,
-and passes it to the server. Another process can take the port in that window
-(E-RUN-035). Accepted for now: the failure is reported and nothing is
-corrupted. If test fixture diagnostics show this race, revisit the launch
-path by letting the server choose and publish its port.
-
 ## DN-358 — Publish the OpenCode owner guide with qualification limits (PL-95)
 
 Use the [OpenCode owner guide](OPENCODE_GETTING_STARTED.md) for a first
@@ -2171,3 +2163,11 @@ Run the UI verification script as part of the gate for changes touching `app/`,
 immediately before `b1_readme`. Every stable error code in the Rust sources
 must appear in CONFIG_ERRORS.md; the integration test checks this requirement
 across crates and reports all missing codes together.
+
+## DN-369 — Accept the OpenCode loopback port reservation race
+
+The OpenCode launch path reserves an ephemeral loopback port, releases it,
+and passes it to the server. Another process can take the port in that window
+(E-RUN-035). Accepted for now: the failure is reported and nothing is
+corrupted. If test fixture diagnostics show this race, revisit the launch
+path by letting the server choose and publish its port.
