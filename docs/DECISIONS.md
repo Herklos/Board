@@ -2196,7 +2196,7 @@ for those errors sees `step_id: null` instead. Second, `no_team_match` tells
 the caller that work for its role exists in another team of the same project
 and in domains it holds; it reveals nothing about other projects or domains.
 
-## DN-372 — One CLI error line
+## DN-373 — One CLI error line
 
 `hboard` prints a failed command as `<path>: <CODE>: <message> -> <next>`
 on stderr and exits non-zero. `-` is the path when the failure has none.
