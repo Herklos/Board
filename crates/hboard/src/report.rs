@@ -23,7 +23,7 @@ pub fn render(err: &(dyn std::error::Error + 'static)) -> String {
             return line(
                 "-",
                 "E-RUN-038",
-                "the listen address is already in use; run hboard status or change listen",
+                "the listen address is already in use",
                 "run hboard status or change listen",
             );
         }
@@ -36,11 +36,10 @@ pub fn render(err: &(dyn std::error::Error + 'static)) -> String {
             );
         }
     }
-    let next = text.split_once("; run ").map_or_else(
-        || "see hboard explain E-CLI-001".to_string(),
-        |(_, step)| format!("run {step}"),
-    );
-    line("-", "E-CLI-001", &text, &next)
+    if let Some((message, step)) = text.split_once("; run ") {
+        return line("-", "E-CLI-001", message, &format!("run {step}"));
+    }
+    line("-", "E-CLI-001", &text, "see hboard explain E-CLI-001")
 }
 
 /// Bind failure, named with the listen address, before any background work.
@@ -50,7 +49,7 @@ pub fn listen_failure(listen: &str, error: &std::io::Error) -> String {
         line(
             listen,
             "E-RUN-038",
-            &format!("{listen} is already in use; run hboard status or change listen"),
+            &format!("{listen} is already in use"),
             "run hboard status or change listen",
         )
     } else {
@@ -140,8 +139,19 @@ mod tests {
         let text = listen_failure("127.0.0.1:9", &error);
         assert_eq!(
             text,
-            "127.0.0.1:9: E-RUN-038: 127.0.0.1:9 is already in use; run hboard status or change listen -> run hboard status or change listen"
+            "127.0.0.1:9: E-RUN-038: 127.0.0.1:9 is already in use -> run hboard status or change listen"
         );
+    }
+
+    #[test]
+    fn recovery_step_is_not_repeated_in_rendered_errors() {
+        let error: Box<dyn std::error::Error> = "configuration missing; run hboard init".into();
+        assert_eq!(
+            render(error.as_ref()),
+            "-: E-CLI-001: configuration missing -> run hboard init"
+        );
+        let error = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        assert_eq!(render(&error).matches("run hboard status").count(), 1);
     }
 
     #[test]
@@ -156,12 +166,10 @@ mod tests {
     }
 
     #[test]
-    fn render_wraps_a_plain_sentence_without_rewriting_it() {
+    fn render_moves_a_trailing_run_instruction_to_the_next_step() {
         let err = std::io::Error::other(".hboard/ not found; run hboard init");
         let text = render(&err);
-        assert!(
-            text.contains(": E-CLI-001: .hboard/ not found; run hboard init -> run hboard init")
-        );
+        assert!(text.contains(": E-CLI-001: .hboard/ not found -> run hboard init"));
     }
 
     #[test]

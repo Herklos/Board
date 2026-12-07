@@ -535,7 +535,7 @@ fn validate_without_board_points_to_init() {
     let out = layout.run(&["validate"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = text(&out.stderr);
-    assert!(stderr.contains(".hboard/ not found; run hboard init"));
+    assert!(stderr.contains(".hboard/ not found -> run hboard init"));
     assert!(!stderr.contains("E-CFG-016"));
 }
 
@@ -580,7 +580,9 @@ fn status_before_first_start_points_to_up() {
     let layout = Layout::new("never-started");
     let out = layout.run(&["status", "--url", "http://127.0.0.1:0"]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(text(&out.stderr).contains("daemon has never been started; run hboard up"));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("daemon has never been started -> run hboard up"));
+    assert_eq!(stderr.matches("hboard up").count(), 1);
 }
 
 #[test]

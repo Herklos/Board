@@ -1908,7 +1908,7 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
                 hboard::report::line(
                     ".hboard/ui-secret",
                     "E-CLI-003",
-                    "daemon has never been started; run hboard up",
+                    "daemon has never been started",
                     "run hboard up",
                 )
             );
@@ -1937,7 +1937,7 @@ async fn cmd_status(json: bool, url: Option<&str>) -> Result<(), Box<dyn std::er
                 hboard::report::line(
                     &url,
                     "E-CLI-001",
-                    &format!("daemon unreachable at {url} ({e}); start it with: hboard up"),
+                    &format!("daemon unreachable at {url} ({e})"),
                     "run hboard up",
                 )
             );
