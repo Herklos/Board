@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2021"
 description = "HBoard v0: a self-hosted work board for AI agent sessions"
 license = "MIT"
+authors = ["HERKLOS"]
 
 [lints]
 workspace = true
