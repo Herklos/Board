@@ -524,7 +524,11 @@ Workspace count for this tree is `cargo test --workspace` from `scripts/verify.s
 | PL-91 OpenCode admission, warmup, idle stop and RSS | `on_demand_warmup_and_idle_stop_release_capacity` | No launch without an offer; config before MCP; unchanged offer retries without consuming quota; idle stop aborts and releases a slot; RSS is rate-limited; canary absent from fixture files |
 | PL-91 OpenCode human wait | `human_wait_keeps_server_past_idle_deadline` | Injected time crosses the idle deadline without stopping or aborting the live session |
 | PL-45 ACP frames, scripted turn, cancel, timeout | `bounded_frames`, `scripted_turn_denies_permission_and_reaps`, `cancel_ends_the_turn_locally`, `unanswered_initialize_times_out` | Fixture only; no real agent |
-| PL-45 ACP doctor dry run | `acp_doctor_dry_run_reports_version` | `initialize` against the fixture, then reap |
+| PL-45 ACP process group | `stop_reaps_the_grandchild` | Scripted child and grandchild; no real agent |
+| PL-45 ACP MCP env file | `session_new_keeps_the_canary_out_of_acp_and_removes_the_file` | Canary counted, not printed; file mode 0600 |
+| PL-45 ACP environment allowlist | `unlisted_variables_do_not_reach_the_child` | Default and a PATH-only list |
+| PL-45 ACP context usage | `usage_updates_measure_context_without_accumulating` | Latest `used`, not a sum |
+| PL-45 ACP doctor dry run | `acp_doctor_dry_run_reports_version` | Fixture `initialize`, credential file, allowlist |
 | PL-45 Agents ACP label | `app/scripts/agents.test.ts`, `check-agent-runner.ts` | Protocol label `1.0.0`; no server state |
 
 ## WO-35

@@ -247,6 +247,7 @@ pub struct RoleRunner {
     retry_at: u64,
     queue_stopped: bool,
     store: Option<durable::Store>,
+    acp_env: Vec<String>,
 }
 
 mod durable;
@@ -361,7 +362,12 @@ impl RoleRunner {
             retry_at: 0,
             queue_stopped: false,
             store: None,
+            acp_env: acp::default_env(),
         }
+    }
+
+    pub(super) fn acp_env(&self) -> &[String] {
+        &self.acp_env
     }
 
     fn counts(&self, last_start: u64) -> durable::Counts {

@@ -3,12 +3,15 @@
 
 import json
 import os
+import subprocess
 import sys
 
 ENV_OUT = None
 HANG = False
-USAGE = None
+USAGE = []
 WAIT_CANCEL = False
+GRANDCHILD = None
+SESSION_OUT = None
 args = sys.argv[1:]
 while args:
     item = args.pop(0)
@@ -18,10 +21,19 @@ while args:
         HANG = True
     elif item == "--wait-cancel":
         WAIT_CANCEL = True
+    elif item == "--grandchild" and args:
+        GRANDCHILD = args.pop(0)
+    elif item == "--session-out" and args:
+        SESSION_OUT = args.pop(0)
     elif item == "--usage" and args:
-        USAGE = int(args.pop(0))
+        USAGE.append(int(args.pop(0)))
     else:
         sys.exit(2)
+
+if GRANDCHILD:
+    child = subprocess.Popen(["/bin/sleep", "60"])
+    with open(GRANDCHILD, "w", encoding="utf-8") as handle:
+        handle.write(f"{os.getpid()}\n{child.pid}\n")
 
 if ENV_OUT:
     with open(ENV_OUT, "w", encoding="utf-8") as handle:
@@ -59,15 +71,28 @@ for raw in sys.stdin:
         )
     elif method == "session/new":
         servers = message["params"]["mcpServers"]
-        if servers != [
-            {"name": "hboard", "command": "hboard", "args": ["mcp"], "env": []}
-        ] and not (
-            servers
-            and servers[0].get("name") == "hboard"
-            and servers[0].get("args") == ["mcp"]
-            and servers[0].get("env") == []
-            and "token" not in json.dumps(servers).lower()
-        ):
+        entry = servers[0] if servers else {}
+        mcp_args = entry.get("args")
+        mcp_ok = (
+            entry.get("name") == "hboard"
+            and entry.get("command") == "hboard"
+            and entry.get("env") == []
+            and (
+                mcp_args == ["mcp"]
+                or (
+                    isinstance(mcp_args, list)
+                    and len(mcp_args) == 3
+                    and mcp_args[0] == "mcp"
+                    and mcp_args[1] == "--env-file"
+                    and isinstance(mcp_args[2], str)
+                    and mcp_args[2].startswith("/")
+                )
+            )
+        )
+        if SESSION_OUT:
+            with open(SESSION_OUT, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(message))
+        if not mcp_ok:
             send(
                 {
                     "jsonrpc": "2.0",
@@ -94,14 +119,14 @@ for raw in sys.stdin:
         )
     elif method == "session/prompt":
         prompt_id = ident
-        if USAGE is not None:
+        for used in USAGE:
             send(
                 {
                     "jsonrpc": "2.0",
                     "method": "session/update",
                     "params": {
                         "sessionId": session,
-                        "update": {"sessionUpdate": "usage_update", "used": USAGE},
+                        "update": {"sessionUpdate": "usage_update", "used": used},
                     },
                 }
             )

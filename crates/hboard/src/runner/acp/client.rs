@@ -1,6 +1,8 @@
 //! Owned ACP v1 child. File and terminal capabilities are not advertised.
 
 use std::io::{BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -10,6 +12,13 @@ use serde_json::{json, Value};
 
 use super::super::{Adapter, Billing, Capabilities, Failure, SessionRef, StartSpec, Status};
 use super::read_frame;
+
+pub(in crate::runner) fn default_env() -> Vec<String> {
+    ["PATH", "HOME", "LANG", "TERM"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
 
 const PROTOCOL: Failure = Failure::Acp("E-RUN-142");
 const DENIED: Failure = Failure::Acp("E-RUN-143");
@@ -27,6 +36,19 @@ enum Turn {
     Failed,
 }
 
+pub(in crate::runner) struct Audit {
+    pub token_occurrences: usize,
+    pub file_mode_ok: bool,
+    pub unexpected_env: Vec<String>,
+    pub env_observed: bool,
+}
+
+fn argument_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.iter()
+        .zip(args.iter().skip(1))
+        .find_map(|(name, value)| (name == flag).then_some(value.as_str()))
+}
+
 pub(in crate::runner) struct Agent {
     command: PathBuf,
     args: Vec<String>,
@@ -34,6 +56,11 @@ pub(in crate::runner) struct Agent {
     max_seconds: u64,
     daily_tokens: Option<u64>,
     mcp_command: String,
+    mcp_token: String,
+    mcp_url: String,
+    mcp_project: String,
+    env_allow: Vec<String>,
+    credential_dir: Option<PathBuf>,
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     inbound: Option<Receiver<std::io::Result<Value>>>,
@@ -46,6 +73,10 @@ pub(in crate::runner) struct Agent {
 }
 
 impl Agent {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one constructor carries the ACP command, MCP file, and environment allowlist"
+    )]
     pub(in crate::runner) fn new(
         command: PathBuf,
         args: Vec<String>,
@@ -53,6 +84,10 @@ impl Agent {
         max_seconds: u64,
         daily_tokens: Option<u64>,
         mcp_command: String,
+        mcp_token: String,
+        mcp_url: String,
+        mcp_project: String,
+        env_allow: Vec<String>,
     ) -> Self {
         Self {
             command,
@@ -61,6 +96,11 @@ impl Agent {
             max_seconds,
             daily_tokens,
             mcp_command,
+            mcp_token,
+            mcp_url,
+            mcp_project,
+            env_allow,
+            credential_dir: None,
             child: None,
             stdin: None,
             inbound: None,
@@ -73,10 +113,16 @@ impl Agent {
         }
     }
 
-    pub(in crate::runner) fn probe(
+    /// Run initialize and session creation, then report the credential file and environment.
+    ///
+    /// # Errors
+    /// Returns the same ACP failures as a normal start.
+    pub(in crate::runner) fn audit(
         command: &std::path::Path,
         args: &[String],
-    ) -> Result<(), Failure> {
+        env_allow: &[String],
+    ) -> Result<Audit, Failure> {
+        let token = format!("audit-{}", rand::random::<u64>());
         let mut agent = Self::new(
             command.to_path_buf(),
             args.to_vec(),
@@ -84,6 +130,65 @@ impl Agent {
             600,
             None,
             "hboard".into(),
+            token.clone(),
+            "http://127.0.0.1:1".into(),
+            "audit".into(),
+            env_allow.to_vec(),
+        );
+        let cwd = std::env::temp_dir();
+        let session = agent.start(StartSpec {
+            role: "audit",
+            project: "audit",
+            cwd: &cwd,
+            harness: "acp",
+            initial_text: "audit",
+        })?;
+        let file = agent.credential_file().ok_or(Failure::Acp("E-RUN-147"))?;
+        let mode = std::fs::metadata(&file).map_or(0, |meta| meta.permissions().mode() & 0o777);
+        let parent_mode = file
+            .parent()
+            .and_then(|parent| std::fs::metadata(parent).ok())
+            .map_or(0, |meta| meta.permissions().mode() & 0o777);
+        let recorded = argument_value(args, "--session-out")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        let token_occurrences = recorded.matches(&token).count();
+        let mut unexpected_env = Vec::new();
+        let env_observed = argument_value(args, "--env-out").is_some();
+        if let Some(path) = argument_value(args, "--env-out") {
+            let names = std::fs::read_to_string(path).unwrap_or_default();
+            let platform = ["LC_CTYPE", "__CF_USER_TEXT_ENCODING"];
+            for line in names.lines().filter(|line| !line.is_empty()) {
+                if env_allow.iter().any(|name| name == line) || platform.contains(&line) {
+                    continue;
+                }
+                if std::env::var_os(line).is_some() {
+                    unexpected_env.push(line.to_owned());
+                }
+            }
+        }
+        agent.stop(&session)?;
+        Ok(Audit {
+            token_occurrences,
+            file_mode_ok: mode == 0o600 && parent_mode == 0o700,
+            unexpected_env,
+            env_observed,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn probe(command: &std::path::Path, args: &[String]) -> Result<(), Failure> {
+        let mut agent = Self::new(
+            command.to_path_buf(),
+            args.to_vec(),
+            Billing::Local,
+            600,
+            None,
+            "hboard".into(),
+            format!("probe-{}", rand::random::<u64>()),
+            "http://127.0.0.1:1".into(),
+            "probe".into(),
+            default_env(),
         );
         agent.spawn()?;
         let params = json!({
@@ -109,9 +214,12 @@ impl Agent {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if let Some(path) = std::env::var_os("PATH") {
-            command.env("PATH", path);
+        for name in &self.env_allow {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
         }
+        command.process_group(0);
         let mut child = command
             .spawn()
             .map_err(|_spawn| Failure::Acp("E-RUN-141"))?;
@@ -241,6 +349,13 @@ impl Agent {
     }
 
     fn note_usage(&mut self, value: &Value) {
+        if value.get("method").and_then(Value::as_str) != Some("session/update")
+            || self.session_id.is_none()
+            || value.pointer("/params/sessionId").and_then(Value::as_str)
+                != self.session_id.as_deref()
+        {
+            return;
+        }
         let update = value.pointer("/params/update");
         if update
             .and_then(|item| item.get("sessionUpdate"))
@@ -253,7 +368,7 @@ impl Agent {
             .and_then(|item| item.get("used"))
             .and_then(Value::as_u64)
         {
-            self.tokens = self.tokens.saturating_add(used);
+            self.tokens = used;
         }
     }
 
@@ -281,23 +396,92 @@ impl Agent {
         self.child.as_ref().map(std::process::Child::id)
     }
 
-    fn shutdown(&mut self) {
-        self.stdin.take();
-        let Some(child) = self.child.as_mut() else {
-            return;
-        };
-        let deadline = Instant::now() + REAP_WAIT;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) if Instant::now() >= deadline => break,
-                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                Err(_) => break,
-            }
+    fn write_credential(&mut self) -> Result<String, Failure> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let unsafe_line =
+            |text: &str| text.is_empty() || text.bytes().any(|byte| byte == 0 || byte == b'\n');
+        if unsafe_line(&self.mcp_token)
+            || unsafe_line(&self.mcp_url)
+            || unsafe_line(&self.mcp_project)
+        {
+            return Err(Failure::Acp("E-RUN-147"));
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        let dir = std::env::temp_dir().join(format!("hboard-acp-mcp-{}", rand::random::<u64>()));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+            .create(&dir)
+            .map_err(|_create| Failure::Acp("E-RUN-147"))?;
+        self.credential_dir = Some(dir.clone());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|_mode| Failure::Acp("E-RUN-147"))?;
+        let path = dir.join("mcp.env");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        let mut file = options
+            .open(&path)
+            .map_err(|_open| Failure::Acp("E-RUN-147"))?;
+        let body = format!(
+            "HBOARD_TOKEN={}\nHBOARD_URL={}\nHBOARD_PROJECT={}\n",
+            self.mcp_token, self.mcp_url, self.mcp_project
+        );
+        file.write_all(body.as_bytes())
+            .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o600)))
+            .map_err(|_write| Failure::Acp("E-RUN-147"))?;
+        Ok(path.display().to_string())
     }
+
+    fn clear_credential(&mut self) {
+        if let Some(dir) = self.credential_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    pub(super) fn credential_file(&self) -> Option<PathBuf> {
+        self.credential_dir.as_ref().map(|dir| dir.join("mcp.env"))
+    }
+
+    fn shutdown(&mut self) {
+        let pid = self.child.as_ref().map(Child::id);
+        if let Some(pid) = pid {
+            signal_own_group(pid, rustix::process::Signal::TERM);
+        }
+        self.stdin.take();
+        if let Some(child) = self.child.as_mut() {
+            let deadline = Instant::now() + REAP_WAIT;
+            loop {
+                match child.try_wait() {
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok(_) | Err(_) => break,
+                }
+            }
+            if let Some(pid) = pid {
+                signal_own_group(pid, rustix::process::Signal::KILL);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.clear_credential();
+    }
+}
+
+/// Signal `pid`'s group only when that group id is the child this runner spawned.
+fn signal_own_group(pid: u32, signal: rustix::process::Signal) -> bool {
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    let Some(child) = rustix::process::Pid::from_raw(raw) else {
+        return false;
+    };
+    let Ok(group) = rustix::process::getpgid(Some(child)) else {
+        return false;
+    };
+    if group.as_raw_pid() != raw {
+        return false;
+    }
+    rustix::process::kill_process_group(group, signal).is_ok()
 }
 
 impl Drop for Agent {
@@ -323,9 +507,7 @@ impl Adapter for Agent {
     }
 
     fn start(&mut self, spec: StartSpec<'_>) -> Result<SessionRef, Failure> {
-        if self.daily_tokens.is_some_and(|limit| self.tokens >= limit) {
-            return Err(TOKENS);
-        }
+        self.tokens = 0;
         if self.child.is_none() {
             self.spawn()?;
         }
@@ -338,15 +520,20 @@ impl Adapter for Agent {
         if initialized.get("protocolVersion").and_then(Value::as_i64) != Some(1) {
             return Err(PROTOCOL);
         }
+        let credential = self.write_credential()?;
         let params = json!({
             "cwd": spec.cwd,
             "mcpServers": [{
                 "name": "hboard",
                 "command": self.mcp_command,
-                "args": ["mcp"],
+                "args": ["mcp", "--env-file", credential],
                 "env": []
             }]
         });
+        let encoded = serde_json::to_string(&params).map_err(|_encode| PROTOCOL)?;
+        if !self.mcp_token.is_empty() && encoded.matches(&self.mcp_token).count() != 0 {
+            return Err(Failure::Acp("E-RUN-147"));
+        }
         let created = self.roundtrip("session/new", &params)?;
         let session = created
             .get("sessionId")

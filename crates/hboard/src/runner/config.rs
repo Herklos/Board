@@ -21,6 +21,10 @@ pub struct QueueConfig {
 }
 
 impl QueueConfig {
+    pub(super) fn endpoint(&self) -> &str {
+        &self.url
+    }
+
     pub(super) fn credential(&self) -> io::Result<String> {
         std::env::var(&self.token_env)
             .ok()
@@ -138,6 +142,9 @@ struct Mapping {
     subscription_optin: bool,
     #[serde(default)]
     acknowledged_untested: bool,
+    /// ACP child environment allowlist. Empty means PATH, HOME, LANG, and TERM.
+    #[serde(default)]
+    env: Vec<String>,
 }
 
 pub(super) fn identifier(text: &str) -> bool {
@@ -182,6 +189,20 @@ impl Config {
 
     pub(super) fn parse(text: &str) -> Result<Self, &'static str> {
         serde_yaml::from_str(text).map_err(|_redacted| "E-RUN-002")
+    }
+
+    pub(super) fn acp_env(&self, adapter: &str) -> Vec<String> {
+        let listed = self
+            .projects
+            .values()
+            .flat_map(|roles| roles.values())
+            .find(|mapping| mapping.adapter == adapter)
+            .map_or_default(|mapping| mapping.env.clone());
+        if listed.is_empty() {
+            super::acp::default_env()
+        } else {
+            listed
+        }
     }
 
     pub(super) fn role_limits(&self) -> impl Iterator<Item = (&str, &str, &Limits)> {
@@ -283,6 +304,14 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
             if instance.domains.is_some() && !mapping.domains.is_empty() {
                 return Err("E-RUN-070");
             }
+            if kind == "acp"
+                && mapping
+                    .env
+                    .iter()
+                    .any(|name| !env_name(name) || name == "HBOARD_TOKEN")
+            {
+                return Err("E-RUN-148");
+            }
             if mapping.limits.daily_starts == 0
                 || mapping.limits.cooldown_seconds == 0
                 || mapping.limits.consecutive_failures == 0
@@ -307,6 +336,9 @@ pub(super) fn validate_config(config: Config) -> Result<Plan, &'static str> {
             runner.declared_billing = Some(mode);
             runner.metadata_token_env = mapping.metadata_token_env;
             runner.granted_tools = tools;
+            if !mapping.env.is_empty() {
+                runner.acp_env = mapping.env;
+            }
             roles.push((mapping.adapter, runner));
         }
     }
