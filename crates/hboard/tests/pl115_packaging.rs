@@ -99,7 +99,9 @@ fn release_archive_seals_both_executables() {
             fs::read(tree.join(name)).unwrap(),
             fs::read(Path::new(ROOT).join(name)).unwrap()
         );
-        assert!(sums.lines().any(|line| line.ends_with(&format!("  {name}"))));
+        assert!(sums
+            .lines()
+            .any(|line| line.ends_with(&format!("  {name}"))));
     }
 
     let common = Path::new(ROOT).join("scripts/packaging-common.sh");
