@@ -21,3 +21,7 @@ require it; `planner.draft_spec` in `spec-change` does because
 `join.granted_tools` includes `submit` for every role. A submission still
 requires a leased step held by the session and must satisfy the item and domain
 grants. An uncited filed record without a source has an empty `links_json` array.
+
+The OpenCode runner permits `hboard_submit` for every role. Generated Codex
+profiles expose `submit` only for roles with a `write` grant. The daemon still
+requires the current lease to submit.

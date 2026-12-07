@@ -2196,9 +2196,16 @@ for those errors sees `step_id: null` instead. Second, `no_team_match` tells
 the caller that work for its role exists in another team of the same project
 and in domains it holds; it reveals nothing about other projects or domains.
 
-## DN-372 — Resume clears the runner stop marker
+## DN-374 — Runner stop, diagnostics, and submit permissions
 
 `hboard runner resume` clears the persistent stop marker after the previous
 runner has exited. It is idempotent and does not launch a process. `run`
 remains the explicit foreground launch command and honors the stop marker,
 including when a supervisor attempts to restart the runner.
+
+Both doctor commands return 0 for warnings alone and 2 for failures.
+Warnings remain visible in the diagnostic output.
+
+OpenCode allows `hboard_submit` for all roles because the daemon authorizes
+submission against the current lease. Generated Codex profiles keep their
+static write-grant requirement for exposing `submit`.
