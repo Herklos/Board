@@ -596,9 +596,23 @@ pub fn is_loopback_or_tailnet(addr: &str) -> bool {
 ///
 /// # Errors
 ///
-/// Returns `E-CFG-043` `listen_not_private` when `allow_all` is false and
+/// Returns `E-CFG-080` for malformed addresses, or
+/// `E-CFG-043` `listen_not_private` when `allow_all` is false and
 /// `addr` is not a loopback or tailnet address.
 pub fn check_listen(addr: &str, allow_all: bool) -> Result<(), String> {
+    let hostname_and_port = addr.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty()
+            && host.bytes().any(|byte| byte.is_ascii_alphabetic())
+            && host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+            && port.parse::<u16>().is_ok()
+    });
+    if addr.parse::<std::net::SocketAddr>().is_err() && !hostname_and_port {
+        return Err(format!(
+            "E-CFG-080: invalid listen address '{addr}'; use HOST:PORT"
+        ));
+    }
     if allow_all {
         return Ok(());
     }

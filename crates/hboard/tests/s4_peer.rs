@@ -141,11 +141,11 @@ fn peer_allowed_boundaries() {
 
 #[test]
 fn check_listen_rule() {
-    check_listen("127.0.0.1:7878", false).unwrap();
-    check_listen("[::1]:7878", false).unwrap();
-    check_listen("localhost:7878", false).unwrap();
-    check_listen("100.64.1.2:7878", false).unwrap();
-    check_listen("[fd7a:115c:a1e0::1]:7878", false).unwrap();
+    check_listen("127.0.0.1:0", false).unwrap();
+    check_listen("[::1]:0", false).unwrap();
+    check_listen("localhost:0", false).unwrap();
+    check_listen("100.64.1.2:0", false).unwrap();
+    check_listen("[fd7a:115c:a1e0::1]:0", false).unwrap();
     // 0.0.0.0 / :: refused without the flag, accepted with it.
     let e = check_listen("0.0.0.0:0", false).unwrap_err();
     assert!(
@@ -155,11 +155,11 @@ fn check_listen_rule() {
     );
     check_listen("0.0.0.0:0", true).unwrap();
     assert!(check_listen("::", false).is_err());
-    check_listen("::", true).unwrap();
+    assert!(check_listen("::", true).unwrap_err().contains("E-CFG-080"));
     // A private LAN address is refused either way? No: with the flag it is allowed.
-    let e = check_listen("192.168.1.5:7878", false).unwrap_err();
+    let e = check_listen("192.168.1.5:0", false).unwrap_err();
     assert!(e.contains("listen_not_private"));
-    check_listen("192.168.1.5:7878", true).unwrap();
+    check_listen("192.168.1.5:0", true).unwrap();
 }
 
 #[test]
