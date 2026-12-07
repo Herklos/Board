@@ -1,9 +1,9 @@
 # WO-37 Agent telemetry and role text editing
 
 Daemon only. `app/` is untouched. Contract for the UI order:
-[the agent telemetry contract](AGENT_TELEMETRY_CONTRACT.md). Decisions:
-[DN-115](DECISIONS.md#dn-115--presence-history-usage-counters-and-host-details-are-advisory-telemetry)
-and [DN-116](DECISIONS.md#dn-116--owner-role-text-overrides-live-in-the-settings-database).
+[the agent telemetry contract](../AGENT_TELEMETRY_CONTRACT.md). Decisions:
+[DN-115](../DECISIONS.md#dn-115--presence-history-usage-counters-and-host-details-are-advisory-telemetry)
+and [DN-116](../DECISIONS.md#dn-116--owner-role-text-overrides-live-in-the-settings-database).
 
 ## What was built
 

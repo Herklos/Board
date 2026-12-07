@@ -69,14 +69,14 @@ count includes each test once.
 
 ## Real daemon
 
-The probe copied [the example catalog](../examples/hboard/domains.yaml)
+The probe copied [the example catalog](../../examples/hboard/domains.yaml)
 unchanged into a temporary project and started the daemon with a temporary
 home and an ephemeral port. It filed all three tasks through the owner HTTP
 route and seeded one record-targeted hold per task so that Needs you had an
 entry for each. The recorded board and catalog JSON retains a subset of
 fields. The inbox JSON is complete. A separate daemon-backed API test used
 hostile title text and the fixture credential name to exercise catalog
-serialization, as shown in the [API contract](DOMAINS_API_CONTRACT.md).
+serialization, as shown in the [API contract](../DOMAINS_API_CONTRACT.md).
 
 ### board code
 

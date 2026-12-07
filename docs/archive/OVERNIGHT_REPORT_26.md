@@ -23,7 +23,7 @@ DN-100 through DN-103 cover the five allowed kinds, approved overrides, direct l
 
 ## For the UI order PL-55
 
-Read [the organization UI contract](ORG_UI_CONTRACT.md) for project inheritance and roles-library metadata in Settings, the cross-project Agents route, and impact lists on records and approvals. The contract also defines the optional source and warning fields in canon preview.
+Read [the organization UI contract](../ORG_UI_CONTRACT.md) for project inheritance and roles-library metadata in Settings, the cross-project Agents route, and impact lists on records and approvals. The contract also defines the optional source and warning fields in canon preview.
 
 ## Two-project daemon
 

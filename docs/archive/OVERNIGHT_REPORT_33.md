@@ -21,7 +21,7 @@ and role bearer refusal tests also passed.
 ## paste into app/docs/UI_API_REQUESTS.md
 
 WO-26 adds owner-only `GET /v1/needs-you/all`. See
-[the aggregate contract](../../docs/NEEDS_YOU_ALL_UI_CONTRACT.md) for
+[the aggregate contract](../NEEDS_YOU_ALL_UI_CONTRACT.md) for
 project slots, partial failures, totals, polling and decision routing.
 
 ## Real daemon output

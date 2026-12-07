@@ -1,7 +1,7 @@
 # PL-96 Domain configuration and record storage
 
-[DN-117](DECISIONS.md#dn-117--store-record-domains-as-memberships) records
-the migration and default rule. The [example domain catalog](../examples/hboard/domains.yaml)
+[DN-117](../DECISIONS.md#dn-117--store-record-domains-as-memberships) records
+the migration and default rule. The [example domain catalog](../../examples/hboard/domains.yaml)
 defines Code, Product, Growth, Security and Ops. The existing example
 packager walks the entire example tree and includes the new file.
 

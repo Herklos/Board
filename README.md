@@ -59,8 +59,16 @@ supervised session. Install HBoard using the instructions below first.
 
 ## Install
 
-You need a recent stable Rust toolchain, `git`, and a C compiler (SQLite is bundled).
-To get the web app, you also need the pinned Bun described in [app/README.md](app/README.md).
+### Prerequisites
+
+- The pinned Rust toolchain, `git`, and a C compiler (SQLite is bundled).
+- Bun **1.4.2** for the web app. Put it on `PATH`, install it at
+  `$HOME/.bun-1.4.2/bin/bun`, or set `BUN` to the executable. Setup fails
+  in a fresh home if it cannot find that version.
+- Allow roughly 2.8 GB for `app/.exact` on a fresh install and more for
+  build caches. A reference run took about 130 seconds to build the UI
+  and 170 seconds for the full install; timings vary by machine.
+  See the [app build guide](app/README.md) for details.
 
 ```sh
 git clone https://github.com/Herklos/Board.git
@@ -70,6 +78,11 @@ bash app/scripts/build.sh      # builds app/dist
 cargo install --path crates/hboard --locked
 hboard --version
 ```
+
+`cargo install --path crates/hboard --locked` replaces the binary in the
+default Cargo install root (`~/.cargo/bin/hboard` when using the default
+Cargo home). If your daemon uses that path, stop it before installing, or
+install side by side with `cargo install --path crates/hboard --locked --root <install-dir>`.
 
 The order matters: the UI is embedded into the binary when Cargo builds it. Without
 `app/dist/index.html` the binary embeds a placeholder page that says the app was not built;
@@ -91,8 +104,16 @@ for replacement, backup retention, and rollback.
 ```sh
 cd your-repo
 hboard init        # writes .hboard/ (roles, teams, workflows, skills) and ~/.hboard/daemon.yaml
-hboard validate    # prints OK, or every file:line problem
+hboard validate    # checks project and daemon configuration; exits non-zero on failure
 ```
+
+Validation rejects unknown keys in project files such as the roles configuration. Run
+`hboard validate` before any restart after an upgrade; see the
+[configuration migration guide](docs/CONFIG_MIGRATION.md).
+
+Failed commands report `<path>: <CODE>: <message> -> <next>` on stderr
+and exit non-zero. A `-` means no path applies. Look up a code with, for example,
+`hboard explain E-CLI-004`. See [the error format decision](docs/DECISIONS.md#dn-373--one-cli-error-line).
 
 ### 2. Start the daemon
 
@@ -228,10 +249,12 @@ hboard file --kind spec_row --title 'Ping response' --criterion '[test] GET /pin
 hboard file --kind task --title 'Ping endpoint' --criterion '[test] GET /ping returns 200' --workflow coding-task --cited '<spec-row record id>'
 ```
 
-`claim_next` returns `{"step_id": null, "reason": ...}` when it claims nothing.
+After joining, call the MCP tool [`claim_next`](docs/MCP_REFERENCE.md) to
+lease eligible work. When nothing is claimable it returns
+`{"step_id": null, "reason": ...}`.
 `reason` is `blocked_by:<clause>` (for example `blocked_by:spec_rows_approved`),
 `no_team_match`, `awaiting_human_gate`, or `no_work`. It describes only the
-caller's role, project, and team.
+caller's eligible scope. A resource at capacity can instead return an error.
 
 This posts to the daemon's `POST /v1/records` with the UI secret from
 `~/.hboard/ui-secret` (role tokens are refused on that endpoint). The same
@@ -353,7 +376,14 @@ Schema upgrades are one-way. Before running a new binary on an existing database
 backup (`hboard backup --project default --out before-upgrade.db`).
 
 A one-shot demo that does steps 1 to 3 in a throwaway directory: `bash scripts/demo.sh`
-(or `fish scripts/demo.fish`). Check the shim before attaching a harness: `bash scripts/probe-shim.sh`.
+(or `fish scripts/demo.fish`). Stop it with `hboard demo stop --home <demo-home>`,
+using the isolated home printed by the script. Check the shim before attaching
+a harness: `bash scripts/probe-shim.sh`.
+
+After a stopped runner has exited, `hboard runner resume` clears its persistent
+stop marker without launching anything. It is safe to repeat. Start the
+configured runner explicitly with `hboard runner run`. See the
+[runner recovery decision](docs/DECISIONS.md#dn-374--runner-stop-diagnostics-and-submit-permissions).
 
 When you start an agent and it connects through the MCP shim, it uses `attach`,
 the only built-in session adapter. The [session adapters plan](docs/plans/11-session-adapters.md)
@@ -514,6 +544,8 @@ Implement `Store` from `hboard-core` and run the conformance suite exposed by th
 An adapter must pass it unchanged.
 
 ### Where to read next
+
+See the [public documentation index](docs/README.md) for a suggested reading order.
 
 | File | Why |
 | --- | --- |

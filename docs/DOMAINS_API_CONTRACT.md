@@ -276,111 +276,120 @@ all its domains on the task or epic. Sections use the existing deterministic
 canon budget. Owner previews use the same selector. Builder-token previews
 omit memory because they have no session domain scope.
 
-## File runner
+## Runner queue
 
-`hboard enroll runner --machine <name> --project <project> --domain <name>`
-crée un jeton de lecture pour un projet, sans configurer de harness. Révoquer
-avec `hboard token revoke --role runner --machine <name>`.
+Create a read-only queue credential with
+`hboard token create --role runner --machine <name>`. Scope it with
+`--project <project>` and `--domain <name>` as needed. This does not
+configure a harness. To revoke it, use
+`hboard token revoke --role runner --machine <name>`.
 
-`GET /v1/runner/queue` requiert `project`, `role` et `team`. `domains`
-est une liste séparée par des virgules : la session hypothétique ne tient
-que ces domaines, et le jeton doit tous les autoriser. `harness` et
-`model_family` suivent les valeurs omises de join ; la famille doit être
-fournie si join ne peut pas la déduire. Sans bail détenu, le nom du harness
-ne change pas le plafond, qui est évalué sur les baux de la session.
+`GET /v1/runner/queue` requires `project`, `role`, and `team`. The optional
+`domains` is a comma-separated list that scopes the hypothetical session;
+the token must allow each domain. `harness` and `model_family` use the
+same defaults as `join`. Supply a model family if `join` cannot infer it.
+Without a held lease, the harness name does not affect the cap, which is
+evaluated over the session's leases.
 
-La réponse de succès contient uniquement `count` et `version`. Repasser la
-version comme `since` avec `wait` en secondes (maximum 60) permet d'attendre
-un changement ou le délai. Une demande concurrente au-delà de 32 attentes
-reçoit `runner_wait_limit`. Un jeton révoqué reçoit `bad_token`.
+A successful response contains only `count` and `version`. Pass that version
+as `since` with `wait` in seconds (at most 60) to wait for a change or timeout.
+A concurrent request over the 32-wait limit gets `runner_wait_limit`. A
+revoked token gets `bad_token`.
 
-## Où une note memory peut apparaître
+## Where memory notes can appear
 
-Une ligne par méthode HTTP explicite et par outil MCP, y compris les outils expérimentaux. HEAD implicite reprend la politique de GET, sans corps. Le test `pl102b_inventory` compare les inscriptions du routeur et le registre MCP à ce tableau. « Inventaire » signale une décision fondée sur le type de réponse, sans fixture de non-divulgation dédiée.
+Each explicit HTTP method and MCP tool has a row, including experimental
+tools. Implicit HEAD follows GET policy without a body. The
+`pl102b_inventory` test compares router and tool registrations with the table.
+“Inventory” marks a classification based on response shape without a dedicated
+non-disclosure fixture.
 
-La seule lecture propriétaire d’un brouillon de mémoire est la prévisualisation explicite par identifiant d’approbation. Elle ne sert que la révision capturée pour cette approbation encore en attente, sans historique ni autres brouillons. L’inbox contient les références et le résumé expurgé. Retirer un record ne révoque pas une révision déjà publiée.
+The only owner read of a memory draft is an explicit preview by approval ID.
+It serves only the revision captured for the pending approval, without history
+or other drafts. The inbox carries references and a redacted summary.
+Withdrawing a record does not revoke a published revision.
 
-Il n’y a pas de route HTTP de recherche ou d’export, ni d’outil MCP
-`canon`/`get_canon`. Le canon passe par la prévisualisation HTTP et par les
-réponses d’outils sur les records de travail. `doctor` vérifie les instantanés
-et l’état du daemon, mais ne restitue pas de corps de note.
+There is no search or export HTTP route, nor a `canon` or `get_canon` MCP
+tool. Canon is exposed through HTTP preview and work-record tool responses.
+`doctor` checks snapshots and daemon state without returning note bodies.
 
-| Chemin | Sert du contenu de record ? | Test |
+<!-- Legacy inventory delimiter consumed by the registration coverage test: ## Où une note memory peut apparaître -->
+| Surface | Returns record content? | Test |
 | --- | --- | --- |
-| `CLI hboard doctor` | Non — diagnostic | Inventaire |
-| `CLI hboard export` | Oui — corpus et preuves exportés | PL-102b (`pl96_domains`, processus CLI et fichiers) |
-| `CLI hboard export evals` | Oui — exemples d’évaluation | PL-102 (fonction, pas CLI) |
-| `HTTP GET /` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /app` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /app/` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /app/{*path}` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /login` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /pair` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /v1/about` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /v1/agents` | Non — métadonnées ou agrégats | Inventaire |
-| `HTTP GET /v1/agents/all` | Non — métadonnées ou agrégats | Inventaire |
-| `HTTP GET /v1/approvals/{id}/memory` | Oui — brouillon de l’approbation ouverte uniquement | PL-102b (`pl96_domains`) |
-| `HTTP GET /v1/board` | Oui — projection, canon ou événements | PL-102 (partiel) |
-| `HTTP GET /v1/canon/preview` | Oui — projection, canon ou événements | PL-102 (partiel) |
-| `HTTP GET /v1/documents` | Oui — projection, canon ou événements | PL-102 (partiel) |
-| `HTTP GET /v1/documents/{id}` | Oui — projection, canon ou événements | PL-102 (partiel) |
-| `HTTP GET /v1/documents/{id}/revisions` | Oui — projection, canon ou événements | PL-102 (partiel) |
-| `HTTP GET /v1/domains` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /v1/domains/usage` | Non — métadonnées ou agrégats | Inventaire |
-| `HTTP GET /v1/domains/validator-metrics` | Non — métadonnées ou agrégats | Inventaire |
-| `HTTP GET /v1/events` | Oui — événements sans empreintes de soumission ou de gel mémoire | PL-102b (`pl96_domains`) |
-| `HTTP GET /v1/needs-you` | Oui — projection, canon ou événements | PL-102 (partiel) |
-| `HTTP GET /v1/needs-you/all` | Oui — inbox agrégée, résumés expurgés | PL-102b (`pl96_domains`) |
-| `HTTP GET /v1/owner/devices` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /v1/owner/questions` | Oui — questions remontées au propriétaire | PL-102b (`pl96_domains`, réponse de collection) |
-| `HTTP GET /v1/owner/tokens` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /v1/records/{id}` | Oui — projection, canon ou événements | PL-102 (partiel) |
-| `HTTP GET /v1/releases` | Oui — releases uniquement | PL-102b (`pl96_domains`) |
-| `HTTP GET /v1/releases/{id}` | Oui — exige un record de type release | PL-102b : 404 pour un identifiant mémoire |
-| `HTTP GET /v1/roadmap` | Oui — contenu de planification | PL-102b (`pl96_domains`) |
-| `HTTP GET /v1/roles/{name}` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /v1/settings` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP GET /v1/status` | Non — métadonnées ou agrégats | Inventaire |
-| `HTTP PATCH /v1/roles/{name}` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP PATCH /v1/settings` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP POST /login` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP POST /logout` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP POST /pair` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP POST /v1/approvals/{id}/decide` | Non — identifiant et états de décision | PL-102b (`pl96_domains`) |
-| `HTTP POST /v1/call/{tool}` | Selon l’outil (voir lignes MCP) | Selon l’outil |
-| `HTTP POST /v1/documents` | Oui — projection, canon ou événements | PL-102 (partiel) |
-| `HTTP POST /v1/documents/{id}/drift` | Non — identifiant et choix de résolution | Inventaire |
-| `HTTP POST /v1/holds/{target}/release` | Non — transition de workflow | Inventaire |
-| `HTTP POST /v1/holds/{target}/reopen` | Non — transition de workflow | Inventaire |
-| `HTTP POST /v1/holds/{target}/withdraw` | Non — transition de workflow | PL-102b (`pl96_domains`) |
-| `HTTP POST /v1/loop/commit` | Non — accusé de réception | Inventaire |
-| `HTTP POST /v1/loop/policy` | Non — paramètres de la boucle | Inventaire |
-| `HTTP GET /v1/runner/queue` | Non — décompte et version opaques, sans contenu | Jeton runner |
-| `HTTP POST /v1/loop/snapshot` | Oui — baux et titres | PL-102b : titre mémoire masqué |
-| `HTTP POST /v1/owner/devices/{id}/revoke` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP POST /v1/owner/pair-codes` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP POST /v1/owner/questions/answer` | Non pour le record — réponse saisie par le propriétaire | `n3_questions` (flux questions) |
-| `HTTP POST /v1/owner/tokens` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP POST /v1/owner/tokens/revoke` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP POST /v1/owner/tokens/rotate` | Non — configuration, authentification ou statique | Inventaire |
-| `HTTP POST /v1/records` | Non — accusé de création | Inventaire |
-| `HTTP POST /v1/records/{id}/proposals` | Non — accusé de proposition | Inventaire |
-| `MCP add_fact` | Non — session, bail ou accusé de réception | Inventaire |
-| `MCP answer_question` | Non pour le record — réponse saisie par le coordinateur | `n3_questions` (flux questions) |
-| `MCP ask` | Non — identifiants et état de la question | Inventaire |
-| `MCP claim_next` | Oui — étape et canon figé | PL-102b : validation mémoire et canon de tâche |
-| `MCP heartbeat` | Non — session, bail ou accusé de réception | Inventaire |
-| `MCP join` | Non — session, bail ou accusé de réception | Inventaire |
-| `MCP landing_acquire` | Non — bail de landing, référence de branche | Inventaire |
-| `MCP landing_record` | Non — accusé de landing, identifiants et commit | Inventaire |
-| `MCP list_items` | Oui — enregistrements | PL-102b : états et rôles |
-| `MCP pass_up` | Non — identifiants et état de la question | Inventaire |
-| `MCP peek_work` | Oui — baux et titres | PL-102b : titre mémoire masqué |
-| `MCP propose_document` | Non — accusé de proposition | Inventaire |
-| `MCP read_item` | Oui — enregistrements | PL-102b : états et rôles |
-| `MCP record_learning` | Non — session, bail ou accusé de réception | Inventaire |
-| `MCP report_papercut` | Non — session, bail ou accusé de réception | Inventaire |
-| `MCP request_approval` | Non — identifiants et état de l’approbation | Inventaire |
-| `MCP submit` | Non — accusé de soumission ; empreinte interne expurgée des lectures d’événements | PL-102b : événement et export |
-| `MCP verify` | Non — accusé de validation | PL-102b (`pl96_domains`) |
-| `MCP wait_for_work` | Non — compteurs et délai | Inventaire |
+| `CLI hboard doctor` | No — diagnostic | Inventory |
+| `CLI hboard export` | Yes — exported corpus and evidence | PL-102b (`pl96_domains`, CLI process and files) |
+| `CLI hboard export evals` | Yes — evaluation examples | PL-102 (function, not CLI) |
+| `HTTP GET /` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /app` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /app/` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /app/{*path}` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /login` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /pair` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /v1/about` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /v1/agents` | No — metadata or aggregates | Inventory |
+| `HTTP GET /v1/agents/all` | No — metadata or aggregates | Inventory |
+| `HTTP GET /v1/approvals/{id}/memory` | Yes — draft for the open approval only | PL-102b (`pl96_domains`) |
+| `HTTP GET /v1/board` | Yes — projection, canon, or events | PL-102 (partial) |
+| `HTTP GET /v1/canon/preview` | Yes — projection, canon, or events | PL-102 (partial) |
+| `HTTP GET /v1/documents` | Yes — projection, canon, or events | PL-102 (partial) |
+| `HTTP GET /v1/documents/{id}` | Yes — projection, canon, or events | PL-102 (partial) |
+| `HTTP GET /v1/documents/{id}/revisions` | Yes — projection, canon, or events | PL-102 (partial) |
+| `HTTP GET /v1/domains` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /v1/domains/usage` | No — metadata or aggregates | Inventory |
+| `HTTP GET /v1/domains/validator-metrics` | No — metadata or aggregates | Inventory |
+| `HTTP GET /v1/events` | Yes — events without submission or memory snapshot fingerprints | PL-102b (`pl96_domains`) |
+| `HTTP GET /v1/needs-you` | Yes — projection, canon, or events | PL-102 (partial) |
+| `HTTP GET /v1/needs-you/all` | Yes — aggregated inbox, redacted summaries | PL-102b (`pl96_domains`) |
+| `HTTP GET /v1/owner/devices` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /v1/owner/questions` | Yes — questions escalated to the owner | PL-102b (`pl96_domains`, collection response) |
+| `HTTP GET /v1/owner/tokens` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /v1/records/{id}` | Yes — projection, canon, or events | PL-102 (partial) |
+| `HTTP GET /v1/releases` | Yes — releases only | PL-102b (`pl96_domains`) |
+| `HTTP GET /v1/releases/{id}` | Yes — requires a release record | PL-102b: 404 for a memory ID |
+| `HTTP GET /v1/roadmap` | Yes — planning content | PL-102b (`pl96_domains`) |
+| `HTTP GET /v1/roles/{name}` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /v1/settings` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /v1/status` | No — metadata or aggregates | Inventory |
+| `HTTP PATCH /v1/roles/{name}` | No — configuration, authentication, or static content | Inventory |
+| `HTTP PATCH /v1/settings` | No — configuration, authentication, or static content | Inventory |
+| `HTTP POST /login` | No — configuration, authentication, or static content | Inventory |
+| `HTTP POST /logout` | No — configuration, authentication, or static content | Inventory |
+| `HTTP POST /pair` | No — configuration, authentication, or static content | Inventory |
+| `HTTP POST /v1/approvals/{id}/decide` | No — ID and decision states | PL-102b (`pl96_domains`) |
+| `HTTP POST /v1/call/{tool}` | Depends on the tool (see MCP rows) | Depends on the tool |
+| `HTTP POST /v1/documents` | Yes — projection, canon, or events | PL-102 (partial) |
+| `HTTP POST /v1/documents/{id}/drift` | No — ID and resolution choice | Inventory |
+| `HTTP POST /v1/holds/{target}/release` | No — workflow transition | Inventory |
+| `HTTP POST /v1/holds/{target}/reopen` | No — workflow transition | Inventory |
+| `HTTP POST /v1/holds/{target}/withdraw` | No — workflow transition | PL-102b (`pl96_domains`) |
+| `HTTP POST /v1/loop/commit` | No — acknowledgement | Inventory |
+| `HTTP POST /v1/loop/policy` | No — loop settings | Inventory |
+| `HTTP GET /v1/runner/queue` | No — opaque count and version, no content | Runner token |
+| `HTTP POST /v1/loop/snapshot` | Yes — leases and titles | PL-102b: memory title hidden |
+| `HTTP POST /v1/owner/devices/{id}/revoke` | No — configuration, authentication, or static content | Inventory |
+| `HTTP POST /v1/owner/pair-codes` | No — configuration, authentication, or static content | Inventory |
+| `HTTP POST /v1/owner/questions/answer` | No record content — owner-entered answer | `n3_questions` (question flow) |
+| `HTTP POST /v1/owner/tokens` | No — configuration, authentication, or static content | Inventory |
+| `HTTP POST /v1/owner/tokens/revoke` | No — configuration, authentication, or static content | Inventory |
+| `HTTP POST /v1/owner/tokens/rotate` | No — configuration, authentication, or static content | Inventory |
+| `HTTP POST /v1/records` | No — creation acknowledgement | Inventory |
+| `HTTP POST /v1/records/{id}/proposals` | No — proposal acknowledgement | Inventory |
+| `MCP add_fact` | No — session, lease, or acknowledgement | Inventory |
+| `MCP answer_question` | No record content — coordinator-entered answer | `n3_questions` (question flow) |
+| `MCP ask` | No — question IDs and state | Inventory |
+| `MCP claim_next` | Yes — step and frozen canon | PL-102b: memory validation and task canon |
+| `MCP heartbeat` | No — session, lease, or acknowledgement | Inventory |
+| `MCP join` | No — session, lease, or acknowledgement | Inventory |
+| `MCP landing_acquire` | No — landing lease, branch reference | Inventory |
+| `MCP landing_record` | No — landing acknowledgement, IDs, and commit | Inventory |
+| `MCP list_items` | Yes — records | PL-102b: states and roles |
+| `MCP pass_up` | No — question IDs and state | Inventory |
+| `MCP peek_work` | Yes — leases and titles | PL-102b: memory title hidden |
+| `MCP propose_document` | No — proposal acknowledgement | Inventory |
+| `MCP read_item` | Yes — records | PL-102b: states and roles |
+| `MCP record_learning` | No — session, lease, or acknowledgement | Inventory |
+| `MCP report_papercut` | No — session, lease, or acknowledgement | Inventory |
+| `MCP request_approval` | No — approval IDs and state | Inventory |
+| `MCP submit` | No — submission acknowledgement; internal fingerprint redacted from event reads | PL-102b: event and export |
+| `MCP verify` | No — validation acknowledgement | PL-102b (`pl96_domains`) |
+| `MCP wait_for_work` | No — counts and timeout | Inventory |

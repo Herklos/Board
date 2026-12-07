@@ -6,7 +6,7 @@ Require an enforcing provider-side cap for paid work: runner limits are
 not spend limits, and the PL-94 proxy is an optional additional fence.
 Use PL-94 and PL-94b as evidence for the observed lifecycle, without
 claiming provider-side cancellation or automatic continuation after
-reattachment. The queue-aware `session.idle` attach plugin is non vérifié.
+reattachment. The queue-aware `session.idle` attach plugin is unverified.
 
 ## DN-342 — PL-94b qualifies a proxied OpenCode submission and runner guards
 

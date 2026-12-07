@@ -30,7 +30,7 @@ The interrupted run's corrected workspace attempt stopped at `n7_packaging::laun
 
 The gate logs are in `/private/tmp/board-gate-logs` and `/private/tmp/board-gate-final-xNJOPx`. The first sandbox blocked `/bin/ps`, causing owner checks in the first focused attempt to fail (exit 101, 9 / 4 / 0). The corrected harness allowed that executable while preserving the home and outbound port restrictions.
 
-`command -v fish` exited 0 and `id -u` exited 0 with UID 501. Missing `fish` and the previously reported root-only `n7_packaging` baseline failure are environment findings from earlier runs. The root-mode installer refusal is documented in `docs/OVERNIGHT_REPORT_29.md`. This host has Fish and these runs were unprivileged.
+`command -v fish` exited 0 and `id -u` exited 0 with UID 501. Missing `fish` and the previously reported root-only `n7_packaging` baseline failure are environment findings from earlier runs. The root-mode installer refusal is documented in `docs/archive/OVERNIGHT_REPORT_29.md`. This host has Fish and these runs were unprivileged.
 
 ## Intermittent stop failure
 

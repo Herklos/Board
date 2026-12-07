@@ -4,7 +4,7 @@ The starting main tip was `2ed1ec4` (WO-31). No migration, tool, route, or depen
 
 ## The warning
 
-`docs/OVERNIGHT_REPORT_27.md` named it: after `hboard enroll --harness claude-code`, `<role>.settings.json` holds the DN-98 loop hooks, but `harness_file_checks` compared it with `claude_project_files(...)`, which has none. Doctor warned `harness .../<role>.settings.json does not match roles.yaml` and exited 1 on a correct setup.
+`docs/archive/OVERNIGHT_REPORT_27.md` named it: after `hboard enroll --harness claude-code`, `<role>.settings.json` holds the DN-98 loop hooks, but `harness_file_checks` compared it with `claude_project_files(...)`, which has none. Doctor warned `harness .../<role>.settings.json does not match roles.yaml` and exited 1 on a correct setup.
 
 It was reproduced first. `enrolled_claude_code_and_codex_have_no_harness_warning` starts a real daemon, runs the real `hboard enroll builder --harness claude-code` and `hboard enroll reviewer --harness codex`, then the real `hboard doctor`. Before the fix it failed on that line. `wrong_codex_hook_command_still_warns` also failed: doctor did not look at the Codex `hooks.json` at all.
 

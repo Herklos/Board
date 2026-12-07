@@ -32,7 +32,7 @@ Status as of 2026-12-04 (`origin/main` at `06b7b59`, schema version 13). The spe
 
 ## Known gaps, no order yet
 
-- When the store read for a planning diff fails, `planning_pm_diff` returns no diff, so an unreadable diff looks like no diff (pinned by a test in WO-35, see `docs/OVERNIGHT_REPORT_35.md`). The option is `pm_diff: null` for "could not read", like `stuck_sessions`. Same family as the next gap; the owner decides both.
+- When the store read for a planning diff fails, `planning_pm_diff` returns no diff, so an unreadable diff looks like no diff (pinned by a test in WO-35, see `docs/archive/OVERNIGHT_REPORT_35.md`). The option is `pm_diff: null` for "could not read", like `stuck_sessions`. Same family as the next gap; the owner decides both.
 - The other sections of `GET /v1/needs-you` (approvals, questions, holds, drift, needs_check, waiting_spec_rows) still turn a store error into an empty list, so the inbox looks empty. Only `stuck_sessions` reports it. Making them report it too is a change of contract and needs the owner's decision.
 
 ## Waiting on the owner

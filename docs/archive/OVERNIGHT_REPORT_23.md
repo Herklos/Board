@@ -21,7 +21,7 @@ faafc7d WO-22: record the work-loop decisions and the overnight report
 - DN-93 records the approved-mirror and drift rules. DN-94 records selection priority, ties, links, and epic and tag matching.
 - DN-95 records the budget. The project default is 4,000. Each section costs the ceiling of its trimmed UTF-8 byte length divided by four. Structured fields use their JSON text when needed. Metadata is outside the budget. A section that cannot fit is recorded as dropped and can leave room for a later section.
 - DN-96 records the freeze and reopen behavior. DN-97 records read access and the builder-to-strategist note handoff.
-- The appended [PL-32 UI request](../app/docs/UI_API_REQUESTS.md#pl-32-canon-preview) defines the owner/builder preview, response fields, drop and drift indicators, and task filing inputs.
+- The appended [PL-32 UI request](../../app/docs/UI_API_REQUESTS.md#pl-32-canon-preview) defines the owner/builder preview, response fields, drop and drift indicators, and task filing inputs.
 
 ## Tests
 
