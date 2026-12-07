@@ -472,9 +472,17 @@ async fn handle_inner(
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
         "tools/list" => {
             let tools = listed_tools(token, url, project).await;
+            // Result-level cache hints. OpenCode 2.4.5 parses ttlMs and
+            // cacheScope on the tools/list result, beside tools, not on
+            // each tool. ttlMs 0 means do not cache: grants can change.
+            // private: the list follows the tools granted to this role.
             json!({
                 "jsonrpc": "2.0", "id": id,
-                "result": { "tools": tools }
+                "result": {
+                    "tools": tools,
+                    "ttlMs": 0,
+                    "cacheScope": "private"
+                }
             })
         }
         "tools/call" => {
@@ -595,6 +603,43 @@ async fn call_daemon(
 
 fn uuid_v4() -> String {
     format!("{:032x}", rand::random::<u128>())
+}
+
+#[cfg(test)]
+mod tools_list_contract {
+    use super::handle;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn tools_list_result_is_private_and_uncached() {
+        let response = handle(
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}),
+            "t",
+            "http://127.0.0.1:1",
+            None,
+        )
+        .await;
+        let result = response.get("result").unwrap();
+        assert!(result.get("ttlMs").is_some_and(serde_json::Value::is_u64));
+        assert_eq!(
+            result.get("ttlMs").and_then(serde_json::Value::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            result.get("cacheScope").and_then(serde_json::Value::as_str),
+            Some("private")
+        );
+        let tools = result
+            .get("tools")
+            .and_then(serde_json::Value::as_array)
+            .unwrap();
+        assert_ne!(tools.len(), 0);
+        for tool in tools {
+            let mut keys: Vec<_> = tool.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            assert_eq!(keys, ["description", "inputSchema", "name"]);
+        }
+    }
 }
 
 #[cfg(test)]

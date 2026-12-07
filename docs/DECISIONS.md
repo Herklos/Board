@@ -2339,3 +2339,12 @@ After the runner stopped the child it had launched, that process group
 had no remaining members. This is one stop of one agent. It does not
 prove a model stopped, and it does not search the machine for unrelated
 processes.
+
+## DN-389 — `tools/list` is uncached and private
+
+OpenCode 2.4.5 requires `ttlMs` and `cacheScope` on the `tools/list`
+result, beside `tools`, not on each tool. `ttlMs` is `0` so the client
+does not cache the list: the tools a role may call can change.
+`cacheScope` is `private` because the list follows the grants of the
+calling role. Each tool entry stays `name`, `description`, and
+`inputSchema`. The daemon still authorizes every call.
