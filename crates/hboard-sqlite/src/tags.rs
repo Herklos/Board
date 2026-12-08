@@ -23,27 +23,62 @@ pub(crate) const REBUILD_MIGRATION: &str = "
 
 pub(crate) fn rebuild(conn: &Connection) -> Result<(), StoreError> {
     let mut statement = conn
-        .prepare("SELECT project, id, fields_json FROM records")
+        .prepare(
+            "SELECT r.project, r.id, CASE WHEN r.kind = 'memory'
+                THEN json_extract(a.revision_json, '$.fields')
+                ELSE r.fields_json END
+             FROM records r LEFT JOIN approved_revisions a
+               ON a.doc_id = r.id AND a.revision_id = r.current_revision",
+        )
         .map_err(sql_err)?;
     let mut rows = statement.query([]).map_err(sql_err)?;
     while let Some(row) = rows.next().map_err(sql_err)? {
-        insert(
-            conn,
-            &row.get::<_, String>(0).map_err(sql_err)?,
-            &row.get::<_, String>(1).map_err(sql_err)?,
-            &row.get::<_, String>(2).map_err(sql_err)?,
-        )?;
+        let fields: Option<String> = row.get(2).map_err(sql_err)?;
+        if let Some(fields) = fields {
+            insert(
+                conn,
+                &row.get::<_, String>(0).map_err(sql_err)?,
+                &row.get::<_, String>(1).map_err(sql_err)?,
+                &fields,
+            )?;
+        }
     }
     Ok(())
 }
 
 pub(crate) fn refresh(conn: &Connection, rec: &Record) -> Result<(), StoreError> {
+    if rec.kind == "memory" {
+        return refresh_memory(conn, &rec.id);
+    }
+    replace(conn, &rec.project, &rec.id, &rec.fields_json)
+}
+
+pub(crate) fn refresh_memory(conn: &Connection, id: &str) -> Result<(), StoreError> {
+    use rusqlite::OptionalExtension;
+    let entry = conn
+        .query_row(
+            "SELECT r.project, COALESCE(json_extract(a.revision_json, '$.fields'), '{}')
+         FROM records r LEFT JOIN approved_revisions a
+           ON a.doc_id = r.id AND a.revision_id = r.current_revision
+         WHERE r.id = ?1 AND r.kind = 'memory'",
+            [id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    if let Some((project, fields)) = entry {
+        replace(conn, &project, id, &fields)?;
+    }
+    Ok(())
+}
+
+fn replace(conn: &Connection, project: &str, id: &str, fields: &str) -> Result<(), StoreError> {
     conn.execute(
         "DELETE FROM record_tags WHERE project = ?1 AND record_id = ?2",
-        params![rec.project, rec.id],
+        params![project, id],
     )
     .map_err(sql_err)?;
-    insert(conn, &rec.project, &rec.id, &rec.fields_json)
+    insert(conn, project, id, fields)
 }
 
 fn insert(conn: &Connection, project: &str, id: &str, fields: &str) -> Result<(), StoreError> {
@@ -76,6 +111,7 @@ pub(crate) fn list_filtered(
     let sql = crate::record_rows(
         "SELECT r.* FROM records r
          WHERE r.project = ?1
+           AND (r.kind != 'memory' OR r.current_revision IS NOT NULL)
            AND (?2 IS NULL OR EXISTS (
                 SELECT 1 FROM record_domains d
                 WHERE d.project = r.project AND d.record_id = r.id AND d.domain = ?2))

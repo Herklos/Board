@@ -977,3 +977,43 @@ async fn spec_rows_and_product_documents_persist_owner_links() {
         Some(target.as_str())
     );
 }
+
+#[tokio::test]
+async fn pending_memory_does_not_leak_through_links_or_tags() {
+    let f = fixture();
+    let memory = f
+        .engine
+        .propose_document(
+            None,
+            "memory",
+            "Private draft body",
+            &json!({"title":"Private draft title", "tags":["secret-marker"]}),
+            None,
+            true,
+            &key("pending-memory"),
+        )
+        .unwrap();
+    let memory_id = memory.json_field("record_id").as_str().unwrap();
+    let entry = task(
+        &f,
+        "Linked task",
+        Some(json!([{"type":"informs", "target":memory_id}])),
+    );
+    let addr = serve(f).await;
+    let client = reqwest::Client::new();
+    let get = |path: &str| {
+        client
+            .get(format!("http://{addr}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+    };
+    let detail = get(&format!("/v1/records/{}", entry.replace('#', "%23")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(detail.status(), 200);
+    let detail = detail.text().await.unwrap();
+    assert!(!detail.contains("Private draft title"), "{detail}");
+    assert!(!detail.contains("Private draft body"), "{detail}");
+    let tags: Value = get("/v1/tags").send().await.unwrap().json().await.unwrap();
+    assert_eq!(tags.json_field("tags"), &json!([]));
+}

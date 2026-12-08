@@ -761,6 +761,9 @@ pub(super) fn promote(conn: &Connection, approval_id: &str, now: i64) -> Result<
         ],
     )
     .map_err(sql_err)?;
+    if revision.kind == "memory" {
+        crate::tags::refresh_memory(conn, &revision.doc_id)?;
+    }
     conn.execute(
         "INSERT INTO publish_outbox VALUES (?1,?2,?3,?4,'pending',0,?5,NULL)",
         params![

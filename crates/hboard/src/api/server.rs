@@ -3000,20 +3000,26 @@ async fn board(
             Ok(id) => id,
             Err(r) => return *r,
         };
-        match engine.store.get_record(id) {
-            Ok(record)
-                if &record.project == project
-                    && domain
-                        .is_none_or(|name| record.domains.iter().any(|member| member == name))
-                    && tag
-                        .as_deref()
-                        .is_none_or(|name| record_has_tag(&record, name)) =>
-            {
-                Some(record)
-            }
+        let mut record = match engine.store.get_record(id) {
+            Ok(record) if &record.project == project => record,
             Ok(_) | Err(StoreError::NotFound(_)) => return bad_cursor("board"),
             Err(_) => return page_store_error(),
+        };
+        if record.kind == "memory" {
+            match Engine::project_memory(engine.store.as_ref(), &mut record) {
+                Ok(Some(_)) => {}
+                Ok(None) => return bad_cursor("board"),
+                Err(_) => return page_store_error(),
+            }
         }
+        if domain.is_some_and(|name| !record.domains.iter().any(|member| member == name))
+            || tag
+                .as_deref()
+                .is_some_and(|name| !record_has_tag(&record, name))
+        {
+            return bad_cursor("board");
+        }
+        Some(record)
     } else {
         None
     };
@@ -3048,7 +3054,9 @@ fn board_records(
         pagination: std::collections::BTreeMap<&'static str, Option<String>>,
         records: Vec<Value>,
     }
-    let catalog = project_records(engine.store.as_ref(), &engine.config.project);
+    let Ok(catalog) = visible_project_catalog(engine) else {
+        return page_store_error();
+    };
     let mut visible = Vec::with_capacity(records.len());
     for record in records {
         if record.kind == "memory" {
@@ -3311,6 +3319,7 @@ async fn record_detail(
         return r;
     }
     let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
+    let catalog = || visible_project_catalog(&engine);
     match engine.store.get_record(&id) {
         Ok(mut rec) if rec.kind == "memory" && rec.project == engine.config.project => {
             match Engine::project_memory(engine.store.as_ref(), &mut rec) {
@@ -3321,7 +3330,10 @@ async fn record_detail(
                     record: match shown_record(
                         engine.store.as_ref(),
                         &rec,
-                        &project_records(engine.store.as_ref(), &engine.config.project),
+                        &match catalog() {
+                            Ok(catalog) => catalog,
+                            Err(_) => return page_store_error(),
+                        },
                     ) {
                         Ok(value) => value,
                         Err(_) => return page_store_error(),
@@ -3367,7 +3379,10 @@ async fn record_detail(
                 record: match shown_record(
                     engine.store.as_ref(),
                     &rec,
-                    &project_records(engine.store.as_ref(), &engine.config.project),
+                    &match catalog() {
+                        Ok(catalog) => catalog,
+                        Err(_) => return page_store_error(),
+                    },
                 ) {
                     Ok(value) => value,
                     Err(_) => return page_store_error(),
@@ -3534,6 +3549,17 @@ fn project_records(store: &dyn Store, project: &str) -> Vec<Record> {
         .collect()
 }
 
+fn visible_project_catalog(engine: &Engine) -> Result<Vec<Record>, StoreError> {
+    let store = engine.store.as_ref();
+    let mut records = Vec::new();
+    for mut record in store.list_records_page(&engine.config.project, None, None)? {
+        if record.kind != "memory" || Engine::project_memory(store, &mut record)?.is_some() {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
 fn typed_target(rec: &Record, link_type: &str) -> Option<String> {
     pm::parse_links(&rec.links_json)
         .into_iter()
@@ -3569,13 +3595,8 @@ fn record_has_tag(rec: &Record, tag: &str) -> bool {
 }
 
 fn link_label(rec: &Record) -> String {
-    if let Some(title) = record_title(rec) {
-        if !title.is_empty() {
-            return title;
-        }
-    }
     let fields = parsed_fields(rec);
-    for key in ["goal", "pitch", "version", "title"] {
+    for key in ["title", "name", "statement", "goal", "pitch", "version"] {
         if let Some(text) = fields.get(key).and_then(Value::as_str) {
             if !text.is_empty() {
                 return text.to_string();
@@ -3594,8 +3615,21 @@ fn shown_record(store: &dyn Store, rec: &Record, catalog: &[Record]) -> Result<V
         .iter()
         .map(|item| (item.id.as_str(), item))
         .collect();
-    let blocked_by = pm::unsettled_dependencies(store, rec)?;
-    let mut blocks_count = 0_i64;
+    let blocked_by: Vec<String> = pm::parse_links(&rec.links_json)
+        .into_iter()
+        .filter_map(|link| match link {
+            LinkItem::Typed { link_type, target }
+                if link_type == "depends_on"
+                    && by_id
+                        .get(target.as_str())
+                        .is_none_or(|record| !target_settled(store, record)) =>
+            {
+                Some(target)
+            }
+            LinkItem::Typed { .. } | LinkItem::Bare(_) => None,
+        })
+        .collect();
+    let mut blocks = std::collections::BTreeSet::new();
     let mut related = std::collections::BTreeSet::new();
     let mut links = Vec::new();
     for link in pm::parse_links(&rec.links_json) {
@@ -3629,8 +3663,7 @@ fn shown_record(store: &dyn Store, rec: &Record, catalog: &[Record]) -> Result<V
             if target != rec.id {
                 continue;
             }
-            if link_type == "depends_on" {
-                blocks_count += 1;
+            if link_type == "depends_on" && blocks.insert(other.id.as_str()) {
                 links.push(json!({
                     "type": "blocks",
                     "target": other.id,
@@ -3651,7 +3684,7 @@ fn shown_record(store: &dyn Store, rec: &Record, catalog: &[Record]) -> Result<V
         }
     }
     map.insert("blocked_by".into(), json!(blocked_by));
-    map.insert("blocks_count".into(), json!(blocks_count));
+    map.insert("blocks_count".into(), json!(blocks.len()));
     map.insert(
         "related_count".into(),
         json!(i64::try_from(related.len()).unwrap_or(i64::MAX)),

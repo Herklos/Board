@@ -108,4 +108,5 @@ not 404. A cursor is valid only for the same route, project, domain, and tag.
 
 The list is ordered by `count` descending, then `name` ascending, and stops
 at 200. `domain` uses the same single-name rule as the other filtered reads.
-
+A memory record contributes only the tags and link label from its approved
+revision.
