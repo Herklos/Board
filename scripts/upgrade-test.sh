@@ -304,6 +304,25 @@ checkpoint_db() {
     sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null
 }
 
+# Same row image the candidate migration is checked against.
+assert_same_record_rows() {
+    local db=$1 label=$2
+    local now=$sandbox/rows-now.txt
+    sqlite3 "$db" "SELECT id, kind, status, fields_json FROM records ORDER BY id;" >"$now"
+    python3 - "$sandbox/pre-fields.txt" "$now" "$label" <<'PY'
+import sys
+pre_path, now_path, label = sys.argv[1:]
+
+def rows(path):
+    return [line.rstrip("\n").split("|", 3) for line in open(path) if line.strip()]
+
+pre, now = rows(pre_path), rows(now_path)
+if pre != now:
+    sys.exit("%s: id|kind|status|fields_json differ (%d rows vs snapshot %d)" % (label, len(now), len(pre)))
+print("%s rows match pre-migration snapshot: %d" % (label, len(pre)))
+PY
+}
+
 export HOME="$sandbox/home"
 mkdir -p "$HOME" "$sandbox/project" "$sandbox/logs"
 cd "$sandbox/project"
@@ -468,6 +487,7 @@ code=$(api GET /v1/tags)
 cp "$sandbox/api-body.json" "$sandbox/tags-after.json"
 stop_daemon
 checkpoint_db "$db"
+assert_same_record_rows "$db" "candidate"
 
 python3 - "$db" "$sandbox/pre-fields.txt" "$sandbox/tags-after.json" "$sandbox/board-after.json" <<'PY'
 import json, sqlite3, sys
@@ -521,9 +541,15 @@ print("tag index from stored fields (trim, lowercase, drop empty and non-strings
 if seen != expected:
     sys.exit("GET /v1/tags does not match the index derived from stored fields")
 board = json.load(open(board_path))
-if "records" not in board:
-    sys.exit("GET /v1/board has no records")
-print("GET /v1/board records=%d" % len(board["records"]))
+records = board.get("records")
+if not isinstance(records, list):
+    sys.exit("GET /v1/board has no records array")
+pre_ids = [row[0] for row in pre]
+board_ids = [rec.get("id") for rec in records if isinstance(rec, dict)]
+missing = [rid for rid in pre_ids if rid not in board_ids]
+if len(records) != len(pre_ids) or missing:
+    sys.exit("GET /v1/board records %d != snapshot %d, missing %s" % (len(records), len(pre_ids), ",".join(missing)))
+print("GET /v1/board records=%d ids match snapshot" % len(records))
 print("weird tags kept in fields_json: scalar, array with spaces/tab/case, empty array, number, object")
 PY
 step_done
@@ -576,15 +602,13 @@ cp "$sandbox/pre-migration/board.db" "$sandbox/home-old/.hboard/default/board.db
 export HOME="$sandbox/home-old"
 pick_port
 set_listen "$HOME"
-before=$(sqlite3 "$HOME/.hboard/default/board.db" "SELECT COUNT(*) FROM records;")
 start_daemon "$V010_BIN" "$sandbox/logs/downgrade-old.log"
 write_curl_config
 code=$(api GET /v1/board)
 [[ "$code" == 200 ]] || fail "0.1.0 on pre-migration copy: GET /v1/board returned ${code}"
-after=$(sqlite3 "$HOME/.hboard/default/board.db" "SELECT COUNT(*) FROM records;")
-[[ "$before" == "$after" ]] || fail "0.1.0 changed the pre-migration record count"
-echo "0.1.0 reads the pre-migration copy (records=${after})"
 stop_daemon
+checkpoint_db "$HOME/.hboard/default/board.db"
+assert_same_record_rows "$HOME/.hboard/default/board.db" "0.1.0 pre-migration"
 
 mkdir -p "$sandbox/home-new"
 cp -R "$sandbox/home/." "$sandbox/home-new/"
