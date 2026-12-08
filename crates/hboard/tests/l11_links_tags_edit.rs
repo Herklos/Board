@@ -102,7 +102,8 @@ fn replacing_links_refuses_a_cycle_and_a_duplicate() {
         EngineError::Tool(tool) => {
             assert_eq!(tool.code, "dependency_cycle");
             assert!(
-                tool.key.as_deref() == Some(left.as_str()) || tool.key.as_deref() == Some(right.as_str()),
+                tool.key.as_deref() == Some(left.as_str())
+                    || tool.key.as_deref() == Some(right.as_str()),
                 "cycle key {:?}",
                 tool.key
             );
