@@ -573,11 +573,8 @@ fn apply_removal(_state: &ApiState, project: &ProjectConfig, id: &str) -> Result
     let unused = crate::domain_templates::remove_at(&board, id, &[])
         .map_err(|err| Fail::Http(stop_mapped(&err)))?;
     let after = snapshot(&board);
-    let removed = changed_rels(&repo, &board, &before, &after);
-    let kept: Vec<Value> = unused
-        .iter()
-        .map(|label| json!({"path": label, "reason": "still used or unused by another domain"}))
-        .collect();
+    let removed = deleted_rels(&repo, &board, &before, &after);
+    let kept = kept_paths(&repo, &board, &unused);
     Ok(json!({
         "ok": true,
         "restart_required": true,
@@ -675,6 +672,54 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Snap>) {
             out.insert(key, Snap::File(bytes));
         }
     }
+}
+
+fn deleted_rels(
+    repo: &Path,
+    board: &Path,
+    before: &BTreeMap<String, Snap>,
+    after: &BTreeMap<String, Snap>,
+) -> Vec<String> {
+    let mut paths = Vec::new();
+    for rel in before.keys() {
+        if !after.contains_key(rel) {
+            paths.push(display_rel(repo, board, rel));
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn kept_paths(repo: &Path, board: &Path, unused: &[String]) -> Vec<Value> {
+    let mut paths = Vec::new();
+    for label in unused {
+        let Some(rel) = unused_path(board, label) else {
+            continue;
+        };
+        let shown = display_rel(repo, board, &rel);
+        if paths.iter().any(|item| item == &shown) {
+            continue;
+        }
+        if repo.join(&shown).exists() {
+            paths.push(shown);
+        }
+    }
+    paths
+        .into_iter()
+        .map(|path| json!({"path": path, "reason": "left on disk for another domain"}))
+        .collect()
+}
+
+fn unused_path(board: &Path, label: &str) -> Option<String> {
+    let (kind, name) = label.split_once(' ')?;
+    let rel = match kind {
+        "role" => "roles.yaml".to_owned(),
+        "workflow" => format!("workflows/{name}.yaml"),
+        "skill" => format!("skills/{name}"),
+        _ => return None,
+    };
+    board.join(&rel).exists().then_some(rel)
 }
 
 fn changed_rels(
