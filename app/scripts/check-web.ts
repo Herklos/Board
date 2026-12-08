@@ -220,6 +220,7 @@ try {
       return item.top >= box.top - 1 && item.bottom <= box.bottom + 1;
     });
     assert.equal(probeVisible, true, 'Programmatic focus scrolls page-content');
+    await page.addStyleTag({ content: '#page-content::after{content:"";display:block;height:2000px;min-height:2000px;flex:0 0 2000px}' });
     await page.locator('#page-content').evaluate(el => { el.scrollTop = 240; });
     await page.evaluate(() => {
       const link = [...document.querySelectorAll('a')].find(item => item.textContent === 'Back to Needs you');
@@ -229,11 +230,19 @@ try {
     await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor();
     assert.equal(await page.locator('#page-content').evaluate(el => el.scrollTop), 0, 'A new route starts at the top of page-content');
     await page.locator('#page-content').evaluate(el => { el.scrollTop = 80; });
+    const beforeBack = await page.locator('#page-content').evaluate(el => ({
+      scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop,
+      after: getComputedStyle(el, '::after').height,
+    }));
+    console.log('before back ' + JSON.stringify(beforeBack));
     await page.goBack();
     await page.waitForURL(url => url.pathname === '/app/nosuchpage');
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 120)));
-    const restored = await page.locator('#page-content').evaluate(el => el.scrollTop);
-    assert.equal(restored, 240, 'Back restores the page-content position (' + restored + ' !== 240)');
+    const restored = await page.locator('#page-content').evaluate(el => ({
+      scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop,
+    }));
+    console.log('after back ' + JSON.stringify(restored));
+    assert.equal(restored.scrollTop, 240, 'Back restores the page-content position ' + JSON.stringify(restored));
     await page.goForward();
     await page.waitForURL(url => url.pathname === '/app/' || url.pathname === '/app');
     await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();

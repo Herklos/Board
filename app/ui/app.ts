@@ -63,8 +63,10 @@ if (browser.document && browser.location && browser.history && browser.window &&
   const scroller = () => document.getElementById('page-content');
   let queued = false;
   let popped = false;
+  let suppress = false;
   const remember = () => {
     queued = false;
+    if (suppress) return;
     const content = scroller();
     if (content) scrollSpots.set(here(), content.scrollTop);
   };
@@ -81,6 +83,14 @@ if (browser.document && browser.location && browser.history && browser.window &&
     };
     frame(step);
   };
+  document.addEventListener('click', () => {
+    if (popped) return;
+    const content = scroller();
+    if (!content) return;
+    suppress = true;
+    content.scrollTop = 0;
+    frame(() => { suppress = false; });
+  });
   document.addEventListener('scroll', event => {
     const content = scroller();
     if (!content || (event.target !== content && !content.contains(event.target))) return;
@@ -101,6 +111,7 @@ if (browser.document && browser.location && browser.history && browser.window &&
   browser.window.addEventListener('popstate', () => {
     popped = true;
     restore();
+    frame(() => { popped = false; });
   });
   document.addEventListener('focusin', event => {
     const target = event.target;
