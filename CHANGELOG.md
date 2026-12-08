@@ -56,6 +56,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 - Add owner routes to list, preview, activate, and deactivate domain templates. Activation still applies on the next restart.
 - Stage a domain-template edit only after its idempotency key is recorded, and keep paths in conflicts inside the project.
 - Refuse to deactivate a domain when an open record appears before the config write.
+- Require an explicit project, refuse symlinked config trees, and roll back a domain edit when the replay row cannot be stored.
 - Add a favicon and Apple touch icon using the sidebar logo.
 
 ### Upgrading from 0.1.0
