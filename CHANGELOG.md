@@ -11,6 +11,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ### Added
 
+- Add owner routes to list, preview, activate, and deactivate domain templates. Activation still applies on the next restart.
 - Add a favicon and Apple touch icon using the sidebar logo.
 
 ## [0.1.0] - 2026-12-07

@@ -1,3 +1,7 @@
+## DN-359 — Domain templates are activated through the local owner API
+
+`GET /v1/domain-templates` is readable by any owner session. Preview, activate, and deactivate use the same local-owner gate as `PATCH /v1/settings/address`. Activation and deactivation answer `restart_required` because the running daemon keeps the configuration it loaded. The template module remains the only writer of a project's config directory.
+
 ## DN-358 — Publish the OpenCode owner guide with qualification limits (PL-95)
 
 Use the [OpenCode owner guide](OPENCODE_GETTING_STARTED.md) for a first
