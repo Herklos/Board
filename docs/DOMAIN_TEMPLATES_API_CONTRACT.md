@@ -40,7 +40,7 @@ Success is `200`:
 
 ## Deactivate
 
-`POST /v1/domain-templates/{id}/deactivate?project=<id>` uses the same local-owner gate and idempotency key. Success is `200`:
+`POST /v1/domain-templates/{id}/deactivate?project=<id>` uses the same local-owner gate and idempotency key. `project` is required on every route. The body may be empty. Success is `200` and does not include `restart_command`:
 
 ```json
 {"ok":true,"restart_required":true,"removed":[],"kept":[{"path":".hboard/roles.yaml","reason":"left on disk for another domain"}]}

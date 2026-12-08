@@ -194,8 +194,16 @@ fn mutate(
     };
     let body = match body {
         Ok(Json(body)) => body,
+        Err(rejection)
+            if !activating && rejection.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE =>
+        {
+            Value::Object(serde_json::Map::new())
+        }
         Err(rejection) => return error(rejection.status(), "invalid_json"),
     };
+    if let Err(response) = precheck(state, project, id, &body, activating) {
+        return *response;
+    }
     let Some(dir) = state.settings_paths.data_dir() else {
         return page_store_error();
     };
@@ -208,6 +216,7 @@ fn mutate(
     let request_hash = crate::tokens::hash_token(&format!("domain-template\n{key}"));
     let board = board_of(project);
     let _guard = lock_board(&board);
+    let before_files = snapshot(&board);
     let result = hboard_sqlite::settings::apply_address_change(
         &Path::new(dir).join("settings.db"),
         state.clock.now_epoch(),
@@ -217,6 +226,9 @@ fn mutate(
     // The replay row is committed inside `apply_address_change` after the
     // filesystem callback returns. A crash here is after that commit and
     // before the response is written.
+    if result.is_err() {
+        restore_board(&board, &before_files);
+    }
     if result.is_ok() {
         hboard_core::failpoint!("domain_template_replay_committed");
     }
@@ -263,6 +275,12 @@ fn prepare_mutation(
             },
         )
     } else {
+        if !known_template(id) {
+            return Err(Fail::Http(stop(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unknown_template",
+            )));
+        }
         let payload = removal_payload(project, id)?;
         (
             payload.to_string(),
@@ -303,7 +321,8 @@ impl Edit {
             } => {
                 crate::domain_templates::activate_with(&repo, &board, library.as_deref(), &request)
                     .map(|_| ())
-                    .map_err(|err| Fail::Http(stop_mapped(&err)))
+                    .map_err(|err| Fail::Http(stop_mapped(&err)))?;
+                fail_after_write()
             }
             Self::Remove {
                 board,
@@ -318,9 +337,13 @@ impl Edit {
                         Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
                     },
                 )?;
+                if !open.is_empty() {
+                    return Err(Fail::Http(Box::new(domain_in_use(&open))));
+                }
                 crate::domain_templates::remove_at(&board, &name, &open)
                     .map(|_| ())
-                    .map_err(|err| Fail::Http(stop_mapped(&err)))
+                    .map_err(|err| Fail::Http(stop_mapped(&err)))?;
+                fail_after_write()
             }
         }
     }
@@ -368,7 +391,8 @@ fn write_gate<'a>(
         Ok(Owner::Device(_)) => {
             return Err(stop(StatusCode::FORBIDDEN, "local_owner_required"));
         }
-        Err(response) => return Err(response),
+        Err(response) if response.status() == StatusCode::FORBIDDEN => return Err(response),
+        _ => return Err(stop(StatusCode::FORBIDDEN, "local_owner_required")),
     }
     if !origin_ok(state, headers) {
         return Err(Box::new(foreign_origin()));
@@ -378,10 +402,92 @@ fn write_gate<'a>(
 
 fn hosted<'a>(state: &'a ApiState, name: Option<&str>) -> Option<&'a ProjectConfig> {
     let projects = &state.daemon_config.projects;
-    match name {
-        Some(name) => projects.iter().find(|project| project.name == name),
-        None => projects.first().filter(|_| projects.len() == 1),
+    let name = name?;
+    projects.iter().find(|project| project.name == name)
+}
+
+fn precheck(
+    state: &ApiState,
+    project: &ProjectConfig,
+    id: &str,
+    body: &Value,
+    activating: bool,
+) -> Result<(), Box<Response>> {
+    let board = board_of(project);
+    if config_is_linked(&repo_of(project), &board) {
+        return Err(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"));
     }
+    if activating {
+        let request = request_of(id, body)?;
+        crate::domain_templates::preflight(&repo_of(project), &board, library(state), &request)
+            .map_err(|err| stop_mapped(&err))?;
+        return Ok(());
+    }
+    if !known_template(id) {
+        return Err(stop(StatusCode::UNPROCESSABLE_ENTITY, "unknown_template"));
+    }
+    Ok(())
+}
+
+fn known_template(id: &str) -> bool {
+    crate::domain_templates::template_names().is_ok_and(|names| names.iter().any(|name| name == id))
+}
+
+fn config_is_linked(repo: &Path, board: &Path) -> bool {
+    let mut path = board.to_path_buf();
+    loop {
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return true;
+        }
+        if path == repo || !path.starts_with(repo) {
+            break;
+        }
+        let Some(parent) = path.parent() else {
+            break;
+        };
+        if parent == path {
+            break;
+        }
+        path = parent.to_path_buf();
+    }
+    directory_has_symlink(board)
+}
+
+fn directory_has_symlink(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || (meta.is_dir() && directory_has_symlink(&path)) {
+            return true;
+        }
+    }
+    false
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the failpoints build returns a store error after a config write"
+)]
+fn fail_after_write() -> Result<(), Fail> {
+    #[cfg(feature = "failpoints")]
+    if std::env::var("HBOARD_TEMPLATE_AFTER_WRITE").is_ok() {
+        return Err(Fail::Store);
+    }
+    Ok(())
+}
+
+fn domain_in_use(open: &[String]) -> Response {
+    let shown: Vec<&str> = open.iter().take(20).map(String::as_str).collect();
+    (
+        StatusCode::CONFLICT,
+        Json(json!({"ok": false, "error": {"code": "domain_in_use", "open_records": shown, "count": open.len()}})),
+    )
+        .into_response()
 }
 
 fn board_of(project: &ProjectConfig) -> PathBuf {
@@ -594,6 +700,9 @@ fn plan_on_copy(
     let request = request_of(id, body)?;
     let repo = repo_of(project);
     let board = board_of(project);
+    if config_is_linked(&repo, &board) {
+        return Err(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"));
+    }
     let before = snapshot(&board);
     crate::domain_templates::preflight(&repo, &board, library(state), &request)
         .map_err(|err| stop_mapped(&err))?;
@@ -614,8 +723,10 @@ fn plan_on_copy(
     }
     let report =
         crate::domain_templates::activate_with(&repo, &scratch_dir, library(state), &request);
-    let plan = report
-        .map(|report| describe_plan(&repo, &board, &before, &snapshot(&scratch_dir), id, &report));
+    let plan = report.map(|mut report| {
+        rebase_conflicts(&mut report, &scratch_dir, &board);
+        describe_plan(&repo, &board, &before, &snapshot(&scratch_dir), id, &report)
+    });
     let _ = std::fs::remove_dir_all(&scratch_dir);
     plan.map_err(|err| stop_mapped(&err))
 }
@@ -644,11 +755,7 @@ fn activation_payload(
     let report =
         crate::domain_templates::activate_with(&repo, &scratch_dir, library(state), request);
     let planned = report.map(|mut report| {
-        let from = scratch_dir.display().to_string();
-        let onto = board.display().to_string();
-        for conflict in &mut report.conflicts {
-            *conflict = conflict.replace(&from, &onto);
-        }
+        rebase_conflicts(&mut report, &scratch_dir, &board);
         let after = snapshot(&scratch_dir);
         let plan = describe_plan(&repo, &board, &before, &after, &request.domain, &report);
         let written = changed_rels(&repo, &board, &before, &after);
@@ -682,14 +789,7 @@ fn removal_payload(project: &ProjectConfig, id: &str) -> Result<Value, Fail> {
                 Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
             })?;
     if !open.is_empty() {
-        let shown: Vec<&str> = open.iter().take(20).map(String::as_str).collect();
-        return Err(Fail::Http(Box::new(
-            (
-                StatusCode::CONFLICT,
-                Json(json!({"ok": false, "error": {"code": "domain_in_use", "open_records": shown, "count": open.len()}})),
-            )
-                .into_response(),
-        )));
+        return Err(Fail::Http(Box::new(domain_in_use(&open))));
     }
     let before = snapshot(&board);
     let scratch_dir = std::env::temp_dir().join(format!(
@@ -715,7 +815,6 @@ fn removal_payload(project: &ProjectConfig, id: &str) -> Result<Value, Fail> {
     Ok(json!({
         "ok": true,
         "restart_required": true,
-        "restart_command": "hboard restart",
         "removed": removed,
         "kept": kept,
     }))
@@ -886,6 +985,53 @@ fn display_rel(repo: &Path, board: &Path, rel: &str) -> String {
         |_| rel.replace('\\', "/"),
         |path| path.to_string_lossy().replace('\\', "/"),
     )
+}
+
+fn rebase_conflicts(
+    report: &mut crate::domain_templates::ActivationReport,
+    scratch: &Path,
+    board: &Path,
+) {
+    let from = scratch.display().to_string();
+    let onto = board.display().to_string();
+    for conflict in &mut report.conflicts {
+        *conflict = conflict.replace(&from, &onto);
+    }
+}
+
+fn restore_board(board: &Path, before: &BTreeMap<String, Snap>) {
+    let _ = std::fs::remove_dir_all(board);
+    if before.is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(board);
+    for (rel, snap) in before {
+        let path = board.join(rel);
+        match snap {
+            Snap::Dir => {
+                let _ = std::fs::create_dir_all(&path);
+            }
+            Snap::File(bytes) => {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&path, bytes);
+            }
+            Snap::Link(target) => {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                #[cfg(unix)]
+                {
+                    let _ = std::os::unix::fs::symlink(target, &path);
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = target;
+                }
+            }
+        }
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {

@@ -10,9 +10,11 @@ use hboard::JsonField;
 use hboard_core::config::workflows::BoardConfig;
 use hboard_core::engine::clock::RealClock;
 use hboard_core::engine::machine::{Engine, EngineConfig};
+use hboard_core::store::Agent;
 use hboard_core::store::Store;
 use hboard_sqlite::SqliteStore;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -38,13 +40,9 @@ impl Drop for Daemon {
 }
 
 fn workdir(root: &Path) -> PathBuf {
-    let repo = root.join("repo");
-    if repo.exists() {
-        repo
-    } else {
-        fs::create_dir_all(root.join("work")).unwrap();
-        root.join("work")
-    }
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    work
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -80,7 +78,7 @@ fn spawn(root: PathBuf) -> Daemon {
         .env("RUST_LOG", "off")
         .current_dir(workdir(&root))
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mut line = String::new();
@@ -90,7 +88,17 @@ fn spawn(root: PathBuf) -> Daemon {
     let listen = line
         .trim()
         .strip_prefix("listening on ")
-        .unwrap_or_else(|| panic!("daemon said {line:?}"));
+        .unwrap_or_else(|| {
+            let mut err = String::new();
+            let _ = std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut err);
+            panic!("daemon said {line:?}; stderr {err}");
+        });
+    if let Some(mut err) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut ignored = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut err, &mut ignored);
+        });
+    }
     let base = format!("http://{listen}");
     let secret = fs::read_to_string(root.join(".hboard/ui-secret"))
         .unwrap()
@@ -138,8 +146,8 @@ fn catalogue_matches_disk(listed: &Value) {
     }
     let listed = listed.as_array().unwrap();
     for item in listed {
-        assert_ne!(field(item, "title").as_str().unwrap_or(""), "", "{id}");
         let id = field(item, "id").as_str().unwrap();
+        assert_ne!(field(item, "title").as_str().unwrap_or(""), "", "{id}");
         assert!(on_disk.contains(id), "{id}");
         let mut workflows = BTreeSet::new();
         let folder = templates_dir.join(id).join("workflows");
@@ -204,7 +212,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
             out.push((rel, "dir".into()));
             walk(root, &path, out);
         } else {
-            out.push((rel, format!("file:{}", fs::read(&path).unwrap().len())));
+            out.push((
+                rel,
+                format!(
+                    "file:{}",
+                    hex::encode(Sha256::digest(fs::read(&path).unwrap()))
+                ),
+            ));
         }
     }
 }
@@ -248,6 +262,12 @@ fn list_preview_and_unknown_project() {
         .and_then(|items| items.first())
         .and_then(|item| field(item, "playable_with").as_array());
     assert!(playable.is_some_and(|roles| roles.iter().any(|role| role == "builder")));
+
+    let omitted = owner(&daemon, reqwest::Method::GET, "/v1/domain-templates")
+        .send()
+        .unwrap();
+    assert_eq!(omitted.status(), 404);
+    assert_eq!(code(&omitted.json().unwrap()), "unknown_project");
 
     let missing = owner(
         &daemon,
@@ -298,9 +318,32 @@ fn refusals_idempotency_and_errors() {
         daemon.base
     );
     let body = json!({"roles": "all", "params": {"check": "cargo test"}});
+    let anon = client()
+        .post(&url)
+        .header("Origin", &daemon.base)
+        .header("Idempotency-Key", "anon")
+        .json(&body)
+        .send()
+        .unwrap();
+    assert_eq!(anon.status(), 403);
+    assert_eq!(code(&anon.json().unwrap()), "local_owner_required");
+    let store = SqliteStore::open(daemon.root.join(".hboard/alpha.db").to_str().unwrap()).unwrap();
+    store
+        .create_agent(&Agent {
+            id: "builder-enrolled".into(),
+            role: "builder".into(),
+            machine: "fixture".into(),
+            token_hash: hex::encode(Sha256::digest("enrolled-role-token")),
+            last_seen_at: None,
+            project: String::new(),
+            created_at: None,
+            revoked_at: None,
+            memberships: None,
+        })
+        .unwrap();
     let role = client()
         .post(&url)
-        .header("Authorization", "Bearer role-token")
+        .header("Authorization", "Bearer enrolled-role-token")
         .header("Origin", &daemon.base)
         .header("Idempotency-Key", "role-key")
         .json(&body)
@@ -383,6 +426,7 @@ fn refusals_idempotency_and_errors() {
     assert_eq!(missing_param.status(), 422);
     assert_eq!(code(&missing_param.json().unwrap()), "missing_parameter");
     assert!(!repo.join(".hboard/domains.yaml").exists());
+    assert!(!daemon.root.join(".hboard/settings.db").exists());
 
     let unknown_role = owner(
         &daemon,
@@ -506,7 +550,7 @@ fn merge_isolation_symlink_and_relative_config() {
     .send()
     .unwrap();
     assert_eq!(broken.status(), 422);
-    assert_eq!(code(&broken.json().unwrap()), "missing_parameter");
+    assert_eq!(code(&broken.json().unwrap()), "template_failed");
     assert!(beta
         .join(rel)
         .join("roles.yaml")
@@ -515,6 +559,8 @@ fn merge_isolation_symlink_and_relative_config() {
         .file_type()
         .is_symlink());
     assert_eq!(tree(&beta), beta_before);
+    fs::remove_file(beta.join(rel).join("roles.yaml")).unwrap();
+    fs::write(beta.join(rel).join("roles.yaml"), "roles: {}\n").unwrap();
 
     let relative = owner(
         &daemon,
@@ -571,21 +617,26 @@ fn domain_in_use_then_closed() {
             ..EngineConfig::default()
         },
     );
-    let filed = engine
-        .file_record(
-            "task",
-            "coding-task",
-            "Open",
-            "stays open",
-            &[],
-            "alpha#src",
-            "l9a-open",
-        )
-        .unwrap();
-    let record_id = filed.json_field("record_id").as_str().unwrap().to_owned();
-    store
-        .replace_record_domains(&record_id, &["code".into()])
-        .unwrap();
+    let mut record_ids = Vec::new();
+    for index in 0..21 {
+        let filed = engine
+            .file_record(
+                "task",
+                "coding-task",
+                "Open",
+                "stays open",
+                &[],
+                "alpha#src",
+                &format!("l9a-open-{index}"),
+            )
+            .unwrap();
+        let record_id = filed.json_field("record_id").as_str().unwrap().to_owned();
+        store
+            .replace_record_domains(&record_id, &["code".into()])
+            .unwrap();
+        record_ids.push(record_id);
+    }
+    let record_id = record_ids.first().unwrap().clone();
     let blocked = owner(
         &daemon,
         reqwest::Method::POST,
@@ -595,18 +646,22 @@ fn domain_in_use_then_closed() {
     .json(&json!({}))
     .send()
     .unwrap();
-    assert_eq!(blocked.status(), 409, "{}", blocked.text().unwrap());
+    let blocked_status = blocked.status();
     let blocked: Value = blocked.json().unwrap();
+    assert_eq!(blocked_status, 409, "{blocked}");
     assert_eq!(field(field(&blocked, "error"), "code"), "domain_in_use");
-    assert!(field(field(&blocked, "error"), "open_records")
+    let shown = field(field(&blocked, "error"), "open_records")
         .as_array()
-        .unwrap()
-        .iter()
-        .any(|id| id == &record_id));
+        .unwrap();
+    assert_eq!(shown.len(), 20);
+    assert_eq!(field(field(&blocked, "error"), "count"), 21);
+    assert!(shown.iter().any(|id| id == &record_id));
     assert!(repo.join(".hboard/domains.yaml").is_file());
-    let mut record = store.get_record(&record_id).unwrap();
-    record.status = "done".into();
-    store.update_record(&record).unwrap();
+    for record_id in &record_ids {
+        let mut record = store.get_record(record_id).unwrap();
+        record.status = "done".into();
+        store.update_record(&record).unwrap();
+    }
     let cleared = owner(
         &daemon,
         reqwest::Method::POST,
@@ -654,8 +709,10 @@ fn deactivation_lists_deleted_paths_and_keeps_the_other_domain() {
     .json(&json!({}))
     .send()
     .unwrap();
-    assert_eq!(reply.status(), 200, "{}", reply.text().unwrap());
+    let reply_status = reply.status();
     let body: Value = reply.json().unwrap();
+    assert_eq!(reply_status, 200, "{body}");
+    assert!(field(&body, "restart_command").is_null());
     let removed = field(&body, "removed").as_array().unwrap();
     let kept = field(&body, "kept").as_array().unwrap();
     assert!(removed
@@ -687,7 +744,7 @@ fn deactivation_lists_deleted_paths_and_keeps_the_other_domain() {
 
 #[test]
 fn concurrent_activations_see_each_other() {
-    let root = scratch("race");
+    let root = scratch("race-concurrent");
     let repo = root.join("repo");
     fs::create_dir_all(&repo).unwrap();
     write_daemon(
@@ -909,7 +966,7 @@ fn same_key_after_commit_crash_replays_the_stored_response() {
 #[cfg(feature = "failpoints")]
 #[test]
 fn deactivate_sees_a_record_filed_before_the_write() {
-    let root = scratch("race");
+    let root = scratch("race-record");
     let repo = root.join("repo");
     fs::create_dir_all(&repo).unwrap();
     let db = root.join(".hboard/alpha.db");
@@ -1007,6 +1064,227 @@ fn deactivate_sees_a_record_filed_before_the_write() {
     assert!(fs::read_to_string(repo.join(".hboard/domains.yaml"))
         .unwrap()
         .contains("code"));
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn preview_and_activate_return_the_same_plan() {
+    let root = scratch("same-plan");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    write_daemon(
+        &root,
+        &project_yaml("alpha", &repo, &root.join(".hboard/alpha.db"), None),
+    );
+    let daemon = spawn(root);
+    let body = json!({"roles": "all", "params": {"check": "cargo test"}});
+    let preview = owner(
+        &daemon,
+        reqwest::Method::POST,
+        "/v1/domain-templates/code/preview?project=alpha",
+    )
+    .json(&body)
+    .send()
+    .unwrap();
+    let preview_status = preview.status();
+    let preview: Value = preview.json().unwrap();
+    assert_eq!(preview_status, 200, "{preview}");
+    let activated = owner(
+        &daemon,
+        reqwest::Method::POST,
+        "/v1/domain-templates/code/activate?project=alpha",
+    )
+    .header("Idempotency-Key", "same-plan")
+    .json(&body)
+    .send()
+    .unwrap();
+    let activated_status = activated.status();
+    let activated: Value = activated.json().unwrap();
+    assert_eq!(activated_status, 200, "{activated}");
+    let plan = field(&preview, "plan");
+    let result = field(&activated, "result");
+    for key in [
+        "writes",
+        "roles_added",
+        "roles_kept",
+        "workflows_playable",
+        "workflows_not_playable",
+        "conflicts",
+        "default_domain_becomes",
+    ] {
+        assert_eq!(field(plan, key), field(result, key), "{key}");
+    }
+}
+
+#[test]
+fn preview_plan_matches_activate_and_a_symlink_parent_is_refused() {
+    let root = scratch("plan");
+    let repo = root.join("repo");
+    let outside = root.join("outside");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(outside.join("escaped")).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join("linked")).unwrap();
+    write_daemon(
+        &root,
+        &project_yaml(
+            "alpha",
+            &repo,
+            &root.join(".hboard/alpha.db"),
+            Some("linked"),
+        ),
+    );
+    let daemon = spawn(root);
+    let body = json!({"roles": "all", "params": {"check": "cargo test"}});
+    for (method_path, key) in [
+        ("/v1/domain-templates/code/preview?project=alpha", None),
+        (
+            "/v1/domain-templates/code/activate?project=alpha",
+            Some("plan-link"),
+        ),
+    ] {
+        let mut request = owner(&daemon, reqwest::Method::POST, method_path).json(&body);
+        if let Some(key) = key {
+            request = request.header("Idempotency-Key", key);
+        }
+        let response = request.send().unwrap();
+        let status = response.status();
+        let text = response.text().unwrap();
+        assert_eq!(status, 422, "{text}");
+        assert_eq!(
+            code(&serde_json::from_str(&text).unwrap()),
+            "template_failed"
+        );
+    }
+    assert!(outside.join("escaped").is_dir());
+    assert!(fs::read_dir(outside.join("escaped"))
+        .unwrap()
+        .next()
+        .is_none());
+}
+
+#[test]
+fn validation_failure_after_a_write_restores_the_tree() {
+    let root = scratch("rollback");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    write_daemon(
+        &root,
+        &project_yaml("alpha", &repo, &root.join(".hboard/alpha.db"), None),
+    );
+    let daemon = spawn(root);
+    let board = repo.join(".hboard");
+    fs::create_dir_all(board.join("workflows")).unwrap();
+    fs::write(board.join("roles.yaml"), "roles: {}\n").unwrap();
+    fs::write(
+        board.join("workflows/coding-task.yaml"),
+        "name: coding-task\napplies_to: task\nflow:\n  - step: missing.role\n",
+    )
+    .unwrap();
+    let before = tree(&repo);
+    let response = owner(
+        &daemon,
+        reqwest::Method::POST,
+        "/v1/domain-templates/code/activate?project=alpha",
+    )
+    .header("Idempotency-Key", "rollback")
+    .json(&json!({"roles": "all", "params": {"check": "cargo test"}}))
+    .send()
+    .unwrap();
+    let status = response.status();
+    let text = response.text().unwrap();
+    assert_eq!(status, 422, "{text}");
+    assert_ne!(
+        code(&serde_json::from_str(&text).unwrap()),
+        "missing_parameter"
+    );
+    assert_eq!(tree(&repo), before);
+}
+
+#[test]
+fn deactivate_without_a_body_leaves_a_custom_domain() {
+    let root = scratch("custom");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    write_daemon(
+        &root,
+        &project_yaml("alpha", &repo, &root.join(".hboard/alpha.db"), None),
+    );
+    let daemon = spawn(root);
+    let board = repo.join(".hboard");
+    fs::create_dir_all(&board).unwrap();
+    fs::write(board.join("roles.yaml"), "roles: {}\n").unwrap();
+    fs::write(
+        board.join("domains.yaml"),
+        "default_domain: custom\ndomains:\n  custom:\n    title: Custom\n",
+    )
+    .unwrap();
+    let before = fs::read(board.join("domains.yaml")).unwrap();
+    let response = client()
+        .post(format!(
+            "{}/v1/domain-templates/custom/deactivate?project=alpha",
+            daemon.base
+        ))
+        .header("Cookie", format!("hboard_ui={}", daemon.secret))
+        .header("Origin", &daemon.base)
+        .header("Idempotency-Key", "custom")
+        .send()
+        .unwrap();
+    let status = response.status();
+    let body: Value = response.json().unwrap();
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(code(&body), "unknown_template");
+    assert_eq!(fs::read(board.join("domains.yaml")).unwrap(), before);
+}
+
+#[cfg(feature = "failpoints")]
+#[test]
+fn a_failed_commit_rolls_the_config_back() {
+    let root = scratch("commit");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    write_daemon(
+        &root,
+        &project_yaml("alpha", &repo, &root.join(".hboard/alpha.db"), None),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .arg("daemon")
+        .env("HOME", &root)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env("HBOARD_TEMPLATE_AFTER_WRITE", "1")
+        .env("RUST_LOG", "off")
+        .current_dir(&repo)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let base = format!(
+        "http://{}",
+        line.trim()
+            .strip_prefix("listening on ")
+            .unwrap_or_else(|| panic!("{line:?}"))
+    );
+    let secret = fs::read_to_string(root.join(".hboard/ui-secret"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let response = client()
+        .post(format!(
+            "{base}/v1/domain-templates/code/activate?project=alpha"
+        ))
+        .header("Cookie", format!("hboard_ui={secret}"))
+        .header("Origin", &base)
+        .header("Idempotency-Key", "commit-fail")
+        .json(&json!({"roles": "all", "params": {"check": "cargo test"}}))
+        .send()
+        .unwrap();
+    assert_ne!(response.status(), 200);
+    assert!(!repo.join(".hboard/domains.yaml").exists());
     let _ = child.kill();
     let _ = child.wait();
     let _ = fs::remove_dir_all(&root);
