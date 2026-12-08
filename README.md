@@ -94,6 +94,8 @@ hboard validate
 hboard up
 ```
 
+`hboard init --domain code` asks for `check` when the project has no `Cargo.toml`, `package.json`, `pyproject.toml`, or `go.mod`. Pass it with `--param check=COMMAND`.
+
 Open the URL `hboard up` prints (`/` redirects to `/app/`), or set `HBOARD_URL` to that address. `hboard init`, and `hboard up` when `~/.hboard/daemon.yaml` is missing, write a free loopback port into that file. Log in with `~/.hboard/ui-secret`.
 
 File a spec row. Shipped `spec-change` is team `product`: `planner.draft_spec`, then `reviewer.critique`, then `gate: human.approve`. Enroll `planner` and `reviewer` on different model families and launch them. `join` uses team `product`. The approval then appears in the web UI. Independence is the family in the project's roles file (`claude` is anthropic; `gpt` and `codex` are openai). The same family is refused when the reviewer verifies (`same_family`).

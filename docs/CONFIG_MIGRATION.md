@@ -10,9 +10,13 @@ template. Existing projects are left as they are; nothing is migrated.
 Activate the code template in one project with:
 
 ```sh
-hboard init --domain code
+hboard init --domain code --param check="cargo test"
 hboard domain add product --all-roles
 ```
+
+`--param` is required when the project has no `Cargo.toml`, `package.json`,
+`pyproject.toml`, or `go.mod`. Those files propose `cargo test`, `npm test`,
+`pytest`, or `go test ./...`.
 
 `check` is filled from `Cargo.toml`, `package.json`, `pyproject.toml`, or
 `go.mod` when one of those files is present. Otherwise pass

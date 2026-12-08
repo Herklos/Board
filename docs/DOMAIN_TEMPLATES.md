@@ -13,8 +13,9 @@ the team entries, the roles (each with `description` and `recommended`), and
 the parameters asked at activation.
 
 `templates/<name>/roles/<role>.yaml` is one role body. `{{parameter}}` is
-replaced at activation. A missing value is an error. An empty value is an
-error.
+replaced in role, workflow, and skill files at activation. A missing value is
+an error. An empty value is an error. Values are written as YAML strings, so
+quotes in a command stay in the scalar.
 
 `templates/<name>/skills/<skill>/SKILL.md` and
 `templates/<name>/workflows/*.yaml` are copied as they are.

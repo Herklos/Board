@@ -4,24 +4,12 @@
 
 use hboard_core::config::validator::validate;
 use hboard_core::config::workflows::BoardConfig;
-use hboard_core::store::Store;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 include!(concat!(env!("OUT_DIR"), "/templates_catalog.rs"));
-
-const CLOSED: &[&str] = &[
-    "done",
-    "failed",
-    "withdrawn",
-    "approved",
-    "rejected",
-    "released",
-    "landed",
-    "superseded",
-];
 
 /// How `domain add` chooses roles.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,7 +116,8 @@ pub fn list_text(project: &Path) -> Result<String, String> {
     let catalogue = load_catalogue()?;
     let board_dir = project.join(".hboard");
     let activated = activated_names(&board_dir)?;
-    let present_roles = role_names(&board_dir);
+    let present_roles = role_names(&board_dir, None);
+    let local = local_dependencies(&board_dir, None);
     let mut lines = Vec::new();
     for (name, template) in &catalogue.templates {
         let on = activated.contains(name);
@@ -139,7 +128,7 @@ pub fn list_text(project: &Path) -> Result<String, String> {
             .filter(|role| present_roles.contains(&role.name))
             .map(|role| role.name.as_str())
             .collect();
-        let playable = playable_workflows(template, &catalogue, &present_roles);
+        let playable = playable_workflows(template, &catalogue, &present_roles, &local);
         lines.push(format!(
             "{name}\t{state}\troles: {}\tworkflows: {}",
             join_or_dash(&roles),
@@ -149,19 +138,83 @@ pub fn list_text(project: &Path) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
+/// Confirm an interactive reply. `None` is EOF and does not accept the proposal.
+///
+/// # Errors
+/// Returns an error when the reply is empty or EOF.
+pub fn selection_from_reply(reply: Option<&str>) -> Result<RoleSelection, String> {
+    let Some(reply) = reply else {
+        return Err("confirmation required; pass --roles, --all-roles, or --no-roles".into());
+    };
+    let trimmed = reply.trim();
+    if trimmed.is_empty() {
+        return Err("confirmation required; pass --roles, --all-roles, or --no-roles".into());
+    }
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Ok(RoleSelection::None);
+    }
+    if trimmed.eq_ignore_ascii_case("y") {
+        return Ok(RoleSelection::Recommended);
+    }
+    let names = trimmed
+        .split(',')
+        .map(|part| part.trim().to_owned())
+        .filter(|part| !part.is_empty())
+        .collect();
+    Ok(RoleSelection::Named(names))
+}
+
 /// Activate one template. On validation failure every write from this call is removed.
 ///
 /// # Errors
 /// Returns an error when the selection is unplayable, a parameter is missing,
 /// or the project cannot be read or written.
 pub fn activate(project: &Path, request: &Activation) -> Result<ActivationReport, String> {
+    activate_with(project, &project.join(".hboard"), None, request)
+}
+
+/// Check one activation without writing.
+///
+/// # Errors
+/// Returns the same errors as [`activate_with`] for an unknown template, an
+/// unplayable role set, or a missing parameter.
+pub fn preflight(
+    project: &Path,
+    board: &Path,
+    library: Option<&Path>,
+    request: &Activation,
+) -> Result<(), String> {
+    activate_inner(project, board, library, request, false).map(|_| ())
+}
+
+/// Activate into `board`, validating with the daemon roles library when set.
+///
+/// # Errors
+/// Returns an error when the selection is unplayable, a parameter is missing,
+/// or the project cannot be read or written.
+pub fn activate_with(
+    project: &Path,
+    board: &Path,
+    library: Option<&Path>,
+    request: &Activation,
+) -> Result<ActivationReport, String> {
+    activate_inner(project, board, library, request, true)
+}
+
+fn activate_inner(
+    project: &Path,
+    board: &Path,
+    library: Option<&Path>,
+    request: &Activation,
+    commit: bool,
+) -> Result<ActivationReport, String> {
     let catalogue = load_catalogue()?;
     let template = catalogue
         .templates
         .get(&request.domain)
         .ok_or_else(|| format!("unknown domain template '{}'", request.domain))?;
-    let board = project.join(".hboard");
-    let existing = role_names(&board);
+    let existing = role_names(board, library);
+    let local = local_dependencies(board, library);
     let selected = match &request.roles {
         RoleSelection::All => template
             .roles
@@ -192,7 +245,8 @@ pub fn activate(project: &Path, request: &Activation) -> Result<ActivationReport
             names.iter().cloned().collect()
         }
     };
-    let (playable, skipped) = classify_workflows(template, &catalogue, &selected, &existing);
+    let (playable, skipped) =
+        classify_workflows(template, &catalogue, &selected, &existing, &local);
     if request.roles != RoleSelection::None
         && !template_workflows(template).is_empty()
         && playable.is_empty()
@@ -213,21 +267,20 @@ pub fn activate(project: &Path, request: &Activation) -> Result<ActivationReport
     }
     let add_roles: BTreeSet<String> = selected
         .iter()
-        .filter(|name| role_is_safe(template, &catalogue, name, &selected, &existing))
+        .filter(|name| role_is_safe(template, &catalogue, name, &selected, &existing, &local))
         .cloned()
         .collect();
     let params = resolve_params(template, &catalogue, &add_roles, &request.params, project)?;
-    let plan = build_plan(&catalogue, template, &add_roles, &playable, &params, &board)?;
+    let plan = build_plan(&catalogue, template, &add_roles, &playable, &params, board)?;
     let mut report = ActivationReport {
         conflicts: plan.conflicts,
         skipped,
         wrote: false,
     };
-    if plan.writes.is_empty() {
+    if !commit || plan.writes.is_empty() {
         return Ok(report);
     }
-    write_minimal(&board).map_err(|error| error.to_string())?;
-    apply_writes(&board, &plan.writes)?;
+    apply_writes(board, library, &plan.writes)?;
     report.wrote = true;
     Ok(report)
 }
@@ -242,6 +295,15 @@ pub fn remove_domain(
     domain: &str,
     open_ids: &[String],
 ) -> Result<Vec<String>, String> {
+    remove_at(&project.join(".hboard"), domain, open_ids)
+}
+
+/// Remove a domain entry from an explicit board directory.
+///
+/// # Errors
+/// Returns an error when an open record still belongs to the domain, or the
+/// catalog cannot be written.
+pub fn remove_at(board: &Path, domain: &str, open_ids: &[String]) -> Result<Vec<String>, String> {
     if !open_ids.is_empty() {
         let shown: Vec<&str> = open_ids.iter().take(20).map(String::as_str).collect();
         return Err(format!(
@@ -249,7 +311,6 @@ pub fn remove_domain(
             shown.join(", ")
         ));
     }
-    let board = project.join(".hboard");
     let path = board.join("domains.yaml");
     let text = std::fs::read_to_string(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -282,7 +343,7 @@ pub fn remove_domain(
         .filter_map(serde_yaml::Value::as_str)
         .map(str::to_owned)
         .collect();
-    let unused = unused_assets(domain, &remaining)?;
+    let unused = unused_assets(board, domain, &remaining)?;
     if remaining.is_empty() {
         std::fs::remove_file(&path).map_err(|error| error.to_string())?;
         return Ok(unused);
@@ -306,25 +367,9 @@ pub fn remove_domain(
 ///
 /// # Errors
 /// Returns an error when the database cannot be read.
-pub fn open_record_ids(db_path: &Path, domain: &str) -> Result<Vec<String>, String> {
-    if !db_path.is_file() {
-        return Ok(Vec::new());
-    }
-    let store = hboard_sqlite::SqliteStore::open(
-        db_path
-            .to_str()
-            .ok_or_else(|| format!("non-utf8 database path {}", db_path.display()))?,
-    )
-    .map_err(|error| error.to_string())?;
-    let records = store
-        .list_records(&hboard_core::store::RecordFilter::default())
-        .map_err(|error| error.to_string())?;
-    Ok(records
-        .into_iter()
-        .filter(|record| record.domains.iter().any(|item| item == domain))
-        .filter(|record| !CLOSED.contains(&record.status.as_str()))
-        .map(|record| record.id)
-        .collect())
+pub fn open_record_ids(db_path: &Path, project: &str, domain: &str) -> Result<Vec<String>, String> {
+    hboard_sqlite::read_open_domain_records(db_path, project, domain)
+        .map_err(|error| error.to_string())
 }
 
 /// Propose `check` from a project manifest.
@@ -451,8 +496,19 @@ fn activated_names(board: &Path) -> Result<BTreeSet<String>, String> {
         .collect())
 }
 
-fn role_names(board: &Path) -> BTreeSet<String> {
-    BoardConfig::load(board).map_or_default(|cfg| cfg.roles.roles.keys().cloned().collect())
+fn role_names(board: &Path, library: Option<&Path>) -> BTreeSet<String> {
+    BoardConfig::load_with_library(board, library)
+        .map_or_default(|cfg| cfg.roles.roles.keys().cloned().collect())
+}
+
+fn local_dependencies(board: &Path, library: Option<&Path>) -> BTreeMap<String, Option<String>> {
+    BoardConfig::load_with_library(board, library).map_or_default(|cfg| {
+        cfg.roles
+            .roles
+            .into_iter()
+            .map(|(name, role)| (name, role.independent_of))
+            .collect()
+    })
 }
 
 fn template_workflows(template: &TemplateDoc) -> Vec<String> {
@@ -514,6 +570,7 @@ fn classify_workflows(
     catalogue: &Catalogue,
     selected: &BTreeSet<String>,
     existing: &BTreeSet<String>,
+    local: &BTreeMap<String, Option<String>>,
 ) -> (BTreeSet<String>, Vec<(String, String)>) {
     let mut playable = BTreeSet::new();
     let mut skipped = Vec::new();
@@ -531,7 +588,7 @@ fn classify_workflows(
                 reason = Some(format!("role '{role}' is absent"));
                 break;
             }
-            if let Some(dep) = independent_of(catalogue, &template.name, role) {
+            if let Some(dep) = role_dependency(catalogue, &template.name, role, local) {
                 if !available.contains(&dep) {
                     reason = Some(format!(
                         "role '{role}' independent_of '{dep}' cannot be satisfied"
@@ -554,11 +611,24 @@ fn playable_workflows(
     template: &TemplateDoc,
     catalogue: &Catalogue,
     present: &BTreeSet<String>,
+    local: &BTreeMap<String, Option<String>>,
 ) -> Vec<String> {
-    classify_workflows(template, catalogue, present, &BTreeSet::new())
+    classify_workflows(template, catalogue, present, &BTreeSet::new(), local)
         .0
         .into_iter()
         .collect()
+}
+
+fn role_dependency(
+    catalogue: &Catalogue,
+    template: &str,
+    role: &str,
+    local: &BTreeMap<String, Option<String>>,
+) -> Option<String> {
+    if let Some(dependency) = local.get(role) {
+        return dependency.clone();
+    }
+    independent_of(catalogue, template, role)
 }
 
 fn role_is_safe(
@@ -567,9 +637,11 @@ fn role_is_safe(
     role: &str,
     selected: &BTreeSet<String>,
     existing: &BTreeSet<String>,
+    local: &BTreeMap<String, Option<String>>,
 ) -> bool {
     let available: BTreeSet<String> = selected.union(existing).cloned().collect();
-    independent_of(catalogue, &template.name, role).is_none_or(|dep| available.contains(&dep))
+    role_dependency(catalogue, &template.name, role, local)
+        .is_none_or(|dep| available.contains(&dep))
 }
 
 fn resolve_params(
@@ -580,9 +652,20 @@ fn resolve_params(
     project: &Path,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut needed = BTreeSet::new();
-    for role in roles {
-        let rel = format!("{}/roles/{role}.yaml", template.name);
-        if let Ok(text) = file_text(catalogue, &rel) {
+    let prefix = format!("{}/", template.name);
+    for (rel, bytes) in &catalogue.files {
+        let Some(rest) = rel.strip_prefix(&prefix) else {
+            continue;
+        };
+        let include = rest.starts_with("workflows/")
+            || rest.starts_with("skills/")
+            || roles
+                .iter()
+                .any(|role| rest == format!("roles/{role}.yaml"));
+        if !include {
+            continue;
+        }
+        if let Ok(text) = std::str::from_utf8(bytes) {
             needed.extend(placeholders(text));
         }
     }
@@ -679,24 +762,25 @@ fn build_plan(
         &mut writes,
         &mut conflicts,
     )?;
-    plan_teams(
-        template,
-        roles,
-        workflows,
-        board,
-        &mut writes,
-        &mut conflicts,
-    )?;
+    plan_teams(template, roles, workflows, board, &mut writes)?;
     plan_domain(template, workflows, board, &mut writes, &mut conflicts)?;
     plan_workflows(
         catalogue,
         template,
         workflows,
+        params,
         board,
         &mut writes,
         &mut conflicts,
     )?;
-    plan_skills(catalogue, template, board, &mut writes, &mut conflicts);
+    plan_skills(
+        catalogue,
+        template,
+        params,
+        board,
+        &mut writes,
+        &mut conflicts,
+    )?;
     Ok(Plan { writes, conflicts })
 }
 
@@ -711,7 +795,7 @@ fn plan_roles(
 ) -> Result<(), String> {
     let path = board.join("roles.yaml");
     let current = std::fs::read_to_string(&path).unwrap_or_else(|_| "roles: {}\n".into());
-    let value: serde_yaml::Value = serde_yaml::from_str(&current)
+    let mut value: serde_yaml::Value = serde_yaml::from_str(&current)
         .map_err(|error| format!("E-CFG-002: {}: {error}", path.display()))?;
     let present: BTreeSet<String> = value
         .get("roles")
@@ -722,60 +806,77 @@ fn plan_roles(
                 .map(str::to_owned)
                 .collect()
         });
-    let mut blocks = Vec::new();
+    let roles_key = serde_yaml::Value::String("roles".into());
+    if value
+        .get(&roles_key)
+        .and_then(serde_yaml::Value::as_mapping)
+        .is_none()
+    {
+        if let Some(map) = value.as_mapping_mut() {
+            map.insert(
+                roles_key.clone(),
+                serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
+            );
+        }
+    }
+    let Some(role_map) = value
+        .get_mut(&roles_key)
+        .and_then(serde_yaml::Value::as_mapping_mut)
+    else {
+        return Err(format!("{} has no roles mapping", path.display()));
+    };
+    let mut added = false;
     for role in roles {
         if present.contains(role) {
             conflicts.push(format!("role {role} already present ({})", path.display()));
             continue;
         }
         let rel = format!("{}/roles/{role}.yaml", template.name);
-        let body = substitute(file_text(catalogue, &rel)?, params)?;
-        blocks.push(role_block(role, &body));
+        let mut body: serde_yaml::Value = serde_yaml::from_str(file_text(catalogue, &rel)?)
+            .map_err(|error| format!("template {rel}: {error}"))?;
+        substitute_value(&mut body, params)?;
+        role_map.insert(serde_yaml::Value::String(role.clone()), body);
+        added = true;
     }
-    if blocks.is_empty() {
+    if !added {
         return Ok(());
     }
-    let mut text = if current.trim() == "roles: {}" || current.trim().is_empty() {
-        "roles:\n".to_string()
-    } else if let Some(stripped) = current.strip_suffix('\n') {
-        format!("{stripped}\n")
-    } else {
-        current
-    };
-    if text.trim() == "roles: {}" {
-        text = "roles:\n".into();
-    }
-    let insertion = blocks.join("");
-    if let Some(index) = text.find("\nfamilies:") {
-        text.insert_str(index + 1, &insertion);
-    } else {
-        if !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&insertion);
-        if !text.contains("\nfamilies:") && !text.starts_with("families:") {
-            text.push_str(&catalogue.families);
-            if !text.ends_with('\n') {
-                text.push('\n');
+    let families_key = serde_yaml::Value::String("families".into());
+    if value.get(&families_key).is_none() {
+        let families: serde_yaml::Value = serde_yaml::from_str(&catalogue.families)
+            .map_err(|error| format!("families.yaml: {error}"))?;
+        if let Some(map) = value.as_mapping_mut() {
+            if let Some(entries) = families.get(&families_key) {
+                map.insert(families_key, entries.clone());
             }
         }
     }
-    writes.push((path, text.into_bytes()));
+    writes.push((path, render_yaml(&value)?.into_bytes()));
     Ok(())
 }
 
-fn role_block(name: &str, body: &str) -> String {
-    let mut out = format!("  {name}:\n");
-    for line in body.lines() {
-        if line.is_empty() {
-            out.push('\n');
-        } else {
-            out.push_str("    ");
-            out.push_str(line);
-            out.push('\n');
+fn substitute_value(
+    value: &mut serde_yaml::Value,
+    params: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    match value {
+        serde_yaml::Value::String(text) => {
+            *text = substitute(text, params)?;
         }
+        serde_yaml::Value::Sequence(items) => {
+            for item in items {
+                substitute_value(item, params)?;
+            }
+        }
+        serde_yaml::Value::Mapping(map) => {
+            for item in map.values_mut() {
+                substitute_value(item, params)?;
+            }
+        }
+        serde_yaml::Value::Tagged(tagged) => substitute_value(&mut tagged.value, params)?,
+        serde_yaml::Value::Null | serde_yaml::Value::Bool(_) | serde_yaml::Value::Number(_) => {}
     }
-    out
+    Ok(())
 }
 
 fn plan_teams(
@@ -784,61 +885,105 @@ fn plan_teams(
     workflows: &BTreeSet<String>,
     board: &Path,
     writes: &mut Vec<(PathBuf, Vec<u8>)>,
-    conflicts: &mut Vec<String>,
 ) -> Result<(), String> {
     let path = board.join("teams.yaml");
     let current = std::fs::read_to_string(&path).unwrap_or_else(|_| "teams: {}\n".into());
-    let value: serde_yaml::Value = serde_yaml::from_str(&current)
+    let mut value: serde_yaml::Value = serde_yaml::from_str(&current)
         .map_err(|error| format!("E-CFG-002: {}: {error}", path.display()))?;
-    let present: BTreeSet<String> = value
-        .get("teams")
+    let teams_key = serde_yaml::Value::String("teams".into());
+    if value
+        .get(&teams_key)
         .and_then(serde_yaml::Value::as_mapping)
-        .map_or_default(|map| {
-            map.keys()
-                .filter_map(serde_yaml::Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        });
-    let mut blocks = Vec::new();
+        .is_none()
+    {
+        if let Some(map) = value.as_mapping_mut() {
+            map.insert(
+                teams_key.clone(),
+                serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
+            );
+        }
+    }
+    let mut changed = false;
     for (name, team) in &template.teams {
-        let team_roles: Vec<&str> = team
+        let team_roles: Vec<String> = team
             .roles
             .iter()
             .filter(|role| roles.contains(*role))
-            .map(String::as_str)
+            .cloned()
             .collect();
-        let team_flows: Vec<&str> = team
+        let team_flows: Vec<String> = team
             .workflows
             .iter()
             .filter(|workflow| workflows.contains(*workflow))
-            .map(String::as_str)
+            .cloned()
             .collect();
         if team_roles.is_empty() || team_flows.is_empty() {
             continue;
         }
-        if present.contains(name) {
-            conflicts.push(format!("team {name} already present ({})", path.display()));
-            continue;
+        let Some(teams) = value
+            .get_mut(&teams_key)
+            .and_then(serde_yaml::Value::as_mapping_mut)
+        else {
+            return Err(format!("{} has no teams mapping", path.display()));
+        };
+        let key = serde_yaml::Value::String(name.clone());
+        if let Some(existing) = teams.get_mut(&key) {
+            union_strings(existing, "roles", &team_roles);
+            union_strings(existing, "workflows", &team_flows);
+        } else {
+            let mut entry = serde_yaml::Mapping::new();
+            entry.insert(
+                serde_yaml::Value::String("roles".into()),
+                serde_yaml::Value::Sequence(
+                    team_roles
+                        .into_iter()
+                        .map(serde_yaml::Value::String)
+                        .collect(),
+                ),
+            );
+            entry.insert(
+                serde_yaml::Value::String("workflows".into()),
+                serde_yaml::Value::Sequence(
+                    team_flows
+                        .into_iter()
+                        .map(serde_yaml::Value::String)
+                        .collect(),
+                ),
+            );
+            teams.insert(key, serde_yaml::Value::Mapping(entry));
         }
-        blocks.push(format!(
-            "  {name}: {{ roles: [{}], workflows: [{}] }}\n",
-            team_roles.join(", "),
-            team_flows.join(", ")
-        ));
+        changed = true;
     }
-    if blocks.is_empty() {
-        return Ok(());
+    if changed {
+        writes.push((path, render_yaml(&value)?.into_bytes()));
     }
-    let mut text = if current.trim() == "teams: {}" || current.trim().is_empty() {
-        "teams:\n".to_string()
-    } else if current.ends_with('\n') {
-        current
-    } else {
-        format!("{current}\n")
-    };
-    text.push_str(&blocks.join(""));
-    writes.push((path, text.into_bytes()));
     Ok(())
+}
+
+fn union_strings(entry: &mut serde_yaml::Value, key: &str, extra: &[String]) {
+    let Some(map) = entry.as_mapping_mut() else {
+        return;
+    };
+    let yaml_key = serde_yaml::Value::String(key.to_owned());
+    let mut values = map
+        .get(&yaml_key)
+        .and_then(serde_yaml::Value::as_sequence)
+        .map_or_default(|items| {
+            items
+                .iter()
+                .filter_map(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        });
+    for item in extra {
+        if !values.contains(item) {
+            values.push(item.clone());
+        }
+    }
+    map.insert(
+        yaml_key,
+        serde_yaml::Value::Sequence(values.into_iter().map(serde_yaml::Value::String).collect()),
+    );
 }
 
 fn plan_domain(
@@ -928,36 +1073,75 @@ fn plan_workflows(
     catalogue: &Catalogue,
     template: &TemplateDoc,
     workflows: &BTreeSet<String>,
+    params: &BTreeMap<String, String>,
     board: &Path,
     writes: &mut Vec<(PathBuf, Vec<u8>)>,
     conflicts: &mut Vec<String>,
 ) -> Result<(), String> {
+    let named = workflow_names(board)?;
     for workflow in workflows {
         let rel = format!("{}/workflows/{workflow}.yaml", template.name);
         let bytes = catalogue
             .files
             .get(&rel)
             .ok_or_else(|| format!("missing template file {rel}"))?;
-        let path = board.join("workflows").join(format!("{workflow}.yaml"));
-        if path.exists() {
+        if let Some(existing) = named.get(workflow) {
             conflicts.push(format!(
                 "workflow {workflow} already present ({})",
-                path.display()
+                existing.display()
             ));
             continue;
         }
-        writes.push((path, bytes.to_vec()));
+        let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+        let body = if placeholders(text).is_empty() {
+            bytes.to_vec()
+        } else {
+            let mut value: serde_yaml::Value =
+                serde_yaml::from_str(text).map_err(|error| format!("template {rel}: {error}"))?;
+            substitute_value(&mut value, params)?;
+            render_yaml(&value)?.into_bytes()
+        };
+        writes.push((
+            board.join("workflows").join(format!("{workflow}.yaml")),
+            body,
+        ));
     }
     Ok(())
+}
+
+fn workflow_names(board: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    let mut names = BTreeMap::new();
+    let dir = board.join("workflows");
+    if !dir.is_dir() {
+        return Ok(names);
+    }
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|error| format!("E-CFG-001: {}: {error}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("E-CFG-001: {}: {error}", dir.display()))?;
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "yaml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("E-CFG-001: {}: {error}", path.display()))?;
+        let value: serde_yaml::Value = serde_yaml::from_str(&text)
+            .map_err(|error| format!("E-CFG-002: {}: {error}", path.display()))?;
+        if let Some(name) = value.get("name").and_then(serde_yaml::Value::as_str) {
+            names.insert(name.to_owned(), path);
+        }
+    }
+    Ok(names)
 }
 
 fn plan_skills(
     catalogue: &Catalogue,
     template: &TemplateDoc,
+    params: &BTreeMap<String, String>,
     board: &Path,
     writes: &mut Vec<(PathBuf, Vec<u8>)>,
     conflicts: &mut Vec<String>,
-) {
+) -> Result<(), String> {
     let prefix = format!("{}/skills/", template.name);
     for (rel, bytes) in &catalogue.files {
         let Some(rest) = rel.strip_prefix(&prefix) else {
@@ -968,8 +1152,15 @@ fn plan_skills(
             conflicts.push(format!("skill {rest} already present ({})", path.display()));
             continue;
         }
-        writes.push((path, bytes.to_vec()));
+        let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+        let body = if placeholders(text).is_empty() {
+            bytes.to_vec()
+        } else {
+            substitute(text, params)?.into_bytes()
+        };
+        writes.push((path, body));
     }
+    Ok(())
 }
 
 fn render_yaml(value: &serde_yaml::Value) -> Result<String, String> {
@@ -983,24 +1174,35 @@ fn render_yaml(value: &serde_yaml::Value) -> Result<String, String> {
     Ok(text)
 }
 
-fn apply_writes(board: &Path, writes: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+fn apply_writes(
+    board: &Path,
+    library: Option<&Path>,
+    writes: &[(PathBuf, Vec<u8>)],
+) -> Result<(), String> {
     let mut backups: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
     let mut created_dirs: Vec<PathBuf> = Vec::new();
     let result = (|| {
         for (path, bytes) in writes {
             if let Some(parent) = path.parent() {
+                let mut cursor = parent.to_path_buf();
+                let mut missing = Vec::new();
+                loop {
+                    if cursor.exists() {
+                        break;
+                    }
+                    missing.push(cursor.clone());
+                    if cursor == board {
+                        break;
+                    }
+                    let Some(next) = cursor.parent() else { break };
+                    cursor = next.to_path_buf();
+                }
                 if !parent.exists() {
                     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-                    let mut cursor = parent.to_path_buf();
-                    loop {
-                        if cursor == board {
-                            break;
-                        }
-                        if !created_dirs.contains(&cursor) {
-                            created_dirs.push(cursor.clone());
-                        }
-                        let Some(next) = cursor.parent() else { break };
-                        cursor = next.to_path_buf();
+                }
+                for dir in missing {
+                    if !created_dirs.contains(&dir) {
+                        created_dirs.push(dir);
                     }
                 }
             }
@@ -1012,7 +1214,7 @@ fn apply_writes(board: &Path, writes: &[(PathBuf, Vec<u8>)]) -> Result<(), Strin
             backups.push((path.clone(), previous));
             atomic_write(path, bytes).map_err(|error| error.to_string())?;
         }
-        let cfg = BoardConfig::load(board)?;
+        let cfg = BoardConfig::load_with_library(board, library)?;
         let problems = validate(&cfg);
         if problems.is_empty() {
             Ok(())
@@ -1061,12 +1263,11 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn unused_assets(removed: &str, remaining: &[String]) -> Result<Vec<String>, String> {
+fn unused_assets(board: &Path, removed: &str, remaining: &[String]) -> Result<Vec<String>, String> {
     let catalogue = load_catalogue()?;
-    let removed_template = catalogue
-        .templates
-        .get(removed)
-        .ok_or_else(|| format!("unknown domain template '{removed}'"))?;
+    let Some(removed_template) = catalogue.templates.get(removed) else {
+        return Ok(Vec::new());
+    };
     let mut still = BTreeSet::new();
     for name in remaining {
         if let Some(template) = catalogue.templates.get(name) {
@@ -1087,15 +1288,17 @@ fn unused_assets(removed: &str, remaining: &[String]) -> Result<Vec<String>, Str
         }
     }
     let mut unused = Vec::new();
+    let installed_roles = role_names(board, None);
     for role in &removed_template.roles {
         let label = format!("role {}", role.name);
-        if !still.contains(&label) {
+        if installed_roles.contains(&role.name) && !still.contains(&label) {
             unused.push(label);
         }
     }
     for workflow in template_workflows(removed_template) {
         let label = format!("workflow {workflow}");
-        if !still.contains(&label) {
+        let present = workflow_names(board)?.contains_key(&workflow);
+        if present && !still.contains(&label) {
             unused.push(label);
         }
     }
@@ -1110,7 +1313,7 @@ fn unused_assets(removed: &str, remaining: &[String]) -> Result<Vec<String>, Str
     }
     for skill in skills {
         let label = format!("skill {skill}");
-        if !still.contains(&label) {
+        if board.join("skills").join(&skill).is_dir() && !still.contains(&label) {
             unused.push(label);
         }
     }
@@ -1150,10 +1353,16 @@ mod tests {
         assert!(err.contains("missing parameter 'check'"), "{err}");
         assert!(!project.join(".hboard/domains.yaml").exists());
 
-        std::fs::create_dir_all(project.join(".hboard/workflows")).unwrap();
-        std::fs::write(project.join(".hboard/workflows/coding-task.yaml"), ":\n").unwrap();
+        let board = project.join(".hboard");
+        std::fs::create_dir_all(board.join("workflows")).unwrap();
+        std::fs::create_dir_all(board.join("keep")).unwrap();
+        std::fs::write(board.join("workflows/coding-task.yaml"), ":\n").unwrap();
+        let before = std::fs::read_dir(&board)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
         let mut params = BTreeMap::new();
-        params.insert("check".into(), "cargo test".into());
+        params.insert("check".into(), "echo \"quoted\"".into());
         let err = activate(
             &project,
             &Activation {
@@ -1167,13 +1376,116 @@ mod tests {
             err.contains("E-CFG") || err.contains("coding-task"),
             "{err}"
         );
-        let roles = std::fs::read_to_string(project.join(".hboard/roles.yaml")).unwrap_or_default();
         assert!(
-            roles.trim().is_empty() || roles.trim() == "roles: {}",
-            "{roles}"
+            !board.join("roles.yaml").exists(),
+            "roles.yaml must be rolled back"
         );
-        assert!(!project.join(".hboard/domains.yaml").exists());
-        assert!(project.join(".hboard/workflows/coding-task.yaml").is_file());
+        assert!(!board.join("teams.yaml").exists());
+        assert!(!board.join("domains.yaml").exists());
+        assert!(board.join("workflows").is_dir());
+        assert!(board.join("keep").is_dir());
+        assert_eq!(
+            std::fs::read_to_string(board.join("workflows/coding-task.yaml")).unwrap(),
+            ":\n"
+        );
+        let after = std::fs::read_dir(&board)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(before.len(), after.len());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn quoted_check_round_trips_and_commented_roles_stay_yaml() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-yaml-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        std::fs::create_dir_all(project.join(".hboard")).unwrap();
+        let roles = project.join(".hboard/roles.yaml");
+        std::fs::write(&roles, "roles: {} # comment\n").unwrap();
+        let mut params = BTreeMap::new();
+        params.insert("check".into(), "echo \"quoted\"".into());
+        activate(
+            &project,
+            &Activation {
+                domain: "code".into(),
+                roles: RoleSelection::Named(vec!["builder".into(), "reviewer".into()]),
+                params,
+            },
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&roles).unwrap();
+        let value: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+        let check = value
+            .get("roles")
+            .and_then(|roles| roles.get("builder"))
+            .and_then(|role| role.get("check"))
+            .and_then(serde_yaml::Value::as_str)
+            .unwrap();
+        assert_eq!(check, "echo \"quoted\"");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ops_after_growth_extends_planning_and_remove_lists_only_installed_assets() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-ops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        activate(
+            &project,
+            &Activation {
+                domain: "growth".into(),
+                roles: RoleSelection::All,
+                params: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        activate(
+            &project,
+            &Activation {
+                domain: "ops".into(),
+                roles: RoleSelection::All,
+                params: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        let teams = std::fs::read_to_string(project.join(".hboard/teams.yaml")).unwrap();
+        assert!(teams.contains("release-prepare"), "{teams}");
+        assert!(teams.contains("roadmap-change"), "{teams}");
+        let unused = remove_domain(&project, "ops", &[]).unwrap();
+        assert!(unused.iter().any(|item| item.contains("releaser")));
+        let roles = std::fs::read_to_string(project.join(".hboard/roles.yaml")).unwrap();
+        assert!(roles.contains("releaser"), "{roles}");
+        let bare = root.join("bare");
+        std::fs::create_dir_all(bare.join(".hboard")).unwrap();
+        std::fs::write(
+            bare.join(".hboard/domains.yaml"),
+            "default_domain: custom\ndomains:\n  custom:\n    title: Custom\n    summary: s\n    icon: box\n",
+        )
+        .unwrap();
+        let unused = remove_domain(&bare, "custom", &[]).unwrap();
+        assert!(unused.is_empty(), "{unused:?}");
+        assert!(!bare.join(".hboard/domains.yaml").exists());
+        let mut ids: Vec<String> = (0..21).map(|n| format!("rec-{n}")).collect();
+        let err = remove_domain(&project, "growth", &ids).unwrap_err();
+        assert!(!err.contains("rec-20"), "{err}");
+        assert!(err.contains("rec-0"), "{err}");
+        ids.pop();
+        let err = remove_domain(&project, "growth", &ids).unwrap_err();
+        assert!(err.contains("rec-19"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn eof_does_not_accept_recommended_roles() {
+        let err = selection_from_reply(None).unwrap_err();
+        assert!(err.contains("confirmation required"), "{err}");
+        let _ = selection_from_reply(Some("")).unwrap_err();
+        assert_eq!(
+            selection_from_reply(Some("y")).unwrap(),
+            RoleSelection::Recommended
+        );
     }
 }

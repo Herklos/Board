@@ -279,9 +279,9 @@ async fn up_on_empty_home_starts_daemon_and_status_answers() {
     let url = v.json_field("url").as_str().unwrap();
     assert!(v.json_field("pid").as_u64().unwrap() > 0);
     assert_eq!(v.json_field("pid"), fixture.daemon_pid().unwrap());
-    // init ran: config + example tree created, never overwritten.
+    // `hboard up` writes the minimal project. Workflows arrive with domain add.
     assert!(fixture.proj.join(".hboard/roles.yaml").exists());
-    assert!(fixture
+    assert!(!fixture
         .proj
         .join(".hboard/workflows/coding-task.yaml")
         .exists());

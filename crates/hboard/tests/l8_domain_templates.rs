@@ -214,3 +214,45 @@ fn minimal_init_validates_and_domain_commands_cover_the_catalogue() {
         "roles: {}"
     );
 }
+
+#[test]
+fn init_stops_before_writing_when_a_later_domain_is_unknown() {
+    let scratch = Scratch::new("unknown");
+    let home = scratch.project("home");
+    let project = scratch.project("proj");
+    let out = run(
+        &home,
+        &project,
+        &[
+            "init",
+            "--domain",
+            "code,missing",
+            "--param",
+            "check=cargo test",
+        ],
+    );
+    assert!(!out.status.success(), "{}", text(&out.stdout));
+    let err = text(&out.stderr);
+    assert!(err.contains("unknown domain template"), "{err}");
+    assert!(
+        !project.join(".hboard").exists(),
+        "project tree must stay absent"
+    );
+}
+
+#[test]
+fn enroll_on_minimal_init_points_at_domain_add() {
+    let scratch = Scratch::new("enroll");
+    let home = scratch.project("home");
+    let project = scratch.project("proj");
+    let init = run(&home, &project, &["init"]);
+    assert!(init.status.success(), "{}", text(&init.stderr));
+    let enroll = run(
+        &home,
+        &project,
+        &["enroll", "builder", "--machine", "laptop"],
+    );
+    assert_eq!(enroll.status.code(), Some(2), "{}", text(&enroll.stderr));
+    let err = text(&enroll.stderr);
+    assert!(err.contains("hboard domain add"), "{err}");
+}

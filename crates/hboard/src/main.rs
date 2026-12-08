@@ -991,8 +991,31 @@ fn cmd_init(
     project: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The binary carries the template catalogue. A bare init writes a minimal
-    // project and never overwrites files that already exist.
-    let (created, daemon_exists) = if project.is_some() {
+    // project and never overwrites files that already exist. Named domains are
+    // checked before any project file is created, and a later failure restores
+    // the project tree from before this command.
+    let parsed = if domains.is_empty() {
+        std::collections::BTreeMap::new()
+    } else {
+        parse_params(params)?
+    };
+    let root = project_root(project)?;
+    let (board, library) = resolve_board(&root, project)?;
+    if !domains.is_empty() {
+        for domain in domains {
+            hboard::domain_templates::preflight(
+                &root,
+                &board,
+                library.as_deref(),
+                &hboard::domain_templates::Activation {
+                    domain: domain.clone(),
+                    roles: hboard::domain_templates::RoleSelection::Recommended,
+                    params: parsed.clone(),
+                },
+            )?;
+        }
+    }
+    let (created, daemon_exists) = if project.is_some() || !domains.is_empty() {
         hboard::up::init_daemon_only(port)?
     } else {
         hboard::up::init_with_port(port)?
@@ -1015,26 +1038,33 @@ fn cmd_init(
             stdout_println(format_args!("Created {created}"));
         }
     }
-    if project.is_some() {
-        let root = project_root(project)?;
-        if !root.join(".hboard").exists() {
-            hboard::domain_templates::write_minimal(&root.join(".hboard"))?;
-            stdout_println(format_args!("Created {}", root.join(".hboard").display()));
-        }
-    }
     if !domains.is_empty() {
-        let root = project_root(project)?;
-        let parsed = parse_params(params)?;
+        let board_existed = board.exists();
+        let snapshot = snapshot_board(&board);
+        let mut reports = Vec::new();
         for domain in domains {
-            let report = hboard::domain_templates::activate(
+            match hboard::domain_templates::activate_with(
                 &root,
+                &board,
+                library.as_deref(),
                 &hboard::domain_templates::Activation {
                     domain: domain.clone(),
                     roles: hboard::domain_templates::RoleSelection::Recommended,
                     params: parsed.clone(),
                 },
-            )?;
-            print_activation(domain, &report);
+            ) {
+                Ok(report) => reports.push((domain, report)),
+                Err(error) => {
+                    restore_board(&board, board_existed, &snapshot);
+                    return Err(error.into());
+                }
+            }
+        }
+        if !board_existed {
+            stdout_println(format_args!("Created {}", board.display()));
+        }
+        for (domain, report) in &reports {
+            print_activation(domain, report);
         }
         stdout_println(format_args!("restart required: hboard restart"));
     }
@@ -1067,8 +1097,11 @@ fn cmd_domain(
             let selection = domain_role_selection(&name, roles, all_roles, no_roles)?;
             let mut params = parse_params(&param)?;
             fill_missing_params(&root, &name, &mut params)?;
-            let report = hboard::domain_templates::activate(
+            let (board, library) = resolve_board(&root, project)?;
+            let report = hboard::domain_templates::activate_with(
                 &root,
+                &board,
+                library.as_deref(),
                 &hboard::domain_templates::Activation {
                     domain: name.clone(),
                     roles: selection,
@@ -1079,9 +1112,10 @@ fn cmd_domain(
             stdout_println(format_args!("restart required: hboard restart"));
         }
         DomainAction::Remove { name } => {
-            let db = project_db(&root, project);
-            let open = hboard::domain_templates::open_record_ids(&db, &name)?;
-            let unused = hboard::domain_templates::remove_domain(&root, &name, &open)?;
+            let (board, _) = resolve_board(&root, project)?;
+            let (db, project_name) = project_db(&root, project)?;
+            let open = hboard::domain_templates::open_record_ids(&db, &project_name, &name)?;
+            let unused = hboard::domain_templates::remove_at(&board, &name, &open)?;
             stdout_println(format_args!("removed domain {name}"));
             if unused.is_empty() {
                 stdout_println(format_args!("no unused roles, skills, or workflows"));
@@ -1126,19 +1160,9 @@ fn domain_role_selection(
         hboard::domain_templates::role_prompt(domain)?
     ));
     let line = read_stdin_line()?;
-    let trimmed = line.trim();
-    if trimmed.eq_ignore_ascii_case("none") {
-        return Ok(hboard::domain_templates::RoleSelection::None);
-    }
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("y") {
-        return Ok(hboard::domain_templates::RoleSelection::Recommended);
-    }
-    let names = trimmed
-        .split(',')
-        .map(|part| part.trim().to_owned())
-        .filter(|part| !part.is_empty())
-        .collect();
-    Ok(hboard::domain_templates::RoleSelection::Named(names))
+    Ok(hboard::domain_templates::selection_from_reply(
+        line.as_deref(),
+    )?)
 }
 
 fn fill_missing_params(
@@ -1160,7 +1184,7 @@ fn fill_missing_params(
             )),
             None => stdout_println(format_args!("parameter {name} ({description})")),
         }
-        let line = read_stdin_line()?;
+        let line = read_stdin_line()?.ok_or("confirmation required for parameter '{name}'")?;
         let trimmed = line.trim();
         let value = if trimmed.is_empty() {
             detected.unwrap_or_default()
@@ -1175,10 +1199,13 @@ fn fill_missing_params(
     Ok(())
 }
 
-fn read_stdin_line() -> Result<String, Box<dyn std::error::Error>> {
+fn read_stdin_line() -> Result<Option<String>, Box<dyn std::error::Error>> {
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
-    Ok(line)
+    let read = std::io::stdin().read_line(&mut line)?;
+    if read == 0 {
+        return Ok(None);
+    }
+    Ok(Some(line))
 }
 
 fn parse_params(
@@ -1221,24 +1248,113 @@ fn project_root(project: Option<&str>) -> Result<std::path::PathBuf, Box<dyn std
     Ok(std::path::PathBuf::from(&found.repo_path))
 }
 
-fn project_db(root: &std::path::Path, project: Option<&str>) -> std::path::PathBuf {
+fn project_db(
+    root: &std::path::Path,
+    project: Option<&str>,
+) -> Result<(std::path::PathBuf, String), Box<dyn std::error::Error>> {
     let daemon = home_dir().join(".hboard/daemon.yaml");
     if let Ok(cfg) = config::DaemonConfig::load(&daemon) {
         if let Some(name) = project {
-            if let Some(found) = cfg.projects.iter().find(|item| item.name == name) {
-                return std::path::PathBuf::from(&found.db_path);
-            }
+            let found = cfg
+                .projects
+                .iter()
+                .find(|item| item.name == name)
+                .ok_or_else(|| format!("no project '{name}' in {}", daemon.display()))?;
+            return Ok((std::path::PathBuf::from(&found.db_path), found.name.clone()));
         }
         let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         for item in &cfg.projects {
             let repo = std::path::PathBuf::from(&item.repo_path);
             let repo = repo.canonicalize().unwrap_or(repo);
             if repo == root_canon {
-                return std::path::PathBuf::from(&item.db_path);
+                return Ok((std::path::PathBuf::from(&item.db_path), item.name.clone()));
+            }
+        }
+        if cfg.projects.is_empty() {
+            return Ok((
+                home_dir().join(".hboard/default/board.db"),
+                "default".into(),
+            ));
+        }
+        return Err("this directory is not a project in daemon.yaml; pass --project".into());
+    }
+    Ok((
+        home_dir().join(".hboard/default/board.db"),
+        "default".into(),
+    ))
+}
+
+fn resolve_board(
+    root: &std::path::Path,
+    project: Option<&str>,
+) -> Result<(std::path::PathBuf, Option<std::path::PathBuf>), Box<dyn std::error::Error>> {
+    let daemon = home_dir().join(".hboard/daemon.yaml");
+    let cfg = config::DaemonConfig::load(&daemon).ok();
+    let library = cfg.as_ref().and_then(|cfg| cfg.roles_library.clone());
+    if let Some(name) = project {
+        let found = cfg
+            .as_ref()
+            .and_then(|cfg| cfg.projects.iter().find(|item| item.name == name))
+            .ok_or_else(|| format!("no project '{name}' in {}", daemon.display()))?;
+        return Ok((hboard::config_dir_of(found), library));
+    }
+    if let Some(cfg) = &cfg {
+        let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        for item in &cfg.projects {
+            let repo = std::path::PathBuf::from(&item.repo_path);
+            let repo = repo.canonicalize().unwrap_or(repo);
+            if repo == root_canon {
+                return Ok((hboard::config_dir_of(item), library));
             }
         }
     }
-    home_dir().join(".hboard/default/board.db")
+    Ok((root.join(".hboard"), library))
+}
+
+fn snapshot_board(board: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    snapshot_into(board, &mut files);
+    files
+}
+
+fn snapshot_into(dir: &std::path::Path, files: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            snapshot_into(&path, files);
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            files.push((path, bytes));
+        }
+    }
+}
+
+fn restore_board(
+    board: &std::path::Path,
+    existed: bool,
+    snapshot: &[(std::path::PathBuf, Vec<u8>)],
+) {
+    if !existed {
+        let _ = std::fs::remove_dir_all(board);
+        return;
+    }
+    let mut keep = std::collections::HashSet::new();
+    for (path, bytes) in snapshot {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, bytes);
+        keep.insert(path.clone());
+    }
+    let mut present = Vec::new();
+    snapshot_into(board, &mut present);
+    for (path, _) in present {
+        if !keep.contains(&path) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {

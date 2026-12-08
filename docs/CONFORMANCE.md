@@ -214,7 +214,7 @@ Status: done / partial / missing. A feature with no test is partial at best.
 | initial release workflow reaches the final gate from an owner draft | done | Real daemon: release-initial approved (planned to approved), then release-run from an owner draft reached released. |
 | release-prepare guard unchanged | done | No change to release-prepare.yaml or its requires. |
 | no migration | done | The existing content_proposals table is used. Migration 13 stays free. |
-| hboard init writes release-initial | done | `init_writes_release_initial_workflow` compares the written bytes with the example. |
+| release-initial ships in the example tree | done | `init_writes_release_initial_workflow` compares `write_examples` with the example. Bare `hboard init` does not copy it. |
 
 ## Landing proof (WO-30b)
 

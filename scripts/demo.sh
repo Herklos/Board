@@ -10,7 +10,7 @@ mkdir -p "$HOME"
 echo "Demo project: $work (isolated HOME: $HOME)"
 
 cd "$work"
-hboard init
+hboard init --domain code --param check="cargo test"
 touch "$HOME/.hboard/demo-home"
 echo ">> hboard validate:"
 hboard validate
