@@ -231,13 +231,25 @@ async fn projects_create_and_persist_domains_across_restart() {
     );
 
     let body = daemon.board().await;
+    let board: Value = serde_json::from_str(&body).unwrap();
+    let mut coding_with_domains = 0;
+    let mut stack = vec![&board];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::Object(map) => {
+                if map.get("workflow").and_then(Value::as_str) == Some("coding-task")
+                    && map.contains_key("domains")
+                {
+                    coding_with_domains += 1;
+                }
+                stack.extend(map.values());
+            }
+            Value::Array(items) => stack.extend(items),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+    assert_eq!(coding_with_domains, 2, "{body}");
     assert_eq!(body.matches(r#""domains":"#).count(), 2, "{body}");
-    assert_eq!(
-        body.matches(r#""workflow":"coding-task","domains":"#)
-            .count(),
-        2,
-        "{body}"
-    );
     daemon.child.kill().await.unwrap();
 }
 
