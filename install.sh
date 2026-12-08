@@ -383,6 +383,8 @@ plan_path() {
 
 purge_guard() {
     [[ ! -L "$daemon_home" ]] || die 'refusing purge of a symbolic link'
+    # A fresh install that never ran hboard init or up has no data to purge.
+    [[ -e "$daemon_home" ]] || return 0
     [[ -f "$daemon_home/daemon.yaml" || -f "$daemon_home/tokens.db" ]] ||
         die 'purge requires daemon.yaml or tokens.db in ~/.hboard'
 }
@@ -463,8 +465,10 @@ uninstall() {
                 [[ "$path" != "$daemon_home/backups" ]] || continue
                 if [[ -e "$path" || -L "$path" ]]; then remove_paths+=("$path"); fi
             done
-        else
+        elif [[ -e "$daemon_home" ]]; then
             remove_paths+=("$daemon_home")
+        else
+            printf 'No %s to purge.\n' "$daemon_home" >&2
         fi
         confirm_purge
     elif [[ "$dry_run" -eq 1 ]]; then

@@ -382,6 +382,13 @@ pass 'keep-backups preserves the backup directory'
 reject 'requires daemon.yaml or tokens.db' uninstall --purge --yes
 pass 'purge requires a daemon marker'
 
+rm -rf "$daemon"
+run install --version 2.0.0
+[[ -e "$bin/hboard" && ! -e "$daemon" ]]
+run uninstall --purge --yes
+[[ ! -e "$daemon" && ! -e "$bin/hboard" && ! -e "$manifest" ]]
+pass 'purge succeeds when there is no daemon home'
+
 cat "$installer" | "$runner" -s -- install --version 2.0.0 > "$work/output" 2>&1
 version_is "$bin/hboard" hboard 2.0.0
 pass 'installer works from stdin'
