@@ -100,6 +100,8 @@ async fn login_page_has_csp() {
         .to_str()
         .unwrap();
     assert!(csp.contains("default-src 'none'"));
+    assert!(csp.contains("img-src 'self'"));
+    assert!(!csp.contains("script-src"));
     let body = resp.text().await.unwrap();
     assert!(body.contains("/login"));
 }

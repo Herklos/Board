@@ -364,9 +364,10 @@ pub fn router(state: Arc<ApiState>) -> Router {
 }
 
 /// H8 CSP: nothing external, no frames, no base tag; inline styles allowed
-/// (the pages use style attributes), scripts never.
+/// (the pages use style attributes), scripts never; images from this origin
+/// only (the login and pairing pages show the favicon).
 pub const CSP: &str =
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 /// H8: add the full security header set to a response.
 fn add_security_headers(resp: Response) -> Response {
