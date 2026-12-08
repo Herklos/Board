@@ -85,14 +85,14 @@ impl Engine {
             ));
         }
         let agent_revision = session_id.is_some() && record_id.is_some();
-        if session_id.is_some() {
-            crate::engine::pm::reject_role_tags(fields)
-                .map_err(|failure| super::pm_err(&failure))?;
-        }
         if !agent_revision {
             Self::require_object_fields(fields)?;
         }
         let mut clean = sanitize_value(fields);
+        if session_id.is_some() {
+            crate::engine::pm::reject_role_tags(&clean)
+                .map_err(|failure| super::pm_err(&failure))?;
+        }
         crate::engine::pm::apply_tags(&mut clean).map_err(|failure| {
             EngineError::Tool(super::ToolError {
                 code: failure.code,
@@ -444,6 +444,7 @@ impl Engine {
             store.stage_content_proposal(approval_id, ADAPTER, &built)?;
             built
         };
+        Self::validate_document_links(store, &record, &revision.links)?;
         let stored_links: Value = serde_json::from_str(&record.links_json).unwrap_or(Value::Null);
         if stored_links != revision.links {
             record.links_json = revision.links.to_string();

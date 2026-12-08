@@ -16,7 +16,7 @@ use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::eligibility::peek_work;
 use hboard_core::engine::machine::{Engine, EngineConfig, EngineError};
 use hboard_core::engine::pm::OwnerFile;
-use hboard_core::store::{Agent, RecordFilter, Store};
+use hboard_core::store::{Agent, Event, RecordFilter, Store};
 use hboard_sqlite::SqliteStore;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1316,6 +1316,248 @@ async fn role_tag_writes_return_http_forbidden() {
             "Leave tags unset so the owner can manage them."
         );
     }
+}
+
+#[test]
+fn sanitized_tag_key_is_refused_for_a_role() {
+    let f = fixture();
+    let denied = f.engine.propose_document(
+        Some("sess"),
+        "decision",
+        "body",
+        &json!({"ta\u{0000}gs": ["offline"]}),
+        None,
+        false,
+        &key("dirty-tag-key"),
+    );
+    assert_eq!(code_of(denied.unwrap_err()), "tags_owner_only");
+}
+
+#[test]
+fn historical_grouped_result_without_hash_replays() {
+    let f = fixture();
+    f.store
+        .append_event(&Event {
+            seq: 0,
+            at: "2020-01-01T00:00:00Z".into(),
+            project: "default".into(),
+            record_id: None,
+            step_id: None,
+            session_id: None,
+            kind: "file".into(),
+            idempotency_key: Some("legacy-grouped".into()),
+            result_json: Some(
+                r#"{"record_id":"default#legacy","created":["default#child"]}"#.into(),
+            ),
+        })
+        .unwrap();
+    let replay = f
+        .engine
+        .file_task_with_canon(
+            &OwnerFile {
+                kind: "task".into(),
+                workflow: "coding-task".into(),
+                title: "Replay".into(),
+                criterion: "[test] replay".into(),
+                fields: None,
+                links: Some(json!([{"type":"related_to","new":{"title":"Other"}}])),
+                domains: None,
+                key: "legacy-grouped".into(),
+            },
+            &[],
+            "",
+        )
+        .unwrap();
+    assert_eq!(
+        replay.json_field("record_id").as_str(),
+        Some("default#legacy")
+    );
+    assert_eq!(replay.json_field("created").as_array().unwrap().len(), 1);
+    assert_eq!(record_count(&f), 0);
+}
+
+fn vision_fields() -> Value {
+    json!({
+        "statement": "A board people trust.",
+        "principles": ["plain"],
+        "non_goals": ["none"]
+    })
+}
+
+fn product_engine() -> (Engine, Arc<SqliteStore>, String, String) {
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let clock = Arc::new(FakeClock::new(NOW));
+    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let domain = board.domains.default_domain.clone();
+    let shared: hboard_core::engine::clock::SharedClock = Arc::<FakeClock>::clone(&clock);
+    let engine = Engine::new(
+        Arc::<SqliteStore>::clone(&store),
+        shared,
+        EngineConfig {
+            board,
+            project: "default".into(),
+            ..EngineConfig::default()
+        },
+    );
+    for (id, role, token) in [
+        ("strategist", "strategist", "s-tok"),
+        ("critic-gpt", "critic", "c-gpt"),
+    ] {
+        store
+            .create_agent(&Agent {
+                id: id.into(),
+                role: role.into(),
+                machine: "laptop".into(),
+                token_hash: hash_token(token),
+                last_seen_at: None,
+                project: String::new(),
+                created_at: None,
+                revoked_at: None,
+                memberships: None,
+            })
+            .unwrap();
+        store.set_agent_domains(id, &[domain.clone()]).unwrap();
+    }
+    let strategist = engine
+        .join(
+            "s-tok",
+            "t",
+            "claude-sonnet",
+            None,
+            "design",
+            "strategist",
+            &key("j-s"),
+        )
+        .unwrap()
+        .json_field("session_id")
+        .as_str()
+        .unwrap()
+        .to_string();
+    let critic = engine
+        .join("c-gpt", "t", "gpt-5", None, "design", "critic", &key("j-c"))
+        .unwrap()
+        .json_field("session_id")
+        .as_str()
+        .unwrap()
+        .to_string();
+    (engine, store, strategist, critic)
+}
+
+fn approve_pending(engine: &Engine, store: &SqliteStore, record_id: &str, stamp: &str) {
+    let approvals = store.list_pending_approvals("default").unwrap();
+    let approval = approvals
+        .iter()
+        .find(|item| {
+            store
+                .get_step(&item.step_id)
+                .is_ok_and(|step| step.record_id == record_id)
+        })
+        .unwrap();
+    engine
+        .decide_approval(&approval.id, "approve", None, &key(stamp))
+        .unwrap();
+}
+
+fn review_and_open_gate(engine: &Engine, critic: &str, record_id: &str) {
+    let claimed = engine
+        .claim_next(critic, Some(record_id), &key("critic-claim"))
+        .unwrap();
+    let step_id = claimed.json_field("step_id").as_str().unwrap().to_string();
+    engine
+        .verify(
+            critic,
+            &step_id,
+            "accept",
+            Some("ok"),
+            None,
+            None,
+            &key("critic-verify"),
+        )
+        .unwrap();
+}
+
+#[test]
+fn reciprocal_product_links_are_refused_at_approval() {
+    let (engine, store, strategist, critic) = product_engine();
+    let mut ids = Vec::new();
+    for name in ["a", "b"] {
+        let created = engine
+            .propose_document(
+                None,
+                "vision",
+                "Vision",
+                &vision_fields(),
+                None,
+                true,
+                &key(name),
+            )
+            .unwrap();
+        let id = created
+            .json_field("record_id")
+            .as_str()
+            .unwrap()
+            .to_string();
+        review_and_open_gate(&engine, &critic, &id);
+        approve_pending(&engine, store.as_ref(), &id, name);
+        ids.push(id);
+    }
+    for (index, id) in ids.iter().enumerate() {
+        let other = &ids[1 - index];
+        let proposed = engine
+            .propose_document(
+                Some(&strategist),
+                "vision",
+                "Vision",
+                &vision_fields(),
+                Some(id),
+                false,
+                &key("revise"),
+            )
+            .unwrap();
+        let step_id = proposed.json_field("step_id").as_str().unwrap().to_string();
+        engine
+            .claim_next(&strategist, Some(id), &key("claim-revise"))
+            .unwrap();
+        let mut fields = vision_fields();
+        fields.as_object_mut().unwrap().insert(
+            "links".into(),
+            json!([{"type":"related_to","target": other}]),
+        );
+        engine
+            .submit(
+                &strategist,
+                &step_id,
+                "abc123",
+                &json!({"body":"Vision","fields": fields}).to_string(),
+                &key("submit-revise"),
+            )
+            .unwrap();
+        review_and_open_gate(&engine, &critic, id);
+    }
+    approve_pending(&engine, store.as_ref(), &ids[0], "approve-a");
+    let second = engine.decide_approval(
+        &store
+            .list_pending_approvals("default")
+            .unwrap()
+            .iter()
+            .find(|item| {
+                store
+                    .get_step(&item.step_id)
+                    .is_ok_and(|step| step.record_id == ids[1])
+            })
+            .unwrap()
+            .id,
+        "approve",
+        None,
+        &key("approve-b"),
+    );
+    assert_eq!(code_of(second.unwrap_err()), "duplicate_link");
+    let published = store.get_record(&ids[1]).unwrap();
+    assert!(
+        !published.links_json.contains(&ids[0]),
+        "{}",
+        published.links_json
+    );
 }
 
 #[tokio::test]

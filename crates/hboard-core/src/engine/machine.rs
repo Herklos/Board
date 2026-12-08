@@ -206,10 +206,10 @@ fn grouped_replay(
     let stored_hash = result
         .as_object_mut()
         .and_then(|object| object.remove("request_hash"));
-    if stored_hash.as_ref().and_then(serde_json::Value::as_str) != request_hash
-        || (stored_hash.is_none() && result.get("created").is_some())
-    {
-        return Err(idempotency_conflict());
+    if let Some(stored_hash) = stored_hash.as_ref().and_then(serde_json::Value::as_str) {
+        if Some(stored_hash) != request_hash {
+            return Err(idempotency_conflict());
+        }
     }
     Ok(Some(result))
 }
@@ -1399,14 +1399,17 @@ impl Engine {
             // Independence: verifier must not be same family as the actual
             // submitter (D5; checked at claim for reviewer steps).
             if self.claim_same_family(store, &step, &sess.role, &sess.model_family)? {
-                return Err(err(
-                    "same_family",
-                    &format!(
-                        "Verifier family '{}' equals builder family; independence required.",
-                        sess.model_family
-                    ),
-                    "Wait for a verifier from a different model family.",
-                ));
+                if dependency_wait.is_none() {
+                    return Err(err(
+                        "same_family",
+                        &format!(
+                            "Verifier family '{}' equals builder family; independence required.",
+                            sess.model_family
+                        ),
+                        "Wait for a verifier from a different model family.",
+                    ));
+                }
+                continue;
             }
             let canon = self.freeze_claim_bar(store, &step, session_id)?;
             let lease_secs = if step.role == "builder" {
