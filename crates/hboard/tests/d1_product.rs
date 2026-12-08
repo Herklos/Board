@@ -2416,3 +2416,28 @@ fn filing_a_task_can_link_to_an_inherited_decision() {
         .iter()
         .any(|entry| entry.json_field("source_project") == "org"));
 }
+
+#[test]
+fn memory_tag_index_tracks_the_approved_revision() {
+    let f = domain_document_fixture(false);
+    let doc = owner_draft(
+        &f,
+        "memory",
+        "Approved memory",
+        &json!({"title":"Approved title","tags":["approved-tag"]}),
+        "approved-memory-tags",
+    );
+    assert!(f.store.record_tag_index(&doc.record_id).unwrap().is_empty());
+    accept_and_approve(&f, &doc, "approved-memory-tags");
+    let mut record = f.store.get_record(&doc.record_id).unwrap();
+    record.fields_json = json!({"title":"Pending title","tags":["pending-tag"]}).to_string();
+    f.store.update_record(&record).unwrap();
+    assert_eq!(
+        f.store.record_tag_index(&record.id).unwrap(),
+        ["approved-tag"]
+    );
+    assert_eq!(
+        f.store.list_tag_counts("default", None).unwrap(),
+        [("approved-tag".into(), 1)]
+    );
+}
