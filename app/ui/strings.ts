@@ -89,7 +89,7 @@ export const strings = {
   networkSubtitle: 'View daemon network settings.',
   timingSubtitle: 'Set leases and timeouts.',
   aboutSubtitle: 'View daemon version and uptime.',
-  devicesSubtitle: 'Manage the browsers and devices paired with this daemon.',
+  devicesSubtitle: 'Manage paired browsers and devices.',
   showDone: 'Show all done',
   waitingOwner: 'Waiting for owner',
   roadmapSubtitle: 'See what is planned and what comes next.',

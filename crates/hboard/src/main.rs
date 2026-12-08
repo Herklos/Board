@@ -964,7 +964,7 @@ fn cmd_init(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
     let (created, daemon_exists) = hboard::up::init_with_port(port)?;
     if daemon_exists {
         stdout_println(format_args!(
-            "daemon.yaml already exists. To change the port, use PATCH /v1/settings/address as the local owner, then run hboard restart."
+            "daemon.yaml already exists, so --port was not applied. To change the port, edit the listen line in ~/.hboard/daemon.yaml, then run hboard restart."
         ));
     }
     for created in created {
