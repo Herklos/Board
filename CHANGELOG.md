@@ -17,6 +17,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ### Added
 
+- Show tags, dependency blocks, and related links on the board, roadmap, and record, and let the owner filter by tag and file those links with a new item.
 - Add a favicon and Apple touch icon using the sidebar logo.
 
 ### Fixed

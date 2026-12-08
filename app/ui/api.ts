@@ -118,6 +118,9 @@ export interface RecordInput {
   workflow?: string;
   cited?: string;
   source?: string;
+  fields?: JsonObject;
+  links?: unknown[];
+  domains?: string[];
 }
 export interface Device {
   id: string;
@@ -236,9 +239,17 @@ export function createApi(transport: Transport) {
     needsYou: (project: string, domain = '') =>
       send<Inbox>(scoped('/v1/needs-you', project, domain ? { domain } : undefined)),
     needsYouAll: () => send<{ projects?: unknown; totals?: unknown }>('/v1/needs-you/all'),
-    board: (project: string, page?: Pagination, domain = '') =>
+    board: (project: string, page?: Pagination, domain = '', tag = '') =>
       send<{ records: BoardRecord[]; next_after?: string | null }>(
-        scoped('/v1/board', project, { ...pageQuery(page), ...(domain && { domain }) })),
+        scoped('/v1/board', project, { ...pageQuery(page), ...(domain && { domain }), ...(tag && { tag }) })),
+    tags: (project: string, domain = '') =>
+      send<{ tags: { name: string; count: number }[] }>(
+        scoped('/v1/tags', project, domain ? { domain } : undefined)),
+    patchLinksTags: (project: string, id: string, body: JsonObject, key: string) =>
+      send<JsonObject>(scoped('/v1/records/' + encodeURIComponent(id) + '/links-tags', project), {
+        method: 'PATCH', body: JSON.stringify(body),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      }),
     record: (project: string, id: string) =>
       send<{ record: BoardRecord; inherited_by?: unknown; verdicts: Verdict[]; steps?: Step[]; questions?: unknown[] }>(scoped('/v1/records/' + encodeURIComponent(id), project)),
     events: (project: string, since: number, page?: Pagination) =>
@@ -253,8 +264,8 @@ export function createApi(transport: Transport) {
     withdraw: (project: string, target: string, reason: string) => hold(project, target, 'withdraw', { reason }),
     createRecord: (project: string, input: RecordInput, key: string) =>
       post<JsonObject>(scoped('/v1/records', project), input, { 'Idempotency-Key': key }),
-    roadmap: (project: string, domain = '') =>
-      send<JsonObject>(scoped('/v1/roadmap', project, domain ? { domain } : undefined)),
+    roadmap: (project: string, domain = '', tag = '') =>
+      send<JsonObject>(scoped('/v1/roadmap', project, { ...(domain && { domain }), ...(tag && { tag }) })),
     releases: (project: string, domain = '') =>
       send<JsonObject>(scoped('/v1/releases', project, domain ? { domain } : undefined)),
     releasePage: (project: string, id: string) =>

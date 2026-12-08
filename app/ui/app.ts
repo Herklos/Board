@@ -20,6 +20,10 @@ import { takeWarm, warmTransport } from './warm';
 
 export const grants = 'net.fetch self';
 
+export function tagFieldOffered(owner: boolean) {
+  return owner;
+}
+
 const api = createApi(warmTransport(takeWarm(), (path, options) => fetch(path, options)));
 
 const errorCopy = (error: ApiError) => ownerErrorCopy(error) ?? { rule: error.rule, next: error.next };
@@ -36,9 +40,103 @@ const emptyInbox = {
   questions: [], allCount: 0, approvalCount: 0, holdCount: 0,
 };
 
-async function readBoard(project: string, limit = Infinity, domain = '') {
+const tagPattern = /^[a-z0-9\-_/:]+$/u;
+
+function recordTags(record: BoardRecord) {
+  const value = parseObject(record.fields_json).tags;
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+function cardMeta(record?: BoardRecord) {
+  const tags = record ? recordTags(record) : [];
+  const blockedBy = Array.isArray(record && (record as BoardRecord & { blocked_by?: unknown }).blocked_by)
+    ? ((record as BoardRecord & { blocked_by?: unknown }).blocked_by as unknown[]).filter((item): item is string => typeof item === 'string')
+    : [];
+  const related = Number((record && (record as BoardRecord & { related_count?: unknown }).related_count) ?? 0);
+  const blocks = Number((record && (record as BoardRecord & { blocks_count?: unknown }).blocks_count) ?? 0);
+  const linked = (Number.isFinite(related) ? related : 0) + (Number.isFinite(blocks) ? blocks : 0);
+  return {
+    tags: tags.slice(0, 3),
+    tagsMore: tags.length > 3 ? `+${tags.length - 3}` : '',
+    blocked: blockedBy.length === 0 ? '' : `Blocked by ${blockedBy.length}. An agent will not take this task until these dependencies are settled.`,
+    related: linked === 0 ? '' : `${linked} linked`,
+  };
+}
+
+function decorateGroups<T extends { id: string }>(groups: { status: string; label: string; offset: number; rows: T[] }[], records: BoardRecord[]) {
+  const byId = new Map(records.map(record => [record.id, record]));
+  return groups.map(group => ({
+    ...group,
+    rows: group.rows.map(row => ({ ...row, ...cardMeta(byId.get(row.id)) })),
+  }));
+}
+
+const linkLabels: Record<string, string> = {
+  depends_on: 'Depends on', blocks: 'Blocks', related_to: 'Related to', part_of: 'Part of',
+  targets: 'Targets', ships_in: 'Ships in', informs: 'Informs',
+};
+
+function presentLinks(record: BoardRecord) {
+  const links = Array.isArray((record as BoardRecord & { links?: unknown }).links)
+    ? (record as BoardRecord & { links?: unknown[] }).links ?? []
+    : [];
+  const groups = new Map<string, { type: string; label: string; rows: { id: string; title: string; status: string; missing: boolean; target: string }[] }>();
+  links.forEach((item, index) => {
+    const link = asObject(item);
+    const type = typeof link.type === 'string' ? link.type : 'related_to';
+    const target = typeof link.target === 'string' ? link.target : '';
+    const title = typeof link.title === 'string' ? link.title : '';
+    const status = typeof link.status === 'string' ? link.status : '';
+    const missing = title === '' && status === '';
+    const group = groups.get(type) ?? { type, label: linkLabels[type] ?? type, rows: [] };
+    group.rows.push({
+      id: `${type}-${index}`,
+      title: missing ? `Not found: ${target}` : title,
+      status: missing ? '' : status,
+      missing,
+      target,
+    });
+    groups.set(type, group);
+  });
+  return [...groups.values()];
+}
+
+function linkFailure(error: ApiError, links: { title?: string }[]) {
+  if (error.code === 'invalid_tag') {
+    const label = error.key || 'that tag';
+    return { rule: `The tag “${label}” is not valid.`, next: 'Use 1 to 32 characters from a-z, 0-9, hyphen, underscore, slash, and colon.' };
+  }
+  if (error.code === 'too_large') {
+    return { rule: 'This item has more than 10 new records or 30 links.', next: 'Remove some links and save again.' };
+  }
+  if (error.code === 'dependency_cycle') {
+    const who = error.key;
+    return {
+      rule: who ? `“${who}” closes a dependency cycle.` : 'These dependencies form a cycle.',
+      next: 'Remove the depends-on link that closes the cycle.',
+    };
+  }
+  if (error.code === 'duplicate_link') return { rule: 'That link is already on this record.', next: 'Keep a single link to that record.' };
+  if (error.code === 'link_self') return { rule: 'A record cannot link to itself.', next: 'Choose a different record.' };
+  if (error.code === 'tags_owner_only') return { rule: 'Only the owner can change tags.', next: 'Sign in as the owner to edit tags.' };
+  const index = /links\[(\d+)\]/u.exec(error.rule);
+  if (index) {
+    const title = links[Number(index[1])]?.title || `link ${index[1]}`;
+    return { rule: `The link for “${title}” is not valid.`, next: error.next || 'Correct that link and save again.' };
+  }
+  return errorCopy(error);
+}
+
+async function tagOptions(project: string, domain: string) {
+  if (!project) return [];
+  const reply = await api.tags(project, domain);
+  if (!reply.ok || !Array.isArray(reply.data.tags)) return [];
+  return reply.data.tags.map(tag => ({ name: String(tag.name), label: `${tag.name} (${tag.count})` }));
+}
+
+async function readBoard(project: string, limit = Infinity, domain = '', tag = '') {
   return collectPages<BoardRecord>(async page => {
-    const reply = await api.board(project, page, domain);
+    const reply = await api.board(project, page, domain, tag);
     return reply.ok
       ? { ok: true, data: { rows: reply.data.records ?? [], next_after: reply.data.next_after } }
       : reply;
@@ -104,29 +202,114 @@ const sources: Sources = {
     return { ok: true, unavailable: false, unauthorized: false, rule: '', ...presentPairing(reply.data, Date.now()) };
   },
   formKey: ([instance]) => ({ key: instance > 0 ? crypto.randomUUID() : '' }),
-  fileRecord: async ([project, key, title, criterion, kind, workflow, cited, source]) => {
+  fileRecord: async ([project, key, title, criterion, kind, workflow, cited, source, tags, dependsId, dependsNew, relatedId, relatedNew]) => {
+    const labels = String(tags ?? '').split('\n').map(tag => tag.trim().toLowerCase()).filter(Boolean);
+    const bad = labels.find(tag => tag.length > 32 || !tagPattern.test(tag));
+    const links: { type: string; target?: string; new?: { title: string; kind: string; criterion: string } }[] = [];
+    const named: { title?: string }[] = [];
+    const addExisting = (type: string, id: string) => {
+      if (!id.trim()) return;
+      links.push({ type, target: id.trim() });
+      named.push({ title: id.trim() });
+    };
+    const addNew = (type: string, raw: string) => {
+      for (const line of String(raw ?? '').split('\n').map(item => item.trim()).filter(Boolean)) {
+        links.push({ type, new: { title: line, kind: kind.trim() || 'task', criterion: line } });
+        named.push({ title: line });
+      }
+    };
+    addExisting('depends_on', dependsId ?? '');
+    addNew('depends_on', dependsNew ?? '');
+    addExisting('related_to', relatedId ?? '');
+    addNew('related_to', relatedNew ?? '');
+    if (bad) {
+      return { ok: false, rule: `The tag “${bad}” is not valid.`, next: 'Use 1 to 32 characters from a-z, 0-9, hyphen, underscore, slash, and colon.', unauthorized: false, recordId: '', created: '' };
+    }
     const reply = await api.createRecord(project, {
       title: title.trim(), criterion: criterion.trim(),
       ...(kind.trim() && { kind: kind.trim() }),
-      ...(workflow.trim() && { workflow: workflow.trim() }),
+      ...((workflow.trim() || (links.length ? 'coding-task' : '')) && { workflow: workflow.trim() || 'coding-task' }),
       ...(cited.trim() && { cited: cited.split(',').map(id => id.trim()).filter(Boolean).join(',') }),
       ...(source.trim() && { source: source.trim() }),
+      ...(labels.length > 0 && { fields: { tags: labels } }),
+      ...(links.length > 0 && { links }),
     }, key);
-    const recordId = reply.ok && typeof asObject(reply.data.result).record_id === 'string'
-      ? asObject(reply.data.result).record_id as string
-      : '';
+    const result = reply.ok ? asObject(reply.data.result) : {};
+    const recordId = typeof result.record_id === 'string' ? result.record_id : '';
+    const created = Array.isArray(result.created) ? result.created.filter((id): id is string => typeof id === 'string').join(', ') : '';
     return reply.ok
-      ? { ok: true, rule: '', next: '', unauthorized: false, recordId }
-      : { ok: false, ...errorCopy(reply.error), unauthorized: requiresSignIn(reply.error), recordId: '' };
+      ? { ok: true, rule: '', next: '', unauthorized: false, recordId, created }
+      : { ok: false, ...linkFailure(reply.error, named), unauthorized: requiresSignIn(reply.error), recordId: '', created: '' };
   },
-  roadmapView: async ([project, domain]) => {
-    if (!project) return { ...presentRoadmap(), contextError: '', releasesError: '' };
-    const [roadmap, board, releases] = await Promise.all([
-      api.roadmap(project, domain), readBoard(project, Infinity, domain), api.releases(project, domain),
+  linkChoices: async ([project]) => {
+    if (!project) return { rows: [] };
+    const board = await readBoard(project);
+    return { rows: board.ok ? board.data.rows.map(record => ({ id: record.id, title: recordTitle(record) })) : [] };
+  },
+  ownerFlag: async ([project]) => {
+    if (!project) return { owner: false };
+    try {
+      const response = await fetch(`/v1/owner/devices?view=links&project=${encodeURIComponent(project)}`, { credentials: 'same-origin', cache: 'no-store' });
+      return { owner: response.status !== 403 };
+    } catch {
+      return { owner: true };
+    }
+  },
+  saveRecordLinks: async ([project, id, key, tags, target]) => {
+    const labels = String(tags ?? '').split('\n').map(tag => tag.trim().toLowerCase()).filter(Boolean);
+    const bad = labels.find(tag => tag.length > 32 || !tagPattern.test(tag));
+    if (bad) {
+      return { ok: false, rule: `The tag “${bad}” is not valid.`, next: 'Use 1 to 32 characters from a-z, 0-9, hyphen, underscore, slash, and colon.', unauthorized: false, recordId: id, created: '' };
+    }
+    const current = await api.record(project, id);
+    if (!current.ok) {
+      return { ok: false, ...linkFailure(current.error, []), unauthorized: requiresSignIn(current.error), recordId: id, created: '' };
+    }
+    const outgoing = (Array.isArray((current.data.record as BoardRecord & { links?: unknown }).links)
+      ? ((current.data.record as BoardRecord & { links?: unknown[] }).links ?? [])
+      : []).map(asObject).filter(link => link.direction !== 'in' && link.type !== 'blocks' && typeof link.target === 'string')
+      .map(link => ({ type: String(link.type), target: String(link.target), title: String(link.target) }));
+    if (target.trim()) outgoing.push({ type: 'depends_on', target: target.trim(), title: target.trim() });
+    const reply = await api.patchLinksTags(project, id, {
+      ...(String(tags ?? '').trim() !== '' || labels.length === 0 ? { tags: labels } : {}),
+      ...(target.trim() ? { links: outgoing } : { tags: labels }),
+    }, key);
+    return reply.ok
+      ? { ok: true, rule: '', next: '', unauthorized: false, recordId: id, created: '' }
+      : { ok: false, ...linkFailure(reply.error, outgoing), unauthorized: requiresSignIn(reply.error), recordId: id, created: '' };
+  },
+  roadmapView: async ([project, domain, tag]) => {
+    if (!project) {
+      const view = presentRoadmap();
+      return {
+        ...view, tagOptions: [], contextError: '', releasesError: '',
+        horizons: view.horizons.map(horizon => ({
+          ...horizon,
+          phases: horizon.phases.map(phase => ({
+            ...phase,
+            epics: phase.epics.map(epic => ({ ...epic, ...cardMeta() })),
+          })),
+        })),
+        milestones: view.milestones.map(milestone => ({ ...milestone, ...cardMeta() })),
+      };
+    }
+    const [roadmap, board, releases, tags] = await Promise.all([
+      api.roadmap(project, domain, tag), readBoard(project, Infinity, domain, tag), api.releases(project, domain), tagOptions(project, domain),
     ]);
-    const view = presentRoadmap(roadmap, board.ok ? board.data.rows : [], releases);
+    const rows = board.ok ? board.data.rows : [];
+    const view = presentRoadmap(roadmap, rows, releases);
+    const byId = new Map(rows.map(record => [record.id, record]));
     return {
       ...view,
+      tagOptions: tags,
+      horizons: view.horizons.map(horizon => ({
+        ...horizon,
+        phases: horizon.phases.map(phase => ({
+          ...phase,
+          epics: phase.epics.map(epic => ({ ...epic, ...cardMeta(byId.get(epic.id)) })),
+        })),
+      })),
+      milestones: view.milestones.map(milestone => ({ ...milestone, ...cardMeta(byId.get(milestone.id)) })),
       unauthorized: view.unauthorized || (!board.ok && requiresSignIn(board.error)) ||
         (!releases.ok && requiresSignIn(releases.error)),
       contextError: board.ok ? '' : 'Could not load milestones and dependencies.',
@@ -181,22 +364,27 @@ const sources: Sources = {
       ...input, title: title.trim(), criterion: criterion.trim(), links, workflow: workflow.trim(),
     }, key));
   },
-  board: async ([project, limit, domain]) => {
-    const empty = { hasMore: false, groups: [] };
+  board: async ([project, limit, domain, tag]) => {
+    const empty = {
+      hasMore: false,
+      groups: [] as { status: string; label: string; offset: number; rows: { id: string; title: string; workflow: string; held: boolean; tags: string[]; tagsMore: string; blocked: string; related: string }[] }[],
+      tagOptions: [] as { name: string; label: string }[],
+    };
     if (!project) return { ok: true, unauthorized: false, rule: '', next: '', ...empty };
     // Keep filtered column counts independent of the number of cards revealed.
-    const result = await readBoard(project, domain ? Infinity : limit, domain);
+    const result = await readBoard(project, domain || tag ? Infinity : limit, domain, tag);
+    const catalog = await tagOptions(project, domain);
     if (!result.ok) return {
-      ok: false, unauthorized: requiresSignIn(result.error), ...errorCopy(result.error), ...empty,
+      ok: false, unauthorized: requiresSignIn(result.error), ...errorCopy(result.error), ...empty, tagOptions: catalog,
     };
     return {
-      ok: true, unauthorized: false, rule: '', next: '',
-      hasMore: domain ? result.data.rows.length > limit : result.data.hasMore,
-      groups: presentBoard(result.data.rows),
+      ok: true, unauthorized: false, rule: '', next: '', tagOptions: catalog,
+      hasMore: domain || tag ? result.data.rows.length > limit : result.data.hasMore,
+      groups: decorateGroups(presentBoard(result.data.rows), result.data.rows),
     };
   },
   record: async ([project, id]) => {
-    const empty = { id, title: '', status: '', fields: [], links: [], steps: [], questions: [], verdicts: [], held: false };
+    const empty = { id, title: '', status: '', fields: [], links: [], steps: [], questions: [], verdicts: [], held: false, linkGroups: [], tagNames: [] as string[], tagText: '' };
     if (!project || !id) return { ok: true, missing: false, unauthorized: false, ...empty };
     const reply = await api.record(project, id);
     if (!reply.ok) return {
@@ -205,6 +393,9 @@ const sources: Sources = {
     return {
       ok: true, missing: false, unauthorized: false,
       ...presentRecord(reply.data.record, reply.data.verdicts ?? [], reply.data.steps, reply.data.questions),
+      linkGroups: presentLinks(reply.data.record),
+      tagNames: recordTags(reply.data.record),
+      tagText: recordTags(reply.data.record).join('\n'),
     };
   },
   questionAnswer: ([project, id, answerText]) => runAnswer(api, project, id, answerText),
