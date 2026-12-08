@@ -227,12 +227,9 @@ try {
     await page.locator('#page-content').evaluate(el => { el.scrollTop = 80; });
     await page.goBack();
     await page.waitForURL(url => url.pathname === '/app/nosuchpage');
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
-    const restored = await page.evaluate(() => ({
-      top: document.getElementById('page-content')?.scrollTop ?? -1,
-      restoration: history.scrollRestoration,
-    }));
-    assert.equal(restored.top, 240, 'Back restores the page-content position ' + JSON.stringify(restored));
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 120)));
+    const restored = await page.locator('#page-content').evaluate(el => el.scrollTop);
+    assert.equal(restored, 240, 'Back restores the page-content position (' + restored + ' !== 240)');
     await page.goForward();
     await page.waitForURL(url => url.pathname === '/app/' || url.pathname === '/app');
     await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();

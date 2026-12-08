@@ -79,6 +79,8 @@ if (browser.document && browser.location && browser.history && browser.window &&
   let clicked = false;
   let restoring = 0;
   let frozenUntil = 0;
+  let previousTop = 0;
+  let changedAt = 0;
   let settleQueued = false;
   const scroller = () => document.getElementById('page-content');
   const writeSpot = (key: string) => {
@@ -141,9 +143,11 @@ if (browser.document && browser.location && browser.history && browser.window &&
   const watch = () => {
     if (!clicked && restoring === 0 && now() >= frozenUntil) {
       const content = scroller();
-      if (content) {
+      if (content && content.scrollTop !== committedTop) {
+        previousTop = committedTop;
         committedTop = content.scrollTop;
         committedY = view.scrollY;
+        changedAt = now();
         writeSpot(here());
       }
     }
@@ -153,6 +157,7 @@ if (browser.document && browser.location && browser.history && browser.window &&
   document.addEventListener('click', () => {
     clicked = true;
     freeze();
+    if (now() - changedAt < 700) committedTop = previousTop;
     writeSpot(here());
     const state = history.state;
     if (state !== null && typeof state === 'object') {
