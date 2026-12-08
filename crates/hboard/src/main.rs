@@ -1426,12 +1426,24 @@ fn activation_matches_validate(
 }
 
 fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = hboard_dir();
-    if !dir.try_exists()? {
-        return Err(".hboard/ not found; run hboard init".into());
-    }
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
     let daemon = config::DaemonConfig::load(&daemon_path);
+    let daemon_err = match daemon.as_ref() {
+        Err(error) => Some(error.clone()),
+        Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg))
+            .err()
+            .map(|error| format!("{}: {error}", daemon_path.display())),
+    };
+    let dir = hboard_dir();
+    if !dir.try_exists()? {
+        if let Some(error) = daemon_err
+            .as_ref()
+            .filter(|error| error.contains("E-CFG-081"))
+        {
+            return Err(error.clone().into());
+        }
+        return Err(".hboard/ not found; run hboard init".into());
+    }
     let library = daemon
         .as_ref()
         .ok()
@@ -1453,13 +1465,6 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
             project_ok &= print_board_problems(&dir, library);
         }
     }
-    let daemon_err = match daemon.as_ref() {
-        // Loader diagnostics already name the file (and sometimes the line).
-        Err(error) => Some(error.clone()),
-        Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg))
-            .err()
-            .map(|error| format!("{}: {error}", daemon_path.display())),
-    };
     let routing = daemon.as_ref().map_or_else(
         |_| Vec::new(),
         |cfg| {
