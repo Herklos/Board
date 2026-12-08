@@ -1017,3 +1017,25 @@ async fn pending_memory_does_not_leak_through_links_or_tags() {
     let tags: Value = get("/v1/tags").send().await.unwrap().json().await.unwrap();
     assert_eq!(tags.json_field("tags"), &json!([]));
 }
+
+#[tokio::test]
+async fn product_invalid_tag_exposes_key() {
+    let addr = serve(fixture()).await;
+    let base = format!("http://{addr}");
+    let response = reqwest::Client::new()
+        .post(format!("{base}/v1/documents"))
+        .header("Cookie", "hboard_ui=secret")
+        .header("Origin", &base)
+        .json(&json!({
+            "kind":"vision", "body":"Vision", "fields":{
+                "statement":"A vision", "principles":["plain"], "non_goals":["none"], "tags":["Bad!"],
+            },
+        }))
+        .send().await.unwrap();
+    let status = response.status();
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(status, 409, "{body}");
+    let error = body.json_field("error");
+    assert_eq!(error.json_field("code"), "invalid_tag");
+    assert_eq!(error.json_field("key"), "Bad!");
+}

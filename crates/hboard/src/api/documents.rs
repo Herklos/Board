@@ -20,7 +20,8 @@ fn project_engine(state: &ApiState, query: &HashMap<String, String>) -> Arc<Engi
 
 fn tool_status(code: &str) -> StatusCode {
     match code {
-        "decision_immutable" | "document_busy" => StatusCode::CONFLICT,
+        "decision_immutable" | "document_busy" | "invalid_tag" => StatusCode::CONFLICT,
+        "tags_owner_only" => StatusCode::FORBIDDEN,
         "not_found" | "not_product_kind" => StatusCode::NOT_FOUND,
         "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
         _ => StatusCode::BAD_REQUEST,
@@ -29,14 +30,9 @@ fn tool_status(code: &str) -> StatusCode {
 
 fn refused(error: &EngineError) -> Response {
     match error {
-        EngineError::Tool(tool) => (
-            tool_status(&tool.code),
-            Json(json!({
-                "ok": false,
-                "error": { "code": tool.code, "rule": tool.rule, "next": tool.next }
-            })),
-        )
-            .into_response(),
+        EngineError::Tool(tool) => {
+            (tool_status(&tool.code), Json(super::tool_error_body(tool))).into_response()
+        }
         EngineError::Store(store) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({
