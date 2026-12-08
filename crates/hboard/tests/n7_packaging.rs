@@ -820,7 +820,8 @@ fn artifact_name_uses_the_package_version_and_host() {
     let os = Command::new("uname").arg("-s").output().unwrap();
     let arch = Command::new("uname").arg("-m").output().unwrap();
     let expected = format!(
-        "hboard-0.1.0-{}-{}",
+        "hboard-{}-{}-{}",
+        env!("CARGO_PKG_VERSION"),
         String::from_utf8(os.stdout)
             .unwrap()
             .trim()

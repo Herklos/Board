@@ -1535,6 +1535,26 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
         }),
     );
     add(
+        "file_spec_row",
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
+        Box::new(|c| {
+            c.engine.file_spec_row(
+                &hboard_core::engine::pm::OwnerFile {
+                    kind: "spec_row".into(),
+                    workflow: "spec-change".into(),
+                    title: "Keep drafts".into(),
+                    criterion: "Reopen offline".into(),
+                    fields: Some(serde_json::json!({"tags": ["offline"]})),
+                    links: None,
+                    domains: None,
+                    key: "k".into(),
+                },
+                &[],
+                "",
+            )
+        }),
+    );
+    add(
         "file_owner_proposal",
         std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| {
