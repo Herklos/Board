@@ -1044,3 +1044,116 @@ async fn product_invalid_tag_exposes_key() {
     assert_eq!(error.json_field("code"), "invalid_tag");
     assert_eq!(error.json_field("key"), "Bad!");
 }
+
+#[test]
+fn task_and_product_writes_refuse_reverse_related_links() {
+    let f = fixture();
+    let first = task(&f, "First", None);
+    let second = task(
+        &f,
+        "Second",
+        Some(json!([{"type":"related_to","target":first}])),
+    );
+    let first_row = f.store.get_record(&first).unwrap();
+    f.store
+        .update_run_state(first_row.run_id.as_deref().unwrap(), "done")
+        .unwrap();
+    let reverse = f
+        .engine
+        .propose_record_change(&hboard_core::engine::pm::RecordChange {
+            record_id: first.clone(),
+            title: "First".into(),
+            criterion: "Finish".into(),
+            workflow: "coding-task".into(),
+            fields: None,
+            links: Some(json!([{"type":"related_to","target":second}])),
+            restore_revision: None,
+            key: key("reverse-task"),
+        });
+    assert_eq!(code_of(reverse.unwrap_err()), "duplicate_link");
+
+    let fields = json!({"statement":"Vision","principles":["plain"],"non_goals":["none"]});
+    let vision = f
+        .engine
+        .propose_document(
+            None,
+            "vision",
+            "Vision",
+            &fields,
+            None,
+            true,
+            &key("vision"),
+        )
+        .unwrap();
+    let vision_id = vision.json_field("record_id").as_str().unwrap();
+    let linked_task = task(
+        &f,
+        "Task",
+        Some(json!([{"type":"related_to","target":vision_id}])),
+    );
+    f.store
+        .update_run_state(vision.json_field("run_id").as_str().unwrap(), "done")
+        .unwrap();
+    let mut revision = fields;
+    revision.as_object_mut().unwrap().insert(
+        "links".into(),
+        json!([{"type":"related_to","target":linked_task}]),
+    );
+    let reverse = f.engine.propose_document(
+        None,
+        "vision",
+        "Vision edit",
+        &revision,
+        Some(vision_id),
+        true,
+        &key("reverse-product"),
+    );
+    assert_eq!(code_of(reverse.unwrap_err()), "duplicate_link");
+}
+
+#[tokio::test]
+async fn api_removes_a_dependency_and_reduces_distinct_block_count() {
+    let f = fixture();
+    let target = task(&f, "Dependency", None);
+    let dependent = task(
+        &f,
+        "Dependent",
+        Some(json!([
+            {"type":"depends_on","target":target},
+            {"type":"depends_on","target":target},
+        ])),
+    );
+    let dependent_row = f.store.get_record(&dependent).unwrap();
+    f.store
+        .update_run_state(dependent_row.run_id.as_deref().unwrap(), "done")
+        .unwrap();
+    let addr = serve(f).await;
+    let base = format!("http://{addr}");
+    let target_path = format!("{base}/v1/records/{}", target.replace('#', "%23"));
+    let client = reqwest::Client::new();
+    let get = || {
+        client
+            .get(&target_path)
+            .header("Cookie", "hboard_ui=secret")
+    };
+    let before: Value = get().send().await.unwrap().json().await.unwrap();
+    assert_eq!(before.json_field("record").json_field("blocks_count"), 1);
+    let remove = client
+        .post(format!(
+            "{base}/v1/records/{}/proposals",
+            dependent.replace('#', "%23")
+        ))
+        .header("Cookie", "hboard_ui=secret")
+        .header("Origin", &base)
+        .json(&json!({
+            "title":"Dependent", "criterion":"Check it", "workflow":"coding-task", "links":[],
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = remove.status();
+    let body: Value = remove.json().await.unwrap();
+    assert_eq!(status, 200, "{body}");
+    let after: Value = get().send().await.unwrap().json().await.unwrap();
+    assert_eq!(after.json_field("record").json_field("blocks_count"), 0);
+}
