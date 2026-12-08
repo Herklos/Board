@@ -806,3 +806,53 @@ async fn board_and_roadmap_cursors_are_bound_to_their_filters() {
         }
     }
 }
+
+#[tokio::test]
+async fn filtered_roadmap_ignores_settled_dependency() {
+    let f = fixture();
+    let settled = epic(&f, "Settled", None).unwrap();
+    let settled_id = settled.json_field("record_id").as_str().unwrap();
+    settle(&f, settled_id);
+    f.engine
+        .file_owner_proposal(&OwnerFile {
+            kind: "epic".into(),
+            workflow: "roadmap-change".into(),
+            title: "Tagged".into(),
+            criterion: "Finish".into(),
+            fields: Some(json!({"tags": ["offline"]})),
+            links: Some(json!([{"type":"depends_on", "target": settled_id}])),
+            domains: None,
+            key: key("tagged"),
+        })
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut state = ApiState::single(Arc::new(f.engine), f.clock, "secret".into());
+    state.own_addr = addr.to_string();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router(Arc::new(state)).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let response = reqwest::Client::new()
+        .get(format!("http://{addr}/v1/roadmap?tag=offline"))
+        .header("Cookie", "hboard_ui=secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let roadmap: Value = response.json().await.unwrap();
+    let orphan_group = roadmap
+        .json_field("later")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    let epics = orphan_group.json_field("epics").as_array().unwrap();
+    assert_eq!(epics.len(), 1);
+    assert_eq!(epics.first().unwrap().json_field("blockers"), &json!([]));
+}

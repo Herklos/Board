@@ -3814,9 +3814,10 @@ fn grouped_roadmap(
     store: &dyn Store,
     phases: &[Record],
     records: &[Record],
+    catalog: &[Record],
     include_orphans: bool,
 ) -> Value {
-    let by_id: HashMap<String, &Record> = records.iter().map(|rec| (rec.id.clone(), rec)).collect();
+    let by_id: HashMap<String, &Record> = catalog.iter().map(|rec| (rec.id.clone(), rec)).collect();
     let all_phases: HashMap<String, &Record> = records
         .iter()
         .filter(|rec| rec.kind == pm::PHASE_KIND)
@@ -3915,10 +3916,22 @@ async fn roadmap(
         Ok(page) => page,
         Err(r) => return *r,
     };
+    let catalog = if domain.is_some() || tag.is_some() {
+        let Ok(all) = engine
+            .store
+            .list_filtered_records(&project, None, None, None, None)
+        else {
+            return page_store_error();
+        };
+        Some(all)
+    } else {
+        None
+    };
     let mut body = grouped_roadmap(
         engine.store.as_ref(),
         &page,
         &records,
+        catalog.as_deref().unwrap_or(&records),
         !pagination.is_requested(),
     );
     if pagination.is_requested() {
