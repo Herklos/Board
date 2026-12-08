@@ -159,12 +159,12 @@ async function ownerJson(path: string, init: RequestInit = {}): Promise<ApiResul
 
 function filteredQuery(project: string, domain: string, tag: string, page?: { limit: number; after?: string }) {
   const params = new URLSearchParams({ project });
-  if (domain) params.set('domain', domain);
-  if (tag) params.set('tag', tag);
   if (page) {
     params.set('limit', String(page.limit));
     if (page.after) params.set('after', page.after);
   }
+  if (domain) params.set('domain', domain);
+  if (tag) params.set('tag', tag);
   return params.toString();
 }
 
