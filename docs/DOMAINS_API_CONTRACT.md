@@ -377,6 +377,7 @@ tool. Canon is exposed through HTTP preview and work-record tool responses.
 | `HTTP POST /v1/owner/tokens/rotate` | No — configuration, authentication, or static content | Inventory |
 | `HTTP POST /v1/records` | No — creation acknowledgement | Inventory |
 | `HTTP POST /v1/records/{id}/proposals` | No — proposal acknowledgement | Inventory |
+| `HTTP PATCH /v1/records/{id}/links-tags` | No — links and tags acknowledgement | Inventory |
 | `MCP add_fact` | No — session, lease, or acknowledgement | Inventory |
 | `MCP answer_question` | No record content — coordinator-entered answer | `n3_questions` (question flow) |
 | `MCP ask` | No — question IDs and state | Inventory |

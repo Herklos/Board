@@ -244,6 +244,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/agents/all", &["GET"]),
     ("/v1/records", &["POST"]),
     ("/v1/records/{id}", &["GET"]),
+    ("/v1/records/{id}/links-tags", &["PATCH"]),
     ("/v1/documents", &["GET", "POST"]),
     ("/v1/canon/preview", &["GET"]),
     ("/v1/documents/{id}", &["GET"]),
@@ -295,6 +296,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/agents/all", "GET") => get(owner_info::agents_all),
         ("/v1/records", "POST") => post(create_record),
         ("/v1/records/{id}", "GET") => get(record_detail),
+        ("/v1/records/{id}/links-tags", "PATCH") => axum::routing::patch(patch_links_tags),
         ("/v1/canon/preview", "GET") => get(documents::canon_preview),
         ("/v1/documents", "GET") => get(documents::list_documents),
         ("/v1/documents", "POST") => post(documents::post_document),
@@ -3442,6 +3444,55 @@ async fn choose_drift(
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"ok": false, "error": {"code": "store", "rule": error.to_string()}})),
+        )
+            .into_response(),
+    }
+}
+
+/// PATCH /v1/records/{id}/links-tags — owner replacement of tags and links.
+async fn patch_links_tags(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(q): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+    body: UiBody,
+) -> Response {
+    if let Some(response) = gate(&state, &headers, peer.ip()) {
+        return response;
+    }
+    if !origin_ok(&state, &headers) {
+        return foreign_origin();
+    }
+    let Some(key) = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": { "code": "bad_fields", "rule": "Idempotency-Key is required.", "next": "Send a stable Idempotency-Key." } })),
+        )
+            .into_response();
+    };
+    let tags = body.json.get("tags");
+    let links = body.json.get("links");
+    if tags.is_none() && links.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": { "code": "bad_fields", "rule": "Send tags or links.", "next": "Include tags, links, or both." } })),
+        )
+            .into_response();
+    }
+    let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
+    match engine.replace_links_and_tags(&id, tags, links, key) {
+        Ok(result) => Json(json!({ "ok": true, "result": result })).into_response(),
+        Err(EngineError::Tool(tool)) => {
+            (StatusCode::CONFLICT, Json(tool_error_body(&tool))).into_response()
+        }
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok":false,"error":{"code":"store","rule":format!("{error:?}")}})),
         )
             .into_response(),
     }

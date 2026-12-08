@@ -111,3 +111,18 @@ The list is ordered by `count` descending, then `name` ascending, and stops
 at 200. `domain` uses the same single-name rule as the other filtered reads.
 A memory record contributes only the tags and link label from its approved
 revision.
+
+## Replacing links and tags
+
+`PATCH /v1/records/{id}/links-tags` is owner-only, with the same credential
+gate as `POST /v1/records`. The body is `{ "tags": [...], "links": [...] }`.
+Each field is optional; sending one replaces that field and leaves the other
+unchanged. `links` uses the same element shape as creation, including `new`
+records, and the same checks: `dependency_cycle`, `duplicate_link`,
+`link_self`, `invalid_tag`, `too_large`, and `links[index]`. A cycle names
+the record that closes it in `error.key` and in the rule text. The request
+requires `Idempotency-Key`. The same key and body return the stored result.
+A different body with that key returns `idempotency_conflict`.
+
+DN-L11: filing already accepted links and tags, and no later owner route
+could change them. This patch is the replacement write, not a second shape.
