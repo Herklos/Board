@@ -113,11 +113,18 @@ pub fn template_names() -> Result<Vec<String>, String> {
 /// # Errors
 /// Returns an error when the catalogue or the project config cannot be read.
 pub fn list_text(project: &Path) -> Result<String, String> {
+    list_text_at(&project.join(".hboard"), None)
+}
+
+/// List templates for an explicit board directory and roles library.
+///
+/// # Errors
+/// Returns an error when the catalogue or the project config cannot be read.
+pub fn list_text_at(board_dir: &Path, library: Option<&Path>) -> Result<String, String> {
     let catalogue = load_catalogue()?;
-    let board_dir = project.join(".hboard");
-    let activated = activated_names(&board_dir)?;
-    let present_roles = role_names(&board_dir, None);
-    let local = local_dependencies(&board_dir, None);
+    let activated = activated_names(board_dir)?;
+    let present_roles = role_names(board_dir, library);
+    let local = local_dependencies(board_dir, library);
     let mut lines = Vec::new();
     for (name, template) in &catalogue.templates {
         let on = activated.contains(name);
@@ -285,6 +292,116 @@ fn activate_inner(
     Ok(report)
 }
 
+/// Apply every request as one write. A failure leaves the board unchanged.
+///
+/// # Errors
+/// Returns the first planning or validation error.
+pub fn activate_all(
+    project: &Path,
+    board: &Path,
+    library: Option<&Path>,
+    requests: &[Activation],
+) -> Result<Vec<ActivationReport>, String> {
+    let stage = std::env::temp_dir().join(format!(
+        "hboard-activate-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos())
+    ));
+    let _ = std::fs::remove_dir_all(&stage);
+    if board.is_dir() {
+        copy_tree(board, &stage)?;
+    }
+    let mut reports = Vec::new();
+    let staged = (|| {
+        for request in requests {
+            reports.push(activate_with(project, &stage, library, request)?);
+        }
+        Ok(())
+    })();
+    if let Err(error) = staged {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(error);
+    }
+    let writes = changed_files(board, &stage)?;
+    let applied = if writes.is_empty() {
+        Ok(())
+    } else {
+        apply_writes(board, library, &writes)
+    };
+    let _ = std::fs::remove_dir_all(&stage);
+    applied?;
+    Ok(reports)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
+    let entries = std::fs::read_dir(from).map_err(|error| error.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        let dest = to.join(entry.file_name());
+        let meta = std::fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&path).map_err(|error| error.to_string())?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &dest).map_err(|error| error.to_string())?;
+            #[cfg(not(unix))]
+            std::fs::copy(&path, &dest).map_err(|error| error.to_string())?;
+        } else if meta.is_dir() {
+            copy_tree(&path, &dest)?;
+        } else {
+            std::fs::copy(&path, &dest).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn changed_files(board: &Path, stage: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    let mut writes = Vec::new();
+    if !stage.exists() {
+        return Ok(writes);
+    }
+    collect_changes(board, stage, stage, &mut writes)?;
+    Ok(writes)
+}
+
+fn collect_changes(
+    board: &Path,
+    stage: &Path,
+    dir: &Path,
+    writes: &mut Vec<(PathBuf, Vec<u8>)>,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|error| error.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        if path.is_dir()
+            && !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            collect_changes(board, stage, &path, writes)?;
+            continue;
+        }
+        let rel = path
+            .strip_prefix(stage)
+            .map_err(|error| error.to_string())?;
+        let target = board.join(rel);
+        let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+        let same = std::fs::read(&target).is_ok_and(|current| current == bytes);
+        if !same {
+            writes.push((target, bytes));
+        }
+    }
+    Ok(())
+}
+
+enum Prior {
+    Missing,
+    Bytes(Vec<u8>),
+    Link(PathBuf),
+}
+
 /// Remove one domain entry. Roles, skills, and workflows stay on disk.
 ///
 /// # Errors
@@ -343,7 +460,7 @@ pub fn remove_at(board: &Path, domain: &str, open_ids: &[String]) -> Result<Vec<
         .filter_map(serde_yaml::Value::as_str)
         .map(str::to_owned)
         .collect();
-    let unused = unused_assets(board, domain, &remaining)?;
+    let unused = unused_assets(board, domain, &remaining, domains)?;
     if remaining.is_empty() {
         std::fs::remove_file(&path).map_err(|error| error.to_string())?;
         return Ok(unused);
@@ -583,7 +700,17 @@ fn classify_workflows(
         };
         let needed = step_roles(text);
         let mut reason = None;
+        if let Some(first) = needed.first() {
+            if role_dependency(catalogue, &template.name, first, local).is_some() {
+                reason = Some(format!(
+                    "role '{first}' has independent_of and is the first step"
+                ));
+            }
+        }
         for role in &needed {
+            if reason.is_some() {
+                break;
+            }
             if !available.contains(role) {
                 reason = Some(format!("role '{role}' is absent"));
                 break;
@@ -737,9 +864,6 @@ fn substitute(text: &str, params: &BTreeMap<String, String>) -> Result<String, S
         rest = &after[end + 2..];
     }
     out.push_str(rest);
-    if out.contains("{{") {
-        return Err("unsubstituted parameter remains".into());
-    }
     Ok(out)
 }
 
@@ -762,8 +886,16 @@ fn build_plan(
         &mut writes,
         &mut conflicts,
     )?;
-    plan_teams(template, roles, workflows, board, &mut writes)?;
-    plan_domain(template, workflows, board, &mut writes, &mut conflicts)?;
+    let writable = writable_workflows(workflows, board, &mut conflicts)?;
+    plan_teams(template, roles, &writable, params, board, &mut writes)?;
+    plan_domain(
+        template,
+        &writable,
+        params,
+        board,
+        &mut writes,
+        &mut conflicts,
+    )?;
     plan_workflows(
         catalogue,
         template,
@@ -883,6 +1015,7 @@ fn plan_teams(
     template: &TemplateDoc,
     roles: &BTreeSet<String>,
     workflows: &BTreeSet<String>,
+    params: &BTreeMap<String, String>,
     board: &Path,
     writes: &mut Vec<(PathBuf, Vec<u8>)>,
 ) -> Result<(), String> {
@@ -903,19 +1036,24 @@ fn plan_teams(
             );
         }
     }
+    let installed = role_names(board, None);
     let mut changed = false;
     for (name, team) in &template.teams {
         let team_roles: Vec<String> = team
             .roles
             .iter()
-            .filter(|role| roles.contains(*role))
-            .cloned()
+            .map(|role| substitute(role, params))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|role| roles.contains(role) || installed.contains(role))
             .collect();
         let team_flows: Vec<String> = team
             .workflows
             .iter()
-            .filter(|workflow| workflows.contains(*workflow))
-            .cloned()
+            .map(|workflow| substitute(workflow, params))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|workflow| workflows.contains(workflow))
             .collect();
         if team_roles.is_empty() || team_flows.is_empty() {
             continue;
@@ -989,12 +1127,14 @@ fn union_strings(entry: &mut serde_yaml::Value, key: &str, extra: &[String]) {
 fn plan_domain(
     template: &TemplateDoc,
     workflows: &BTreeSet<String>,
+    params: &BTreeMap<String, String>,
     board: &Path,
     writes: &mut Vec<(PathBuf, Vec<u8>)>,
     conflicts: &mut Vec<String>,
 ) -> Result<(), String> {
     let path = board.join("domains.yaml");
     let mut domain = template.domain.clone();
+    substitute_value(&mut domain, params)?;
     if let Some(map) = domain.as_mapping_mut() {
         let names: Vec<serde_yaml::Value> = workflows
             .iter()
@@ -1069,6 +1209,34 @@ fn plan_domain(
     Ok(())
 }
 
+fn writable_workflows(
+    workflows: &BTreeSet<String>,
+    board: &Path,
+    conflicts: &mut Vec<String>,
+) -> Result<BTreeSet<String>, String> {
+    let named = workflow_names(board)?;
+    let mut writable = BTreeSet::new();
+    for workflow in workflows {
+        let path = board.join("workflows").join(format!("{workflow}.yaml"));
+        if path.exists() {
+            conflicts.push(format!(
+                "workflow {workflow} already present ({})",
+                path.display()
+            ));
+            continue;
+        }
+        if let Some(existing) = named.get(workflow) {
+            conflicts.push(format!(
+                "workflow {workflow} already present ({})",
+                existing.display()
+            ));
+            continue;
+        }
+        writable.insert(workflow.clone());
+    }
+    Ok(writable)
+}
+
 fn plan_workflows(
     catalogue: &Catalogue,
     template: &TemplateDoc,
@@ -1085,6 +1253,14 @@ fn plan_workflows(
             .files
             .get(&rel)
             .ok_or_else(|| format!("missing template file {rel}"))?;
+        let path = board.join("workflows").join(format!("{workflow}.yaml"));
+        if path.exists() {
+            conflicts.push(format!(
+                "workflow {workflow} already present ({})",
+                path.display()
+            ));
+            continue;
+        }
         if let Some(existing) = named.get(workflow) {
             conflicts.push(format!(
                 "workflow {workflow} already present ({})",
@@ -1179,7 +1355,7 @@ fn apply_writes(
     library: Option<&Path>,
     writes: &[(PathBuf, Vec<u8>)],
 ) -> Result<(), String> {
-    let mut backups: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
+    let mut backups: Vec<(PathBuf, Prior)> = Vec::new();
     let mut created_dirs: Vec<PathBuf> = Vec::new();
     let result = (|| {
         for (path, bytes) in writes {
@@ -1206,10 +1382,13 @@ fn apply_writes(
                     }
                 }
             }
-            let previous = if path.exists() {
-                Some(std::fs::read(path).map_err(|error| error.to_string())?)
-            } else {
-                None
+            let previous = match std::fs::symlink_metadata(path) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    Prior::Link(std::fs::read_link(path).map_err(|error| error.to_string())?)
+                }
+                Ok(_) => Prior::Bytes(std::fs::read(path).map_err(|error| error.to_string())?),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Prior::Missing,
+                Err(error) => return Err(error.to_string()),
             };
             backups.push((path.clone(), previous));
             atomic_write(path, bytes).map_err(|error| error.to_string())?;
@@ -1229,10 +1408,21 @@ fn apply_writes(
     if result.is_err() {
         for (path, previous) in backups.iter().rev() {
             match previous {
-                Some(bytes) => {
+                Prior::Bytes(bytes) => {
                     let _ = std::fs::write(path, bytes);
                 }
-                None => {
+                Prior::Link(target) => {
+                    let _ = std::fs::remove_file(path);
+                    #[cfg(unix)]
+                    {
+                        let _ = std::os::unix::fs::symlink(target, path);
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let _ = std::fs::write(path, []);
+                    }
+                }
+                Prior::Missing => {
                     let _ = std::fs::remove_file(path);
                 }
             }
@@ -1263,12 +1453,32 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn unused_assets(board: &Path, removed: &str, remaining: &[String]) -> Result<Vec<String>, String> {
+fn unused_assets(
+    board: &Path,
+    removed: &str,
+    remaining: &[String],
+    remaining_domains: &serde_yaml::Mapping,
+) -> Result<Vec<String>, String> {
     let catalogue = load_catalogue()?;
     let Some(removed_template) = catalogue.templates.get(removed) else {
         return Ok(Vec::new());
     };
     let mut still = BTreeSet::new();
+    for domain in remaining_domains.values() {
+        if let Some(workflows) = domain
+            .get("workflows")
+            .and_then(serde_yaml::Value::as_sequence)
+        {
+            for workflow in workflows.iter().filter_map(serde_yaml::Value::as_str) {
+                still.insert(format!("workflow {workflow}"));
+            }
+        }
+        if let Some(skills) = domain.get("skills").and_then(serde_yaml::Value::as_mapping) {
+            for skill in skills.values().filter_map(serde_yaml::Value::as_str) {
+                still.insert(format!("skill {skill}"));
+            }
+        }
+    }
     for name in remaining {
         if let Some(template) = catalogue.templates.get(name) {
             for role in &template.roles {
@@ -1356,11 +1566,13 @@ mod tests {
         let board = project.join(".hboard");
         std::fs::create_dir_all(board.join("workflows")).unwrap();
         std::fs::create_dir_all(board.join("keep")).unwrap();
-        std::fs::write(board.join("workflows/coding-task.yaml"), ":\n").unwrap();
-        let before = std::fs::read_dir(&board)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect::<Vec<_>>();
+        let workflow = "name: coding-task\napplies_to: task\nflow:\n  - step: missing.role\n";
+        std::fs::write(board.join("workflows/coding-task.yaml"), workflow).unwrap();
+        let link = board.join("roles.yaml");
+        let target = board.join("roles-target.yaml");
+        std::fs::write(&target, "roles: {}\n").unwrap();
+        std::os::unix::fs::symlink("roles-target.yaml", &link).unwrap();
+        let before = tree_bytes(&board);
         let mut params = BTreeMap::new();
         params.insert("check".into(), "echo \"quoted\"".into());
         let err = activate(
@@ -1372,27 +1584,13 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(
-            err.contains("E-CFG") || err.contains("coding-task"),
-            "{err}"
-        );
-        assert!(
-            !board.join("roles.yaml").exists(),
-            "roles.yaml must be rolled back"
-        );
-        assert!(!board.join("teams.yaml").exists());
-        assert!(!board.join("domains.yaml").exists());
-        assert!(board.join("workflows").is_dir());
-        assert!(board.join("keep").is_dir());
+        assert!(err.contains("E-CFG-016"), "{err}");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(
-            std::fs::read_to_string(board.join("workflows/coding-task.yaml")).unwrap(),
-            ":\n"
+            std::fs::read_link(&link).unwrap(),
+            Path::new("roles-target.yaml")
         );
-        let after = std::fs::read_dir(&board)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect::<Vec<_>>();
-        assert_eq!(before.len(), after.len());
+        assert_eq!(tree_bytes(&board), before);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1487,5 +1685,90 @@ mod tests {
             selection_from_reply(Some("y")).unwrap(),
             RoleSelection::Recommended
         );
+    }
+
+    #[test]
+    fn existing_workflow_path_is_not_overwritten() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        let workflows = project.join(".hboard/workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        let path = workflows.join("release-run.yaml");
+        std::fs::write(
+            &path,
+            "name: local-workflow\napplies_to: release\nflow:\n  - step: releaser.checklist\n  - gate: human.approve\n    then: { status: approved }\n",
+        )
+        .unwrap();
+        activate(
+            &project,
+            &Activation {
+                domain: "ops".into(),
+                roles: RoleSelection::All,
+                params: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("name: local-workflow"), "{text}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn brace_literal_in_check_is_kept() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-brace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut params = BTreeMap::new();
+        params.insert("check".into(), "echo {{literal}}".into());
+        activate(
+            &project,
+            &Activation {
+                domain: "code".into(),
+                roles: RoleSelection::Named(vec!["builder".into(), "reviewer".into()]),
+                params,
+            },
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(project.join(".hboard/roles.yaml")).unwrap();
+        let value: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+        let check = value
+            .get("roles")
+            .and_then(|roles| roles.get("builder"))
+            .and_then(|role| role.get("check"))
+            .and_then(serde_yaml::Value::as_str)
+            .unwrap();
+        assert_eq!(check, "echo {{literal}}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn tree_bytes(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        walk_tree(root, root, &mut out);
+        out
+    }
+
+    fn walk_tree(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = std::fs::read_link(&path).unwrap();
+                out.insert(rel, format!("link:{}", target.display()).into_bytes());
+            } else if meta.is_dir() {
+                walk_tree(root, &path, out);
+            } else {
+                out.insert(rel, std::fs::read(&path).unwrap());
+            }
+        }
     }
 }

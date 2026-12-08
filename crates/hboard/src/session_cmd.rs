@@ -53,7 +53,14 @@ struct EnrollCtx<'a> {
 ///
 /// Returns an error when config cannot be read or a file cannot be written.
 fn project_has_no_roles() -> Result<bool, Box<dyn std::error::Error>> {
-    let board = hboard_core::config::workflows::BoardConfig::load(&super::hboard_dir())?;
+    let daemon = hboard::up::home_dir().join(".hboard/daemon.yaml");
+    let library = hboard_core::config::daemon::DaemonConfig::load(&daemon)
+        .ok()
+        .and_then(|cfg| cfg.roles_library);
+    let board = hboard_core::config::workflows::BoardConfig::load_with_library(
+        &super::hboard_dir(),
+        library.as_deref(),
+    )?;
     if board.roles.roles.is_empty() {
         eprintln!("roles.yaml defines no roles; run hboard domain add");
         return Ok(true);

@@ -20,10 +20,10 @@ An MCP `join` may omit `role`; the token supplies it. Set `team` to the workflow
 $ hboard init --domain code --param check="cargo test"
 exit 0
 stdout:
+Created /tmp/hboard-dogfood-1nrPkW/home/.hboard/daemon.yaml
 Created .hboard/
 activated code
 restart required: hboard restart
-Created /tmp/hboard-dogfood-1nrPkW/home/.hboard/daemon.yaml
 
 $ hboard validate
 exit 0

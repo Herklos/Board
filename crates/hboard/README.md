@@ -40,7 +40,7 @@ cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
 ## Wiring Claude Code
 
 ```fish
-hboard init
+hboard init --domain code --param check="cargo test"
 hboard mcp-config --harness claude-code > .mcp.json
 hboard grants builder --harness claude-code --out .hboard/grants/builder.claude.json
 set -x HBOARD_TOKEN (hboard token create --role builder --machine laptop)
@@ -48,7 +48,7 @@ claude --settings .hboard/grants/builder.claude.json
 ```
 
 ```bash
-hboard init
+hboard init --domain code --param check="cargo test"
 hboard mcp-config --harness claude-code > .mcp.json
 hboard grants builder --harness claude-code --out .hboard/grants/builder.claude.json
 export HBOARD_TOKEN=$(hboard token create --role builder --machine laptop)
