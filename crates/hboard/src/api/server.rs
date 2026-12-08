@@ -2843,7 +2843,7 @@ fn requested_tag(
             "Use one tag parameter.",
         )));
     }
-    Ok(Some(tag.trim().to_ascii_lowercase()))
+    Ok(Some(pm::normalize_tag_text(tag)))
 }
 
 fn domain_defined(engine: &Engine, domain: &str) -> bool {

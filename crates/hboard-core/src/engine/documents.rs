@@ -369,6 +369,9 @@ impl Engine {
             ));
         };
         let (body, mut fields) = product::proposal_parts(&record, Some(&evidence));
+        if let Some(fields) = fields.as_object_mut() {
+            fields.remove("links");
+        }
         if record.kind == "decision" {
             if let Some(map) = fields.as_object_mut() {
                 map.insert("status".to_string(), Value::String("accepted".into()));
@@ -971,10 +974,25 @@ fn is_override(link: &crate::engine::pm::LinkItem) -> bool {
 }
 
 fn proposed_links(evidence: &str) -> Result<Option<Value>, EngineError> {
-    let Some(links) = serde_json::from_str::<Value>(evidence)
-        .ok()
-        .and_then(|mut proposal| proposal.as_object_mut()?.remove("links"))
-    else {
+    let Ok(mut proposal) = serde_json::from_str::<Value>(evidence) else {
+        return Ok(None);
+    };
+    let Some(proposal) = proposal.as_object_mut() else {
+        return Ok(None);
+    };
+    let top_level = proposal.remove("links");
+    let nested = proposal
+        .get_mut("fields")
+        .and_then(Value::as_object_mut)
+        .and_then(|fields| fields.remove("links"));
+    if top_level.is_some() && nested.is_some() {
+        return Err(err(
+            "bad_fields",
+            "The proposal supplies links twice.",
+            "Send links in one place.",
+        ));
+    }
+    let Some(links) = top_level.or(nested) else {
         return Ok(None);
     };
     let items = links.as_array().ok_or_else(|| {
