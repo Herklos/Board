@@ -20,7 +20,7 @@
 
 ## Why HBoard
 
-- **Pull, not push.** You already run agent sessions on several machines; HBoard is what they report to. A session joins, calls `claim_next`, works, and calls `submit`. The daemon does not start agent sessions and holds no provider credentials. An optional owner-local runner can launch configured sessions; agents still join and pull work over MCP.
+- **Pull, not push.** You already run agent sessions on several machines; HBoard is what they report to. A session joins, calls `claim_next`, works, and calls `submit`. Nothing is pushed into a session you did not open. The daemon does not start agent sessions and holds no provider credentials. An optional owner-local runner can launch configured sessions; agents still join and pull work over MCP.
 - **An independent verifier.** A different model family checks the work. The builder cannot verify itself, and one model family cannot sign off on the same family.
 - **You approve, agents cannot.** Approvals live in the web UI behind a secret cookie.
 - **Workflows are data, built for restarts.** Roles, flows, loops, and guards live in `.hboard/*.yaml`, and each run stays pinned to the workflow snapshot it started with. One writer (the daemon) commits every move in one SQLite transaction, with idempotency keys, leases, and a sweeper.
