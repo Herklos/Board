@@ -368,9 +368,13 @@ fn atomic_create_inherits_domains_and_rolls_back() {
                 workflow: "coding-task".into(),
                 title: "Parent".into(),
                 criterion: "[test] parent".into(),
-                fields: None,
-                links: None,
-                domains: None,
+                fields: Some(json!({"tags": [" Hello ", "Hello", "zed"]})),
+                links: Some(json!([
+                    {"type": "depends_on", "new": {"title": "Child A", "criterion": "[test] a"}},
+                    {"type": "related_to", "target": anchor},
+                    {"type": "related_to", "new": {"title": "Child B"}}
+                ])),
+                domains: Some(json!(["default"])),
                 key: "atomic-parent".into(),
             },
             &[],
@@ -687,4 +691,47 @@ fn grouped_create_rejects_malformed_link_at_its_index() {
         assert!(error.rule.contains("links[1]"), "{}", error.rule);
         assert_eq!(record_count(&f), 0);
     }
+}
+
+#[test]
+fn grouped_create_never_reuses_an_unrelated_record() {
+    let f = fixture();
+    let mut existing = OwnerFile {
+        kind: "task".into(),
+        workflow: "coding-task".into(),
+        title: "Existing task".into(),
+        criterion: "[test] existing".into(),
+        fields: None,
+        links: None,
+        domains: None,
+        key: "grouped-collision:new:0".into(),
+    };
+    let prior = f.engine.file_task_with_canon(&existing, &[], "").unwrap();
+    let prior_id = prior.json_field("record_id").as_str().unwrap();
+    let prior_row = f.store.get_record(prior_id).unwrap();
+
+    existing.key = "grouped-collision".into();
+    existing.title = "Parent".into();
+    existing.links = Some(json!([{"type": "related_to", "new": {"title": "Child"}}]));
+    let grouped = f.engine.file_task_with_canon(&existing, &[], "").unwrap();
+    let child = grouped
+        .json_field("created")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    assert_ne!(child.as_str(), Some(prior_id));
+    let after = f.store.get_record(prior_id).unwrap();
+    assert_eq!(after.team, prior_row.team);
+    assert_eq!(after.fields_json, prior_row.fields_json);
+
+    let replay = f.engine.file_task_with_canon(&existing, &[], "").unwrap();
+    assert_eq!(replay, grouped);
+    existing.links = Some(json!([{"type": "related_to", "new": {"title": "Different child"}}]));
+    let error = f
+        .engine
+        .file_task_with_canon(&existing, &[], "")
+        .unwrap_err();
+    assert_eq!(code_of(error), "idempotency_conflict");
+    assert_eq!(record_count(&f), 3);
 }

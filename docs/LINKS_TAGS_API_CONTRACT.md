@@ -61,7 +61,8 @@ domains and team, and the same field checks as a normal create of that kind.
 A malformed element rejects the entire request and reports its zero-based index
 as `links[index]`. The resulting `depends_on` graph is checked for a cycle. More than 10 new records or more than 30 links returns `too_large`
 and writes nothing. The result includes `created`, the new ids in link order.
-The same `Idempotency-Key` returns that result again.
+The same `Idempotency-Key` and request return that result again. Reusing the
+key with different content returns `idempotency_conflict`.
 
 ## Tags
 

@@ -145,6 +145,75 @@ struct LinkedChild<'a> {
     criterion: &'a str,
 }
 
+fn grouped_request_hash(
+    project: &str,
+    file: &super::pm::OwnerFile,
+    cited: &[String],
+    source: &str,
+) -> Option<String> {
+    let links = file.links.as_ref()?.as_array()?;
+    if links.iter().all(|link| link.get("new").is_none()) {
+        return None;
+    }
+    let request = serde_json::json!([
+        project,
+        file.key,
+        super::pm::normalize_kind(&file.kind),
+        file.workflow,
+        file.title,
+        file.criterion,
+        file.fields,
+        file.links,
+        file.domains,
+        cited,
+        source,
+    ]);
+    Some(hex::encode(Sha256::digest(request.to_string().as_bytes())))
+}
+
+fn idempotency_conflict() -> EngineError {
+    err(
+        "idempotency_conflict",
+        "This idempotency key already belongs to a different request.",
+        "Retry with the original request or use a new key.",
+    )
+}
+
+fn grouped_replay(
+    store: &dyn Store,
+    key: &str,
+    request_hash: Option<&str>,
+) -> Result<Option<CallResult>, EngineError> {
+    let Some(mut result) = Engine::check_idem(store, key)? else {
+        return Ok(None);
+    };
+    let stored_hash = result
+        .as_object_mut()
+        .and_then(|object| object.remove("request_hash"));
+    if stored_hash.as_ref().and_then(serde_json::Value::as_str) != request_hash
+        || (stored_hash.is_none() && result.get("created").is_some())
+    {
+        return Err(idempotency_conflict());
+    }
+    Ok(Some(result))
+}
+
+fn grouped_result(result: &CallResult, request_hash: Option<&str>) -> String {
+    let mut result = result.clone();
+    if let (Some(hash), Some(object)) = (request_hash, result.as_object_mut()) {
+        object.insert("request_hash".into(), serde_json::json!(hash));
+    }
+    result.to_string()
+}
+
+fn unused_group_key(store: &dyn Store, hash: &str, suffix: &str) -> Result<String, EngineError> {
+    let key = format!("grouped:{hash}:{suffix}");
+    if store.get_event_by_key(&key)?.is_some() {
+        return Err(idempotency_conflict());
+    }
+    Ok(key)
+}
+
 fn indexed_link_error(index: usize, mut error: EngineError) -> EngineError {
     if let EngineError::Tool(tool) = &mut error {
         tool.rule = format!("links[{index}]: {}", tool.rule);
@@ -3538,7 +3607,7 @@ impl Engine {
         parent_domains: &[String],
         parent_team: &str,
         raw: Option<&serde_json::Value>,
-        parent_key: &str,
+        request_hash: Option<&str>,
     ) -> Result<(serde_json::Value, Vec<String>), EngineError> {
         let Some(raw) = raw else {
             return Ok((serde_json::json!([]), Vec::new()));
@@ -3583,14 +3652,10 @@ impl Engine {
                 resolved.push(item.clone());
                 continue;
             };
+            let hash = request_hash.ok_or_else(idempotency_conflict)?;
+            let key = unused_group_key(store, hash, &format!("new:{index}"))?;
             let id = self
-                .create_linked_child(
-                    store,
-                    parent_domains,
-                    parent_team,
-                    &child,
-                    &format!("{parent_key}:new:{index}"),
-                )
+                .create_linked_child(store, parent_domains, parent_team, &child, &key)
                 .map_err(|error| indexed_link_error(index, error))?;
             created.push(id.clone());
             resolved.push(serde_json::json!({ "type": child.link_type, "target": id }));
@@ -3759,7 +3824,8 @@ impl Engine {
         store: &dyn Store,
         file: &super::pm::OwnerFile,
     ) -> Result<CallResult, EngineError> {
-        if let Some(stored) = Self::check_idem(store, &file.key)? {
+        let request_hash = grouped_request_hash(&self.config.project, file, &[], "");
+        if let Some(stored) = grouped_replay(store, &file.key, request_hash.as_deref())? {
             return Ok(stored);
         }
         let kind = super::pm::normalize_kind(&file.kind);
@@ -3799,7 +3865,7 @@ impl Engine {
             &domains,
             &team,
             file.links.as_ref(),
-            &file.key,
+            request_hash.as_deref(),
         )?;
         let links_json = links_value.to_string();
         let links = super::pm::parse_links(&links_json);
@@ -3827,8 +3893,12 @@ impl Engine {
         };
         store.create_record(&rec)?;
         Self::refuse_dependency_cycle(store, &links)?;
-        let started =
-            self.start_run_inner(store, &id, &workflow, &format!("{}:start", file.key))?;
+        let start_key = if let Some(hash) = request_hash.as_deref() {
+            unused_group_key(store, hash, "start")?
+        } else {
+            format!("{}:start", file.key)
+        };
+        let started = self.start_run_inner(store, &id, &workflow, &start_key)?;
         let mut result = self.enter_after_draft(store, &id, &started)?;
         if !created.is_empty() {
             if let Some(map) = result.as_object_mut() {
@@ -3843,7 +3913,7 @@ impl Engine {
             None,
             "file",
             Some(&file.key),
-            Some(&result.to_string()),
+            Some(&grouped_result(&result, request_hash.as_deref())),
         )?;
         Ok(result)
     }
@@ -4427,7 +4497,8 @@ impl Engine {
         source: &str,
     ) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
-            if let Some(result) = Self::check_idem(store, &file.key)? {
+            let request_hash = grouped_request_hash(&self.config.project, file, cited, source);
+            if let Some(result) = grouped_replay(store, &file.key, request_hash.as_deref())? {
                 return Ok(result);
             }
             let domains = self.record_domains(file.domains.as_ref())?;
@@ -4443,13 +4514,13 @@ impl Engine {
                 &domains,
                 &team,
                 file.links.as_ref(),
-                &file.key,
+                request_hash.as_deref(),
             )?;
             let (canon, deps) = split_task_links(&resolved);
-            let file_key = if created.is_empty() {
-                file.key.clone()
+            let file_key = if let Some(hash) = request_hash.as_deref() {
+                unused_group_key(store, hash, "record")?
             } else {
-                format!("{}:record", file.key)
+                file.key.clone()
             };
             let mut result = self.file_record_inner(
                 store,
@@ -4502,7 +4573,7 @@ impl Engine {
                     None,
                     "file",
                     Some(&file.key),
-                    Some(&result.to_string()),
+                    Some(&grouped_result(&result, request_hash.as_deref())),
                 )?;
             }
             Ok(result)
@@ -4768,6 +4839,9 @@ impl Engine {
         domains: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
         if let Some(r) = Self::check_idem(store, key)? {
+            if r.get("created").is_some() && r.get("record_id").is_some() {
+                return Err(idempotency_conflict());
+            }
             return Ok(r);
         }
         // H2: title and criterion limits; sanitize before storing.
