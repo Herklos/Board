@@ -126,7 +126,6 @@ if (browser.document && browser.location && browser.history && browser.window &&
   };
   history.replaceState = (data, unused, url) => {
     replace(data, unused, url);
-    later(() => place(false));
   };
   document.addEventListener('scroll', () => {
     const content = scroller();
@@ -186,6 +185,7 @@ if (browser.document && browser.location && browser.history && browser.window &&
     const delay = (globalThis as { setTimeout?: (callback: () => void, ms: number) => number }).setTimeout;
     delay?.(restore, 0);
     delay?.(restore, 50);
+    delay?.(restore, 150);
   });
   document.addEventListener('focusin', event => {
     const target = event.target;
