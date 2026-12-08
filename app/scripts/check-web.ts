@@ -234,8 +234,7 @@ try {
       link.click();
     });
     await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor();
-    const arrived = await page.locator('#page-content').evaluate(el => el.scrollTop);
-    console.log('arrive scrollTop ' + arrived + ' (Exact arrive() sets $scrollTop ?? 0 only on scrollers inside the route; #page-content is the shell)');
+    assert.equal(await page.locator('#page-content').evaluate(el => el.scrollTop), 0, 'A new route starts at the top of page-content');
     await page.locator('#page-content').evaluate(el => { el.scrollTop = 80; });
     const beforeBack = await page.locator('#page-content').evaluate(el => ({
       scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop,

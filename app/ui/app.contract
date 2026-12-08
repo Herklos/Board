@@ -939,6 +939,10 @@ shape DomainFilter
   ok: bool
   options: DomainOption[]
 
+shape RouteScroll
+  id: number
+  top: number
+
 component Ui
   derive current = top(nav)
   derive requestedProject = searchParam(current, "project")
@@ -984,6 +988,9 @@ component Ui
   resource themeData = themeView((session.signedIn and current.name == "theme" ? session.project : ""), current.params.id) as shape Theme
   resource planningDraft = pmDraft((session.signedIn and current.name == "pmEdit" ? session.project : ""), current.params.id) as shape PlanningDraft
   state boardLimit = 200
+  state routeScroll: RouteScroll[] = []
+  state skipToTop = false
+  derive contentScroll = skipToTop ? 0 : (match first(routeScroll.filter(item => item.id == current.id)) { case some(item) => item.top, case none => 0 })
   resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit, domain) as shape Board
   resource settingsData = settingsView((session.signedIn and settingsRoute and settingsNeedsData ? "load" : "")) as shape SettingsView
   derive domainId = (current.name == "domains" ? "" : current.params.id)
@@ -1029,7 +1036,13 @@ component Ui
   task refreshAgents when session.signedIn and agentsRoute and page.visibilityState == "visible"
     every(10000, reloadAgents)
   action skipToContent
+    skipToTop = true
     focus("page-content")
+  action noteScroll(x: number, y: number)
+    let top = (skipToTop ? 0 : y)
+    skipToTop = false
+    let rest = routeScroll.filter(item => item.id != current.id)
+    routeScroll = [RouteScroll(id=current.id, top=top)].concat(rest).slice(0, 20)
   action flagSlow
     if pending(inbox)
       slow = true
@@ -1223,7 +1236,7 @@ component Ui
               if domainRoute
                 DomainSelector(domain=domain, options=domainOptions, loading=pending(domainOptions), selectDomain=selectDomain, retry=retryDomainOptions)
               Navigation(labels=labels, projectQuery=projectQuery, filterQuery=filterQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
-          column id="page-content" tabindex=-1 flex=1 min-width=0 min-height=0 overflow=(wide ? "visible" : "auto") padding=(wide ? 24 : 16) gap=16
+          column id="page-content" tabindex=-1 flex=1 min-width=0 min-height=0 overflow=(wide ? "visible" : "auto") padding=(wide ? 24 : 16) gap=16 scroll=noteScroll scrollTop=contentScroll
             column aria-live="polite"
               if unreachableSince != ""
                 text ("Daemon unreachable since " + unreachableSince + ". Displayed data is frozen.") background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 testId="daemon-offline"
