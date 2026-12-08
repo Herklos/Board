@@ -2325,3 +2325,94 @@ fn product_role_revision_inherits_approved_tags() {
         &json!(["offline"])
     );
 }
+
+#[test]
+fn canon_normalizes_tags_from_historical_decisions() {
+    let f = fixture();
+    let fields = decision_fields("Keep offline drafts", None);
+    let doc = owner_draft(
+        &f,
+        "decision",
+        "Use local drafts",
+        &fields,
+        "historical-decision",
+    );
+    let mut step = f.store.get_step(&doc.step_id).unwrap();
+    let mut fields = fields;
+    fields
+        .as_object_mut()
+        .unwrap()
+        .insert("tags".into(), json!(["\tOffline\n"]));
+    step.payload_json = Some(
+        json!({
+            "evidence":evidence("Use local drafts", &fields),
+            "submitter":"owner",
+        })
+        .to_string(),
+    );
+    f.store.update_step(&step).unwrap();
+    accept_and_approve(&f, &doc, "historical-decision");
+    let result = f
+        .engine
+        .file_task_with_canon(
+            &hboard_core::engine::pm::OwnerFile {
+                kind: "task".into(),
+                workflow: "coding-task".into(),
+                title: "Offline drafts".into(),
+                criterion: "Draft survives offline".into(),
+                fields: Some(json!({"tags":["offline"]})),
+                links: None,
+                domains: None,
+                key: "historical-task".into(),
+            },
+            &[],
+            "",
+        )
+        .unwrap();
+    let id = result.json_field("record_id").as_str().unwrap();
+    assert!(inheritance_extracts(&f, id)
+        .iter()
+        .any(|entry| entry.json_field("text") == "Use local drafts"));
+}
+
+#[test]
+fn filing_a_task_can_link_to_an_inherited_decision() {
+    let org = project_fixture("org", Arc::new(SqliteStore::in_memory().unwrap()));
+    let mut web = project_fixture("web", Arc::new(SqliteStore::in_memory().unwrap()));
+    web.engine.configure_inheritance(
+        &[hboard_core::config::daemon::Inheritance {
+            from: "org".into(),
+            kinds: vec!["decision".into()],
+        }],
+        &std::collections::BTreeMap::from([("org".into(), Arc::clone(&org.engine.store))]),
+    );
+    let doc = owner_draft(
+        &org,
+        "decision",
+        "Inherited decision",
+        &decision_fields("Keep local drafts", None),
+        "inherited-decision",
+    );
+    accept_and_approve(&org, &doc, "inherited-decision");
+    let task = web
+        .engine
+        .file_task_with_canon(
+            &hboard_core::engine::pm::OwnerFile {
+                kind: "task".into(),
+                workflow: "coding-task".into(),
+                title: "Draft".into(),
+                criterion: "Use canon".into(),
+                fields: None,
+                links: Some(json!([{"type":"informs", "target":doc.record_id}])),
+                domains: None,
+                key: "inherited-task".into(),
+            },
+            &[],
+            "",
+        )
+        .unwrap();
+    let id = task.json_field("record_id").as_str().unwrap();
+    assert!(inheritance_extracts(&web, id)
+        .iter()
+        .any(|entry| entry.json_field("source_project") == "org"));
+}

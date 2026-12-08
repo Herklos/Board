@@ -3668,10 +3668,12 @@ impl Engine {
                 "Send a link with a type and either a target or a new record.",
             )
         };
-        if item.as_str().is_some_and(|id| !id.trim().is_empty()) {
-            if super::pm::is_new_pm_kind(parent_kind) {
-                let links = super::pm::parse_links(&serde_json::json!([item]).to_string());
-                super::pm::validate_links(store, parent_kind, &links)
+        if let Some(id) = item.as_str().filter(|id| !id.trim().is_empty()) {
+            let link = super::pm::LinkItem::Bare(id.to_string());
+            if parent_kind == "task" {
+                self.validate_task_canon_link(store, &self.config.project, &link)?;
+            } else {
+                super::pm::validate_links(store, parent_kind, &[link])
                     .map_err(|failure| pm_err(&failure))?;
             }
             return Ok(None);
@@ -3687,13 +3689,15 @@ impl Engine {
                 .and_then(serde_json::Value::as_str)
                 .filter(|text| !text.trim().is_empty())
                 .ok_or_else(invalid)?;
-            let links = [super::pm::LinkItem::Typed {
+            let link = super::pm::LinkItem::Typed {
                 link_type: link_type.to_string(),
                 target: target.to_string(),
-            }];
-            self.validate_overrides(parent_kind, &links)?;
-            if parent_kind != "task" || matches!(link_type, "depends_on" | "related_to") {
-                super::pm::validate_links(store, parent_kind, &links)
+            };
+            if parent_kind == "task" && !matches!(link_type, "depends_on" | "related_to") {
+                self.validate_task_canon_link(store, &self.config.project, &link)?;
+            } else {
+                self.validate_overrides(parent_kind, std::slice::from_ref(&link))?;
+                super::pm::validate_links(store, parent_kind, &[link])
                     .map_err(|failure| pm_err(&failure))?;
             }
             return Ok(None);
@@ -4577,7 +4581,6 @@ impl Engine {
             let parsed = super::pm::parse_links(&record.links_json);
             super::pm::reject_related_shape(store, &record.id, &parsed)
                 .map_err(|failure| pm_err(&failure))?;
-            super::pm::validate_links(store, kind, &parsed).map_err(|failure| pm_err(&failure))?;
             store.update_record(&record)?;
             Self::refuse_dependency_cycle(store, &parsed)?;
             self.align_team(store, &id, &team)?;
