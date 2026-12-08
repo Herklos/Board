@@ -9,8 +9,16 @@
 //! No engine limit on a skill file was found. `max_text_bytes` (16 KiB) caps
 //! evidence, notes, and summaries, not `SKILL.md`.
 
+use hboard::JsonField;
+use hboard_core::config::workflows::BoardConfig;
+use hboard_core::engine::clock::FakeClock;
+use hboard_core::engine::machine::{Engine, EngineConfig, EngineError};
+use hboard_core::store::{Agent, Store as _};
+use hboard_sqlite::SqliteStore;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 const PLAN_SECTIONS: &[&str] = &[
     "## Session rules",
@@ -232,4 +240,171 @@ fn activating_code_substitutes_check_and_stays_valid() {
         .and_then(|role| role.get("check"))
         .and_then(serde_yaml::Value::as_str);
     assert_eq!(check, Some("make test \"all\""));
+}
+
+fn tool_code(error: EngineError) -> String {
+    match error {
+        EngineError::Tool(tool) => tool.code,
+        EngineError::Store(store) => panic!("expected a tool refusal, got {store:?}"),
+    }
+}
+
+fn code_engine(project: &Path) -> (Engine, Arc<SqliteStore>) {
+    let board = BoardConfig::load(&project.join(".hboard")).unwrap();
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let clock = Arc::new(FakeClock::new(1_700_000_000));
+    let engine = Engine::new(
+        Arc::<SqliteStore>::clone(&store),
+        clock,
+        EngineConfig {
+            board,
+            project: "default".into(),
+            ..EngineConfig::default()
+        },
+    );
+    let domain = engine.config.board.domains.default_domain.clone();
+    for (id, role, token) in [
+        ("p-lap", "planner", "p-tok"),
+        ("r-lap", "reviewer", "r-tok"),
+    ] {
+        store
+            .create_agent(&Agent {
+                id: id.into(),
+                role: role.into(),
+                machine: "laptop".into(),
+                token_hash: token_hash(token),
+                last_seen_at: None,
+                project: String::new(),
+                created_at: None,
+                revoked_at: None,
+                memberships: None,
+            })
+            .unwrap();
+        store
+            .set_agent_domains(id, std::slice::from_ref(&domain))
+            .unwrap();
+    }
+    (engine, store)
+}
+
+fn session(engine: &Engine, token: &str, model: &str, role: &str, key: &str) -> String {
+    engine
+        .join(token, "harness", model, None, "product", role, key)
+        .unwrap()
+        .json_field("session_id")
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn token_hash(token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(token.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// One spec-change pass on the activated code domain: an empty commit never
+/// reaches the reviewer, and critique is `verify` on the planner's step.
+#[test]
+fn spec_change_critique_is_verify_on_the_planner_step() {
+    let scratch = Scratch::new("critique");
+    let home = scratch.project("home");
+    let project = scratch.project("project");
+    let init = run(&home, &project, &["init"]);
+    assert!(init.status.success(), "{}", text(&init.stderr));
+    let add = run(
+        &home,
+        &project,
+        &[
+            "domain",
+            "add",
+            "code",
+            "--all-roles",
+            "--param",
+            "check=cargo test",
+        ],
+    );
+    assert!(add.status.success(), "{}", text(&add.stderr));
+    let (engine, store) = code_engine(&project);
+
+    let filed = engine
+        .file_record(
+            "spec_row",
+            "spec-change",
+            "Ping",
+            "GET /ping returns 200 when the server is up",
+            &[],
+            "default#src",
+            "file-spec",
+        )
+        .unwrap();
+    let record_id = filed.json_field("record_id").as_str().unwrap().to_string();
+    let step_id = filed.json_field("step_id").as_str().unwrap().to_string();
+    let steps = store.list_steps_for_record(&record_id).unwrap();
+    assert_eq!(steps.len(), 1, "critique is not its own step");
+    assert_eq!(
+        steps.first().expect("the planner step").name,
+        "planner.draft_spec"
+    );
+
+    let planner = session(&engine, "p-tok", "claude-sonnet", "planner", "join-planner");
+    engine
+        .claim_next(&planner, Some(&record_id), "claim-planner")
+        .unwrap();
+    let empty = engine
+        .submit(&planner, &step_id, "  ", "draft", "submit-empty")
+        .unwrap_err();
+    assert_eq!(tool_code(empty), "no_commit");
+    assert_eq!(store.get_step(&step_id).unwrap().state, "leased");
+
+    let submitted = engine
+        .submit(
+            &planner,
+            &step_id,
+            "spec-draft",
+            "draft rows",
+            "submit-draft",
+        )
+        .unwrap();
+    assert_eq!(submitted.json_field("state"), "verifying");
+
+    let reviewer = session(&engine, "r-tok", "gpt-5", "reviewer", "join-reviewer");
+    let claim = engine
+        .claim_next(&reviewer, Some(&record_id), "claim-reviewer")
+        .unwrap();
+    assert_eq!(claim.json_field("step_id").as_str(), Some(step_id.as_str()));
+    assert_eq!(claim.json_field("state"), "verifying");
+
+    let missing_clause = engine
+        .verify(
+            &reviewer,
+            &step_id,
+            "reject",
+            Some("vague"),
+            None,
+            None,
+            "verify-reject",
+        )
+        .unwrap_err();
+    assert_eq!(tool_code(missing_clause), "no_failing_clause");
+
+    let accepted = engine
+        .verify(
+            &reviewer,
+            &step_id,
+            "accept",
+            Some("rows are testable"),
+            None,
+            None,
+            "verify-accept",
+        )
+        .unwrap();
+    assert_eq!(accepted.json_field("state"), "accepted");
+    let gate = store
+        .list_steps_for_record(&record_id)
+        .unwrap()
+        .into_iter()
+        .find(|step| step.state == "awaiting_approval")
+        .expect("human.approve follows the critique");
+    assert!(gate.name.starts_with("gate:"));
 }
