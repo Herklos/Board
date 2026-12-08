@@ -1,23 +1,38 @@
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="HBoard logo" width="96" height="96">
+</p>
+
 <h1 align="center">HBoard</h1>
 
 <p align="center">
-  <strong>A pull-based work hub for AI coding agents.</strong><br>
-  You open the sessions. They claim a step, ship it, and a different model family checks it.<br>
-  You approve from the web UI. Agents cannot.
+  <strong>Your agents pull the work. A different model checks it. You approve.</strong>
 </p>
 
 <p align="center">
+  <a href="https://github.com/Herklos/Board/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Herklos/Board?sort=semver"></a>
+  <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/github/license/Herklos/Board"></a>
+</p>
+
+<p align="center">
+  A pull-based work hub for AI coding agents.<br>
   One binary · SQLite · MCP over stdio · workflows are YAML, enforced by code · self-hosted
 </p>
 
-**v0, under active development.** Open gaps: [`docs/KNOWN_GAPS.md`](docs/KNOWN_GAPS.md). The engine, shim, daemon, and web app (served at `/app/`) are tested. A real two-machine Claude Code and Codex run is the next milestone ([`docs/FIELD_TEST.md`](docs/FIELD_TEST.md)).
+## Why HBoard
 
-- You already run agent sessions on several machines. HBoard is what they report to. The daemon does not start agent sessions and holds no provider credentials. An optional owner-local runner can launch configured sessions; agents still join and pull work over MCP.
-- Pull, not push. A session joins, calls `claim_next`, works, and calls `submit`. Nothing is pushed into a session you did not open.
-- An independent verifier from a different model family checks the work. The builder cannot verify itself, and one model family cannot sign off on the same family.
-- Humans approve from the web UI behind a secret cookie. Agents cannot.
-- Workflows are YAML. Roles, flows, loops, and guards live in `.hboard/*.yaml`. Each run stays pinned to the workflow snapshot it started with.
-- Built for restarts: one writer (the daemon) commits every move in one SQLite transaction, with idempotency keys, leases, and a sweeper.
+- **Pull, not push.** You already run agent sessions on several machines; HBoard is what they report to. A session joins, calls `claim_next`, works, and calls `submit`. The daemon does not start agent sessions and holds no provider credentials. An optional owner-local runner can launch configured sessions; agents still join and pull work over MCP.
+- **An independent verifier.** A different model family checks the work. The builder cannot verify itself, and one model family cannot sign off on the same family.
+- **You approve, agents cannot.** Approvals live in the web UI behind a secret cookie.
+- **Workflows are data, built for restarts.** Roles, flows, loops, and guards live in `.hboard/*.yaml`, and each run stays pinned to the workflow snapshot it started with. One writer (the daemon) commits every move in one SQLite transaction, with idempotency keys, leases, and a sweeper.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Herklos/Board/main/install.sh | bash
+cd your-repo
+hboard init
+hboard up
+```
+
+Open the URL `hboard up` prints and log in with `~/.hboard/ui-secret`. The full walkthrough is in the [Quickstart](#quickstart-60-seconds).
 
 ## Install
 
@@ -523,3 +538,7 @@ Reading order: [`docs/README.md`](docs/README.md).
 | [`app/README.md`](app/README.md) | Building and testing the web app |
 
 Filing, crash tests, backup and restore, `hboard doctor`, limits, export, and token lifecycle are built ([`docs/CONFORMANCE.md`](docs/CONFORMANCE.md)). Next is the field test, then the items in [`docs/BACKLOG.md`](docs/BACKLOG.md).
+
+## Project status
+
+**v0, under active development.** Open gaps: [`docs/KNOWN_GAPS.md`](docs/KNOWN_GAPS.md). The engine, shim, daemon, and web app (served at `/app/`) are tested. A real two-machine Claude Code and Codex run is the next milestone ([`docs/FIELD_TEST.md`](docs/FIELD_TEST.md)).
