@@ -1416,7 +1416,9 @@ fn product_engine() -> (Engine, Arc<SqliteStore>, String, String) {
                 memberships: None,
             })
             .unwrap();
-        store.set_agent_domains(id, &[domain.clone()]).unwrap();
+        store
+            .set_agent_domains(id, std::slice::from_ref(&domain))
+            .unwrap();
     }
     let strategist = engine
         .join(
@@ -1502,7 +1504,7 @@ fn reciprocal_product_links_are_refused_at_approval() {
         ids.push(id);
     }
     for (index, id) in ids.iter().enumerate() {
-        let other = &ids[1 - index];
+        let other = ids.get(1 - index).expect("two ids");
         let proposed = engine
             .propose_document(
                 Some(&strategist),
@@ -1534,7 +1536,9 @@ fn reciprocal_product_links_are_refused_at_approval() {
             .unwrap();
         review_and_open_gate(&engine, &critic, id);
     }
-    approve_pending(&engine, store.as_ref(), &ids[0], "approve-a");
+    let first_id = ids.first().unwrap().clone();
+    let second_id = ids.get(1).expect("second id").clone();
+    approve_pending(&engine, store.as_ref(), &first_id, "approve-a");
     let second = engine.decide_approval(
         &store
             .list_pending_approvals("default")
@@ -1543,7 +1547,7 @@ fn reciprocal_product_links_are_refused_at_approval() {
             .find(|item| {
                 store
                     .get_step(&item.step_id)
-                    .is_ok_and(|step| step.record_id == ids[1])
+                    .is_ok_and(|step| step.record_id == second_id)
             })
             .unwrap()
             .id,
@@ -1552,9 +1556,9 @@ fn reciprocal_product_links_are_refused_at_approval() {
         &key("approve-b"),
     );
     assert_eq!(code_of(second.unwrap_err()), "duplicate_link");
-    let published = store.get_record(&ids[1]).unwrap();
+    let published = store.get_record(&second_id).unwrap();
     assert!(
-        !published.links_json.contains(&ids[0]),
+        !published.links_json.contains(&first_id),
         "{}",
         published.links_json
     );
