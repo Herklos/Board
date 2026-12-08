@@ -157,12 +157,16 @@ fn join(f: &F) -> String {
 }
 
 fn settle(f: &F, id: &str) {
-    let mut rec = f.store.get_record(id).unwrap();
+    settle_record(f.store.as_ref(), id);
+}
+
+fn settle_record(store: &dyn Store, id: &str) {
+    let mut rec = store.get_record(id).unwrap();
     rec.status = "done".into();
-    f.store.update_record(&rec).unwrap();
-    for mut step in f.store.list_steps_for_record(id).unwrap() {
+    store.update_record(&rec).unwrap();
+    for mut step in store.list_steps_for_record(id).unwrap() {
         step.state = "accepted".into();
-        f.store.update_step(&step).unwrap();
+        store.update_step(&step).unwrap();
     }
 }
 
@@ -1156,4 +1160,79 @@ async fn api_removes_a_dependency_and_reduces_distinct_block_count() {
     assert_eq!(status, 200, "{body}");
     let after: Value = get().send().await.unwrap().json().await.unwrap();
     assert_eq!(after.json_field("record").json_field("blocks_count"), 0);
+}
+
+#[tokio::test]
+async fn runner_queue_excludes_tasks_with_unsettled_dependencies() {
+    let f = fixture();
+    let target = task(&f, "Dependency", None);
+    task(
+        &f,
+        "Dependent",
+        Some(json!([{"type":"depends_on","target":target}])),
+    );
+    let builder = join(&f);
+    f.engine
+        .claim_next(&builder, Some(&target), &key("claim-anchor"))
+        .unwrap();
+    let token = "hb-runner-l10-fixture";
+    f.store
+        .create_agent(&Agent {
+            id: "runner".into(),
+            role: "runner".into(),
+            machine: "test".into(),
+            token_hash: hash_token(token),
+            last_seen_at: None,
+            project: "default".into(),
+            created_at: None,
+            revoked_at: None,
+            memberships: None,
+        })
+        .unwrap();
+    f.store
+        .set_agent_domains("runner", &["default".into()])
+        .unwrap();
+    let store = Arc::clone(&f.store);
+    let addr = serve(f).await;
+    let client = reqwest::Client::new();
+    let queue = || async {
+        let response = client.get(format!(
+            "http://{addr}/v1/runner/queue?project=default&team=implementation&role=builder&domains=default"
+        )).bearer_auth(token).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        response.json::<Value>().await.unwrap()
+    };
+    assert_eq!(queue().await.json_field("count"), 0);
+    settle_record(store.as_ref(), &target);
+    assert_eq!(queue().await.json_field("count"), 1);
+}
+
+#[test]
+fn record_create_accepts_thirty_links_and_refuses_thirty_one() {
+    let f = fixture();
+    let target = task(&f, "Target", None);
+    let mut file = OwnerFile {
+        kind: "task".into(),
+        workflow: "coding-task".into(),
+        title: "Count links".into(),
+        criterion: "Check limits".into(),
+        fields: None,
+        links: Some(json!(vec![
+            json!({"type":"depends_on","target":target});
+            30
+        ])),
+        domains: None,
+        key: key("thirty-links"),
+    };
+    f.engine.file_task_with_canon(&file, &[], "").unwrap();
+    file.links
+        .as_mut()
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"depends_on","target":target}));
+    file.key = key("thirty-one-links");
+    let refused = f.engine.file_task_with_canon(&file, &[], "").unwrap_err();
+    assert_eq!(code_of(refused), "too_large");
+    assert_eq!(record_count(&f), 2);
 }
