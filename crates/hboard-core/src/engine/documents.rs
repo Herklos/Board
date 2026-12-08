@@ -76,6 +76,7 @@ impl Engine {
         key: &str,
         domains: Option<&Value>,
     ) -> Result<CallResult, EngineError> {
+        super::validate_client_key(key)?;
         if !is_product_kind(kind) {
             return Err(err(
                 "not_product_kind",

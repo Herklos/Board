@@ -65,7 +65,8 @@ A malformed element rejects the entire request and reports its zero-based index
 as `links[index]`. The resulting `depends_on` graph is checked for a cycle. More than 10 new records or more than 30 links returns `too_large`
 and writes nothing. The result includes `created`, the new ids in link order.
 The same `Idempotency-Key` and request return that result again. Reusing the
-key with different content returns `idempotency_conflict`.
+key with different content returns `idempotency_conflict`. Grouped creation
+reserves the `grouped:` key prefix for internal calls.
 
 An owner may send fields and links when filing a `spec_row`, including
 `related_to` and `depends_on` links to existing or newly filed records.

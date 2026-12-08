@@ -747,6 +747,12 @@ fn grouped_create_never_reuses_an_unrelated_record() {
         .file_task_with_canon(&existing, &[], "")
         .unwrap_err();
     assert_eq!(code_of(error), "idempotency_conflict");
+    existing.key = "grouped:reserved".into();
+    let reserved = f
+        .engine
+        .file_task_with_canon(&existing, &[], "")
+        .unwrap_err();
+    assert_eq!(code_of(reserved), "idempotency_conflict");
     assert_eq!(record_count(&f), 3);
 }
 

@@ -1432,6 +1432,7 @@ fn dispatch(
     // B8: every call authenticates the role token, so a revoked or
     // rotated-out token is refused on its next call with bad_token.
     let agent = engine.authenticate_call(token, sid)?;
+    hboard_core::engine::machine::validate_client_key(key)?;
     if matches!(tool, "submit" | "propose_document" | "file_record") {
         pm::reject_role_tags(body).map_err(|failure| {
             EngineError::Tool(hboard_core::engine::machine::ToolError {

@@ -145,6 +145,21 @@ struct LinkedChild<'a> {
     criterion: &'a str,
 }
 
+const GROUPED_KEY_PREFIX: &str = "grouped:";
+
+/// Validate an idempotency key at a public write boundary.
+///
+/// # Errors
+///
+/// Returns `idempotency_conflict` if the key is reserved for grouped records.
+pub fn validate_client_key(key: &str) -> Result<(), EngineError> {
+    let candidate = key.strip_prefix("file:").unwrap_or(key);
+    if candidate.starts_with(GROUPED_KEY_PREFIX) {
+        return Err(idempotency_conflict());
+    }
+    Ok(())
+}
+
 fn grouped_request_hash(
     project: &str,
     file: &super::pm::OwnerFile,
@@ -184,6 +199,7 @@ fn grouped_replay(
     key: &str,
     request_hash: Option<&str>,
 ) -> Result<Option<CallResult>, EngineError> {
+    validate_client_key(key)?;
     let Some(mut result) = Engine::check_idem(store, key)? else {
         return Ok(None);
     };
@@ -207,8 +223,10 @@ fn grouped_result(result: &CallResult, request_hash: Option<&str>) -> String {
 }
 
 fn unused_group_key(store: &dyn Store, hash: &str, suffix: &str) -> Result<String, EngineError> {
-    let key = format!("grouped:{hash}:{suffix}");
-    if store.get_event_by_key(&key)?.is_some() {
+    let key = format!("{GROUPED_KEY_PREFIX}{hash}:{suffix}");
+    if store.get_event_by_key(&key)?.is_some()
+        || store.get_event_by_key(&format!("file:{key}"))?.is_some()
+    {
         return Err(idempotency_conflict());
     }
     Ok(key)
@@ -3812,6 +3830,7 @@ impl Engine {
         &self,
         change: &super::pm::RecordChange,
     ) -> Result<CallResult, EngineError> {
+        validate_client_key(&change.key)?;
         self.run_tx(|store| self.propose_record_change_inner(store, change))
     }
 
@@ -4464,6 +4483,7 @@ impl Engine {
         key: &str,
         domains: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
+        validate_client_key(key)?;
         self.run_tx(|store| {
             self.file_record_inner(
                 store,
@@ -4652,6 +4672,7 @@ impl Engine {
         items: &[serde_json::Value],
         key: &str,
     ) -> Result<CallResult, EngineError> {
+        validate_client_key(key)?;
         self.run_tx(|store| {
             if let Some(r) = Self::check_idem(store, key)? {
                 return Ok(r);
