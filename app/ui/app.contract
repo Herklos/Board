@@ -123,6 +123,7 @@ shape Labels
   tagsDraft: string
   tagsOwnerOnly: string
   tagsInvalid: string
+  tagsTooMany: string
   tagsNone: string
   steps: string
   verdicts: string
@@ -295,6 +296,10 @@ shape LinkGroup
 
 shape OwnerFlag
   owner: bool
+
+shape TagGate
+  kind: string
+  label: string
 
 shape RecordChoice
   id: string
@@ -1011,6 +1016,7 @@ component Ui
   derive settingsTab = (current.name == "settingsDevices" ? "devices" : current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : current.name == "settingsTiming" ? "timing" : current.name == "settingsAbout" ? "about" : "account")
   derive settingsNeedsData = settingsTab != "devices" and settingsTab != "account"
   derive showCreated = current.name == "board" and searchParam(current, "created") == "1"
+  derive made = (current.name == "board" ? searchParam(current, "made") : "")
   derive highlightId = (current.name == "board" ? searchParam(current, "item") : "")
   resource labels = labels() as shape Labels
   resource session = session(requestedProject) as shape Session
@@ -1208,10 +1214,11 @@ component Ui
     refresh settingsData
   action retryAgents
     refresh agentsData
-  action openBoard(recordId: string)
+  action openBoard(recordId: string, made: string)
     let marker = (projectQuery == "" ? "?created=1" : "&created=1")
     let item = (recordId == "" ? "" : "&item=" + encodeURIComponent(recordId))
-    nav = replace(nav, path("board") + projectQuery + marker + item)
+    let filed = (made == "" ? "" : "&made=" + encodeURIComponent(made))
+    nav = replace(nav, path("board") + projectQuery + marker + item + filed)
   action afterAuth
     match auth
       case some(result)
@@ -1337,7 +1344,7 @@ component Ui
                 link class=Primary href=(path("newItem") + projectQuery) display="flex" align-items="center" align-self="start" testId="new-item"
                   text labels.newItem
               ProjectNav(projectQuery=projectQuery, filterQuery=filterQuery, current="board")
-              BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard, limit=boardLimit, more=showMoreBoard, highlight=highlightId, created=showCreated, tag=tag, selectTag=selectTag)
+              BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard, limit=boardLimit, more=showMoreBoard, highlight=highlightId, created=showCreated, made=made, tag=tag, selectTag=selectTag)
             else if current.name == "newItem"
               PlanningHeading(title=labels.newItem, subtitle=labels.newItemSubtitle, href="", actionLabel="")
               NewItem(project=session.project, labels=labels, projectQuery=projectQuery, epochAtZero=time.epochAtZero, lostSession=retry, openBoard=openBoard)
@@ -1947,16 +1954,16 @@ component LinkTagsMeta
     blocked: string
     related: string
   view
-    column min-height=72 gap=4 testId="link-tags-meta"
-      row min-height=24 gap=4 flex-wrap="wrap"
+    column gap=4 testId="link-tags-meta"
+      row height=24 gap=4 flex-wrap="wrap" overflow="hidden"
         for tag in tags key=tag
           text tag font-size=12 padding-left=8 padding-right=8 min-height=24 border-radius=999 background-color="ground" overflow-wrap="anywhere"
         if tagsMore != ""
           text tagsMore font-size=12 min-height=24
         if tags.length == 0 and tagsMore == ""
           box height=24
-      text (blocked == "" ? " " : blocked) min-height=20 font-size=13 color="amber-ink" overflow-wrap="anywhere"
-      text (related == "" ? " " : related) min-height=20 font-size=13 color="muted" overflow-wrap="anywhere"
+      text (blocked == "" ? " " : blocked) height=36 font-size=13 color="amber-ink" overflow="hidden" overflow-wrap="anywhere"
+      text (related == "" ? " " : related) height=20 font-size=13 color="muted" overflow="hidden" overflow-wrap="anywhere"
 
 component BoardView
   props
@@ -1970,6 +1977,7 @@ component BoardView
     more: action
     highlight: string
     created: bool
+    made: string
     tag: string
     selectTag: action
   state status = ""
@@ -1993,10 +2001,12 @@ component BoardView
               text group.label
       if created
         text labels.itemCreated role="status" aria-live="polite" font-weight=600 testId="created-status"
+        if made != ""
+          text made testId="created-ids" overflow-wrap="anywhere"
       if loading and data.groups.length == 0
-        column class=Card padding=16 gap=12
+        column class=Card padding=16 gap=12 testId="card-slot"
           box height=12 width="75%" background-color="border" border-radius=10
-          box height=12 width="55%" background-color="border" border-radius=10
+          LinkTagsMeta(tags=[], tagsMore="", blocked="", related="")
       else if not data.ok
         column class=Card padding=16 gap=8 background-color="amber-wash"
           text (data.rule == "" ? labels.boardFailed : data.rule) role="status" color="amber-ink" overflow-wrap="anywhere"
@@ -2044,32 +2054,44 @@ component RecordView
     project: string
   state tagDraft = ""
   state tagList = ""
+  state tagError = ""
   state target = ""
   state primed = ""
+  state editNonce = 1
   resource access = ownerFlag(project) as shape OwnerFlag
-  resource editKey = formKey(1) as shape FormKey
+  resource editKey = formKey(editNonce) as shape FormKey
+  resource tagGate = tagClass(tagDraft, tagList) as shape TagGate
   mutation saved as shape Filed then onSaved
   derive owner = access.owner
   action writeTag(value: string)
     tagDraft = value
+    tagError = ""
   action addTag
-    let next = tagDraft.trim().toLowerCase()
-    if next != ""
-      tagList = (tagList == "" ? next : tagList + "\n" + next)
+    if tagGate.kind == "limit"
+      tagError = labels.tagsTooMany
+    else if tagGate.kind == "invalid"
+      tagError = labels.tagsInvalid
+    else if tagGate.kind == "ok"
+      tagList = (tagList == "" ? tagGate.label : tagList + "\n" + tagGate.label)
       tagDraft = ""
+      tagError = ""
   action writeTarget(value: string)
     target = value
   action saveTags
-    if not pending(saved) and editKey.key != ""
-      send saved = saveRecordLinks(project, data.id, editKey.key, tagList, "")
+    if not pending(saved) and editKey.key != "" and primed == data.id
+      send saved = saveRecordLinks(project, data.id, editKey.key, tagList, "", "tags")
+      editNonce = editNonce + 1
   action addDependency
     if not pending(saved) and editKey.key != "" and target.trim() != ""
-      send saved = saveRecordLinks(project, data.id, editKey.key, tagList, target.trim())
+      send saved = saveRecordLinks(project, data.id, editKey.key, "", target.trim(), "links")
+      editNonce = editNonce + 1
   action onSaved
     match saved
       case some(result)
         if result.ok
           target = ""
+          primed = ""
+          retry()
       case none
         tagDraft = ""
   task primeTags when data.ok and data.id != primed
@@ -2129,6 +2151,8 @@ component RecordView
                     input class=Field aria-label=labels.tagsDraft value=tagDraft input=writeTag min-height=44 testId="record-tag-draft"
                     button class=Secondary press=addTag min-height=44
                       text labels.tagsAdd
+                  if tagError != ""
+                    text tagError role="status" aria-live="polite" color="danger"
                   button class=Secondary press=saveTags disabled=pending(saved) align-self="start" min-height=44 testId="save-tags"
                     text labels.linksSaveTags
                   text labels.linksTarget font-weight=600
@@ -2220,6 +2244,7 @@ component NewItem
   resource choices = linkChoices(project) as shape RecordChoices
   resource access = ownerFlag(project) as shape OwnerFlag
   derive owner = access.owner
+  resource tagGate = tagClass(tagDraft, tagList) as shape TagGate
   derive newCount = dependsNew.split("\n").filter(line => line.trim() != "").length + relatedNew.split("\n").filter(line => line.trim() != "").length
   derive linkCount = newCount + (dependsId == "" ? 0 : 1) + (relatedId == "" ? 0 : 1)
   mutation filed as shape Filed then onFiled
@@ -2249,13 +2274,12 @@ component NewItem
     tagDraft = value
     tagError = ""
   action addTag
-    let next = tagDraft.trim().toLowerCase()
-    if next == ""
-      tagError = ""
-    else if tagList.split("\n").filter(line => line != "").length >= 12
+    if tagGate.kind == "limit"
+      tagError = labels.tagsTooMany
+    else if tagGate.kind == "invalid"
       tagError = labels.tagsInvalid
-    else
-      tagList = (tagList == "" ? next : tagList + "\n" + next)
+    else if tagGate.kind == "ok"
+      tagList = (tagList == "" ? tagGate.label : tagList + "\n" + tagGate.label)
       tagDraft = ""
       tagError = ""
   action writeDependsQuery(value: string)
@@ -2283,7 +2307,7 @@ component NewItem
         if result.unauthorized
           lostSession()
         else if result.ok
-          openBoard(result.recordId)
+          openBoard(result.recordId, result.created)
       case none
         incomplete = false
   view

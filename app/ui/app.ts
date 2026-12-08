@@ -58,7 +58,7 @@ function cardMeta(record?: BoardRecord) {
   return {
     tags: tags.slice(0, 3),
     tagsMore: tags.length > 3 ? `+${tags.length - 3}` : '',
-    blocked: blockedBy.length === 0 ? '' : `Blocked by ${blockedBy.length}. An agent will not take this task until these dependencies are settled.`,
+    blocked: blockedBy.length === 0 ? '' : `Blocked by ${blockedBy.length}. ${strings.linksBlockedWhy}`,
     related: linked === 0 ? '' : `${linked} linked`,
   };
 }
@@ -303,33 +303,47 @@ const sources: Sources = {
     if (!project) return { owner: false };
     try {
       const response = await fetch(`/v1/owner/devices?view=links&project=${encodeURIComponent(project)}`, { credentials: 'same-origin', cache: 'no-store' });
-      return { owner: response.status !== 403 };
+      return { owner: response.ok };
     } catch {
-      return { owner: true };
+      return { owner: false };
     }
   },
-  saveRecordLinks: async ([project, id, key, tags, target]) => {
+  tagClass: ([draft, list]) => {
+    const next = String(draft ?? '').trim().toLowerCase();
+    const count = String(list ?? '').split('\n').filter(line => line.trim() !== '').length;
+    if (!next) return { kind: 'empty', label: '' };
+    if (count >= 12) return { kind: 'limit', label: next };
+    if (!/^[a-z0-9\-_/:]+$/u.test(next) || next.length > 32) return { kind: 'invalid', label: next };
+    return { kind: 'ok', label: next };
+  },
+  saveRecordLinks: async ([project, id, key, tags, target, mode]) => {
     const labels = String(tags ?? '').split('\n').map(tag => tag.trim().toLowerCase()).filter(Boolean);
     const bad = labels.find(tag => tag.length > 32 || !tagPattern.test(tag));
-    if (bad) {
-      return { ok: false, rule: `The tag “${bad}” is not valid.`, next: 'Use 1 to 32 characters from a-z, 0-9, hyphen, underscore, slash, and colon.', unauthorized: false, recordId: id, created: '' };
+    const body: JsonObject = {};
+    let outgoing: { type: string; target: string; title: string }[] = [];
+    if (mode === 'tags') {
+      if (bad) {
+        return { ok: false, rule: `The tag “${bad}” is not valid.`, next: 'Use 1 to 32 characters from a-z, 0-9, hyphen, underscore, slash, and colon.', unauthorized: false, recordId: id, created: '' };
+      }
+      body.tags = labels;
+    } else if (mode === 'links' && target.trim()) {
+      const current = await api.record(project, id);
+      if (!current.ok) {
+        return { ok: false, ...linkFailure(current.error, []), unauthorized: requiresSignIn(current.error), recordId: id, created: '' };
+      }
+      outgoing = (Array.isArray((current.data.record as BoardRecord & { links?: unknown }).links)
+        ? ((current.data.record as BoardRecord & { links?: unknown[] }).links ?? [])
+        : []).map(asObject).filter(link => link.direction !== 'in' && link.type !== 'blocks' && typeof link.target === 'string')
+        .map(link => ({ type: String(link.type), target: String(link.target), title: String(link.target) }));
+      outgoing.push({ type: 'depends_on', target: target.trim(), title: target.trim() });
+      body.links = outgoing;
+    } else {
+      return { ok: false, rule: 'Nothing to save.', next: 'Change tags or add a dependency first.', unauthorized: false, recordId: id, created: '' };
     }
-    const current = await api.record(project, id);
-    if (!current.ok) {
-      return { ok: false, ...linkFailure(current.error, []), unauthorized: requiresSignIn(current.error), recordId: id, created: '' };
-    }
-    const outgoing = (Array.isArray((current.data.record as BoardRecord & { links?: unknown }).links)
-      ? ((current.data.record as BoardRecord & { links?: unknown[] }).links ?? [])
-      : []).map(asObject).filter(link => link.direction !== 'in' && link.type !== 'blocks' && typeof link.target === 'string')
-      .map(link => ({ type: String(link.type), target: String(link.target), title: String(link.target) }));
-    if (target.trim()) outgoing.push({ type: 'depends_on', target: target.trim(), title: target.trim() });
     const reply = await ownerJson(`/v1/records/${encodeURIComponent(id)}/links-tags?` + new URLSearchParams({ project }), {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-      body: JSON.stringify({
-        ...(String(tags ?? '').trim() !== '' || labels.length === 0 ? { tags: labels } : {}),
-        ...(target.trim() ? { links: outgoing } : { tags: labels }),
-      }),
+      body: JSON.stringify(body),
     });
     return reply.ok
       ? { ok: true, rule: '', next: '', unauthorized: false, recordId: id, created: '' }

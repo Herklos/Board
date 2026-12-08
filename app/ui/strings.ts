@@ -149,6 +149,7 @@ export const strings = {
   tagsDraft: 'Tag',
   tagsOwnerOnly: 'Only the owner can change tags.',
   tagsInvalid: 'That tag is not a valid label.',
+  tagsTooMany: 'A record can have at most 12 tags.',
   tagsNone: 'No tags.',
   createFailed: 'Could not create this item.',
   devicesUnavailable: 'Device management is unavailable.',

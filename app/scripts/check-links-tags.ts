@@ -37,6 +37,15 @@ await withWorld('links-tags', async world => {
   ]);
   assert.equal(stored.status, 0, stored.stderr.toString());
 
+  assert(process.env.HBOARD_BIN, 'HBOARD_BIN must point at the real daemon binary');
+  const issued = world.command(['token', 'create', '--role', 'builder', '--machine', 'links-role', '--project', 'default']);
+  const token = (issued.match(/"token"\s*:\s*"([^"]+)"/) ?? issued.match(/\b(hb\S+)/))?.[1];
+  assert(token, 'role token was not issued: ' + issued);
+  const denied = await fetch(`${world.url}/v1/owner/devices?view=links&project=default`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(denied.ok, false, 'a role token must not count as the owner');
+
   const server = await chromium.launchServer({ executablePath: process.env.CHROME, headless: true });
   try {
     const browser = await chromium.connect(server.wsEndpoint());
@@ -46,15 +55,35 @@ await withWorld('links-tags', async world => {
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
     const boardCalls: string[] = [];
+    const patches: string[] = [];
     page.on('request', request => {
       const url = new URL(request.url());
       if (url.pathname === '/v1/board') boardCalls.push(url.search);
+      if (request.method() === 'PATCH' && url.pathname.includes('/links-tags')) patches.push(request.postData() ?? '');
     });
     const openBoard = async (width: number, query = '') => {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`${world.url}/app/board?project=default${query}`);
       await page.getByTestId('tag-filter').waitFor();
     };
+    let releaseBoard = () => {};
+    const boardGate = new Promise<void>(resolve => { releaseBoard = resolve; });
+    let heldBoard = false;
+    await page.route('**/v1/board?*', async route => {
+      if (!heldBoard) {
+        heldBoard = true;
+        await boardGate;
+      }
+      await route.continue();
+    });
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.goto(`${world.url}/app/board?project=default`);
+    await page.getByTestId('link-tags-meta').waitFor();
+    const loadingHeight = (await page.getByTestId('link-tags-meta').boundingBox())?.height;
+    releaseBoard();
+    await page.getByTestId(`board-record-${blockedId}`).waitFor();
+    const loadedHeight = (await page.getByTestId(`board-record-${blockedId}`).getByTestId('link-tags-meta').boundingBox())?.height;
+    assert.equal(loadedHeight, loadingHeight, 'card meta height changed from loading to loaded');
     await openBoard(390);
     await page.screenshot({ path: join(shots, 'board-390.png'), fullPage: true });
     const card = page.getByTestId(`board-record-${blockedId}`);
@@ -62,11 +91,9 @@ await withWorld('links-tags', async world => {
     await card.getByText(/Blocked by 1/).waitFor();
     const tagged = page.getByTestId(`board-record-${openId}`);
     await tagged.getByText('+1', { exact: true }).waitFor();
-    const before = await card.boundingBox();
-    await page.reload();
-    await page.getByTestId(`board-record-${blockedId}`).waitFor();
-    const after = await page.getByTestId(`board-record-${blockedId}`).boundingBox();
-    assert(before && after && before.height === after.height, 'card height changed after load');
+    await page.goto(`${world.url}/app/roadmap?project=default`);
+    await page.getByTestId('tag-filter').selectOption('alpha');
+    await page.waitForURL(/tag=alpha/);
     await page.goto(`${world.url}/app/board/${encodeURIComponent(blockedId)}?project=default`);
     await page.getByText('Depends on').waitFor();
     await page.getByText('Open dependency').waitFor();
@@ -104,26 +131,34 @@ await withWorld('links-tags', async world => {
     await page.getByTestId('add-dependency').click();
     await page.getByTestId('links-status').waitFor();
     assert.match(await page.getByTestId('links-status').innerText(), /cycle|closes/i);
+    assert(patches.some(body => body.includes('"links"') && !body.includes('"tags"')), patches.join('\n'));
+    await page.getByTestId('dependency-target').fill(settledId);
+    await page.getByTestId('add-dependency').click();
+    await page.getByTestId('links-status').waitFor();
+    assert.doesNotMatch(await page.getByTestId('links-status').innerText(), /idempotency|already belongs/i);
 
     await page.goto(`${world.url}/app/new?project=default`);
     await page.getByTestId('tag-draft').fill('Bad Tag!');
     await page.getByTestId('add-tag').click();
-    await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Bad tags');
-    await page.getByRole('textbox', { name: 'Criterion', exact: true }).fill('Rejected tag');
-    await page.getByRole('button', { name: 'Create item' }).click();
-    await page.getByText(/not valid/i).waitFor();
+    await page.getByText('That tag is not a valid label.').waitFor();
+    assert.equal(await page.getByText('bad tag!', { exact: true }).count(), 0);
     await page.goto(`${world.url}/app/new?project=default`);
     const many = Array.from({ length: 11 }, (_, index) => `New ${index}`).join('\n');
     await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Too many links');
     await page.getByRole('textbox', { name: 'Criterion', exact: true }).fill('Over the cap');
     await page.getByTestId('depends-new').fill(many);
     await page.getByRole('button', { name: 'Create item' }).click();
-    await page.getByRole('status').filter({ hasText: /10 new records/i }).waitFor();
+    await page.getByText('This item has more than 10 new records or 30 links.').waitFor();
 
     await page.route('**/v1/owner/devices?view=links**', route => route.fulfill({ status: 403, contentType: 'application/json', body: '{"ok":false}' }));
     await page.goto(`${world.url}/app/new?project=default`);
     await page.getByRole('textbox', { name: 'Title', exact: true }).waitFor();
     assert.equal(await page.getByTestId('tag-editor').count(), 0);
+    await page.unroute('**/v1/owner/devices?view=links**');
+    await page.route('**/v1/owner/devices?view=links**', route => route.abort());
+    await page.goto(`${world.url}/app/new?project=default`);
+    await page.getByRole('textbox', { name: 'Title', exact: true }).waitFor();
+    assert.equal(await page.getByTestId('tag-editor').count(), 0, 'a failed owner check must hide the tag field');
 
     await page.setViewportSize({ width: 390, height: 900 });
     await page.keyboard.press('Tab');
