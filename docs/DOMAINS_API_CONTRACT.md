@@ -352,6 +352,7 @@ tool. Canon is exposed through HTTP preview and work-record tool responses.
 | `HTTP GET /v1/status` | No — metadata or aggregates | Inventory |
 | `HTTP PATCH /v1/roles/{name}` | No — configuration, authentication, or static content | Inventory |
 | `HTTP PATCH /v1/settings` | No — configuration, authentication, or static content | Inventory |
+| `HTTP PATCH /v1/settings/address` | No — configuration, authentication, or static content | Inventory |
 | `HTTP POST /login` | No — configuration, authentication, or static content | Inventory |
 | `HTTP POST /logout` | No — configuration, authentication, or static content | Inventory |
 | `HTTP POST /pair` | No — configuration, authentication, or static content | Inventory |

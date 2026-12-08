@@ -795,3 +795,265 @@ async fn get_settings_keeps_the_owner_fields() {
         .is_object());
     daemon.child.kill().await.unwrap();
 }
+
+fn ephemeral_listener() -> std::net::TcpListener {
+    loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        if listener.local_addr().unwrap().port() != 7878 {
+            return listener;
+        }
+    }
+}
+
+#[test]
+fn init_fixed_port_refuses_invalid_and_occupied_ports_and_preserves_existing_file() {
+    let root = Scratch::new();
+    let project = root.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let occupied = ephemeral_listener();
+    let port = occupied.local_addr().unwrap().port();
+    let config = root.0.join(".hboard/daemon.yaml");
+    let init = |port: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+            .args(["init", "--port", port])
+            .env("HOME", &root.0)
+            .env_remove("HBOARD_URL")
+            .env_remove("HBOARD_TOKEN")
+            .current_dir(&project)
+            .output()
+            .unwrap()
+    };
+    for invalid in ["0", "1023", "65536"] {
+        let reply = init(invalid);
+        assert!(!reply.status.success());
+        assert!(String::from_utf8_lossy(&reply.stderr).contains("--port"));
+        assert!(!config.exists());
+    }
+    let reply = init(&port.to_string());
+    assert!(!reply.status.success());
+    assert!(String::from_utf8_lossy(&reply.stderr).contains("cannot reserve daemon port"));
+    assert!(!config.exists());
+
+    drop(occupied);
+    let reply = init(&port.to_string());
+    assert!(reply.status.success());
+    let saved = std::fs::read_to_string(&config).unwrap();
+    let listen_line = saved.lines().find(|line| {
+        line.split_once(':').is_some_and(|(key, value)| {
+            key.trim() == "listen" && value.contains(&format!("127.0.0.1:{port}"))
+        })
+    });
+    assert!(listen_line.is_some(), "{saved}");
+    let reply = init(
+        &ephemeral_listener()
+            .local_addr()
+            .unwrap()
+            .port()
+            .to_string(),
+    );
+    assert!(reply.status.success());
+    assert!(String::from_utf8_lossy(&reply.stdout).contains("PATCH /v1/settings/address"));
+    assert_eq!(std::fs::read_to_string(config).unwrap(), saved);
+}
+
+impl Daemon {
+    fn patch_address(&self, key: &str, body: &Value) -> reqwest::RequestBuilder {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .patch(format!("{}/v1/settings/address", self.base))
+            .header("Cookie", format!("hboard_ui={}", self.secret))
+            .header("Origin", &self.base)
+            .header("Idempotency-Key", key)
+            .json(body)
+    }
+
+    async fn save_address(&self, port: u16) -> Value {
+        self.patch_address("edit", &json!({"port": port}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn address_edit_preserves_file_and_audits_once_without_restarting() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = fixture();
+    let path = root.0.join(".hboard/daemon.yaml");
+    let running = ephemeral_listener();
+    let running_port = running.local_addr().unwrap().port();
+    let original = std::fs::read_to_string(&path).unwrap().replace(
+        "listen: 127.0.0.1:0",
+        &format!("# listener\nlisten:  '127.0.0.1:{running_port}'  # keep 127.0.0.1:0"),
+    );
+    std::fs::write(&path, &original).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    drop(running);
+    let mut daemon = real_daemon(root).await;
+    let reply = daemon
+        .patch_address("same", &json!({"port": running_port}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+    let free = ephemeral_listener();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let want = json!({
+        "ok": true, "restart_required": true, "restart_command": "hboard restart",
+        "url": format!("http://127.0.0.1:{port}"),
+    });
+    let revised = original.replacen(
+        &format!("'127.0.0.1:{running_port}'"),
+        &format!("'127.0.0.1:{port}'"),
+        1,
+    );
+    assert_eq!(daemon.save_address(port).await, want);
+
+    // Replays skip the bind check and return the original response.
+    let now_occupied = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    assert_eq!(daemon.save_address(port).await, want);
+    assert_error(
+        daemon
+            .patch_address("edit", &json!({"port": running_port}))
+            .send()
+            .await
+            .unwrap(),
+        409,
+        "idempotency_conflict",
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), revised);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let settings = daemon.settings().await;
+    assert_eq!(
+        settings.json_field("daemon_address"),
+        &json!({
+            "listen": format!("127.0.0.1:{port}"), "url": want.json_field("url"), "file": "daemon.yaml",
+        })
+    );
+    assert_eq!(
+        settings.json_field("listen"),
+        daemon.base.strip_prefix("http://").unwrap()
+    );
+    let events = hboard_sqlite::settings::read_address_events(&daemon.settings_db()).unwrap();
+    let changes: Vec<_> = events
+        .iter()
+        .map(|(actor, _, old, new)| (actor.as_str(), *old, *new))
+        .collect();
+    assert_eq!(changes, [("local-ui", running_port, port)]);
+    daemon.child.kill().await.unwrap();
+    drop(now_occupied);
+    let mut restarted = real_daemon(daemon.root).await;
+    assert_eq!(restarted.base, want.json_field("url").as_str().unwrap());
+    assert_error(
+        restarted
+            .patch_address("edit", &json!({"port": running_port}))
+            .send()
+            .await
+            .unwrap(),
+        409,
+        "idempotency_conflict",
+    )
+    .await;
+    restarted.child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn address_edit_rejects_devices_occupied_ports_and_invalid_bodies_without_leaking_secrets() {
+    use hboard_core::engine::clock::Clock as _;
+    use hboard_core::store::devices::{Device, DeviceStore};
+
+    let root = fixture();
+    let token = "device-fixture-token";
+    let db = root.0.join(".hboard/devices.db");
+    hboard_sqlite::devices::DevicesDb::open(db.to_str().unwrap())
+        .unwrap()
+        .create_device(&Device {
+            id: "fixture".into(),
+            label: "Fixture".into(),
+            token_hash: hboard::tokens::hash_token(token),
+            created_at: RealClock.plus_seconds(0),
+            last_seen: None,
+            revoked_at: None,
+        })
+        .unwrap();
+    let path = root.0.join(".hboard/daemon.yaml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    let mut daemon = real_daemon(root).await;
+    let occupied = ephemeral_listener();
+    let port = occupied.local_addr().unwrap().port();
+    let reply = daemon
+        .patch_address("denied", &json!({"port": port}))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 403);
+    let error = reply.text().await.unwrap();
+    assert!(error.contains("local_owner_required"));
+    assert!(!error.contains(token));
+    assert!(!error.contains(&daemon.secret));
+    // The device cookie remains unauthorized even on loopback.
+    let response = reqwest::Client::new()
+        .patch(format!("{}/v1/settings/address", daemon.base))
+        .header("Cookie", format!("hboard_ui={token}"))
+        .header("Origin", &daemon.base)
+        .header("Idempotency-Key", "device-cookie")
+        .json(&json!({"port": port}))
+        .send()
+        .await
+        .unwrap();
+    assert_error(response, 403, "local_owner_required").await;
+    assert_error(
+        daemon
+            .patch_address("occupied", &json!({"port": port}))
+            .send()
+            .await
+            .unwrap(),
+        409,
+        "port_in_use",
+    )
+    .await;
+    for invalid in [json!(1023), json!(65536), json!(-1), json!(token)] {
+        let reply = daemon
+            .patch_address("invalid", &json!({"port": invalid}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 422);
+        let error = reply.text().await.unwrap();
+        assert!(error.contains("invalid_port"));
+        assert!(!error.contains(token));
+        assert!(!error.contains(&daemon.secret));
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+    let public_bind = original.replacen("listen: 127.0.0.1:0", "listen: 0.0.0.0:0", 1);
+    std::fs::write(&path, &public_bind).unwrap();
+    assert_error(
+        daemon
+            .patch_address("unsafe-bind", &json!({"port": port}))
+            .send()
+            .await
+            .unwrap(),
+        422,
+        "E-CFG-043",
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(path).unwrap(), public_bind);
+    daemon.child.kill().await.unwrap();
+}

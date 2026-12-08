@@ -49,26 +49,69 @@ pub fn write_examples(dir: &Path) -> std::io::Result<()> {
 /// Returns an I/O error when `.hboard/` or `daemon.yaml` cannot be created,
 /// and a YAML error when the default daemon config cannot be serialized.
 pub fn init_missing() -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    init_with_port(None).map(|(created, _)| created)
+}
+
+/// Initialize missing files with an optional fixed daemon port.
+/// Returns the files created and whether `daemon.yaml` already existed.
+///
+/// # Errors
+/// Returns an error when the requested port is invalid or unavailable, or
+/// initialization fails.
+pub fn init_with_port(
+    port: Option<u16>,
+) -> Result<(Vec<String>, bool), Box<dyn std::error::Error>> {
+    if port.is_some_and(|port| port < 1024) {
+        return Err("daemon port must be in 1024..=65535".into());
+    }
+    let daemon_yaml = home_dir().join(".hboard/daemon.yaml");
+    let daemon_exists = daemon_yaml.try_exists()?;
+    let listener = if daemon_exists {
+        None
+    } else {
+        Some(reserve_listen_port(port)?)
+    };
     let mut created = vec![];
     let dir = hboard_dir();
     if !dir.exists() {
         write_examples(&dir)?;
         created.push(".hboard/".to_string());
     }
-    let daemon_yaml = home_dir().join(".hboard/daemon.yaml");
-    if !daemon_yaml.exists() {
+    if let Some(listener) = listener {
         if let Some(p) = daemon_yaml.parent() {
             std::fs::create_dir_all(p)?;
         }
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let config = DaemonConfig {
             listen: listener.local_addr()?.to_string(),
             ..DaemonConfig::default()
         };
-        std::fs::write(&daemon_yaml, serde_yaml::to_string(&config)?)?;
+        let yaml = serde_yaml::to_string(&config)?;
+        match std::fs::File::create_new(&daemon_yaml) {
+            Ok(mut file) => file.write_all(yaml.as_bytes())?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Ok((created, true));
+            }
+            Err(error) => return Err(error.into()),
+        }
         created.push(daemon_yaml.display().to_string());
     }
-    Ok(created)
+    Ok((created, daemon_exists))
+}
+
+/// Bind `127.0.0.1:port`, or an ephemeral port when `port` is absent.
+///
+/// # Errors
+/// Returns an error when the requested port is outside 1024..=65535 or cannot be bound.
+fn reserve_listen_port(
+    port: Option<u16>,
+) -> Result<std::net::TcpListener, Box<dyn std::error::Error>> {
+    match port {
+        Some(port) if port < 1024 => Err("daemon port must be in 1024..=65535".into()),
+        Some(port) => std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|error| {
+            format!("cannot reserve daemon port {port} on 127.0.0.1: {error}").into()
+        }),
+        None => Ok(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?),
+    }
 }
 
 /// Returns the path of the `daemon.addr` discovery file under `home`.

@@ -1,4 +1,6 @@
-# Owner timing settings
+# Owner settings
+
+## Timing
 
 `GET /v1/settings` returns the `timing` object. Each entry has a
 `value` from the saved override, file or default, and a corresponding
@@ -41,9 +43,61 @@ values. Validation and persistence apply to the entire request.
 
 The owner settings response keeps its earlier read-only fields, including
 the public URL, data directory, daemon config path and confined project
-paths. Only the six timing keys above are editable. Timing entries,
+paths. The six timing keys above are editable through `PATCH /v1/settings`. Timing entries,
 audit records and the timing database are free of credentials, filesystem
 paths and URLs.
 `hboard status --json` returns `timing_overrides` as a list of saved
 values that differ from their baseline, with `key`, `file_value` and
 `value`. An unreadable database yields null for that list.
+
+
+## Daemon address
+
+Use `hboard init --port N` to choose a fixed loopback port on first
+initialization. Choose an available TCP port from 1024 through 65535.
+Without `--port`, initialization selects a free port. If `~/.hboard/daemon.yaml`
+already exists, use the address endpoint to change it.
+
+`GET /v1/settings` includes the saved listener as `daemon_address`. The
+top-level `listen` still reports the running listener. If the file
+cannot be read, the block reports the running address.
+
+```json
+{"daemon_address":{"listen":"127.0.0.1:8123","url":"http://127.0.0.1:8123","file":"daemon.yaml"}}
+```
+
+Send `PATCH /v1/settings/address` with `{"port":8123}`, an accepted
+`Origin` (or `Host` when `Origin` is absent) and an `Idempotency-Key`
+of 1–128 bytes. Authenticate from loopback with the UI file secret in
+the `hboard_ui` cookie. Paired-device cookies and bearer tokens cannot
+change the listener.
+
+The endpoint keeps the configured host and checks the resulting address
+against the listen policy. It probes the requested port unless the
+daemon itself holds it on the configured host. The port must still be
+available when the daemon restarts. The edit replaces the saved
+`listen` line atomically and preserves the file mode, comments and
+other settings. A block mapping that uses the default listener can gain
+a `listen` line.
+
+```json
+{"ok":true,"restart_required":true,"restart_command":"hboard restart","url":"http://127.0.0.1:8123"}
+```
+
+The same key and body replay the original response. A changed port
+creates one audit event with the actor, time, old port and new port. A
+request for the port already saved leaves the file and audit unchanged.
+The daemon continues serving its current address until explicitly
+restarted.
+
+| HTTP status | Error code | Meaning |
+| --- | --- | --- |
+| 400 | `bad_idempotency_key` | Supply a nonblank key within the length limit. |
+| 403 | `local_owner_required` | Use the UI file secret from loopback. |
+| 403 | `source_not_allowed`, `wrong_credential`, `device_expired`, `foreign_origin` | The existing owner or origin checks rejected the request. |
+| 409 | `idempotency_conflict` | The owner already used this key for a different body. |
+| 409 | `port_in_use` | Another listener occupies the requested address. |
+| 409 | `daemon_config_unavailable` | The daemon file is unavailable or cannot be edited in place. |
+| 422 | `invalid_port` | Supply only an integer `port` from 1024 through 65535. |
+| 422 | `E-CFG-043` | The resulting listen address fails the listen policy. |
+| 422 | `port_unavailable` | The daemon could not bind the requested address. |

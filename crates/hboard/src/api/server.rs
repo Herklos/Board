@@ -24,6 +24,8 @@ use crate::hlog;
 use super::owner_info;
 use super::roles;
 
+#[path = "daemon_address.rs"]
+pub(super) mod daemon_address;
 #[path = "documents.rs"]
 mod documents;
 #[path = "runner_queue.rs"]
@@ -234,6 +236,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/domains/usage", &["GET"]),
     ("/v1/domains/validator-metrics", &["GET"]),
     ("/v1/settings", &["GET", "PATCH"]),
+    ("/v1/settings/address", &["PATCH"]),
     ("/v1/roles/{name}", &["GET", "PATCH"]),
     ("/v1/about", &["GET"]),
     ("/v1/agents", &["GET"]),
@@ -282,6 +285,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/domains/validator-metrics", "GET") => get(domain_validator_metrics),
         ("/v1/settings", "GET") => get(owner_info::settings),
         ("/v1/settings", "PATCH") => axum::routing::patch(patch_settings),
+        ("/v1/settings/address", "PATCH") => axum::routing::patch(daemon_address::patch),
         ("/v1/roles/{name}", "GET") => get(roles::get_role),
         ("/v1/roles/{name}", "PATCH") => axum::routing::patch(roles::patch_role),
         ("/v1/about", "GET") => get(owner_info::about),
@@ -802,6 +806,13 @@ pub(super) fn gate(state: &ApiState, headers: &HeaderMap, peer: IpAddr) -> Optio
     owner_auth(state, headers, peer).err().map(|r| *r)
 }
 
+fn settings_request_key(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.trim().is_empty() && value.len() <= 128)
+}
+
 async fn patch_settings(
     State(state): State<Arc<ApiState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -826,11 +837,7 @@ async fn patch_settings(
         )
             .into_response()
     };
-    let Some(request_key) = headers
-        .get("idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.trim().is_empty() && value.len() <= 128)
-    else {
+    let Some(request_key) = settings_request_key(&headers) else {
         return error(StatusCode::BAD_REQUEST, "bad_idempotency_key", None);
     };
     let body = match body {

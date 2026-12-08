@@ -84,6 +84,10 @@ impl SettingsPaths {
         self
     }
 
+    pub(in crate::api) fn daemon_config(&self) -> Option<&Path> {
+        self.daemon_config.as_deref().map(Path::new)
+    }
+
     /// Canonical data directory, when it could be resolved.
     #[must_use]
     pub fn data_dir(&self) -> Option<&str> {
@@ -183,6 +187,7 @@ pub(super) async fn settings(
         "listen_all_interfaces": state.listen_all_interfaces,
         "data_dir": paths.data_dir,
         "daemon_config": paths.daemon_config,
+        "daemon_address": super::server::daemon_address::view(&state),
         "projects": projects,
         "roles_library": roles_library(&state),
         "backup": backup,
