@@ -1501,6 +1501,12 @@ impl Engine {
             }));
         }
         if let Some(e) = blocked_err {
+            if let Some(clause) = blocked_clause(&e) {
+                return Ok(serde_json::json!({
+                    "step_id": null,
+                    "reason": format!("blocked_by:{clause}"),
+                }));
+            }
             return Err(e);
         }
         let reason = self.idle_claim_reason(store, &sess, &domains)?;
@@ -4079,6 +4085,17 @@ impl Engine {
                         ..super::guards::GuardCtx::empty(store, &self.config.project)
                     };
                     if let Err(failure) = super::guards::evaluate(guard, &ctx) {
+                        // Test evidence belongs to the builder submit. An owner
+                        // edit still stands, and the producing step stays queued.
+                        if failure.code == "tests_not_passing" {
+                            return Ok(serde_json::json!({
+                                "record_id": record_id,
+                                "workflow": started.get("workflow").and_then(serde_json::Value::as_str).unwrap_or(""),
+                                "run_id": run_id,
+                                "step_id": check.id,
+                                "entered_after": "draft",
+                            }));
+                        }
                         return Err(err(&failure.code, &failure.rule, &failure.next));
                     }
                 }

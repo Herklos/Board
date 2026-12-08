@@ -2427,7 +2427,10 @@ fn memory_tag_index_tracks_the_approved_revision() {
         &json!({"title":"Approved title","tags":["approved-tag"]}),
         "approved-memory-tags",
     );
-    assert!(f.store.record_tag_index(&doc.record_id).unwrap().is_empty());
+    assert_eq!(
+        f.store.record_tag_index(&doc.record_id).unwrap(),
+        Vec::<String>::new()
+    );
     accept_and_approve(&f, &doc, "approved-memory-tags");
     let mut record = f.store.get_record(&doc.record_id).unwrap();
     record.fields_json = json!({"title":"Pending title","tags":["pending-tag"]}).to_string();

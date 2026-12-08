@@ -1107,7 +1107,7 @@ fn task_and_product_writes_refuse_reverse_related_links() {
     let reverse = f
         .engine
         .propose_record_change(&hboard_core::engine::pm::RecordChange {
-            record_id: first.clone(),
+            record_id: first,
             title: "First".into(),
             criterion: "Finish".into(),
             workflow: "coding-task".into(),
@@ -1239,7 +1239,7 @@ async fn runner_queue_excludes_tasks_with_unsettled_dependencies() {
     let client = reqwest::Client::new();
     let queue = || async {
         let response = client.get(format!(
-            "http://{addr}/v1/runner/queue?project=default&team=implementation&role=builder&domains=default"
+            "http://{addr}/v1/runner/queue?project=default&team=implementation&role=builder&domains=default&model_family=openai"
         )).bearer_auth(token).send().await.unwrap();
         assert_eq!(response.status(), 200);
         response.json::<Value>().await.unwrap()
