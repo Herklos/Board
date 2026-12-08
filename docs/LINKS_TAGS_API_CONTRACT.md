@@ -58,8 +58,8 @@ existing field:
 `kind` defaults to the parent's kind. `criterion` defaults to `title`. The new
 records are created in the same transaction as the parent, with the parent's
 domains and team, and the same field checks as a normal create of that kind.
-One invalid element writes nothing. The resulting `depends_on` graph is checked
-for a cycle. More than 10 new records or more than 30 links returns `too_large`
+A malformed element rejects the entire request and reports its zero-based index
+as `links[index]`. The resulting `depends_on` graph is checked for a cycle. More than 10 new records or more than 30 links returns `too_large`
 and writes nothing. The result includes `created`, the new ids in link order.
 The same `Idempotency-Key` returns that result again.
 

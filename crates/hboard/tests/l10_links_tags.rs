@@ -657,3 +657,34 @@ fn tag_export_round_trip_rebuilds_the_index() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn grouped_create_rejects_malformed_link_at_its_index() {
+    let f = fixture();
+    for (invalid, code) in [
+        (json!({"type": "related_to"}), "bad_fields"),
+        (
+            json!({"type": "related_to", "new": {"title": "Invalid", "kind": 7}}),
+            "bad_fields",
+        ),
+        (
+            json!({"type": "related_to", "new": {"title": "Invalid", "kind": "roadmap_phase", "criterion": ""}}),
+            "pm_field_missing",
+        ),
+    ] {
+        let result = epic(
+            &f,
+            "Parent",
+            Some(json!([
+                {"type": "related_to", "new": {"title": "Child"}},
+                invalid,
+            ])),
+        );
+        let EngineError::Tool(error) = result.unwrap_err() else {
+            panic!("expected a tool error");
+        };
+        assert_eq!(error.code, code);
+        assert!(error.rule.contains("links[1]"), "{}", error.rule);
+        assert_eq!(record_count(&f), 0);
+    }
+}

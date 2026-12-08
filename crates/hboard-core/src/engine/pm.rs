@@ -398,13 +398,18 @@ fn check_typed(
             PmFailure::new("link_target_missing", other.to_string(), "Retry the write.")
         }
     })?;
-    if !pair_ok(link_type, from_kind, &target_rec.kind) {
+    validate_link_pair(link_type, from_kind, &target_rec.kind)
+}
+
+pub(super) fn validate_link_pair(
+    link_type: &str,
+    from_kind: &str,
+    to_kind: &str,
+) -> Result<(), PmFailure> {
+    if !pair_ok(link_type, from_kind, to_kind) {
         return Err(PmFailure::new(
             "link_kind_mismatch",
-            format!(
-                "Link {link_type} cannot run from '{from_kind}' to '{}'.",
-                target_rec.kind
-            ),
+            format!("Link {link_type} cannot run from '{from_kind}' to '{to_kind}'."),
             "Use a link type that matches the two kinds.",
         ));
     }

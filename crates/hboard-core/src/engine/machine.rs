@@ -137,6 +137,21 @@ fn pm_err(failure: &super::pm::PmFailure) -> EngineError {
     })
 }
 
+struct LinkedChild<'a> {
+    link_type: &'a str,
+    kind: String,
+    workflow: String,
+    title: &'a str,
+    criterion: &'a str,
+}
+
+fn indexed_link_error(index: usize, mut error: EngineError) -> EngineError {
+    if let EngineError::Tool(tool) = &mut error {
+        tool.rule = format!("links[{index}]: {}", tool.rule);
+    }
+    error
+}
+
 /// Lengths that fit in `i64` pass through. A longer collection saturates.
 fn to_i64_len(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
@@ -3529,87 +3544,171 @@ impl Engine {
             return Ok((serde_json::json!([]), Vec::new()));
         };
         super::pm::measure_links(raw).map_err(|failure| pm_err(&failure))?;
-        let Some(items) = raw.as_array() else {
-            return Ok((raw.clone(), Vec::new()));
-        };
+        let items = raw.as_array().ok_or_else(|| {
+            err(
+                "bad_fields",
+                "links must be an array.",
+                "Send an array of links.",
+            )
+        })?;
+        let mut related = std::collections::HashSet::new();
+        let specs = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let spec = self
+                    .linked_child_spec(store, parent_kind, item)
+                    .map_err(|error| indexed_link_error(index, error))?;
+                if item.get("type").and_then(serde_json::Value::as_str) == Some("related_to") {
+                    if let Some(target) = item.get("target").and_then(serde_json::Value::as_str) {
+                        if !related.insert(target) {
+                            return Err(indexed_link_error(
+                                index,
+                                err(
+                                    "duplicate_link",
+                                    "The related_to target is repeated.",
+                                    "Keep one link to the target.",
+                                ),
+                            ));
+                        }
+                    }
+                }
+                Ok(spec)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut resolved = Vec::with_capacity(items.len());
         let mut created = Vec::new();
-        for (index, item) in items.iter().enumerate() {
-            if item.get("new").is_none() {
+        for (index, (item, spec)) in items.iter().zip(specs).enumerate() {
+            let Some(child) = spec else {
                 resolved.push(item.clone());
                 continue;
-            }
-            let link_type = item
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            if link_type != "depends_on" && link_type != "related_to" {
-                return Err(err(
-                    "unknown_link_type",
-                    "Only depends_on and related_to can create a record.",
-                    "Use an existing target for other link types.",
-                ));
-            }
-            let spec = item.get("new").cloned().unwrap_or(serde_json::Value::Null);
-            let id = self.create_linked_child(
-                store,
-                parent_kind,
-                parent_domains,
-                parent_team,
-                &spec,
-                &format!("{parent_key}:new:{index}"),
-            )?;
+            };
+            let id = self
+                .create_linked_child(
+                    store,
+                    parent_domains,
+                    parent_team,
+                    &child,
+                    &format!("{parent_key}:new:{index}"),
+                )
+                .map_err(|error| indexed_link_error(index, error))?;
             created.push(id.clone());
-            resolved.push(serde_json::json!({ "type": link_type, "target": id }));
+            resolved.push(serde_json::json!({ "type": child.link_type, "target": id }));
         }
         Ok((serde_json::Value::Array(resolved), created))
+    }
+
+    fn linked_child_spec<'a>(
+        &self,
+        store: &dyn Store,
+        parent_kind: &str,
+        item: &'a serde_json::Value,
+    ) -> Result<Option<LinkedChild<'a>>, EngineError> {
+        let invalid = || {
+            err(
+                "bad_fields",
+                "Invalid link shape.",
+                "Send a link with a type and either a target or a new record.",
+            )
+        };
+        if item.as_str().is_some_and(|id| !id.trim().is_empty()) {
+            if super::pm::is_new_pm_kind(parent_kind) {
+                let links = super::pm::parse_links(&serde_json::json!([item]).to_string());
+                super::pm::validate_links(store, parent_kind, &links)
+                    .map_err(|failure| pm_err(&failure))?;
+            }
+            return Ok(None);
+        }
+        let link_type = item
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(invalid)?;
+        let Some(spec) = item.get("new") else {
+            let target = item
+                .get("target")
+                .and_then(serde_json::Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(invalid)?;
+            let links = [super::pm::LinkItem::Typed {
+                link_type: link_type.to_string(),
+                target: target.to_string(),
+            }];
+            self.validate_overrides(parent_kind, &links)?;
+            if parent_kind != "task" || matches!(link_type, "depends_on" | "related_to") {
+                super::pm::validate_links(store, parent_kind, &links)
+                    .map_err(|failure| pm_err(&failure))?;
+            }
+            return Ok(None);
+        };
+        if item.get("target").is_some() {
+            return Err(invalid());
+        }
+        if link_type != "depends_on" && link_type != "related_to" {
+            return Err(err(
+                "unknown_link_type",
+                "Only depends_on and related_to can create a record.",
+                "Use an existing target for other link types.",
+            ));
+        }
+        let spec = spec.as_object().ok_or_else(invalid)?;
+        let title = spec
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(invalid)?;
+        let child_kind = spec.get("kind").map_or(Ok(parent_kind), |value| {
+            value
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(invalid)
+        })?;
+        let child_kind = super::pm::normalize_kind(child_kind);
+        super::pm::validate_link_pair(link_type, parent_kind, &child_kind)
+            .map_err(|failure| pm_err(&failure))?;
+        let criterion = spec
+            .get("criterion")
+            .map_or(Ok(title), |value| value.as_str().ok_or_else(invalid))?;
+        self.limit_title(title)?;
+        Self::limit_bytes(
+            criterion,
+            self.config.limits.max_criterion_bytes,
+            "criterion",
+        )?;
+        Self::filed_body(
+            store,
+            &child_kind,
+            &sanitize_text(title),
+            &sanitize_text(criterion),
+            &[],
+            "",
+            &[],
+        )?;
+        let workflow = self.pm_workflow(store, &child_kind, "", "")?;
+        Ok(Some(LinkedChild {
+            link_type,
+            kind: child_kind,
+            workflow,
+            title,
+            criterion,
+        }))
     }
 
     fn create_linked_child(
         &self,
         store: &dyn Store,
-        parent_kind: &str,
         parent_domains: &[String],
         parent_team: &str,
-        spec: &serde_json::Value,
+        child: &LinkedChild<'_>,
         key: &str,
     ) -> Result<String, EngineError> {
-        let spec = spec.as_object().ok_or_else(|| {
-            err(
-                "bad_fields",
-                "new must be an object.",
-                "Send title and an optional kind.",
-            )
-        })?;
-        let title = spec
-            .get("title")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        if title.is_empty() {
-            return Err(err(
-                "bad_fields",
-                "A new linked record needs a title.",
-                "Set new.title.",
-            ));
-        }
-        let child_kind = spec
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .filter(|kind| !kind.is_empty())
-            .unwrap_or(parent_kind);
-        let child_kind = super::pm::normalize_kind(child_kind);
-        let criterion = spec
-            .get("criterion")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or(title);
         let domains = serde_json::json!(parent_domains);
-        let workflow = self.pm_workflow(store, &child_kind, "", "")?;
         let result = self.file_record_inner(
             store,
-            &child_kind,
-            &workflow,
-            title,
-            criterion,
+            &child.kind,
+            &child.workflow,
+            child.title,
+            child.criterion,
             &[],
             "",
             &[],
@@ -3988,7 +4087,7 @@ impl Engine {
                 }
             }
         }
-        let mut fields = if super::pm::is_new_pm_kind(kind) {
+        let mut fields = if super::pm::is_pm_content_kind(kind) {
             let mapped = super::pm::fields_for_file(kind, title, criterion);
             super::pm::validate_fields(kind, &mapped).map_err(|failure| pm_err(&failure))?;
             mapped
