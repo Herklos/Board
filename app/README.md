@@ -25,4 +25,21 @@ For development, `HBOARD_APP_DIR=<folder>` reads from the given folder on each
 request and reports `dir`. The daemon requires an index.html in that folder.
 See the [UI guide](./docs/UI.md) for tooling prerequisites, the demo server, and
 browser integration tests. Run `bash scripts/ui-verify.sh` from the app directory
-to verify the bundle.
+to verify the bundle. `HBOARD_BIN` must point at a built `hboard` (the default
+is `target/debug/hboard`). Chrome must be installed. A missing binary or browser
+stops the script and names the check that could not start.
+
+`ui-verify.sh` runs, in order:
+
+- the web bundle build
+- the Exact web contract tests
+- the Bun tests under `app/scripts`
+- `check-source.ts`, `check-bundle.ts`, `check-web.ts`, and `check-inbox-all.ts`
+- `check-layout.ts` for all 12 fixture worlds
+- `check-settings.ts` for those same 12 worlds
+- `check-domains.ts`
+- `check-real-daemon.sh`: real daemon through the dev proxy and directly, a loopback `public_url` pair on the wildcard daemon, and `pair_required` from this machine's tailnet address when one exists
+
+`check-ui-order-2.sh` builds `hboard`, runs `ui-verify.sh`, then the Rust gate
+(`scripts/verify.sh`) with `app/dist` present, then the phone-guide CLI checks.
+The Rust gate is not part of `ui-verify.sh`.

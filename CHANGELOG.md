@@ -4,6 +4,10 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ## Unreleased
 
+### Fixed
+
+- Keep the mobile tab bar from covering the decision buttons at the bottom of a narrow window.
+
 ### Changed
 
 - Move Domains next to Agents and Settings, and place the desktop domain filter below the project selector.
