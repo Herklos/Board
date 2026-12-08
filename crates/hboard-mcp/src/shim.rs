@@ -411,7 +411,7 @@ async fn handle(req: &Value, token: &str, url: &str, project: Option<&str>) -> V
                 if let Some(m) = meta.as_object_mut() {
                     m.insert(
                         "io.modelcontextprotocol/serverInfo".to_string(),
-                        json!({ "name": "hboard", "version": "0.1.0" }),
+                        json!({ "name": "hboard", "version": env!("CARGO_PKG_VERSION") }),
                     );
                 }
             }
@@ -450,7 +450,7 @@ async fn handle_inner(
                 "result": {
                     "protocolVersion": answered,
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "hboard", "version": "0.1.0" }
+                    "serverInfo": { "name": "hboard", "version": env!("CARGO_PKG_VERSION") }
                 }
             })
         }
@@ -464,7 +464,7 @@ async fn handle_inner(
                     "supportedVersions": SUPPORTED_VERSIONS,
                     "capabilities": { "tools": {} },
                     "_meta": {
-                        "io.modelcontextprotocol/serverInfo": { "name": "hboard", "version": "0.1.0" }
+                        "io.modelcontextprotocol/serverInfo": { "name": "hboard", "version": env!("CARGO_PKG_VERSION") }
                     }
                 }
             })

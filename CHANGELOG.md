@@ -4,12 +4,19 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-08
+
 ### Fixed
 
 - On a narrow screen the page scrolls, as in 0.1.0: Back restores that position, and the tab bar no longer covers the content.
 - Report UI checks that did not run, including a missing tailnet address, without failing the run.
 - Show Devices and Account while the other Settings sections are still loading.
 - Move focus to a saved Timing status only when focus has already been lost.
+- Reconcile interrupted daemon port edits with the audit log and restore the saved listener when committing the edit fails.
+- Check whether a saved daemon port is occupied before accepting a new request for it. Report the active listener if the configuration file is missing.
+- Validate linked records before grouped creation and bind retries to the original request.
+- Store each related-record link once, preserve owner-managed tags on role-authored revisions, and keep draft memory out of link labels and tag counts.
+- Bind board and roadmap cursors to their filters and resolve roadmap dependencies against the full project.
 
 ### Changed
 
@@ -18,16 +25,16 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ### Added
 
+- Records can depend on, block and relate to other records, and carry owner-managed tags. This is available through the API and agent tools in this release; the web UI for it follows in 0.2.1. A task with an unresolved dependency is not claimed by an agent.
+- `scripts/upgrade-test.sh` checks a real v0.1.0 database against a candidate binary.
 - Settings can save a daemon port for a later `hboard restart`, from the machine that runs hboard.
 - Add a favicon and Apple touch icon using the sidebar logo.
 
-### Fixed
+### Upgrading from 0.1.0
 
-- Reconcile interrupted daemon port edits with the audit log and restore the saved listener when committing the edit fails.
-- Check whether a saved daemon port is occupied before accepting a new request for it. Report the active listener if the configuration file is missing.
-- Validate linked records before grouped creation and bind retries to the original request.
-- Store each related-record link once, preserve owner-managed tags on role-authored revisions, and keep draft memory out of link labels and tag counts.
-- Bind board and roadmap cursors to their filters and resolve roadmap dependencies against the full project.
+- The database schema moves from 21 to 23 on first start. A copy is written to `board.db.pre-v21.bak` before migrating. Version 0.1.0 refuses a migrated database (`database_newer_than_binary`), so go back by restoring a backup, not by reinstalling.
+- Tags stored in an unusual shape (a single value, a number or an object) stay in the record but are not listed by `GET /v1/tags`. A tab character inside a tag is kept.
+- `hboard --help` does not mention downgrades.
 
 ## [0.1.0] - 2026-12-07
 

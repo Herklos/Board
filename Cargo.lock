@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "hboard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "hboard-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hex",
  "rand",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "hboard-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rand",
  "reqwest",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "hboard-sqlite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hboard-core",
  "hex",
