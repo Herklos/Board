@@ -292,6 +292,11 @@ const sources: Sources = {
     version: '', commit: '', schema: '', appSource: '', uptime: '', rolesLibrary: '',
     timingKnown: false, timingError: '', timing: [],
   } : presentSettings(await api.settings(), await api.about()),
+  focusLost: () => {
+    const root = (globalThis as { document?: { activeElement: unknown, body: unknown } }).document;
+    const active = root?.activeElement ?? null;
+    return { lost: active == null || active === root?.body };
+  },
   saveTiming: async ([names, values]) => {
     const keys = names.split(',').filter(Boolean);
     const raw = values.split(',');

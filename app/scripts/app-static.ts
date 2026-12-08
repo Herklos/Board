@@ -10,6 +10,9 @@ export const appHeaders = {
 export async function serveApp(request: Request, directory: string): Promise<Response | undefined> {
   const url = new URL(request.url);
   if (url.pathname === '/favicon.ico') {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response(null, { status: 405, headers: { ...appHeaders, Allow: 'GET, HEAD' } });
+    }
     return new Response(null, {
       status: 307,
       headers: { ...appHeaders, Location: '/app/assets/favicon-32.png' },
