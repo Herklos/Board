@@ -106,6 +106,23 @@ fn skill(name: &str) -> String {
     .unwrap()
 }
 
+fn assert_activated_skill(project: &Path, skill_name: &str) {
+    let skill_path = project
+        .join(".hboard/skills")
+        .join(skill_name)
+        .join("SKILL.md");
+    let template = repo_root()
+        .join("templates/code/skills")
+        .join(skill_name)
+        .join("SKILL.md");
+    assert_eq!(
+        std::fs::read(&skill_path).unwrap(),
+        std::fs::read(&template).unwrap(),
+        "{}",
+        skill_path.display()
+    );
+}
+
 fn assert_sections(body: &str, sections: &[&str]) {
     let mut from = 0usize;
     for section in sections {
@@ -189,12 +206,15 @@ fn activating_code_substitutes_check_and_stays_valid() {
             .get("skill")
             .and_then(serde_yaml::Value::as_str)
             .unwrap_or_else(|| panic!("{name} has no skill"));
-        let skill_path = plain
-            .join(".hboard/skills")
-            .join(skill_name)
-            .join("SKILL.md");
-        assert!(skill_path.is_file(), "{}", skill_path.display());
+        assert_activated_skill(&plain, skill_name);
     }
+    let plan_skill = std::fs::read_to_string(plain.join(".hboard/skills/plan/SKILL.md")).unwrap();
+    assert!(plan_skill.contains("refused with `no_commit`"));
+    assert!(
+        plan_skill.contains("the step stays `leased` to you, and the reviewer is not offered it")
+    );
+    assert!(plan_skill.contains("send `draft` as that stand-in"));
+    assert!(!plan_skill.contains("only then offers it to the reviewer"));
     let builder = roles
         .get(serde_yaml::Value::String("builder".into()))
         .unwrap();
@@ -358,13 +378,7 @@ fn spec_change_critique_is_verify_on_the_planner_step() {
     assert_eq!(store.get_step(&step_id).unwrap().state, "leased");
 
     let submitted = engine
-        .submit(
-            &planner,
-            &step_id,
-            "spec-draft",
-            "draft rows",
-            "submit-draft",
-        )
+        .submit(&planner, &step_id, "draft", "draft rows", "submit-draft")
         .unwrap();
     assert_eq!(submitted.json_field("state"), "verifying");
 
