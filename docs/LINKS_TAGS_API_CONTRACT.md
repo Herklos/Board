@@ -77,8 +77,12 @@ Product document proposals accept `fields.links` containing typed
 `fields.tags` is an array of strings on every kind. On write the daemon trims,
 lowercases, drops duplicates, and sorts. A label is 1 to 32 characters from
 `a-z`, `0-9`, `-`, `_`, `/`, and `:`. A record holds at most 12. A bad label
-is HTTP 409 `invalid_tag`, and `error.key` is the label that failed. Product
-documents keep this same key; selection still compares the stored strings.
+is HTTP 409 `invalid_tag`, and `error.key` is the label that failed. Product documents use the same normalized labels for canon selection.
+
+Only the owner may create, change, or remove tags. A role request that supplies
+a tag field returns HTTP 403 `tags_owner_only` on creation, linked creation,
+document proposals, submit evidence, and workflow filing. Approval of a
+role-authored product revision copies the previous approved revision’s tags.
 
 SQLite migration 22 adds `record_tags(project, record_id, tag)` and the
 index on `(project, tag)`. Migration 23 rebuilds the index safely from
@@ -105,7 +109,3 @@ not 404. A cursor is valid only for the same route, project, domain, and tag.
 The list is ordered by `count` descending, then `name` ascending, and stops
 at 200. `domain` uses the same single-name rule as the other filtered reads.
 
-The owner changes `tags` through the same `fields` object as the other owner
-fields. A new product document may still include `tags`. A role token that
-sends `tags` while revising an existing record receives `tags_role_denied`
-and writes nothing.

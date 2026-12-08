@@ -2168,6 +2168,9 @@ impl Engine {
         evidence: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(evidence) {
+            super::pm::reject_role_tags(&value).map_err(|failure| pm_err(&failure))?;
+        }
         if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }

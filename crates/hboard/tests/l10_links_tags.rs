@@ -469,7 +469,7 @@ fn tags_normalize_and_a_role_token_cannot_set_them() {
         false,
         &key("agent-tag"),
     );
-    assert_eq!(code_of(denied.unwrap_err()), "tags_role_denied");
+    assert_eq!(code_of(denied.unwrap_err()), "tags_owner_only");
 }
 
 async fn serve(f: F) -> std::net::SocketAddr {

@@ -1262,6 +1262,7 @@ fn finish_call(
             let status = match e.code.as_str() {
                 "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
                 "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
+                "tags_owner_only" => StatusCode::FORBIDDEN,
                 _ => StatusCode::OK,
             };
             (status, Json(json!({ "ok": false, "error": e }))).into_response()
@@ -1431,6 +1432,16 @@ fn dispatch(
     // B8: every call authenticates the role token, so a revoked or
     // rotated-out token is refused on its next call with bad_token.
     let agent = engine.authenticate_call(token, sid)?;
+    if matches!(tool, "submit" | "propose_document" | "file_record") {
+        pm::reject_role_tags(body).map_err(|failure| {
+            EngineError::Tool(hboard_core::engine::machine::ToolError {
+                code: failure.code,
+                rule: failure.rule,
+                next: failure.next,
+                key: failure.key,
+            })
+        })?;
+    }
     // WO-37: counted in memory only, and only after authentication, so an
     // unauthenticated caller cannot grow the counters.
     if tool != "join" && tool != "claim_next" {

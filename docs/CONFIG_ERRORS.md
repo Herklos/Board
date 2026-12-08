@@ -250,4 +250,4 @@ configuration-file codes.
 | `too_large` | One request has more than 30 links or more than 10 new records | Split the request |
 | `invalid_tag` | A tag is empty, longer than 32 characters, uses another character, or the record would have more than 12 tags. `error.key` is the offending label | Send 1 to 32 characters from `a-z`, `0-9`, `-`, `_`, `/`, `:` |
 | `invalid_tag_filter` | `tag` is repeated or contains a comma | Send one `tag` parameter |
-| `tags_role_denied` | A role token sent `tags` while revising an existing record | Leave tags unset; the owner sets them. A new product document may still include tags |
+| `tags_owner_only` | A role supplied a tag field on a write (HTTP 403) | Leave tags unset so the owner can manage them. |

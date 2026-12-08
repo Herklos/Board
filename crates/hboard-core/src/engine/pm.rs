@@ -534,6 +534,46 @@ pub fn measure_links(raw: &Value) -> Result<(usize, usize), PmFailure> {
     Ok((items.len(), new_count))
 }
 
+/// Refuse tag input on a role write, including linked or workflow-filed records.
+///
+/// # Errors
+///
+/// Returns `tags_owner_only` on any supplied tag field.
+pub fn reject_role_tags(value: &Value) -> Result<(), PmFailure> {
+    fn has_tags(value: &Value) -> bool {
+        value.get("tags").is_some()
+            || value
+                .get("fields")
+                .is_some_and(|fields| fields.get("tags").is_some())
+    }
+    fn has_link_tags(value: &Value) -> bool {
+        value
+            .get("links")
+            .and_then(Value::as_array)
+            .is_some_and(|links| {
+                links
+                    .iter()
+                    .any(|link| link.get("new").is_some_and(has_tags))
+            })
+    }
+    let tagged = |item: &Value| {
+        has_tags(item) || has_link_tags(item) || item.get("fields").is_some_and(has_link_tags)
+    };
+    if tagged(value)
+        || value
+            .get("items")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(tagged))
+    {
+        return Err(PmFailure::new(
+            "tags_owner_only",
+            "Only the owner can write tags.",
+            "Leave tags unset so the owner can manage them.",
+        ));
+    }
+    Ok(())
+}
+
 fn invalid_tag(raw: &str) -> PmFailure {
     PmFailure {
         code: "invalid_tag".into(),

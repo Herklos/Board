@@ -2451,8 +2451,8 @@ A cursor is valid only with the same filters.
 
 ## DN-400 — Role tokens do not write tags
 
-The owner sets `tags` on the same field path as the other owner fields.
-Filing a new product document may still include `tags`, because that key
-selects decisions. A role token that sends `tags` while revising an existing
-record receives `tags_role_denied` and writes nothing. This lot does not add
-a grant for that field.
+Only the owner may set, change, or remove tags. Role requests carrying tags
+are refused with `tags_owner_only` (HTTP 403) when creating records, proposing
+documents, submitting evidence, or filing records through a workflow. Approval
+of a role-authored product revision copies tags from the previous approved
+revision.

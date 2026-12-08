@@ -279,6 +279,17 @@ fn draft(f: &F, kind: &str, body: &str, fields: &Value, key: &str) -> Drafted {
     Drafted { record_id, step_id }
 }
 
+fn owner_draft(f: &F, kind: &str, body: &str, fields: &Value, key: &str) -> Drafted {
+    let result = f
+        .engine
+        .propose_document(None, kind, body, fields, None, true, key)
+        .unwrap();
+    Drafted {
+        record_id: result.json_field("record_id").as_str().unwrap().to_string(),
+        step_id: result.json_field("step_id").as_str().unwrap().to_string(),
+    }
+}
+
 fn accept_and_approve(f: &F, drafted: &Drafted, key: &str) {
     let claimed = f
         .engine
@@ -854,7 +865,7 @@ fn task_claim_freezes_approved_canon_for_builder_review_and_reopen() {
         "canon-decision",
     );
     accept_and_approve(&f, &decision, "canon-decision");
-    let tagged = draft(
+    let tagged = owner_draft(
         &f,
         "decision",
         "Tag decision",
@@ -2214,5 +2225,103 @@ fn assert_frozen_memory_for_reviewer(f: &F, task_id: &str, canon: &Value) {
         review.json_field("canon"),
         canon,
         "validation receives the frozen selection"
+    );
+}
+
+#[test]
+fn product_roles_cannot_set_tags_on_create_or_submit() {
+    let f = fixture();
+    let mut fields = vision_fields();
+    fields
+        .as_object_mut()
+        .unwrap()
+        .insert("tags".into(), json!(["offline"]));
+    let create = f.engine.propose_document(
+        Some(&f.strategist),
+        "vision",
+        "Tagged",
+        &fields,
+        None,
+        false,
+        "role-tag-create",
+    );
+    let draft = f
+        .engine
+        .propose_document(
+            Some(&f.strategist),
+            "vision",
+            "Draft",
+            &vision_fields(),
+            None,
+            false,
+            "role-tag-draft",
+        )
+        .unwrap();
+    let id = draft.json_field("record_id").as_str().unwrap();
+    let step = draft.json_field("step_id").as_str().unwrap();
+    f.engine
+        .claim_next(&f.strategist, Some(id), "role-tag-claim")
+        .unwrap();
+    let submitted = f.engine.submit(
+        &f.strategist,
+        step,
+        "abc123",
+        &evidence("Draft", &fields),
+        "role-tag-submit",
+    );
+    assert_eq!(tool_code(create.unwrap_err()), "tags_owner_only");
+    assert_eq!(tool_code(submitted.unwrap_err()), "tags_owner_only");
+    assert_eq!(f.store.get_step(step).unwrap().state, "leased");
+}
+
+#[test]
+fn product_role_revision_inherits_approved_tags() {
+    let f = fixture();
+    let mut fields = vision_fields();
+    fields
+        .as_object_mut()
+        .unwrap()
+        .insert("tags".into(), json!(["offline"]));
+    let original = owner_draft(&f, "vision", "Original body", &fields, "owner-tags");
+    accept_and_approve(&f, &original, "owner-tags");
+    let clean = vision_fields();
+    let result = f
+        .engine
+        .propose_document(
+            Some(&f.strategist),
+            "vision",
+            "Revised body",
+            &clean,
+            Some(&original.record_id),
+            false,
+            "role-revision",
+        )
+        .unwrap();
+    let revision = Drafted {
+        record_id: original.record_id,
+        step_id: result.json_field("step_id").as_str().unwrap().to_string(),
+    };
+    f.engine
+        .claim_next(
+            &f.strategist,
+            Some(&revision.record_id),
+            "role-revision-claim",
+        )
+        .unwrap();
+    f.engine
+        .submit(
+            &f.strategist,
+            &revision.step_id,
+            "abc123",
+            &evidence("Revised body", &clean),
+            "role-revision-submit",
+        )
+        .unwrap();
+    accept_and_approve(&f, &revision, "role-revision");
+    let approved = f.engine.get_document(&revision.record_id).unwrap();
+    assert_eq!(approved.json_field("body"), "Revised body");
+    assert_eq!(
+        approved.json_field("fields").json_field("tags"),
+        &json!(["offline"])
     );
 }

@@ -84,12 +84,9 @@ impl Engine {
             ));
         }
         let agent_revision = session_id.is_some() && record_id.is_some();
-        if session_id.is_some() && record_id.is_some() && fields.get("tags").is_some() {
-            return Err(err(
-                "tags_role_denied",
-                "A role token cannot change tags.",
-                "Leave tags unset. The owner sets them.",
-            ));
+        if session_id.is_some() {
+            crate::engine::pm::reject_role_tags(fields)
+                .map_err(|failure| super::pm_err(&failure))?;
         }
         if !agent_revision {
             Self::require_object_fields(fields)?;
@@ -377,6 +374,10 @@ impl Engine {
                 map.insert("status".to_string(), Value::String("accepted".into()));
             }
         }
+        let author = Self::submitter_of(draft).unwrap_or_else(|| "owner".to_string());
+        if author != "owner" {
+            Self::inherit_product_tags(store, &record.id, &mut fields)?;
+        }
         let digest = content_digest(&body, &fields);
         let links = proposed_links(&evidence)?.unwrap_or_else(|| {
             serde_json::from_str(&record.links_json).unwrap_or_else(|_| Value::Array(Vec::new()))
@@ -394,9 +395,27 @@ impl Engine {
             body,
             fields,
             links,
-            author: Self::submitter_of(draft).unwrap_or_else(|| "owner".to_string()),
+            author,
             created_at: self.now(),
         }))
+    }
+
+    fn inherit_product_tags(
+        store: &dyn Store,
+        id: &str,
+        fields: &mut Value,
+    ) -> Result<(), EngineError> {
+        let Some(fields) = fields.as_object_mut() else {
+            return Ok(());
+        };
+        fields.remove("tags");
+        if let Some(pointer) = store.document_pointer(id)? {
+            let approved = store.read_approved_revision(id, &pointer.revision_id)?;
+            if let Some(tags) = approved.fields.get("tags") {
+                fields.insert("tags".into(), tags.clone());
+            }
+        }
+        Ok(())
     }
 
     /// Approve time. A revision captured when the gate opened is the one that
