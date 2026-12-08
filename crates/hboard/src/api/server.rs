@@ -3057,6 +3057,9 @@ fn board_records(
     let Ok(catalog) = visible_project_catalog(engine) else {
         return page_store_error();
     };
+    let Ok(accepted) = accepted_task_ids(engine) else {
+        return page_store_error();
+    };
     let mut visible = Vec::with_capacity(records.len());
     for record in records {
         if record.kind == "memory" {
@@ -3066,7 +3069,7 @@ fn board_records(
                 Err(_) => return page_store_error(),
             }
         }
-        match shown_record(engine.store.as_ref(), record, &catalog) {
+        match shown_record(record, &catalog, &accepted) {
             Ok(value) => visible.push(value),
             Err(_) => return page_store_error(),
         }
@@ -3319,7 +3322,11 @@ async fn record_detail(
         return r;
     }
     let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
-    let catalog = || visible_project_catalog(&engine);
+    let show_record = |record: &Record| {
+        let catalog = visible_project_catalog(&engine)?;
+        let accepted = accepted_task_ids(&engine)?;
+        shown_record(record, &catalog, &accepted)
+    };
     match engine.store.get_record(&id) {
         Ok(mut rec) if rec.kind == "memory" && rec.project == engine.config.project => {
             match Engine::project_memory(engine.store.as_ref(), &mut rec) {
@@ -3327,14 +3334,7 @@ async fn record_detail(
                     drifted: false,
                     inherited_by: Vec::new(),
                     questions: Vec::new(),
-                    record: match shown_record(
-                        engine.store.as_ref(),
-                        &rec,
-                        &match catalog() {
-                            Ok(catalog) => catalog,
-                            Err(_) => return page_store_error(),
-                        },
-                    ) {
+                    record: match show_record(&rec) {
                         Ok(value) => value,
                         Err(_) => return page_store_error(),
                     },
@@ -3376,14 +3376,7 @@ async fn record_detail(
                     .into_iter()
                     .map(|question| json!(question))
                     .collect(),
-                record: match shown_record(
-                    engine.store.as_ref(),
-                    &rec,
-                    &match catalog() {
-                        Ok(catalog) => catalog,
-                        Err(_) => return page_store_error(),
-                    },
-                ) {
+                record: match show_record(&rec) {
                     Ok(value) => value,
                     Err(_) => return page_store_error(),
                 },
@@ -3606,7 +3599,20 @@ fn link_label(rec: &Record) -> String {
     String::new()
 }
 
-fn shown_record(store: &dyn Store, rec: &Record, catalog: &[Record]) -> Result<Value, StoreError> {
+fn accepted_task_ids(engine: &Engine) -> Result<std::collections::HashSet<String>, StoreError> {
+    Ok(engine
+        .store
+        .list_steps_by_state(&engine.config.project, "accepted")?
+        .into_iter()
+        .map(|step| step.record_id)
+        .collect())
+}
+
+fn shown_record(
+    rec: &Record,
+    catalog: &[Record],
+    accepted: &std::collections::HashSet<String>,
+) -> Result<Value, StoreError> {
     let mut value = serde_json::to_value(crate::RecordOutput(rec)).map_err(StoreError::Json)?;
     let Some(map) = value.as_object_mut() else {
         return Ok(value);
@@ -3620,9 +3626,10 @@ fn shown_record(store: &dyn Store, rec: &Record, catalog: &[Record]) -> Result<V
         .filter_map(|link| match link {
             LinkItem::Typed { link_type, target }
                 if link_type == "depends_on"
-                    && by_id
-                        .get(target.as_str())
-                        .is_none_or(|record| !target_settled(store, record)) =>
+                    && by_id.get(target.as_str()).is_none_or(|record| {
+                        !matches!(record.status.as_str(), "done" | "approved")
+                            || (record.kind == "task" && !accepted.contains(&record.id))
+                    }) =>
             {
                 Some(target)
             }
