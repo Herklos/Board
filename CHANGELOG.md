@@ -6,6 +6,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ### Fixed
 
+- On a narrow window the page scrolls again, so Back restores that position, and the tab bar stays clear of the last controls.
 - Report UI checks that did not run, including a missing tailnet address, without failing the run.
 - On a narrow window, scroll the page content with the skip link, keyboard focus, and route changes, and restore that position on Back.
 - Keep the mobile tab bar from covering the decision buttons at the bottom of a narrow window.

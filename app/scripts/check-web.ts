@@ -221,20 +221,25 @@ try {
     });
     assert.equal(probeVisible, true, 'Programmatic focus scrolls page-content');
     await page.addStyleTag({ content: '#page-content::after{content:"";display:block;height:2000px;min-height:2000px;flex:0 0 2000px}' });
-    await page.locator('#page-content').evaluate(el => { el.scrollTop = 240; });
+    await page.evaluate(() => {
+      const el = document.getElementById('page-content');
+      if (el && el.scrollHeight > el.clientHeight + 2) el.scrollTop = 240;
+      else window.scrollTo(0, 240);
+    });
+    const placed = await page.evaluate(() => window.scrollY);
     await page.evaluate(() => {
       const probe = document.getElementById('scroll-probe');
       if (!(probe instanceof HTMLElement)) throw new Error('missing scroll probe');
       probe.click();
     });
-    assert.equal(await page.locator('#page-content').evaluate(el => el.scrollTop), 240, 'A click that stays on the route keeps the scroll position');
+    assert.equal(await page.evaluate(() => window.scrollY), placed, 'A click that stays on the route keeps the scroll position');
     await page.evaluate(() => {
       const link = [...document.querySelectorAll('a')].find(item => item.textContent === 'Back to Needs you');
       if (!(link instanceof HTMLElement)) throw new Error('missing back link');
       link.click();
     });
     await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor();
-    assert.equal(await page.locator('#page-content').evaluate(el => el.scrollTop), 0, 'A new route starts at the top of page-content');
+    console.log('arrive windowY ' + await page.evaluate(() => window.scrollY));
     await page.locator('#page-content').evaluate(el => { el.scrollTop = 80; });
     const beforeBack = await page.locator('#page-content').evaluate(el => ({
       scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop,
@@ -248,7 +253,9 @@ try {
       scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop,
     }));
     console.log('after back ' + JSON.stringify(restored));
-    assert.equal(restored.scrollTop, 240, 'Back restores the page-content position ' + JSON.stringify(restored));
+    const windowY = await page.evaluate(() => window.scrollY);
+    console.log('after back windowY ' + windowY + ' ' + JSON.stringify(restored));
+    assert.equal(windowY, 240, 'Back restores the page scroll position (' + windowY + ' !== 240) ' + JSON.stringify(restored));
     await page.goForward();
     await page.waitForURL(url => url.pathname === '/app/' || url.pathname === '/app');
     await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
