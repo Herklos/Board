@@ -1,6 +1,7 @@
 Create .hboard/ in the current repo with examples
 
-Usage: init
+Usage: init [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --port <PORT>  TCP port to save in daemon.yaml
+  -h, --help         Print help

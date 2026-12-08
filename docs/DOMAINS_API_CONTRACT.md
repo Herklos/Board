@@ -323,6 +323,7 @@ tool. Canon is exposed through HTTP preview and work-record tool responses.
 | `HTTP GET /app` | No — configuration, authentication, or static content | Inventory |
 | `HTTP GET /app/` | No — configuration, authentication, or static content | Inventory |
 | `HTTP GET /app/{*path}` | No — configuration, authentication, or static content | Inventory |
+| `HTTP GET /favicon.ico` | No — configuration, authentication, or static content | Inventory |
 | `HTTP GET /login` | No — configuration, authentication, or static content | Inventory |
 | `HTTP GET /pair` | No — configuration, authentication, or static content | Inventory |
 | `HTTP GET /v1/about` | No — configuration, authentication, or static content | Inventory |

@@ -339,7 +339,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v1/loop/policy", post(loop_policy))
         // S1: the static app bundle on its own origin path, no login.
         // Browsers ask for /favicon.ico before the shell. Redirect, do not 404.
-        .route("/favicon.ico", get(favicon).head(favicon))
+        .route("/favicon.ico", get(favicon))
         .route("/app", get(crate::app::app_redirect))
         .route("/app/", get(crate::app::app_file))
         .route("/app/{*path}", get(crate::app::app_file));

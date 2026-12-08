@@ -852,7 +852,7 @@ fn init_fixed_port_refuses_invalid_and_occupied_ports_and_preserves_existing_fil
             .to_string(),
     );
     assert!(reply.status.success());
-    assert!(String::from_utf8_lossy(&reply.stdout).contains("PATCH /v1/settings/address"));
+    assert!(String::from_utf8_lossy(&reply.stdout).contains("edit the listen line"));
     assert_eq!(std::fs::read_to_string(config).unwrap(), saved);
 }
 

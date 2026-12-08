@@ -68,7 +68,7 @@ try {
   const { approvals } = await get(needsYou);
   const expanded = approvals.find(row => row.id === dated.approval);
   assert(expanded?.created_at && Number.isFinite(Date.parse(expanded.created_at)));
-  const recordKeys = ['id', 'kind', 'status', 'title', 'workflow'];
+  const recordKeys = ['domains', 'id', 'kind', 'status', 'title', 'workflow'];
   const stepKeys = ['flow_index', 'id', 'name', 'role', 'state'];
   assert.deepEqual(Object.keys(expanded.record).sort(), recordKeys);
   assert.deepEqual(Object.keys(expanded.step).sort(), stepKeys);
