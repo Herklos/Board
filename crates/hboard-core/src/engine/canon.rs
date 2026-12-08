@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::{compute_bar_digest, err, CallResult, Engine, EngineError};
+use super::{compute_bar_digest, err, err_key, CallResult, Engine, EngineError};
 use crate::engine::pm::{parse_links, LinkItem};
 use crate::store::content::Revision;
 use crate::store::{Record, Store, StoreError};
@@ -569,6 +569,18 @@ impl Engine {
             serde_json::from_str(&task.fields_json).map_err(StoreError::Json)?;
         for key in ["personas", "tags"] {
             if let Some(value) = given.and_then(|fields| fields.get(key)) {
+                if key == "tags" {
+                    let tags = crate::engine::pm::normalize_tags(value).map_err(|failure| {
+                        err_key(
+                            &failure.code,
+                            &failure.rule,
+                            &failure.next,
+                            failure.key.as_deref(),
+                        )
+                    })?;
+                    fields.insert(key.into(), json!(tags));
+                    continue;
+                }
                 if !value
                     .as_array()
                     .is_some_and(|values| values.iter().all(Value::is_string))

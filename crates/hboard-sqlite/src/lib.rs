@@ -3,6 +3,7 @@
 pub mod content;
 mod domain_usage;
 mod domains;
+mod tags;
 mod telemetry;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -164,10 +165,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (19, "token and session domains", domains::SCOPE_MIGRATION),
     (20, "daily domain usage", domain_usage::MIGRATION),
     (21, "session skill identity", "ALTER TABLE sessions ADD COLUMN skill_name TEXT; ALTER TABLE sessions ADD COLUMN skill_digest TEXT;"),
+    (22, "record tags", tags::MIGRATION),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -1004,6 +1006,27 @@ impl Store for SqliteStore {
             )
             .map_err(sql_err)?;
         rows.map(|row| row.map_err(sql_err)).collect()
+    }
+
+    fn list_filtered_records(
+        &self,
+        project: &str,
+        domain: Option<&str>,
+        tag: Option<&str>,
+        after: Option<(&str, &str)>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Record>, StoreError> {
+        let conn = self.lock()?;
+        tags::list_filtered(&conn, project, domain, tag, after, limit)
+    }
+
+    fn list_tag_counts(
+        &self,
+        project: &str,
+        domain: Option<&str>,
+    ) -> Result<Vec<(String, i64)>, StoreError> {
+        let conn = self.lock()?;
+        tags::counts(&conn, project, domain)
     }
 
     fn list_records_by_ids(&self, ids: &[String]) -> Result<Vec<Record>, StoreError> {

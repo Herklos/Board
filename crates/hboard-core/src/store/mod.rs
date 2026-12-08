@@ -7,6 +7,28 @@ pub mod telemetry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+fn field_tags(fields_json: &str) -> Vec<String> {
+    let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(fields_json) else {
+        return Vec::new();
+    };
+    let Some(items) = fields.get("tags").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(text) = item.as_str() else {
+            continue;
+        };
+        let tag = text.trim().to_ascii_lowercase();
+        if tag.is_empty() || out.iter().any(|kept| kept == &tag) {
+            continue;
+        }
+        out.push(tag);
+    }
+    out.sort();
+    out
+}
+
 /// A board record (task, `spec_row`, etc.)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
@@ -616,6 +638,56 @@ pub trait Store: Send + Sync {
         _limit: Option<i64>,
     ) -> Result<Vec<Record>, StoreError> {
         Err(StoreError::Backend("domain reads unavailable".into()))
+    }
+    /// Records in one project, optionally one domain and one tag, in page order.
+    ///
+    /// # Errors
+    /// Returns a store error when the page cannot be read.
+    fn list_filtered_records(
+        &self,
+        project: &str,
+        domain: Option<&str>,
+        tag: Option<&str>,
+        after: Option<(&str, &str)>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Record>, StoreError> {
+        let mut rows = match domain {
+            Some(domain) => self.list_domain_records(project, domain, after, None)?,
+            None => self.list_records_page(project, after, None)?,
+        };
+        if let Some(tag) = tag {
+            let tag = tag.trim().to_ascii_lowercase();
+            rows.retain(|rec| field_tags(&rec.fields_json).iter().any(|item| item == &tag));
+        }
+        if let Some(limit) = limit.filter(|limit| *limit >= 0) {
+            let keep = usize::try_from(limit).unwrap_or(usize::MAX);
+            rows.truncate(keep);
+        }
+        Ok(rows)
+    }
+    /// Tag names and record counts, highest count first, then name. At most 200.
+    ///
+    /// # Errors
+    /// Returns a store error when the index cannot be read.
+    fn list_tag_counts(
+        &self,
+        project: &str,
+        domain: Option<&str>,
+    ) -> Result<Vec<(String, i64)>, StoreError> {
+        let rows = match domain {
+            Some(domain) => self.list_domain_records(project, domain, None, None)?,
+            None => self.list_records_page(project, None, None)?,
+        };
+        let mut counts = std::collections::BTreeMap::<String, i64>::new();
+        for rec in rows {
+            for tag in field_tags(&rec.fields_json) {
+                *counts.entry(tag).or_insert(0) += 1;
+            }
+        }
+        let mut listed: Vec<(String, i64)> = counts.into_iter().collect();
+        listed.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        listed.truncate(200);
+        Ok(listed)
     }
     /// W8-1: batch form of [`Store::get_record`] — one lookup for many ids
     /// instead of one query per id (the needs-you inbox). Adapters without a

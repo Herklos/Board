@@ -234,3 +234,20 @@ already used.
 | E-CLI-004 | A filesystem call failed. The line names the path. |
 | E-RUN-038 | The configured listen address is already in use. The daemon binds before it starts schedules or the sweeper. |
 | E-RUN-039 | The daemon could not bind its listen address for another reason. |
+
+## Record links and tags
+
+These codes are returned by record writes and filtered reads. They are not
+configuration-file codes.
+
+| Code | Cause | Fix |
+|---|---|---|
+| `link_self` | `related_to` targets the record that stores the link | Remove the self link |
+| `duplicate_link` | The same `related_to` target is repeated | Keep one link |
+| `link_target_missing` | The link target is not a record | File the target first |
+| `unknown_link_type` | The type is outside the vocabulary, or `new` is used with a type other than `depends_on` or `related_to` | Use `part_of`, `depends_on`, `targets`, `ships_in`, `informs`, or `related_to` |
+| `dependency_cycle` | The resulting `depends_on` graph contains a cycle | Remove a `depends_on` link |
+| `too_large` | One request has more than 30 links or more than 10 new records | Split the request |
+| `invalid_tag` | A tag is empty, longer than 32 characters, uses another character, or the record would have more than 12 tags. `error.key` is the offending label | Send 1 to 32 characters from `a-z`, `0-9`, `-`, `_`, `/`, `:` |
+| `invalid_tag_filter` | `tag` is repeated or contains a comma | Send one `tag` parameter |
+| `tags_role_denied` | A role token sent `tags` while revising an existing record | Leave tags unset; the owner sets them. A new product document may still include tags |

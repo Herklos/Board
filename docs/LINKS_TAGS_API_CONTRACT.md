@@ -1,0 +1,97 @@
+# Links and tags API
+
+Owner routes use the same credential and peer rules as the [domain API](DOMAINS_API_CONTRACT.md).
+`project=<name>` selects a hosted project. The stored `links_json` array is unchanged:
+a typed link is still `{"type","target"}`, and `blocks` is still not stored.
+
+## `related_to`
+
+The vocabulary is `part_of`, `depends_on`, `targets`, `ships_in`, `informs`,
+and `related_to`. `related_to` may connect any planning kind with any planning
+kind or product document. It is stored on the record that files it. Reading
+either record returns a `links` array. Each item has `type`, `target`,
+`direction` (`out` or `in`), `title`, and `status`. An incoming `depends_on`
+is returned as `type` `blocks` and `direction` `in`. An incoming `related_to`
+is `direction` `in`. `title` and `status` describe the other record.
+
+A `related_to` to the same id is `link_self`. The same target twice is
+`duplicate_link`. A missing id is `link_target_missing`. There is no cycle
+check and no date check.
+
+## Dependencies that block a claim
+
+A task with one or more `depends_on` links is not claimable while any target
+is missing or unsettled. A task is settled when it is accepted (status `done`
+or `approved`, and one step `accepted`). Every other kind is settled at
+`approved` or `done`. `claim_next` and `peek_work` skip the task. When nothing
+else is claimable, `claim_next` returns:
+
+```json
+{ "step_id": null, "reason": "blocked_by:dependency", "next": "Wait for <id>." }
+```
+
+`peek_work` then has `claimable` 0 and the same `next`. A record with no
+`depends_on` link is not affected. The task becomes claimable again when the
+target is settled or the link is removed. Writing a cycle returns
+`dependency_cycle` and leaves the previous links in place.
+
+`GET /v1/board` adds three fields on each record and does not remove any
+existing field:
+
+| Field | Meaning |
+| --- | --- |
+| `blocked_by` | Ids of unsettled `depends_on` targets, including a missing id |
+| `blocks_count` | How many records `depends_on` this one |
+| `related_count` | Distinct `related_to` records, either direction |
+
+`GET /v1/records/{id}` puts the same fields and the `links` array on `record`.
+
+## Creating records inside `links`
+
+`POST /v1/records` accepts the existing `{"type","target"}` link and, for
+`depends_on` and `related_to` only:
+
+```json
+{"type": "depends_on", "new": {"title": "Follow-up", "kind": "task", "criterion": "[test] done"}}
+```
+
+`kind` defaults to the parent's kind. `criterion` defaults to `title`. The new
+records are created in the same transaction as the parent, with the parent's
+domains and team, and the same field checks as a normal create of that kind.
+One invalid element writes nothing. The resulting `depends_on` graph is checked
+for a cycle. More than 10 new records or more than 30 links returns `too_large`
+and writes nothing. The result includes `created`, the new ids in link order.
+The same `Idempotency-Key` returns that result again.
+
+## Tags
+
+`fields.tags` is an array of strings on every kind. On write the daemon trims,
+lowercases, drops duplicates, and sorts. A label is 1 to 32 characters from
+`a-z`, `0-9`, `-`, `_`, `/`, and `:`. A record holds at most 12. A bad label
+is HTTP 409 `invalid_tag`, and `error.key` is the label that failed. Product
+documents keep this same key; selection still compares the stored strings.
+
+SQLite migration 22 adds `record_tags(project, record_id, tag)` and an index
+on `(project, tag)`. Existing labels are copied in, lowercased and trimmed.
+Inserts and `fields_json` updates refresh the index. Export NDJSON carries the
+labels inside `fields_json`; importing those rows rebuilds the index.
+
+One `tag=<name>` parameter filters `GET /v1/board`, `GET /v1/roadmap`,
+`GET /v1/needs-you`, `GET /v1/needs-you/all`, and `GET /v1/documents`. It
+combines with `domain` by intersection. A repeated `tag` or a comma is HTTP
+400 `invalid_tag_filter`. An unknown label returns the usual empty arrays,
+not 404. A cursor is valid only for the same route, project, domain, and tag.
+
+`GET /v1/tags?project=<name>[&domain=<name>]` returns:
+
+```json
+{ "tags": [{ "name": "alpha", "count": 3 }] }
+```
+
+The list is ordered by `count` descending, then `name` ascending, and stops
+at 200. `domain` uses the same single-name rule as the other filtered reads.
+
+The owner changes `tags` through the same `fields` object as the other owner
+fields. A new product document may still include `tags`. A role token that
+sends `tags` while revising an existing record receives `tags_role_denied`
+and writes nothing.

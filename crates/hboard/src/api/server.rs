@@ -231,6 +231,7 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/needs-you/all", &["GET"]),
     ("/v1/board", &["GET"]),
     ("/v1/domains", &["GET"]),
+    ("/v1/tags", &["GET"]),
     ("/v1/domains/usage", &["GET"]),
     ("/v1/domains/validator-metrics", &["GET"]),
     ("/v1/settings", &["GET", "PATCH"]),
@@ -278,6 +279,7 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/needs-you/all", "GET") => get(needs_you_all),
         ("/v1/board", "GET") => get(board),
         ("/v1/domains", "GET") => get(domain_catalog),
+        ("/v1/tags", "GET") => get(list_tags),
         ("/v1/domains/usage", "GET") => get(domain_usage),
         ("/v1/domains/validator-metrics", "GET") => get(domain_validator_metrics),
         ("/v1/settings", "GET") => get(owner_info::settings),
@@ -1205,6 +1207,7 @@ async fn call_tool(
             code: "wrong_project".into(),
             rule: "This token belongs to another project.".into(),
             next: "Set HBOARD_PROJECT to an assigned project.".into(),
+            key: None,
         }));
     }
     // H1: the move is committed in the store; the HTTP response is not written yet.
@@ -1430,6 +1433,7 @@ fn dispatch(
             code: "landing_not_granted".into(),
             rule: "Landing requires an experimental tool grant.".into(),
             next: "Enable experimental tools and use a role with the land capability.".into(),
+            key: None,
         }));
     }
     match tool {
@@ -1583,6 +1587,7 @@ fn dispatch(
             code: "unknown_tool".into(),
             rule: format!("No tool named '{tool}'."),
             next: "Call join to see the tools your role is granted.".into(),
+            key: None,
         })),
     }
 }
@@ -1732,7 +1737,11 @@ async fn needs_you(
         Ok(domain) => domain,
         Err(response) => return *response,
     };
-    match project_inbox(&state, &engine, domain) {
+    let tag = match requested_tag(&uri, &q) {
+        Ok(tag) => tag,
+        Err(response) => return *response,
+    };
+    match project_inbox(&state, &engine, domain, tag.as_deref()) {
         Ok((bytes, _)) => json_bytes(bytes),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -1752,10 +1761,15 @@ impl InboxRead {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one inbox read keeps the section order in a single function"
+)]
 fn project_inbox(
     state: &ApiState,
     engine: &Engine,
     domain: Option<&str>,
+    tag: Option<&str>,
 ) -> Result<(Vec<u8>, bool), StoreError> {
     let project = &engine.config.project;
     let store = engine.store.as_ref();
@@ -1838,6 +1852,21 @@ fn project_inbox(
     let drift = drift_items(drift);
     let questions = read.section(passed_question_items(engine, domain));
     let stuck_sessions = stuck_session_items(engine, domain).ok();
+    if let Some(tag) = tag {
+        return tagged_inbox(
+            engine,
+            domain,
+            tag,
+            approval_rows,
+            needs_check,
+            holds,
+            waiting_spec,
+            drift,
+            questions,
+            stuck_sessions,
+            read.failed,
+        );
+    }
     let bytes = write_needs_you_body(
         &approval_rows,
         &needs_check,
@@ -1849,6 +1878,71 @@ fn project_inbox(
     )
     .map_err(StoreError::Json)?;
     Ok((bytes, read.failed))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inbox sections stay separate so the tag filter does not rebuild them"
+)]
+fn tagged_inbox(
+    engine: &Engine,
+    domain: Option<&str>,
+    tag: &str,
+    mut approval_rows: Vec<NeedsYouApproval<'_>>,
+    mut needs_check: Vec<Step>,
+    mut holds: Vec<Value>,
+    mut waiting_spec: Vec<Record>,
+    drift: Vec<Value>,
+    questions: Vec<Value>,
+    mut stuck_sessions: Option<Vec<Value>>,
+    failed: bool,
+) -> Result<(Vec<u8>, bool), StoreError> {
+    let allowed: HashSet<String> = engine
+        .store
+        .list_filtered_records(&engine.config.project, domain, Some(tag), None, None)?
+        .into_iter()
+        .map(|rec| rec.id)
+        .collect();
+    let keep = |id: &str| allowed.contains(id);
+    approval_rows.retain(|row| row.record.as_ref().is_some_and(|rec| keep(rec.id)));
+    needs_check.retain(|step| keep(&step.record_id));
+    holds.retain(|hold| {
+        hold.get("record")
+            .and_then(|rec| rec.get("id"))
+            .and_then(Value::as_str)
+            .is_some_and(keep)
+    });
+    waiting_spec.retain(|rec| keep(&rec.id));
+    let drift: Vec<Value> = drift
+        .into_iter()
+        .filter(|item| item.get("doc_id").and_then(Value::as_str).is_some_and(keep))
+        .collect();
+    let questions: Vec<Value> = questions
+        .into_iter()
+        .filter(|item| {
+            item.get("record_id")
+                .and_then(Value::as_str)
+                .is_some_and(keep)
+        })
+        .collect();
+    if let Some(rows) = stuck_sessions.as_mut() {
+        rows.retain(|item| {
+            item.get("record_id")
+                .and_then(Value::as_str)
+                .is_some_and(keep)
+        });
+    }
+    let bytes = write_needs_you_body(
+        &approval_rows,
+        &needs_check,
+        &holds,
+        &waiting_spec,
+        &drift,
+        &questions,
+        stuck_sessions.as_deref(),
+    )
+    .map_err(StoreError::Json)?;
+    Ok((bytes, failed))
 }
 
 const INBOX_SECTIONS: [&str; 7] = [
@@ -1876,6 +1970,10 @@ async fn needs_you_all(
     };
     let domain = match requested_domain(&uri, &query) {
         Ok(domain) => domain,
+        Err(response) => return *response,
+    };
+    let tag = match requested_tag(&uri, &query) {
+        Ok(tag) => tag,
         Err(response) => return *response,
     };
     if domain.is_some_and(|name| {
@@ -1913,7 +2011,9 @@ async fn needs_you_all(
                 return json!({"project": name, "approvals": [], "needs_check": [], "holds": [],
                     "waiting_spec_rows": [], "drift": [], "questions": [], "stuck_sessions": []});
             }
-            match engine.and_then(|engine| project_inbox(&state, engine, domain).ok()) {
+            match engine
+                .and_then(|engine| project_inbox(&state, engine, domain, tag.as_deref()).ok())
+            {
                 Some((bytes, false)) => {
                     match serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes) {
                         Ok(mut inbox) => {
@@ -2524,13 +2624,9 @@ where
             Json(json!({ "ok": true, "action": action, "target": target, "result": result }))
                 .into_response()
         }
-        Err(EngineError::Tool(t)) => (
-            StatusCode::CONFLICT,
-            Json(
-                json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } }),
-            ),
-        )
-            .into_response(),
+        Err(EngineError::Tool(t)) => {
+            (StatusCode::CONFLICT, Json(tool_error_body(&t))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"ok":false,"error":{"code":"store","rule":format!("{:?}", e)}})),
@@ -2602,6 +2698,17 @@ impl<'a> Pagination<'a> {
             None
         }
     }
+}
+
+fn tool_error_body(tool: &hboard_core::engine::machine::ToolError) -> Value {
+    let mut error = serde_json::Map::new();
+    error.insert("code".into(), json!(tool.code));
+    error.insert("rule".into(), json!(tool.rule));
+    error.insert("next".into(), json!(tool.next));
+    if let Some(key) = &tool.key {
+        error.insert("key".into(), json!(key));
+    }
+    json!({ "ok": false, "error": error })
 }
 
 fn pagination_error(code: &str, rule: &str, next: &str) -> Response {
@@ -2679,6 +2786,31 @@ fn requested_domain<'a>(
         )));
     }
     Ok(Some(domain))
+}
+
+fn requested_tag(
+    uri: &Uri,
+    query: &HashMap<String, String>,
+) -> Result<Option<String>, Box<Response>> {
+    let Some(tag) = query.get("tag") else {
+        return Ok(None);
+    };
+    let pairs = Query::<Vec<(String, String)>>::try_from_uri(uri)
+        .map_err(|error| Box::new(error.into_response()))?;
+    if pairs
+        .iter()
+        .filter(|(key, _)| key == "tag")
+        .nth(1)
+        .is_some()
+        || tag.contains(',')
+    {
+        return Err(Box::new(pagination_error(
+            "invalid_tag_filter",
+            "Supply exactly one tag.",
+            "Use one tag parameter.",
+        )));
+    }
+    Ok(Some(tag.trim().to_ascii_lowercase()))
 }
 
 fn domain_defined(engine: &Engine, domain: &str) -> bool {
@@ -2816,7 +2948,11 @@ async fn board(
         Ok(domain) => domain,
         Err(response) => return *response,
     };
-    if domain.is_none() && !pagination.is_requested() {
+    let tag = match requested_tag(&uri, &q) {
+        Ok(tag) => tag,
+        Err(response) => return *response,
+    };
+    if domain.is_none() && tag.is_none() && !pagination.is_requested() {
         let mut records = engine
             .store
             .list_records(&RecordFilter::default())
@@ -2834,7 +2970,10 @@ async fn board(
             Ok(record)
                 if &record.project == project
                     && domain
-                        .is_none_or(|name| record.domains.iter().any(|member| member == name)) =>
+                        .is_none_or(|name| record.domains.iter().any(|member| member == name))
+                    && tag
+                        .as_deref()
+                        .is_none_or(|name| record_has_tag(&record, name)) =>
             {
                 Some(record)
             }
@@ -2847,16 +2986,13 @@ async fn board(
     let after = anchor
         .as_ref()
         .map(|r| (r.created_at.as_str(), r.id.as_str()));
-    let records = match domain {
-        Some(domain) => {
-            engine
-                .store
-                .list_domain_records(project, domain, after, pagination.fetch_limit())
-        }
-        None => engine
-            .store
-            .list_records_page(project, after, pagination.fetch_limit()),
-    };
+    let records = engine.store.list_filtered_records(
+        project,
+        domain,
+        tag.as_deref(),
+        after,
+        pagination.fetch_limit(),
+    );
     match records {
         Ok(mut records) => {
             let next_after = pagination.trim(&mut records, |r| {
@@ -2875,11 +3011,12 @@ fn board_records(
     next_after: Option<String>,
 ) -> Response {
     #[derive(serde::Serialize)]
-    struct BoardRecords<'a> {
+    struct BoardRecords {
         #[serde(flatten)]
         pagination: std::collections::BTreeMap<&'static str, Option<String>>,
-        records: Vec<crate::RecordOutput<'a>>,
+        records: Vec<Value>,
     }
+    let catalog = project_records(engine.store.as_ref(), &engine.config.project);
     let mut visible = Vec::with_capacity(records.len());
     for record in records {
         if record.kind == "memory" {
@@ -2889,7 +3026,10 @@ fn board_records(
                 Err(_) => return page_store_error(),
             }
         }
-        visible.push(crate::RecordOutput(record));
+        match shown_record(engine.store.as_ref(), record, &catalog) {
+            Ok(value) => visible.push(value),
+            Err(_) => return page_store_error(),
+        }
     }
     Json(BoardRecords {
         pagination: if paged {
@@ -3078,13 +3218,9 @@ async fn create_record(
             )
                 .into_response()
         }
-        Err(EngineError::Tool(t)) => (
-            StatusCode::CONFLICT,
-            Json(
-                json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } }),
-            ),
-        )
-            .into_response(),
+        Err(EngineError::Tool(t)) => {
+            (StatusCode::CONFLICT, Json(tool_error_body(&t))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"ok":false,"error":{"code":"store","rule":format!("{:?}", e)}})),
@@ -3119,13 +3255,13 @@ fn file_owner_record(
 }
 
 #[derive(serde::Serialize)]
-struct RecordDetail<'a> {
+struct RecordDetail {
     drifted: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     inherited_by: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     questions: Vec<Value>,
-    record: crate::RecordOutput<'a>,
+    record: Value,
     steps: Value,
     verdicts: Value,
 }
@@ -3148,7 +3284,14 @@ async fn record_detail(
                     drifted: false,
                     inherited_by: Vec::new(),
                     questions: Vec::new(),
-                    record: crate::RecordOutput(&rec),
+                    record: match shown_record(
+                        engine.store.as_ref(),
+                        &rec,
+                        &project_records(engine.store.as_ref(), &engine.config.project),
+                    ) {
+                        Ok(value) => value,
+                        Err(_) => return page_store_error(),
+                    },
                     steps: json!([]),
                     verdicts: json!([]),
                 })
@@ -3187,7 +3330,14 @@ async fn record_detail(
                     .into_iter()
                     .map(|question| json!(question))
                     .collect(),
-                record: crate::RecordOutput(&rec),
+                record: match shown_record(
+                    engine.store.as_ref(),
+                    &rec,
+                    &project_records(engine.store.as_ref(), &engine.config.project),
+                ) {
+                    Ok(value) => value,
+                    Err(_) => return page_store_error(),
+                },
                 steps: json!(steps),
                 verdicts: json!(verdicts),
             })
@@ -3308,13 +3458,9 @@ async fn propose_record(
             Json(json!({ "ok": true, "result": result })),
         )
             .into_response(),
-        Err(EngineError::Tool(t)) => (
-            StatusCode::CONFLICT,
-            Json(
-                json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } }),
-            ),
-        )
-            .into_response(),
+        Err(EngineError::Tool(t)) => {
+            (StatusCode::CONFLICT, Json(tool_error_body(&t))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"ok":false,"error":{"code":"store","rule":format!("{e:?}")}})),
@@ -3379,10 +3525,132 @@ fn has_typed(rec: &Record, link_type: &str, target: &str) -> bool {
 }
 
 fn target_settled(store: &dyn Store, rec: &Record) -> bool {
-    if rec.kind == "task" {
-        return pm::task_accepted(store, rec).unwrap_or(false);
+    pm::target_settled(store, rec)
+}
+
+fn record_has_tag(rec: &Record, tag: &str) -> bool {
+    pm::stored_tags(&rec.fields_json)
+        .iter()
+        .any(|item| item == tag)
+}
+
+fn link_label(rec: &Record) -> String {
+    if let Some(title) = record_title(rec) {
+        if !title.is_empty() {
+            return title;
+        }
     }
-    rec.status == "approved" || rec.status == "done"
+    let fields = parsed_fields(rec);
+    for key in ["goal", "pitch", "version", "title"] {
+        if let Some(text) = fields.get(key).and_then(Value::as_str) {
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn shown_record(store: &dyn Store, rec: &Record, catalog: &[Record]) -> Result<Value, StoreError> {
+    let mut value = serde_json::to_value(crate::RecordOutput(rec)).map_err(StoreError::Json)?;
+    let Some(map) = value.as_object_mut() else {
+        return Ok(value);
+    };
+    let by_id: HashMap<&str, &Record> = catalog
+        .iter()
+        .map(|item| (item.id.as_str(), item))
+        .collect();
+    let blocked_by = pm::unsettled_dependencies(store, rec)?;
+    let mut blocks_count = 0_i64;
+    let mut related = std::collections::BTreeSet::new();
+    let mut links = Vec::new();
+    for link in pm::parse_links(&rec.links_json) {
+        let pm::LinkItem::Typed { link_type, target } = link else {
+            continue;
+        };
+        if link_type == "related_to" {
+            related.insert(target.clone());
+        }
+        let (title, status) = by_id
+            .get(target.as_str())
+            .map_or((String::new(), String::new()), |other| {
+                (link_label(other), other.status.clone())
+            });
+        links.push(json!({
+            "type": link_type,
+            "target": target,
+            "direction": "out",
+            "title": title,
+            "status": status,
+        }));
+    }
+    for other in catalog {
+        if other.id == rec.id {
+            continue;
+        }
+        for link in pm::parse_links(&other.links_json) {
+            let pm::LinkItem::Typed { link_type, target } = link else {
+                continue;
+            };
+            if target != rec.id {
+                continue;
+            }
+            if link_type == "depends_on" {
+                blocks_count += 1;
+                links.push(json!({
+                    "type": "blocks",
+                    "target": other.id,
+                    "direction": "in",
+                    "title": link_label(other),
+                    "status": other.status,
+                }));
+            } else if link_type == "related_to" {
+                related.insert(other.id.clone());
+                links.push(json!({
+                    "type": "related_to",
+                    "target": other.id,
+                    "direction": "in",
+                    "title": link_label(other),
+                    "status": other.status,
+                }));
+            }
+        }
+    }
+    map.insert("blocked_by".into(), json!(blocked_by));
+    map.insert("blocks_count".into(), json!(blocks_count));
+    map.insert(
+        "related_count".into(),
+        json!(i64::try_from(related.len()).unwrap_or(i64::MAX)),
+    );
+    map.insert("links".into(), json!(links));
+    Ok(value)
+}
+
+async fn list_tags(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(response) = gate(&state, &headers, peer.ip()) {
+        return response;
+    }
+    let engine = state.resolve_query(query.get("project").map(String::as_str));
+    let domain = match domain_filter(&uri, &query, &engine) {
+        Ok(domain) => domain,
+        Err(response) => return *response,
+    };
+    match engine.store.list_tag_counts(&engine.config.project, domain) {
+        Ok(rows) => {
+            let tags: Vec<Value> = rows
+                .into_iter()
+                .map(|(name, count)| json!({ "name": name, "count": count }))
+                .collect();
+            Json(json!({ "tags": tags })).into_response()
+        }
+        Err(_) => page_store_error(),
+    }
 }
 
 fn epic_blockers(store: &dyn Store, epic: &Record, by_id: &HashMap<String, &Record>) -> Vec<Value> {
@@ -3608,10 +3876,17 @@ async fn roadmap(
         Ok(domain) => domain,
         Err(response) => return *response,
     };
+    let tag = match requested_tag(&uri, &q) {
+        Ok(tag) => tag,
+        Err(response) => return *response,
+    };
     let project = engine.config.project.clone();
-    let Ok(records) = owner_list_records(&engine, domain) else {
+    let Ok(mut records) = owner_list_records(&engine, domain) else {
         return page_store_error();
     };
+    if let Some(tag) = tag.as_deref() {
+        records.retain(|rec| record_has_tag(rec, tag));
+    }
     let phases: Vec<Record> = records
         .iter()
         .filter(|rec| rec.kind == pm::PHASE_KIND)
@@ -3809,13 +4084,9 @@ async fn decide_approval(
             state.work_wake.notify_waiters();
             Json(json!({ "ok": true, "approval_id": id, "state": result.get("state").cloned().unwrap_or(Value::Null), "step_state": result.get("step_state").cloned().unwrap_or(Value::Null) })).into_response()
         }
-        Err(hboard_core::engine::machine::EngineError::Tool(t)) => (
-            StatusCode::CONFLICT,
-            Json(
-                json!({ "ok": false, "error": { "code": t.code, "rule": t.rule, "next": t.next } }),
-            ),
-        )
-            .into_response(),
+        Err(hboard_core::engine::machine::EngineError::Tool(t)) => {
+            (StatusCode::CONFLICT, Json(tool_error_body(&t))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"ok":false,"error":{"code":"store","rule":format!("{:?}", e)}})),

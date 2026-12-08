@@ -24,6 +24,8 @@ pub struct PmFailure {
     pub rule: String,
     /// What the caller should do next.
     pub next: String,
+    /// Offending value, when the code names one (`invalid_tag`).
+    pub key: Option<String>,
 }
 
 impl PmFailure {
@@ -32,6 +34,7 @@ impl PmFailure {
             code: code.to_string(),
             rule: rule.into(),
             next: next.to_string(),
+            key: None,
         }
     }
 }
@@ -132,6 +135,7 @@ pub fn merge_file_fields(
             base.insert(key.clone(), value.clone());
         }
     }
+    apply_tags(&mut fields)?;
     validate_fields(&normalize_kind(kind), &fields)?;
     Ok(fields)
 }
@@ -337,12 +341,23 @@ pub fn validate_links(store: &dyn Store, kind: &str, links: &[LinkItem]) -> Resu
                     return Err(PmFailure::new(
                         "unknown_link_type",
                         "New project-management kinds take typed links, not bare ids.",
-                        "Send {type, target}. blocks is derived and is not stored.",
+                        "Send {type, target}. blocks is derived and is not stored. related_to is stored one way.",
                     ));
                 }
                 LinkItem::Typed { link_type, target } => {
                     check_typed(store, kind, link_type, target)?;
                 }
+            }
+        }
+        return Ok(());
+    }
+    if kind == "task" || crate::product::is_product_kind(kind) {
+        for link in links {
+            if let LinkItem::Typed { link_type, target } = link {
+                if link_type == "overrides" {
+                    continue;
+                }
+                check_typed(store, kind, link_type, target)?;
             }
         }
         return Ok(());
@@ -367,7 +382,7 @@ fn check_typed(
         return Err(PmFailure::new(
             "unknown_link_type",
             format!("Link type '{link_type}' is not in the vocabulary. blocks is derived from depends_on and is not stored."),
-            "Use part_of, depends_on, targets, ships_in, or informs.",
+            "Use part_of, depends_on, targets, ships_in, informs, or related_to.",
         ));
     }
     let target_rec = store.get_record(target).map_err(|err| match err {
@@ -399,7 +414,7 @@ fn check_typed(
 fn known_link_type(link_type: &str) -> bool {
     matches!(
         link_type,
-        "part_of" | "depends_on" | "targets" | "ships_in" | "informs"
+        "part_of" | "depends_on" | "targets" | "ships_in" | "informs" | "related_to"
     )
 }
 
@@ -419,6 +434,238 @@ fn planning_kind(kind: &str) -> bool {
     )
 }
 
+fn relates(kind: &str) -> bool {
+    planning_kind(kind) || crate::product::is_product_kind(kind)
+}
+
+/// A request may name at most this many link elements.
+pub const MAX_LINKS: usize = 30;
+
+/// A request may create at most this many records inside `links`.
+pub const MAX_NEW_RECORDS: usize = 10;
+
+/// At most this many tags on one record.
+pub const MAX_TAGS: usize = 12;
+
+/// Refuse a `related_to` link to `from_id` or a repeated `related_to` target.
+///
+/// # Errors
+///
+/// Returns `link_self` or `duplicate_link`.
+pub fn reject_related_shape(from_id: &str, links: &[LinkItem]) -> Result<(), PmFailure> {
+    let mut seen = std::collections::BTreeSet::new();
+    for link in links {
+        let LinkItem::Typed { link_type, target } = link else {
+            continue;
+        };
+        if link_type != "related_to" {
+            continue;
+        }
+        if target == from_id {
+            return Err(PmFailure::new(
+                "link_self",
+                "A record cannot be related_to itself.",
+                "Remove the self link.",
+            ));
+        }
+        if !seen.insert(target.clone()) {
+            return Err(PmFailure::new(
+                "duplicate_link",
+                format!("related_to '{target}' is repeated."),
+                "Keep one related_to link.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Count link elements and `new` records. Above the caps, nothing should be written.
+///
+/// # Errors
+///
+/// Returns `too_large` when the request exceeds either cap. A non-array is `(0, 0)`.
+pub fn measure_links(raw: &Value) -> Result<(usize, usize), PmFailure> {
+    let Some(items) = raw.as_array() else {
+        return Ok((0, 0));
+    };
+    let new_count = items
+        .iter()
+        .filter(|item| item.get("new").is_some())
+        .count();
+    if items.len() > MAX_LINKS || new_count > MAX_NEW_RECORDS {
+        return Err(PmFailure::new(
+            "too_large",
+            format!(
+                "A request accepts at most {MAX_LINKS} links and {MAX_NEW_RECORDS} new records."
+            ),
+            "Split the request.",
+        ));
+    }
+    Ok((items.len(), new_count))
+}
+
+fn invalid_tag(raw: &str) -> PmFailure {
+    PmFailure {
+        code: "invalid_tag".into(),
+        rule: format!(
+            "Tag '{raw}' is not a 1 to 32 character label of a-z, 0-9, '-', '_', '/', ':'."
+        ),
+        next: "Send a short lowercase label.".into(),
+        key: Some(raw.to_string()),
+    }
+}
+
+fn tag_chars_ok(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.chars().count() <= 32
+        && tag.chars().all(|ch| {
+            ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_' | '/' | ':')
+        })
+}
+
+/// Normalize one tag list: trim, lowercase, dedupe, lexical order.
+///
+/// # Errors
+///
+/// Returns `invalid_tag`. `key` is the offending label.
+pub fn normalize_tags(raw: &Value) -> Result<Vec<String>, PmFailure> {
+    let Some(items) = raw.as_array() else {
+        return Err(invalid_tag(&raw.to_string()));
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err(invalid_tag(&item.to_string()));
+        };
+        let tag = text.trim().to_ascii_lowercase();
+        if !tag_chars_ok(&tag) {
+            return Err(invalid_tag(text));
+        }
+        if out.iter().any(|kept: &String| kept == &tag) {
+            continue;
+        }
+        if out.len() == MAX_TAGS {
+            return Err(invalid_tag(text));
+        }
+        out.push(tag);
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Replace a `tags` field with its normalized form. Absent tags stay absent.
+///
+/// # Errors
+///
+/// Returns `invalid_tag` when the field is present and not a valid list.
+pub fn apply_tags(fields: &mut Value) -> Result<(), PmFailure> {
+    let Some(object) = fields.as_object_mut() else {
+        return Ok(());
+    };
+    let Some(raw) = object.get("tags").cloned() else {
+        return Ok(());
+    };
+    let tags = normalize_tags(&raw)?;
+    object.insert("tags".into(), json!(tags));
+    Ok(())
+}
+
+/// Stored tag labels, trimmed and lowercased, in lexical order.
+///
+/// Read path: a label that would be refused on write is still returned so an
+/// older row remains findable. Duplicates collapse.
+#[must_use]
+pub fn stored_tags(fields_json: &str) -> Vec<String> {
+    let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(fields_json) else {
+        return Vec::new();
+    };
+    let Some(items) = fields.get("tags").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(text) = item.as_str() else {
+            continue;
+        };
+        let tag = text.trim().to_ascii_lowercase();
+        if tag.is_empty() || out.iter().any(|kept: &String| kept == &tag) {
+            continue;
+        }
+        out.push(tag);
+    }
+    out.sort();
+    out
+}
+
+/// A task is settled when it is accepted. Every other kind is settled at
+/// `approved` or `done`. A store miss is not settled.
+#[must_use]
+pub fn target_settled(store: &dyn Store, rec: &Record) -> bool {
+    if rec.kind == "task" {
+        return task_accepted(store, rec).unwrap_or(false);
+    }
+    rec.status == "approved" || rec.status == "done"
+}
+
+/// First unsettled `depends_on` target on a task, including a missing target.
+///
+/// Other kinds return `None`: only a task is withheld from claim.
+///
+/// # Errors
+///
+/// Returns a store error when a target lookup fails for a reason other than
+/// a missing row.
+pub fn first_unsettled_dependency(
+    store: &dyn Store,
+    rec: &Record,
+) -> Result<Option<String>, StoreError> {
+    if rec.kind != "task" {
+        return Ok(None);
+    }
+    for link in parse_links(&rec.links_json) {
+        let LinkItem::Typed { link_type, target } = link else {
+            continue;
+        };
+        if link_type != "depends_on" {
+            continue;
+        }
+        match store.get_record(&target) {
+            Err(StoreError::NotFound(_)) => return Ok(Some(target)),
+            Err(error) => return Err(error),
+            Ok(other) if target_settled(store, &other) => {}
+            Ok(_) => return Ok(Some(target)),
+        }
+    }
+    Ok(None)
+}
+
+/// Every unsettled `depends_on` target, for any kind. A missing target is included.
+///
+/// # Errors
+///
+/// Returns a store error when a target lookup fails for a reason other than
+/// a missing row.
+pub fn unsettled_dependencies(store: &dyn Store, rec: &Record) -> Result<Vec<String>, StoreError> {
+    let mut out = Vec::new();
+    for link in parse_links(&rec.links_json) {
+        let LinkItem::Typed { link_type, target } = link else {
+            continue;
+        };
+        if link_type != "depends_on" {
+            continue;
+        }
+        let settled = match store.get_record(&target) {
+            Err(StoreError::NotFound(_)) => false,
+            Err(error) => return Err(error),
+            Ok(other) => target_settled(store, &other),
+        };
+        if !settled {
+            out.push(target);
+        }
+    }
+    Ok(out)
+}
+
 fn pair_ok(link_type: &str, from_kind: &str, to_kind: &str) -> bool {
     if matches!(from_kind, "task" | "epic")
         && crate::product::is_product_kind(to_kind)
@@ -432,6 +679,7 @@ fn pair_ok(link_type: &str, from_kind: &str, to_kind: &str) -> bool {
                 || (from_kind == "task" && to_kind == "epic")
         }
         "depends_on" => planning_kind(from_kind) && planning_kind(to_kind),
+        "related_to" => relates(from_kind) && relates(to_kind),
         "targets" => from_kind == "epic" && to_kind == "release",
         "ships_in" => from_kind == "task" && to_kind == "release",
         "informs" => (from_kind == "decision" || from_kind == "document") && to_kind == "epic",

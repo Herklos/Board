@@ -90,6 +90,7 @@ fn refuse(code: &str, rule: &str, next: &str) -> ToolError {
         code: code.to_string(),
         rule: rule.to_string(),
         next: next.to_string(),
+        key: None,
     }
 }
 

@@ -536,3 +536,23 @@ fn pre_skill_session_migrates_without_identity() {
     drop(store);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn record_tags_are_backfilled_from_existing_fields() {
+    let (path, old) = database_at("tags-backfill", 21);
+    old.execute(
+        "INSERT INTO records (id, project, kind, status, fields_json, links_json, version, created_at, updated_at)
+         VALUES ('default#tagged','default','decision','open',?1,'[]',1,'t','t')",
+        [r#"{"tags":["Hello","Hello","World"]}"#],
+    )
+    .unwrap();
+    drop(old);
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(schema_version(&store), SCHEMA_VERSION);
+    assert_eq!(
+        store.record_tag_index("default#tagged").unwrap(),
+        vec!["hello".to_string(), "world".to_string()]
+    );
+    drop(store);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
