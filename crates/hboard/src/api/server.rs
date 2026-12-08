@@ -28,6 +28,8 @@ use super::roles;
 pub(super) mod daemon_address;
 #[path = "documents.rs"]
 mod documents;
+#[path = "domain_templates.rs"]
+pub(super) mod domain_templates;
 #[path = "runner_queue.rs"]
 mod runner_queue;
 
@@ -232,6 +234,10 @@ pub const OWNER_ROUTES: &[(&str, &[&str])] = &[
     ("/v1/needs-you", &["GET"]),
     ("/v1/needs-you/all", &["GET"]),
     ("/v1/board", &["GET"]),
+    ("/v1/domain-templates", &["GET"]),
+    ("/v1/domain-templates/{id}/preview", &["POST"]),
+    ("/v1/domain-templates/{id}/activate", &["POST"]),
+    ("/v1/domain-templates/{id}/deactivate", &["POST"]),
     ("/v1/domains", &["GET"]),
     ("/v1/tags", &["GET"]),
     ("/v1/domains/usage", &["GET"]),
@@ -282,6 +288,10 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
         ("/v1/needs-you", "GET") => get(needs_you),
         ("/v1/needs-you/all", "GET") => get(needs_you_all),
         ("/v1/board", "GET") => get(board),
+        ("/v1/domain-templates", "GET") => get(domain_templates::list),
+        ("/v1/domain-templates/{id}/preview", "POST") => post(domain_templates::preview),
+        ("/v1/domain-templates/{id}/activate", "POST") => post(domain_templates::activate),
+        ("/v1/domain-templates/{id}/deactivate", "POST") => post(domain_templates::deactivate),
         ("/v1/domains", "GET") => get(domain_catalog),
         ("/v1/tags", "GET") => get(list_tags),
         ("/v1/domains/usage", "GET") => get(domain_usage),

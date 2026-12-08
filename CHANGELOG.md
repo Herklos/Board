@@ -53,6 +53,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 - Records can depend on, block and relate to other records, and carry owner-managed tags. This is available through the API and agent tools in this release; the web UI for it follows in 0.2.1. A task with an unresolved dependency is not claimed by an agent.
 - `scripts/upgrade-test.sh` checks a real v0.1.0 database against a candidate binary.
 - Settings can save a daemon port for a later `hboard restart`, from the machine that runs hboard.
+- Add owner routes to list, preview, activate, and deactivate domain templates. Activation still applies on the next restart.
 - Add a favicon and Apple touch icon using the sidebar logo.
 
 ### Upgrading from 0.1.0

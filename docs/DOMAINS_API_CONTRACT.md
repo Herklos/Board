@@ -335,6 +335,7 @@ tool. Canon is exposed through HTTP preview and work-record tool responses.
 | `HTTP GET /v1/documents` | Yes — projection, canon, or events | PL-102 (partial) |
 | `HTTP GET /v1/documents/{id}` | Yes — projection, canon, or events | PL-102 (partial) |
 | `HTTP GET /v1/documents/{id}/revisions` | Yes — projection, canon, or events | PL-102 (partial) |
+| `HTTP GET /v1/domain-templates` | No — configuration, authentication, or static content | Inventory |
 | `HTTP GET /v1/domains` | No — configuration, authentication, or static content | Inventory |
 | `HTTP GET /v1/domains/usage` | No — metadata or aggregates | Inventory |
 | `HTTP GET /v1/domains/validator-metrics` | No — metadata or aggregates | Inventory |
@@ -361,6 +362,9 @@ tool. Canon is exposed through HTTP preview and work-record tool responses.
 | `HTTP POST /v1/approvals/{id}/decide` | No — ID and decision states | PL-102b (`pl96_domains`) |
 | `HTTP POST /v1/call/{tool}` | Depends on the tool (see MCP rows) | Depends on the tool |
 | `HTTP POST /v1/documents` | Yes — projection, canon, or events | PL-102 (partial) |
+| `HTTP POST /v1/domain-templates/{id}/activate` | No — configuration, authentication, or static content | Inventory |
+| `HTTP POST /v1/domain-templates/{id}/deactivate` | No — configuration, authentication, or static content | Inventory |
+| `HTTP POST /v1/domain-templates/{id}/preview` | No — configuration, authentication, or static content | Inventory |
 | `HTTP POST /v1/documents/{id}/drift` | No — ID and resolution choice | Inventory |
 | `HTTP POST /v1/holds/{target}/release` | No — workflow transition | Inventory |
 | `HTTP POST /v1/holds/{target}/reopen` | No — workflow transition | Inventory |

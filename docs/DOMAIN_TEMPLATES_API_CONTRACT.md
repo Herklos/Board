@@ -1,0 +1,67 @@
+# Domain template API
+
+These routes expose the embedded domain-template catalogue. The template module is the only writer of a project's config directory. Preview does not write. Activate and deactivate answer `restart_required: true` and `restart_command: "hboard restart"` because a running daemon keeps the configuration it loaded.
+
+Reading the catalogue accepts any owner session. Preview, activate, and deactivate accept only the local owner file secret from loopback, with the same refusals as `PATCH /v1/settings/address`: `403 local_owner_required`, `403 source_not_allowed`, and `403 foreign_origin`. A role token receives `403 wrong_credential`.
+
+`project` must name a hosted project. An unknown project is `404 unknown_project`. Paths in responses are relative to that project's repository. Errors carry a stable `error.code` and do not include file contents, secrets, or paths outside the project.
+
+## List
+
+`GET /v1/domain-templates?project=<id>` returns `200`:
+
+```json
+{"templates":[{"id":"code","title":"Code","summary":"Build and maintain the product.","icon":"code","activated":false,"roles":[{"id":"builder","description":"...","recommended":true,"installed":false}],"parameters":[{"name":"check","description":"...","required":true,"suggested":"cargo test"}],"workflows":[{"id":"coding-task","playable_with":["builder","reviewer"]}]}]}
+```
+
+`suggested` comes from files directly inside the project's `repo_path`: `Cargo.toml` yields `cargo test`, `package.json` yields `npm test`, `pyproject.toml` yields `pytest`, and `go.mod` yields `go test ./...`.
+
+## Preview
+
+`POST /v1/domain-templates/{id}/preview?project=<id>` with `{ "roles": ["builder"] | "all" | "none", "params": {} }` returns `200`:
+
+```json
+{"ok":true,"plan":{"writes":[{"path":".hboard/domains.yaml","action":"create","reason":"create"}],"roles_added":[],"roles_kept":[],"workflows_playable":[],"workflows_not_playable":[{"id":"coding-task","missing":["builder"]}],"conflicts":[{"kind":"role","name":"builder","path":".hboard/roles.yaml"}],"default_domain_becomes":null}}
+```
+
+`action` is `create`, `merge`, or `keep`. The project tree is unchanged.
+
+## Activate
+
+`POST /v1/domain-templates/{id}/activate?project=<id>` uses the same body and requires `Idempotency-Key` of 1 to 128 bytes. The same key and body return the same response. The same key with a different body returns `409 idempotency_conflict`. A missing or oversized key returns `400 bad_idempotency_key`.
+
+Success is `200`:
+
+```json
+{"ok":true,"restart_required":true,"restart_command":"hboard restart","result":{"writes":[],"roles_added":[],"roles_kept":[],"workflows_playable":[],"workflows_not_playable":[],"conflicts":[],"default_domain_becomes":null,"written":[]}}
+```
+
+`result` has the preview plan plus `written`. A failed activation leaves the config directory unchanged, including when `roles.yaml` is a symlink and when `config_dir` is relative to the repository.
+
+## Deactivate
+
+`POST /v1/domain-templates/{id}/deactivate?project=<id>` uses the same local-owner gate and idempotency key. Success is `200`:
+
+```json
+{"ok":true,"restart_required":true,"removed":[".hboard/domains.yaml"],"kept":[{"path":"role builder","reason":"still used or unused by another domain"}]}
+```
+
+Open records in that domain return `409 domain_in_use` with `open_records` (at most 20 ids) and `count`. Files still needed by another domain are not deleted.
+
+## Stable errors
+
+| Code | Status | When |
+| --- | --- | --- |
+| `unknown_project` | 404 | `project` is not hosted |
+| `unknown_template` | 422 | template id is not in the catalogue |
+| `unknown_role` | 422 | a named role is not in the template |
+| `missing_parameter` | 422 | a required parameter was not sent |
+| `no_playable_workflow` | 422 | the role set cannot play any workflow |
+| `not_activated` | 404 | deactivate finds no such domain entry |
+| `domain_in_use` | 409 | open records still belong to the domain |
+| `bad_idempotency_key` | 400 | the key is missing, empty, or longer than 128 bytes |
+| `idempotency_conflict` | 409 | the key was already used with a different body |
+| `local_owner_required` | 403 | the caller is not the loopback file secret |
+| `source_not_allowed` | 403 | the peer is not loopback or tailnet |
+| `foreign_origin` | 403 | Origin or Host does not match the daemon |
+| `wrong_credential` | 403 | a role token was sent |
