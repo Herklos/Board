@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
 import { pairForTest } from './native-pair';
@@ -54,6 +55,7 @@ async function checkTimingAgainstDaemon(world: Awaited<Parameters<Parameters<typ
   await save.click();
   await page.getByText('Saved. The change applies after the daemon restarts.').waitFor();
   await page.waitForFunction(() => document.activeElement?.id === 'timing-status');
+  assert.equal(await page.getByTestId('timing-status').getAttribute('aria-live'), 'polite');
   assert.deepEqual(sent.map(item => item.body), [{ lease_build_minutes: wanted }]);
   assert(sent[0].key && sent[0].key.length <= 128);
   const after = (await world.owner('/v1/settings')).timing.lease_build_minutes;
@@ -101,20 +103,42 @@ async function checkTimingAgainstDaemon(world: Awaited<Parameters<Parameters<typ
   assert.equal(reset.lease_build_minutes.value, before.value);
   await page.getByTestId('timing-reset').waitFor();
   assert.equal(await page.getByTestId('timing-reset').isDisabled(), true);
-  console.log(JSON.stringify({ world: name, timing: { saved: wanted, refused: true, replay: true, reset: true } }));
+  // A person who has already moved focus keeps it. The status is still announced.
+  let releasePatch = () => {};
+  await page.route(/\/v1\/settings$/, async route => {
+    if (route.request().method() === 'PATCH') await new Promise<void>(resolve => { releasePatch = resolve; });
+    return route.continue();
+  });
+  await page.getByTestId('timing-input-lease_build_minutes').fill(String(before.value + 1));
+  const pendingSave = page.getByTestId('timing-save').click();
+  await page.waitForRequest(request => request.method() === 'PATCH');
+  const elsewhere = page.getByRole('link', { name: 'About', exact: true });
+  await elsewhere.focus();
+  releasePatch();
+  await pendingSave;
+  await page.getByText('Saved. The change applies after the daemon restarts.').waitFor();
+  assert.equal(await elsewhere.evaluate(el => el === document.activeElement), true, 'Saving must not take focus from another control');
+  assert.equal(await page.getByTestId('timing-status').getAttribute('aria-live'), 'polite');
+  await page.unroute(/\/v1\/settings$/);
+  console.log(JSON.stringify({ world: name, timing: { saved: wanted, refused: true, replay: true, reset: true, focusKept: true } }));
 }
 
 async function checkSettingsHeader(page: Page, origin: string) {
   const tabs = ['Account', 'Devices', 'Projects', 'Network', 'Timing', 'About'];
+  const readsSettings = new Set(['Projects', 'Network', 'Timing', 'About']);
   const nav = page.getByRole('navigation', { name: 'Settings', exact: true });
   const subtitle = page.getByTestId('settings-subtitle');
   const skeleton = page.getByTestId('settings-loading');
   const endpoint = '**/v1/settings';
+  const shots = '/tmp/l12-settings';
+  await mkdir(shots, { recursive: true });
   async function measure(tab: string) {
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     assert.equal(await nav.getByRole('link', { name: tab, exact: true }).getAttribute('aria-current'), 'page');
     assert.equal(await subtitle.count(), 1);
     assert((await subtitle.innerText()).trim().length > 0, tab + ' has an empty subtitle');
+    const box = await subtitle.boundingBox();
+    assert(box && Math.round(box.height) === 22, tab + ' subtitle is not 22px');
     return nav.evaluate(element => {
       const subtitle = element.previousElementSibling;
       if (subtitle?.getAttribute('data-testid') !== 'settings-subtitle' ||
@@ -135,17 +159,42 @@ async function checkSettingsHeader(page: Page, origin: string) {
         else await route.continue();
       });
       try {
-        await Promise.all([
-          page.waitForRequest(endpoint, { timeout: 7500 }),
-          page.goto(origin + '/app/settings/' + tab.toLowerCase() + '?project=default'),
-        ]);
-        await skeleton.waitFor();
-        const loading = await measure(tab);
-        assert.equal(await skeleton.evaluate(element => element.getBoundingClientRect().height), 112);
-        resolve();
-        await skeleton.waitFor({ state: 'hidden' });
-        const loaded = await measure(tab);
-        positions.push({ tab, loading, loaded });
+        const href = origin + '/app/settings/' + tab.toLowerCase() + '?project=default';
+        if (readsSettings.has(tab)) {
+          await Promise.all([
+            page.waitForRequest(endpoint, { timeout: 7500 }),
+            page.goto(href),
+          ]);
+          await skeleton.waitFor();
+          const loading = await measure(tab);
+          assert.equal(await skeleton.evaluate(element => element.getBoundingClientRect().height), 112);
+          if (tab === 'Projects') await page.screenshot({ path: join(shots, `projects-loading-${width}.png`) });
+          resolve();
+          await skeleton.waitFor({ state: 'hidden' });
+          const loaded = await measure(tab);
+          if (tab === 'Projects') await page.screenshot({ path: join(shots, `projects-loaded-${width}.png`) });
+          positions.push({ tab, loading, loaded });
+        } else {
+          const requested = page.waitForRequest(endpoint, { timeout: 1500 }).then(() => true, () => false);
+          await page.goto(href);
+          await page.getByRole('heading', { name: tab, exact: true }).waitFor();
+          assert.equal(await skeleton.count(), 0, tab + ' showed the Settings skeleton');
+          if (tab === 'Account') await page.getByTestId('sign-out').waitFor();
+          if (tab === 'Devices') {
+            const shown = await page.locator('[data-testid=settings-subtitle]').evaluate(subtitle => {
+              const content = subtitle.parentElement?.lastElementChild;
+              return content ? getComputedStyle(content).display : '';
+            });
+            assert.equal(shown, 'flex', 'Devices content is hidden while Settings loads');
+          }
+          const loading = await measure(tab);
+          if (tab === 'Account') await page.screenshot({ path: join(shots, `account-loading-${width}.png`) });
+          assert.equal(await requested, false, tab + ' requested Settings before showing its own content');
+          resolve();
+          const loaded = await measure(tab);
+          if (tab === 'Account') await page.screenshot({ path: join(shots, `account-loaded-${width}.png`) });
+          positions.push({ tab, loading, loaded });
+        }
       } finally {
         resolve();
         await page.unroute(endpoint);

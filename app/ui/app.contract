@@ -409,6 +409,9 @@ shape Clock
 shape BrowserPage
   visibilityState: string
 
+shape FocusGate
+  lost: bool
+
 shape Poll
   project: string
   refreshInbox: bool
@@ -934,6 +937,7 @@ component Ui
   derive agentsRoute = current.name == "agents" or current.name == "agentPage" or current.name == "agentRole"
   derive settingsRoute = current.name == "settings" or current.name == "settingsAccount" or current.name == "settingsDevices" or current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsTiming" or current.name == "settingsAbout"
   derive settingsTab = (current.name == "settingsDevices" ? "devices" : current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : current.name == "settingsTiming" ? "timing" : current.name == "settingsAbout" ? "about" : "account")
+  derive settingsNeedsData = settingsTab != "devices" and settingsTab != "account"
   derive showCreated = current.name == "board" and searchParam(current, "created") == "1"
   derive highlightId = (current.name == "board" ? searchParam(current, "item") : "")
   resource labels = labels() as shape Labels
@@ -967,7 +971,7 @@ component Ui
   resource planningDraft = pmDraft((session.signedIn and current.name == "pmEdit" ? session.project : ""), current.params.id) as shape PlanningDraft
   state boardLimit = 200
   resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit, domain) as shape Board
-  resource settingsData = settingsView((session.signedIn and settingsRoute ? "load" : "")) as shape SettingsView
+  resource settingsData = settingsView((session.signedIn and settingsRoute and settingsNeedsData ? "load" : "")) as shape SettingsView
   derive domainId = (current.name == "domains" ? "" : current.params.id)
   derive domainTabName = (current.name == "domainTab" ? current.params.tab : "overview")
   resource domainsData = domainsView((session.signedIn and domainsRoute and not validatorRoute ? session.project : ""), domainId, domainTabName) as shape DomainsView
@@ -1186,7 +1190,7 @@ component Ui
           :focus-visible
             opacity = 1
           text "Skip to content"
-        row min-height="100dvh" flex-direction=(wide ? "row" : "column")
+        row min-height="100dvh" height=(wide ? "auto" : "100dvh") overflow=(wide ? "visible" : "hidden") flex-direction=(wide ? "row" : "column")
           column background-color="surface" width=(wide ? "232px" : "auto") min-width=(wide ? 232 : 0) padding=(wide ? 16 : 6) gap=(wide ? 16 : 6) flex-direction=(wide ? "column" : "row") align-items=(wide ? "stretch" : "center") box-sizing="border-box" border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="border" position=(wide ? "sticky" : "static") top=0 height=(wide ? "100dvh" : "auto") align-self=(wide ? "start" : "stretch")
             row gap=10 align-items="center"
               row width=28 height=28 border-radius=8 background-color="accent" align-items="start" justify-content="center" padding-top=8 box-sizing="border-box" gap=4 aria-hidden="true"
@@ -1205,7 +1209,7 @@ component Ui
               if domainRoute
                 DomainSelector(domain=domain, options=domainOptions, loading=pending(domainOptions), selectDomain=selectDomain, retry=retryDomainOptions)
               Navigation(labels=labels, projectQuery=projectQuery, filterQuery=filterQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
-          column id="page-content" tabindex=-1 flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
+          column id="page-content" tabindex=-1 flex=1 min-width=0 min-height=0 overflow=(wide ? "visible" : "auto") padding=(wide ? 24 : 16) gap=16
             column aria-live="polite"
               if unreachableSince != ""
                 text ("Daemon unreachable since " + unreachableSince + ". Displayed data is frozen.") background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 testId="daemon-offline"
@@ -1311,12 +1315,12 @@ component Ui
               column height=22 min-width=0 width="100%" overflow="hidden" flex-shrink=0 testId="settings-subtitle"
                 text (settingsTab == "devices" ? labels.devicesSubtitle : settingsTab == "projects" ? labels.projectsSubtitle : settingsTab == "network" ? labels.networkSubtitle : settingsTab == "timing" ? labels.timingSubtitle : settingsTab == "about" ? labels.aboutSubtitle : labels.accountSubtitle) color="ink-3" font-size=15 line-height="22px" white-space="nowrap"
               SettingsNav(labels=labels, projectQuery=projectQuery, devices=session.devices, current=settingsTab)
-              if pending(settingsData)
+              if settingsNeedsData and pending(settingsData)
                 column class=Card padding=16 gap=12 height=112 min-height=112 max-height=112 box-sizing="border-box" overflow="hidden" testId="settings-loading"
                   box height=12 width="75%" background-color="border" border-radius=10
                   box height=12 width="55%" background-color="border" border-radius=10
                   text labels.loadingSettings role="status"
-              column display=(pending(settingsData) ? "none" : "flex") gap=16 min-width=0
+              column display=(settingsNeedsData and pending(settingsData) ? "none" : "flex") gap=16 min-width=0
                 if settingsTab == "devices"
                   if session.devices
                     DevicesView(labels=labels, epochAtZero=time.epochAtZero, refreshSession=retry)
@@ -1400,7 +1404,7 @@ component Navigation
               text (entry.id == "agents" ? "♙" : entry.id == "domains" ? "▦" : "⚙") font-size=20 width=20 aria-hidden="true"
               text entry.label overflow-wrap="anywhere" flex=1
     else
-      column role="navigation" aria-label="Main" background-color="surface" position="sticky" bottom=0 z-index=1 min-width=0 padding-bottom="env(safe-area-inset-bottom)"
+      column role="navigation" aria-label="Main" background-color="surface" flex-shrink=0 min-width=0 padding-bottom="env(safe-area-inset-bottom)"
         if more
           column
             for entry in entries.filter(entry => entry.id == "settings") key=entry.id
@@ -3212,6 +3216,7 @@ component TimingScreen
     retry: action
     lostSession: action
   mutation saved as shape TimingSaved then onSaved
+  mutation focusGate as shape FocusGate then applySavedFocus
   state draftKeys: string[] = []
   state draftValues: string[] = []
   state recent: string[] = []
@@ -3222,7 +3227,14 @@ component TimingScreen
     after(1, focusStatus)
   action focusStatus
     restoreStatusFocus = false
-    focus("timing-status")
+    send focusGate = focusLost()
+  action applySavedFocus
+    match focusGate
+      case some(result)
+        if result.lost
+          focus("timing-status")
+      case none
+        restoreStatusFocus = false
   derive typed = data.timing.map(row => TimingRow(row, draft=(draftKeys.includes(row.key) ? (match draftValues.at(draftKeys.indexOf(row.key)) { case some(value) => value, case none => row.original }) : row.original)))
   derive rows = typed.map(row => TimingRow(row, changed=(row.editable and row.draft.trim() != row.original and (match parseNumber(row.draft) { case some(value) => value != row.value, case none => true })), invalid=(row.editable and row.draft.trim() != row.original ? (match parseNumber(row.draft) { case some(value) => (floor(value) != value or value < row.min or value > row.max ? `Enter a whole number from ${row.min} to ${row.max}.` : ""), case none => `Enter a whole number from ${row.min} to ${row.max}.` }) : "")))
   derive changedRows = rows.filter(row => row.changed)

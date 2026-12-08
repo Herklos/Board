@@ -5,36 +5,21 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 export CARGO_NET_OFFLINE=true
 unset HBOARD_APP_DIR
 
-logs="$(mktemp -d)"
-trap 'rm -rf "$logs"' EXIT
 ran=()
 skipped=()
 
-check_seed() {
-    local mode="$1" label="$2" log="$logs/$2.log"
-    echo "Real daemon checks ($label)"
-    timeout 240 bash app/scripts/seed-demo.sh "$mode" | tee "$log"
-    ran+=("Real daemon UI ($label)")
-    grep -Fxq 'Loopback hboard pair issued a public_url link on the wildcard daemon.' "$log"
-    ran+=("Wildcard loopback pairing ($label)")
-    if grep -Fxq 'NOT RUN: no tailnet address' "$log"; then
-        skipped+=("Non-loopback login ($label): no tailnet address")
-    elif grep -Fxq 'The real wildcard daemon returned pair_required from this machine’s tailnet address.' "$log"; then
-        ran+=("Non-loopback login ($label)")
-    else
-        echo "Missing non-loopback login outcome ($label)" >&2
-        return 1
-    fi
-}
-
-echo 'UI verification'
-timeout 1800 bash app/scripts/ui-verify.sh
-ran+=('UI verification')
-test -s app/dist/index.html
+# Real-daemon proxy, direct, loopback public_url, and tailnet pair_required
+# checks run inside ui-verify (app/scripts/check-real-daemon.sh). This script
+# still runs the Rust gate afterwards, with app/dist already built:
+#   cargo build --locked -p hboard && bash scripts/verify.sh
+# The binary has to exist before ui-verify: that script runs the real-daemon
+# checks and refuses to continue when HBOARD_BIN is missing.
 timeout 900 cargo build --locked -p hboard
 export HBOARD_BIN="$PWD/target/debug/hboard"
-check_seed --check proxy
-check_seed --check-direct direct
+echo 'UI verification'
+timeout 3600 bash app/scripts/ui-verify.sh
+ran+=('UI verification')
+test -s app/dist/index.html
 
 echo 'Rust gate with app/dist present'
 test -s app/dist/index.html

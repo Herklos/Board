@@ -19,6 +19,17 @@ test('a nested route uses the shell and sends all app headers', async () => {
   }
 });
 
+test('favicon.ico redirects only GET and HEAD', async () => {
+  const get = await serveApp(request('/favicon.ico'), dir);
+  expect(get?.status).toBe(307);
+  expect(get?.headers.get('Location')).toBe('/app/assets/favicon-32.png');
+  const head = await serveApp(new Request('http://127.0.0.1/favicon.ico', { method: 'HEAD' }), dir);
+  expect(head?.status).toBe(307);
+  const post = await serveApp(new Request('http://127.0.0.1/favicon.ico', { method: 'POST' }), dir);
+  expect(post?.status).toBe(405);
+  expect(post?.headers.get('Allow')).toBe('GET, HEAD');
+});
+
 test('static assets and missing extension paths are distinct from routes', async () => {
   expect(await (await serveApp(request('/app/entry.js'), dir))?.text()).toBe('export {};');
   expect((await serveApp(request('/app/missing.js'), dir))?.status).toBe(404);
