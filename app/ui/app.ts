@@ -8,6 +8,7 @@ import { presentPairing } from './devices';
 import { runDecision } from './decisions';
 import { documentTemplates, presentDocument, presentDocuments, presentTheme } from './product';
 import { presentPmDraft, presentReleasePage, presentReleases, presentRoadmap } from './roadmap';
+import { addressRefusal } from './address';
 import { presentSettings } from './settings';
 import { timingRefusal } from './timing';
 import { asObject, parseObject, sanitizeText, type JsonObject } from './text';
@@ -29,6 +30,105 @@ const errorMessage = (error: ApiError) => {
 };
 const polls = new Map<string, PollState>();
 let saving = { fingerprint: '', label: '' };
+let addressSaving = { fingerprint: '', label: '' };
+const scrollSpots = new Map<string, { content: number; windowY: number }>();
+let scrollUrl = '';
+type ScrollNode = {
+  scrollTop: number;
+  contains: (node: unknown) => boolean;
+  scrollIntoView: (options: { block: string; inline: string }) => void;
+};
+const browser = globalThis as {
+  document?: {
+    getElementById: (id: string) => ScrollNode | null;
+    addEventListener: (type: string, listener: (event: { target: unknown }) => void, capture?: boolean) => void;
+  };
+  location?: { pathname: string; search: string };
+  history?: {
+    pushState: (data: unknown, unused: string, url?: string | URL | null) => void;
+    replaceState: (data: unknown, unused: string, url?: string | URL | null) => void;
+  };
+  window?: {
+    scrollY: number;
+    scrollTo: (x: number, y: number) => void;
+    addEventListener: (type: string, listener: () => void) => void;
+  };
+  queueMicrotask?: (callback: () => void) => void;
+  requestAnimationFrame?: (callback: () => void) => number;
+  sessionStorage?: { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void };
+};
+if (browser.document && browser.location && browser.history && browser.window && browser.queueMicrotask) {
+  const document = browser.document;
+  const location = browser.location;
+  const history = browser.history;
+  const view = browser.window;
+  const later = browser.queueMicrotask;
+  const here = () => location.pathname + location.search;
+  scrollUrl = here();
+  const scroller = () => document.getElementById('page-content');
+  const place = (restore: boolean) => {
+    const content = scroller();
+    const key = here();
+    if (restore) {
+      const saved = scrollSpots.get(key);
+      const stored = Number(browser.sessionStorage?.getItem('hboard-scroll:' + key));
+      const top = saved ? saved.content : (Number.isFinite(stored) ? stored : undefined);
+      if (content && top !== undefined) content.scrollTop = top;
+      if (saved) view.scrollTo(0, saved.windowY);
+    } else if (key !== scrollUrl) {
+      if (content) content.scrollTop = 0;
+      view.scrollTo(0, 0);
+    }
+    scrollUrl = key;
+  };
+  const push = history.pushState.bind(history);
+  const replace = history.replaceState.bind(history);
+  history.pushState = (data, unused, url) => {
+    const content = scroller();
+    if (content) scrollSpots.set(scrollUrl, { content: content.scrollTop, windowY: view.scrollY });
+    push(data, unused, url);
+    later(() => place(false));
+  };
+  history.replaceState = (data, unused, url) => {
+    replace(data, unused, url);
+    later(() => place(false));
+  };
+  const remember = () => {
+    const content = scroller();
+    if (!content) return;
+    const key = here();
+    scrollSpots.set(key, { content: content.scrollTop, windowY: view.scrollY });
+    browser.sessionStorage?.setItem('hboard-scroll:' + key, String(content.scrollTop));
+  };
+  document.addEventListener('click', remember, true);
+  document.addEventListener('scroll', remember, true);
+  view.addEventListener('popstate', () => {
+    // The route render replaces #page-content after popstate. Restore again on the next frames.
+    const restore = () => place(true);
+    later(restore);
+    browser.requestAnimationFrame?.(() => {
+      restore();
+      browser.requestAnimationFrame?.(restore);
+    });
+    const delay = (globalThis as { setTimeout?: (callback: () => void, ms: number) => number }).setTimeout;
+    delay?.(restore, 0);
+    delay?.(restore, 50);
+  });
+  document.addEventListener('focusin', event => {
+    const target = event.target;
+    if (target === null || typeof target !== 'object') return;
+    const content = scroller();
+    if (!content) return;
+    if (target === content) {
+      content.scrollTop = 0;
+      return;
+    }
+    if (!content.contains(target)) return;
+    if ('scrollIntoView' in target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  });
+}
 let aggregateUnavailable = false;
 const emptyInbox = {
   aggregate: false, fallback: false, groups: [], totalsText: '', totalCount: 0, loadedAt: 0,
@@ -288,7 +388,8 @@ const sources: Sources = {
   },
   settingsView: async ([flag]) => flag === '' ? {
     ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
-    listen: '', publicUrl: '', reachable: false, phoneOrigin: '', projects: [],
+    listen: '', savedListen: '', savedUrl: '', savedPort: '', addressFile: '',
+    publicUrl: '', reachable: false, phoneOrigin: '', projects: [],
     version: '', commit: '', schema: '', appSource: '', uptime: '', rolesLibrary: '',
     timingKnown: false, timingError: '', timing: [],
   } : presentSettings(await api.settings(), await api.about()),
@@ -296,6 +397,41 @@ const sources: Sources = {
     const root = (globalThis as { document?: { activeElement: unknown, body: unknown } }).document;
     const active = root?.activeElement ?? null;
     return { lost: active == null || active === root?.body };
+  },
+  savePort: async ([port]) => {
+    const empty = { command: '', url: '', port: '', localOnly: false, unauthorized: false };
+    const value = Number(port);
+    if (!Number.isSafeInteger(value)) {
+      return { ok: false, rule: 'Enter a whole number from 1024 to 65535.', next: 'Choose a port from 1024 to 65535.', ...empty };
+    }
+    const fingerprint = JSON.stringify({ port: value });
+    const label = addressSaving.fingerprint === fingerprint && addressSaving.label !== ''
+      ? addressSaving.label
+      : crypto.randomUUID();
+    addressSaving = { fingerprint, label };
+    const reply = await api.saveAddress(value, label);
+    if (reply.ok) {
+      addressSaving = { fingerprint: '', label: '' };
+      const data = asObject(reply.data);
+      return {
+        ok: true, rule: '', next: '', unauthorized: false, localOnly: false,
+        command: typeof data.restart_command === 'string' && data.restart_command !== '' ? data.restart_command : 'hboard restart',
+        url: typeof data.url === 'string' ? data.url : '',
+        port: String(value),
+      };
+    }
+    if (reply.error.code !== 'connection_failed') addressSaving = { fingerprint: '', label: '' };
+    if (reply.error.code === 'local_owner_required') {
+      return {
+        ok: false, localOnly: true, unauthorized: false, command: '', url: '', port: '',
+        rule: 'The port can only be changed from the machine that runs hboard.',
+        next: 'Use hboard init --port on that machine before the daemon file exists, or open Settings there and save the port.',
+      };
+    }
+    return {
+      ok: false, ...addressRefusal(reply.error), ...empty,
+      unauthorized: requiresSignIn(reply.error),
+    };
   },
   saveTiming: async ([names, values]) => {
     const keys = names.split(',').filter(Boolean);

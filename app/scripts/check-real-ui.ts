@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium } from '../.exact/node_modules/playwright-core/index.mjs';
+import { chromium, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
 import { checkPairing } from './check-pairing';
 import { appHeaders } from './app-static';
 
@@ -265,10 +266,58 @@ try {
   assert.deepEqual(violations, []);
   phase = 'pairing and revocation';
   await checkPairing(browser, origin, daemon, binary, demo);
+  phase = 'daemon port';
+  await page.context().addCookies([{
+    name: 'hboard_ui', value: secret, url: origin, httpOnly: true, sameSite: 'Strict',
+  }]);
+  await checkDaemonPort(page, join(demo, 'home/.hboard/daemon.yaml'));
   console.log(`Chrome ${browser.version()}: real sign-in, inbox, approve, reject, release, reopen, withdraw, file and polling passed.`);
 } catch (error) {
   console.error("Real UI check failed during " + phase + ".");
   throw error;
 } finally {
   await browser.close();
+}
+
+async function checkDaemonPort(page: Page, yamlPath: string) {
+  const before = await readFile(yamlPath, 'utf8');
+  const header = () => page.getByTestId('page-title').evaluate(el => el.getBoundingClientRect().top);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(new URL('/app/settings/network?project=default', origin).href);
+  await page.getByTestId('daemon-running').waitFor();
+  await page.getByTestId('daemon-saved').waitFor();
+  const top = await header();
+  await page.getByTestId('port-input').fill('80');
+  assert.equal(await page.getByTestId('port-save').isDisabled(), true);
+  await page.getByTestId('port-invalid').waitFor();
+  const occupied = Bun.spawn(['python3', '-c', [
+    'import socket',
+    's = socket.socket()',
+    's.bind(("127.0.0.1", 0))',
+    's.listen(1)',
+    'print(s.getsockname()[1], flush=True)',
+    'import time',
+    'time.sleep(120)',
+  ].join('\n')], { stdout: 'pipe', stderr: 'pipe' });
+  const occupiedPort = Number(new TextDecoder().decode((await occupied.stdout.getReader().read()).value).trim());
+  try {
+    await page.getByTestId('port-input').fill(String(occupiedPort));
+    await page.getByTestId('port-save').click();
+    await page.getByTestId('port-error').waitFor();
+    assert.match(await page.getByTestId('port-error').innerText(), /already in use/);
+    assert.equal(await readFile(yamlPath, 'utf8'), before);
+  } finally {
+    occupied.kill();
+  }
+  const open = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {}, open() {} } });
+  const port = open.port;
+  open.stop(true);
+  await page.getByTestId('port-input').fill(String(port));
+  await page.getByTestId('port-save').click();
+  await page.getByText('Saved. Restart hboard to use port ' + port + '.').waitFor();
+  assert.match(await page.getByTestId('port-restart').innerText(), /hboard restart/);
+  assert.match(await page.getByTestId('port-url').innerText(), new RegExp(':' + port));
+  assert.match(await readFile(yamlPath, 'utf8'), new RegExp('127\\.0\\.0\\.1:' + port));
+  assert.equal(await header(), top);
+  console.log(JSON.stringify({ realDaemonPort: port }));
 }

@@ -6,6 +6,8 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ### Fixed
 
+- Report UI checks that did not run, including a missing tailnet address, without failing the run.
+- On a narrow window, scroll the page content with the skip link, keyboard focus, and route changes, and restore that position on Back.
 - Keep the mobile tab bar from covering the decision buttons at the bottom of a narrow window.
 - Show Devices and Account while the other Settings sections are still loading.
 - Move focus to a saved Timing status only when focus has already been lost.
@@ -17,6 +19,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ### Added
 
+- Settings can save a daemon port for a later `hboard restart`, from the machine that runs hboard.
 - Add a favicon and Apple touch icon using the sidebar logo.
 
 ## [0.1.0] - 2026-12-07

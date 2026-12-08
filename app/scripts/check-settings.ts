@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
 import { pairForTest } from './native-pair';
@@ -209,6 +209,130 @@ async function checkSettingsHeader(page: Page, origin: string) {
   }
 }
 
+async function freePort() {
+  const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {}, open() {} } });
+  const port = server.port;
+  server.stop(true);
+  return port;
+}
+
+// Bun.listen can set SO_REUSEADDR, so the daemon's probe would still bind. Hold the port
+// with a socket that does not share it.
+function holdPort() {
+  const proc = Bun.spawn(['python3', '-c', [
+    'import socket',
+    's = socket.socket()',
+    's.bind(("127.0.0.1", 0))',
+    's.listen(1)',
+    'print(s.getsockname()[1], flush=True)',
+    'import time',
+    'time.sleep(120)',
+  ].join('\n')], { stdout: 'pipe', stderr: 'pipe' });
+  const reader = proc.stdout.getReader();
+  const ready = reader.read().then(({ value }) => Number(new TextDecoder().decode(value).trim()));
+  return { port: ready, stop: () => { proc.kill(); } };
+}
+
+async function checkDaemonPort(world: { url: string; folder: string }, browser: Awaited<ReturnType<typeof chromium.launch>>, paired: Page, secret: string) {
+  const yamlPath = join(world.folder, 'home/.hboard/daemon.yaml');
+  const beforeFile = await readFile(yamlPath, 'utf8');
+  await paired.setViewportSize({ width: 1280, height: 900 });
+  await paired.goto(world.url + '/app/settings/network?project=default');
+  await paired.getByTestId('daemon-address').waitFor();
+  await paired.getByTestId('daemon-running').waitFor();
+  await paired.getByTestId('daemon-saved').waitFor();
+  const header = () => paired.getByTestId('page-title').evaluate(el => el.getBoundingClientRect().top);
+  const loadedHeader = await header();
+  await paired.getByTestId('port-input').fill('80');
+  assert.equal(await paired.getByTestId('port-save').isDisabled(), true);
+  await paired.getByTestId('port-invalid').waitFor();
+  const occupied = holdPort();
+  const occupiedPort = await occupied.port;
+  const ownerContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const owner = await ownerContext.newPage();
+  try {
+    // POST /login mints a device cookie. The address endpoint accepts only the file secret.
+    await ownerContext.addCookies([{
+      name: 'hboard_ui', value: secret, url: world.url, httpOnly: true, sameSite: 'Strict',
+    }]);
+    if (name === 'solo-day') {
+      const shots = '/tmp/l7b-port';
+      await mkdir(shots, { recursive: true });
+      const settings = await (await ownerContext.request.get(world.url + '/v1/settings')).json();
+      settings.daemon_address.listen = settings.listen;
+      settings.daemon_address.url = 'http://' + settings.listen;
+      await owner.route('**/v1/settings', route => route.request().method() === 'GET'
+        ? route.fulfill({ json: settings })
+        : route.continue());
+      await owner.goto(world.url + '/app/settings/network?project=default');
+      await owner.getByTestId('daemon-running').waitFor();
+      assert.equal(await owner.getByTestId('daemon-address-diff').count(), 0);
+      await owner.screenshot({ path: join(shots, 'normal-1280.png') });
+      await owner.setViewportSize({ width: 390, height: 844 });
+      await owner.screenshot({ path: join(shots, 'normal-390.png') });
+      await owner.unroute('**/v1/settings');
+      await owner.setViewportSize({ width: 1280, height: 900 });
+    }
+    await owner.goto(world.url + '/app/settings/network?project=default');
+    await owner.getByTestId('daemon-saved').waitFor();
+    const ownerHeader = await owner.getByTestId('page-title').evaluate(el => el.getBoundingClientRect().top);
+    if (name === 'solo-day') {
+      await owner.screenshot({ path: '/tmp/l7b-port/different-1280.png' });
+      await owner.setViewportSize({ width: 390, height: 844 });
+      await owner.screenshot({ path: '/tmp/l7b-port/different-390.png' });
+      await owner.setViewportSize({ width: 1280, height: 900 });
+      await owner.getByTestId('port-input').fill('80');
+      await owner.screenshot({ path: '/tmp/l7b-port/error-1280.png' });
+      await owner.setViewportSize({ width: 390, height: 844 });
+      await owner.screenshot({ path: '/tmp/l7b-port/error-390.png' });
+      await owner.setViewportSize({ width: 1280, height: 900 });
+    }
+    const wanted = await freePort();
+    await owner.getByTestId('port-input').fill(String(occupiedPort));
+    await owner.getByTestId('port-save').click();
+    await owner.getByTestId('port-error').waitFor();
+    assert.match(await owner.getByTestId('port-error').innerText(), /already in use/);
+    assert.equal(await readFile(yamlPath, 'utf8'), beforeFile, 'port_in_use changed the daemon file');
+    // The fixture writes daemon.yaml as one JSON line. The address editor rewrites a listen
+    // line and refuses a file it cannot put back unchanged. Block YAML is the file shape it edits.
+    const converted = Bun.spawn(['python3', '-c', `
+import json, yaml
+path = ${JSON.stringify(yamlPath)}
+with open(path) as source:
+    data = json.load(source)
+with open(path, "w") as target:
+    yaml.safe_dump(data, target, sort_keys=False)
+`], { stdout: 'pipe', stderr: 'pipe' });
+    assert.equal(await converted.exited, 0, await new Response(converted.stderr).text());
+    await owner.getByTestId('port-input').fill(String(wanted));
+    await owner.getByTestId('port-save').click();
+    await owner.getByText('Saved. Restart hboard to use port ' + wanted + '.').waitFor();
+    assert.equal(await owner.getByTestId('port-status').getAttribute('aria-live'), 'polite');
+    assert.match(await owner.getByTestId('port-restart').innerText(), /hboard restart/);
+    assert.match(await owner.getByTestId('port-url').innerText(), new RegExp('http://127\\.0\\.0\\.1:' + wanted));
+    await owner.getByTestId('port-restart-note').waitFor();
+    assert.match(await readFile(yamlPath, 'utf8'), new RegExp('127\\.0\\.0\\.1:' + wanted));
+    assert.equal(await owner.getByTestId('page-title').evaluate(el => el.getBoundingClientRect().top), ownerHeader);
+    assert.equal(await header(), loadedHeader);
+    if (name === 'solo-day') {
+      await owner.screenshot({ path: '/tmp/l7b-port/success-1280.png' });
+      await owner.setViewportSize({ width: 390, height: 844 });
+      await owner.screenshot({ path: '/tmp/l7b-port/success-390.png' });
+    }
+  } finally {
+    occupied.stop();
+    await ownerContext.close();
+  }
+  const fresh = await freePort();
+  await paired.goto(world.url + '/app/settings/network?project=default');
+  await paired.getByTestId('port-input').fill(String(fresh));
+  await paired.getByTestId('port-save').click();
+  await paired.getByTestId('port-local-only').waitFor();
+  assert.equal(await paired.getByTestId('port-input').count(), 0);
+  assert.equal(await header(), loadedHeader);
+  console.log(JSON.stringify({ world: name, port: { card: true, invalid: true, occupied: occupiedPort, saved: true, forbidden: true, header: loadedHeader } }));
+}
+
 await withWorld(name, async world => {
   const settings = await world.owner('/v1/settings');
   const about = await world.owner('/v1/about');
@@ -262,6 +386,7 @@ await withWorld(name, async world => {
     }
 
     if (name !== 'degraded') await checkTimingAgainstDaemon(world, context, page, settings);
+    if (name !== 'degraded') await checkDaemonPort(world, browser, page, secret);
 
     const sections = [
       ['/app/settings/account', 'Account', 'This browser is signed in'],

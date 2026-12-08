@@ -2,6 +2,7 @@ import { inheritanceRows } from './inheritance';
 import type { ApiResult } from './api';
 import { asObject, sanitizeText } from './text';
 import { formatUptime } from './time';
+import { listenPort } from './address';
 import { presentTiming, type TimingRow } from './timing';
 
 export interface SettingsPath {
@@ -27,6 +28,10 @@ export interface SettingsView {
   rule: string;
   next: string;
   listen: string;
+  savedListen: string;
+  savedUrl: string;
+  savedPort: string;
+  addressFile: string;
   publicUrl: string;
   reachable: boolean;
   phoneOrigin: string;
@@ -45,7 +50,8 @@ export interface SettingsView {
 
 const empty = (): SettingsView => ({
   ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
-  listen: '', publicUrl: '', reachable: false, phoneOrigin: '', projects: [],
+  listen: '', savedListen: '', savedUrl: '', savedPort: '', addressFile: '',
+  publicUrl: '', reachable: false, phoneOrigin: '', projects: [],
   version: '', commit: '', schema: '', appSource: '', uptime: '', rolesLibrary: '',
   timingKnown: false, timingError: '', timing: [],
 });
@@ -106,10 +112,14 @@ export function presentSettings(
   const aboutVersions = versions(aboutBody.versions);
   const publicUrl = typeof body.public_url === 'string' ? sanitizeText(body.public_url) : '';
   const listen = text(body.listen) || 'unknown';
+  const address = asObject(body.daemon_address);
+  const savedListen = text(address.listen) || listen;
   const reachable = body.listen_all_interfaces === true || publicUrl !== '';
   return {
     ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
-    listen, publicUrl, reachable,
+    listen, savedListen, savedUrl: text(address.url), savedPort: listenPort(savedListen),
+    addressFile: text(address.file),
+    publicUrl, reachable,
     phoneOrigin: publicUrl || listen,
     projects, rolesLibrary,
     version: info.version === 'unknown' ? aboutVersions.version : info.version,

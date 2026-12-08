@@ -72,3 +72,13 @@ test -n "$unit"
 printf 'UI VERIFY OK %s tests\n' "$((contract + unit + 21))"
 printf 'UI VERIFY stages: check-layout %s worlds, check-settings %s worlds, check-domains, check-real-daemon\n' \
     "${#layout_worlds[@]}" "${#layout_worlds[@]}"
+not_run=()
+while IFS= read -r line; do
+    [[ -n "$line" ]] && not_run+=("$line")
+done < <(grep -h '^NOT RUN:' "$work"/*.log 2>/dev/null || true)
+printf 'Not run:\n'
+if [[ ${#not_run[@]} -gt 0 ]]; then
+    printf '  %s\n' "${not_run[@]}"
+else
+    printf '  None\n'
+fi
