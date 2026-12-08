@@ -86,7 +86,7 @@ export const strings = {
   boardSubtitle: 'Every record in this project, by status.',
   accountSubtitle: 'Manage this browser session.',
   projectsSubtitle: 'View configured projects.',
-  networkSubtitle: 'View daemon network settings.',
+  networkSubtitle: 'Saved port and who can reach the daemon.',
   timingSubtitle: 'Set leases and timeouts.',
   aboutSubtitle: 'View daemon version and uptime.',
   devicesSubtitle: 'Manage paired browsers and devices.',

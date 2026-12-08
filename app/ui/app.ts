@@ -8,6 +8,7 @@ import { presentPairing } from './devices';
 import { runDecision } from './decisions';
 import { documentTemplates, presentDocument, presentDocuments, presentTheme } from './product';
 import { presentPmDraft, presentReleasePage, presentReleases, presentRoadmap } from './roadmap';
+import { addressRefusal } from './address';
 import { presentSettings } from './settings';
 import { timingRefusal } from './timing';
 import { asObject, parseObject, sanitizeText, type JsonObject } from './text';
@@ -29,6 +30,7 @@ const errorMessage = (error: ApiError) => {
 };
 const polls = new Map<string, PollState>();
 let saving = { fingerprint: '', label: '' };
+let addressSaving = { fingerprint: '', label: '' };
 let aggregateUnavailable = false;
 const emptyInbox = {
   aggregate: false, fallback: false, groups: [], totalsText: '', totalCount: 0, loadedAt: 0,
@@ -288,7 +290,8 @@ const sources: Sources = {
   },
   settingsView: async ([flag]) => flag === '' ? {
     ok: true, unavailable: false, unauthorized: false, rule: '', next: '',
-    listen: '', publicUrl: '', reachable: false, phoneOrigin: '', projects: [],
+    listen: '', savedListen: '', savedUrl: '', savedPort: '', addressFile: '',
+    publicUrl: '', reachable: false, phoneOrigin: '', projects: [],
     version: '', commit: '', schema: '', appSource: '', uptime: '', rolesLibrary: '',
     timingKnown: false, timingError: '', timing: [],
   } : presentSettings(await api.settings(), await api.about()),
@@ -296,6 +299,41 @@ const sources: Sources = {
     const root = (globalThis as { document?: { activeElement: unknown, body: unknown } }).document;
     const active = root?.activeElement ?? null;
     return { lost: active == null || active === root?.body };
+  },
+  savePort: async ([port]) => {
+    const empty = { command: '', url: '', port: '', localOnly: false, unauthorized: false };
+    const value = Number(port);
+    if (!Number.isSafeInteger(value)) {
+      return { ok: false, rule: 'Enter a whole number from 1024 to 65535.', next: 'Choose a port from 1024 to 65535.', ...empty };
+    }
+    const fingerprint = JSON.stringify({ port: value });
+    const label = addressSaving.fingerprint === fingerprint && addressSaving.label !== ''
+      ? addressSaving.label
+      : crypto.randomUUID();
+    addressSaving = { fingerprint, label };
+    const reply = await api.saveAddress(value, label);
+    if (reply.ok) {
+      addressSaving = { fingerprint: '', label: '' };
+      const data = asObject(reply.data);
+      return {
+        ok: true, rule: '', next: '', unauthorized: false, localOnly: false,
+        command: typeof data.restart_command === 'string' && data.restart_command !== '' ? data.restart_command : 'hboard restart',
+        url: typeof data.url === 'string' ? data.url : '',
+        port: String(value),
+      };
+    }
+    if (reply.error.code !== 'connection_failed') addressSaving = { fingerprint: '', label: '' };
+    if (reply.error.code === 'local_owner_required') {
+      return {
+        ok: false, localOnly: true, unauthorized: false, command: '', url: '', port: '',
+        rule: 'The port can only be changed from the machine that runs hboard.',
+        next: 'Use hboard init --port on that machine before the daemon file exists, or open Settings there and save the port.',
+      };
+    }
+    return {
+      ok: false, ...addressRefusal(reply.error), ...empty,
+      unauthorized: requiresSignIn(reply.error),
+    };
   },
   saveTiming: async ([names, values]) => {
     const keys = names.split(',').filter(Boolean);

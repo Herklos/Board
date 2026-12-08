@@ -26,7 +26,9 @@ async function checkDecisionButtonFill(page: Page, screen: 'approval' | 'hold') 
     ? [['Approve', '11,107,99,255'], ['Reject', '255,255,255,255']]
     : [['Withdraw item', '255,255,255,255']];
   for (const [name, rgba] of expected) {
-    const image = await page.getByRole('button', { name, exact: true }).screenshot({ scale: 'css', timeout: 5000 });
+    const button = page.getByRole('button', { name, exact: true });
+    await button.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    const image = await button.screenshot({ scale: 'css', timeout: 5000 });
     const pixel = await page.evaluate(async data => {
       const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
       const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));

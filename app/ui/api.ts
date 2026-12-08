@@ -8,6 +8,8 @@ export interface ApiError {
   retryAfter?: number;
   // Names the setting a refusal is about (settings contract).
   key?: string;
+  // Some refusals put the sentence in `message` instead of `rule`.
+  message?: string;
 }
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
@@ -211,6 +213,7 @@ export function createApi(transport: Transport) {
         code: text(problem.code) || 'request_failed',
         rule: text(problem.rule),
         next: text(problem.next),
+        message: text(problem.message),
         retryAfter: retryAfter(response),
         ...(typeof problem.key === 'string' && { key: problem.key }),
       },
@@ -276,6 +279,11 @@ export function createApi(transport: Transport) {
     saveSettings: (changes: Record<string, number | null>, key: string) =>
       send<JsonObject>('/v1/settings', {
         method: 'PATCH', body: JSON.stringify(changes),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      }),
+    saveAddress: (port: number, key: string) =>
+      send<JsonObject>('/v1/settings/address', {
+        method: 'PATCH', body: JSON.stringify({ port }),
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
       }),
     saveRole: (project: string, name: string, changes: Record<string, string | null>, key: string) =>

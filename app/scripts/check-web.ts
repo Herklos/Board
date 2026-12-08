@@ -183,8 +183,81 @@ try {
       el === document.activeElement && getComputedStyle(el).opacity === '1'), true);
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('#page-content').evaluate(el => el === document.activeElement), true);
-    await page.getByRole('link', { name: 'Back to Needs you', exact: true }).click();
+    await page.setViewportSize({ width: 390, height: 700 });
+    const shell = await page.evaluate(() => {
+      const row = document.getElementById('page-content')?.parentElement;
+      return {
+        rowHeight: row ? getComputedStyle(row).height : '',
+        inner: window.innerHeight,
+        scrollHeight: document.documentElement.scrollHeight,
+      };
+    });
+    console.log('narrow shell ' + JSON.stringify(shell));
+    assert.ok(shell.scrollHeight <= shell.inner + 16, 'Narrow shell leaves a document band: ' + JSON.stringify(shell));
+    await page.evaluate(() => {
+      const content = document.getElementById('page-content');
+      if (!content) throw new Error('missing page-content');
+      const spacer = document.createElement('div');
+      spacer.id = 'scroll-spacer';
+      spacer.style.height = '2000px';
+      content.appendChild(spacer);
+      const probe = document.createElement('button');
+      probe.id = 'scroll-probe';
+      probe.textContent = 'Probe';
+      content.appendChild(probe);
+      content.scrollTop = 400;
+    });
+    await page.getByRole('link', { name: 'Skip to content', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#page-content').evaluate(el => el.scrollTop), 0, 'Skip to content scrolls page-content');
+    await page.locator('#scroll-probe').focus();
+    const probeVisible = await page.evaluate(() => {
+      const content = document.getElementById('page-content');
+      const probe = document.getElementById('scroll-probe');
+      if (!content || !probe) return false;
+      const box = content.getBoundingClientRect();
+      const item = probe.getBoundingClientRect();
+      return item.top >= box.top - 1 && item.bottom <= box.bottom + 1;
+    });
+    assert.equal(probeVisible, true, 'Programmatic focus scrolls page-content');
+    await page.addStyleTag({ content: '#page-content::after{content:"";display:block;height:2000px;min-height:2000px;flex:0 0 2000px}' });
+    await page.evaluate(() => {
+      const el = document.getElementById('page-content');
+      if (el && el.scrollHeight > el.clientHeight + 2) el.scrollTop = 240;
+      else window.scrollTo(0, 240);
+    });
+    const placed = await page.evaluate(() => window.scrollY);
+    await page.evaluate(() => {
+      const probe = document.getElementById('scroll-probe');
+      if (!(probe instanceof HTMLElement)) throw new Error('missing scroll probe');
+      probe.click();
+    });
+    assert.equal(await page.evaluate(() => window.scrollY), placed, 'A click that stays on the route keeps the scroll position');
+    await page.evaluate(() => {
+      const link = [...document.querySelectorAll('a')].find(item => item.textContent === 'Back to Needs you');
+      if (!(link instanceof HTMLElement)) throw new Error('missing back link');
+      link.click();
+    });
     await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor();
+    console.log('arrive windowY ' + await page.evaluate(() => window.scrollY));
+    await page.locator('#page-content').evaluate(el => { el.scrollTop = 80; });
+    const beforeBack = await page.locator('#page-content').evaluate(el => ({
+      scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop,
+      after: getComputedStyle(el, '::after').height,
+    }));
+    console.log('before back ' + JSON.stringify(beforeBack));
+    await page.goBack();
+    await page.waitForURL(url => url.pathname === '/app/nosuchpage');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 120)));
+    const restored = await page.locator('#page-content').evaluate(el => ({
+      scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop,
+    }));
+    console.log('after back ' + JSON.stringify(restored));
+    const windowY = await page.evaluate(() => window.scrollY);
+    console.log('after back windowY ' + windowY + ' ' + JSON.stringify(restored));
+    assert.equal(windowY, 240, 'Back restores the page scroll position (' + windowY + ' !== 240) ' + JSON.stringify(restored));
+    await page.goForward();
+    await page.waitForURL(url => url.pathname === '/app/' || url.pathname === '/app');
     await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
     await signedIn.close();
     console.log('Inbox error, retry, empty and Live checks passed.');

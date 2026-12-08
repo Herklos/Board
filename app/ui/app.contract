@@ -451,6 +451,10 @@ shape SettingsView
   rule: string
   next: string
   listen: string
+  savedListen: string
+  savedUrl: string
+  savedPort: string
+  addressFile: string
   publicUrl: string
   reachable: bool
   phoneOrigin: string
@@ -490,6 +494,16 @@ shape TimingSaved
   next: string
   key: string
   unauthorized: bool
+
+shape AddressSaved
+  ok: bool
+  rule: string
+  next: string
+  unauthorized: bool
+  localOnly: bool
+  command: string
+  url: string
+  port: string
 
 shape AgentFlag
   text: string
@@ -1166,7 +1180,7 @@ component Ui
     refresh session
 
   view
-    main testId="root" background-color="ground" color="ink" font-size=15 min-height="100dvh"
+    main testId="root" background-color="ground" color="ink" font-size=15 min-height="100dvh" scroll-padding-bottom=(wide ? 0 : 88)
       if session.state == "signed_out" or current.name == "signin"
         column min-height="100dvh" align-items="center" justify-content="center" padding=20
           column class=Card width="100%" max-width="27.5rem" box-sizing="border-box" padding=24 gap=16
@@ -1190,7 +1204,7 @@ component Ui
           :focus-visible
             opacity = 1
           text "Skip to content"
-        row min-height="100dvh" height=(wide ? "auto" : "100dvh") overflow=(wide ? "visible" : "hidden") flex-direction=(wide ? "row" : "column")
+        row min-height="100dvh" overflow="visible" flex-direction=(wide ? "row" : "column")
           column background-color="surface" width=(wide ? "232px" : "auto") min-width=(wide ? 232 : 0) padding=(wide ? 16 : 6) gap=(wide ? 16 : 6) flex-direction=(wide ? "column" : "row") align-items=(wide ? "stretch" : "center") box-sizing="border-box" border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="border" position=(wide ? "sticky" : "static") top=0 height=(wide ? "100dvh" : "auto") align-self=(wide ? "start" : "stretch")
             row gap=10 align-items="center"
               row width=28 height=28 border-radius=8 background-color="accent" align-items="start" justify-content="center" padding-top=8 box-sizing="border-box" gap=4 aria-hidden="true"
@@ -1209,7 +1223,7 @@ component Ui
               if domainRoute
                 DomainSelector(domain=domain, options=domainOptions, loading=pending(domainOptions), selectDomain=selectDomain, retry=retryDomainOptions)
               Navigation(labels=labels, projectQuery=projectQuery, filterQuery=filterQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
-          column id="page-content" tabindex=-1 flex=1 min-width=0 min-height=0 overflow=(wide ? "visible" : "auto") padding=(wide ? 24 : 16) gap=16
+          column id="page-content" tabindex=-1 flex=1 min-width=0 min-height=0 overflow="visible" padding=(wide ? 24 : 16) padding-bottom=(wide ? 24 : 88) gap=16
             column aria-live="polite"
               if unreachableSince != ""
                 text ("Daemon unreachable since " + unreachableSince + ". Displayed data is frozen.") background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 testId="daemon-offline"
@@ -1326,6 +1340,11 @@ component Ui
                     DevicesView(labels=labels, epochAtZero=time.epochAtZero, refreshSession=retry)
                   else
                     text labels.devicesUnavailable role="status" color="muted"
+                else if settingsTab == "network"
+                  column gap=12 width="100%" min-width=0
+                    if settingsData.ok
+                      DaemonAddress(data=settingsData, labels=labels, retry=retrySettings, lostSession=retry)
+                    SettingsBody(data=settingsData, labels=labels, section=settingsTab, retry=retrySettings)
                 else if settingsTab == "timing"
                   TimingScreen(data=settingsData, labels=labels, loading=pending(settingsData), retry=retrySettings, lostSession=retry)
                 else if settingsTab == "account"
@@ -1333,7 +1352,7 @@ component Ui
                     text labels.thisDevice color="ink-3" overflow-wrap="anywhere"
                     button class=Secondary press=signOut align-self="start" testId="sign-out"
                       text labels.signOut
-                else
+                else if settingsTab != "network"
                   SettingsBody(data=settingsData, labels=labels, section=settingsTab, retry=retrySettings)
             else if current.name == "notfound"
               text "Page not found" role="heading" aria-level=1 testId="page-title" class=PageTitle
@@ -1404,7 +1423,7 @@ component Navigation
               text (entry.id == "agents" ? "♙" : entry.id == "domains" ? "▦" : "⚙") font-size=20 width=20 aria-hidden="true"
               text entry.label overflow-wrap="anywhere" flex=1
     else
-      column role="navigation" aria-label="Main" background-color="surface" flex-shrink=0 min-width=0 padding-bottom="env(safe-area-inset-bottom)"
+      column role="navigation" aria-label="Main" background-color="surface" flex-shrink=0 min-width=0 padding-bottom="env(safe-area-inset-bottom)" position="fixed" bottom=0 left=0 right=0 z-index=3 width="100%" box-sizing="border-box"
         if more
           column
             for entry in entries.filter(entry => entry.id == "settings") key=entry.id
@@ -2235,6 +2254,87 @@ component ProjectNav
         link class=NavLink href=entry.href aria-current=(entry.id == current ? "page" : "false") min-width=0 border-radius=0 border-bottom-width=3 border-bottom-style="solid" border-bottom-color=(entry.id == current ? "accent" : "border") color=(entry.id == current ? "accent-ink" : "ink")
           text entry.label overflow-wrap="anywhere"
 
+component DaemonAddress
+  props
+    data: SettingsView
+    labels: Labels
+    retry: action
+    lostSession: action
+  mutation saved as shape AddressSaved then onSaved
+  state editing = false
+  state draft = ""
+  state blocked = false
+  state note = ""
+  state noteUrl = ""
+  state noteCommand = ""
+  state errorRule = ""
+  state errorNext = ""
+  derive shown = (editing ? draft : data.savedPort)
+  derive parsed = parseNumber(shown.trim())
+  derive invalid = match parsed { case some(value) => (floor(value) != value or value < 1024 or value > 65535), case none => true }
+  derive unchanged = shown.trim() == data.savedPort
+  action writePort(value: string)
+    editing = true
+    draft = value
+    note = ""
+    errorRule = ""
+    errorNext = ""
+  action savePortClick
+    if not pending(saved) and not invalid and not unchanged and not blocked
+      send saved = savePort(shown.trim())
+  action copyRestart(command: string)
+    copyText(command)
+  action onSaved
+    match saved
+      case some(result)
+        if result.unauthorized
+          lostSession()
+        else if result.localOnly
+          blocked = true
+        else if result.ok
+          editing = false
+          note = result.port
+          noteUrl = result.url
+          noteCommand = result.command
+          errorRule = ""
+          errorNext = ""
+          retry()
+        else
+          errorRule = result.rule
+          errorNext = result.next
+          note = ""
+      case none
+        blocked = false
+  view
+    column class=Card padding=16 gap=8 width="100%" min-width=0 box-sizing="border-box" testId="daemon-address"
+      text "Daemon address" class=SectionTitle role="heading" aria-level=2
+      text `Running ${data.listen}` overflow-wrap="anywhere" testId="daemon-running"
+      text `Saved ${data.savedListen}` overflow-wrap="anywhere" testId="daemon-saved"
+      if data.listen != data.savedListen
+        text `Saved: ${data.savedListen}. Running: ${data.listen}. The saved address applies after a restart.` overflow-wrap="anywhere" testId="daemon-address-diff"
+      if blocked
+        text "The port can only be changed from the machine that runs hboard. Use hboard init --port on that machine before the daemon file exists, or open Settings there and save the port." role="status" overflow-wrap="anywhere" testId="port-local-only"
+      else
+        text "Port" font-size=14 font-weight=600
+        input class=Field font-family="ui-monospace" font-size=16 autocomplete="off" inputmode="numeric" aria-label="Port" value=shown input=writePort disabled=pending(saved) testId="port-input"
+        if editing and invalid
+          text "Enter a whole number from 1024 to 65535." role="status" color="danger" font-size=14 font-weight=600 overflow-wrap="anywhere" testId="port-invalid"
+        button class=Primary press=savePortClick disabled=(pending(saved) or invalid or unchanged) align-self="start" testId="port-save"
+          text "Save port"
+        column gap=6 min-height=44 min-width=0 testId="port-feedback" aria-live="polite"
+          if note != ""
+            text `Saved. Restart hboard to use port ${note}.` id="port-status" role="status" aria-live="polite" font-weight=600 overflow-wrap="anywhere" testId="port-status"
+            text noteCommand font-family="ui-monospace" background-color="ground" padding=8 overflow-wrap="anywhere" user-select="all" testId="port-restart"
+            button class=Secondary press=copyRestart(noteCommand) align-self="start"
+              text labels.copy
+            if noteUrl != ""
+              text noteUrl overflow-wrap="anywhere" testId="port-url"
+            text "Pairing links already printed, role environment files, and hooks keep the old address until hboard restarts." overflow-wrap="anywhere" testId="port-restart-note"
+          else if errorRule != ""
+            text errorRule role="status" color="danger" font-weight=600 overflow-wrap="anywhere" testId="port-error"
+            if errorNext != ""
+              text errorNext color="danger" overflow-wrap="anywhere" testId="port-error-next"
+
 component SettingsBody
   props
     data: SettingsView
@@ -2269,7 +2369,6 @@ component SettingsBody
               text `${path.kind == "config" ? labels.configDir : labels.database} ${path.value}` overflow-wrap="anywhere"
       else if section == "network"
         column class=Card padding=16 gap=6 width="100%" min-width=0 box-sizing="border-box"
-          text `${labels.listen} ${data.listen}` overflow-wrap="anywhere"
           text `${labels.publicUrl} ${data.publicUrl == "" ? labels.none : data.publicUrl}` overflow-wrap="anywhere"
           text (data.reachable ? labels.reachable : labels.localOnly) overflow-wrap="anywhere"
           text `${labels.phoneOrigin} ${data.phoneOrigin}.` overflow-wrap="anywhere"

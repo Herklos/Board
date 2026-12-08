@@ -25,6 +25,8 @@ test('settings keeps reachable facts and drops null paths', () => {
   expect(view.schema).toBe('9');
   expect(view.appSource).toBe('placeholder');
   expect(view.uptime).not.toBe('unknown');
+  expect(view.savedListen).toBe('127.0.0.1:7878');
+  expect(view.savedPort).toBe('7878');
 });
 
 test('settings shows a public origin and only real paths', () => {

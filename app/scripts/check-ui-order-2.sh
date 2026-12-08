@@ -17,7 +17,12 @@ skipped=()
 timeout 900 cargo build --locked -p hboard
 export HBOARD_BIN="$PWD/target/debug/hboard"
 echo 'UI verification'
-timeout 3600 bash app/scripts/ui-verify.sh
+ui_log="$(mktemp)"
+timeout 3600 bash app/scripts/ui-verify.sh | tee "$ui_log"
+while IFS= read -r line; do
+    [[ -n "$line" ]] && skipped+=("$line")
+done < <(awk '/^Not run:$/{show=1; next} show && /^  /{sub(/^  /,""); if ($0 != "None") print}' "$ui_log")
+rm -f "$ui_log"
 ran+=('UI verification')
 test -s app/dist/index.html
 
