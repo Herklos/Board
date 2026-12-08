@@ -55,7 +55,6 @@ const browser = globalThis as {
   };
   queueMicrotask?: (callback: () => void) => void;
   requestAnimationFrame?: (callback: () => void) => number;
-  sessionStorage?: { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void };
 };
 if (browser.document && browser.location && browser.history && browser.window && browser.queueMicrotask) {
   const document = browser.document;
@@ -71,9 +70,7 @@ if (browser.document && browser.location && browser.history && browser.window &&
     const key = here();
     if (restore) {
       const saved = scrollSpots.get(key);
-      const stored = Number(browser.sessionStorage?.getItem('hboard-scroll:' + key));
-      const top = saved ? saved.content : (Number.isFinite(stored) ? stored : undefined);
-      if (content && top !== undefined) content.scrollTop = top;
+      if (content && saved) content.scrollTop = saved.content;
       if (saved) view.scrollTo(0, saved.windowY);
     } else if (key !== scrollUrl) {
       if (content) content.scrollTop = 0;
@@ -98,7 +95,6 @@ if (browser.document && browser.location && browser.history && browser.window &&
     if (!content) return;
     const key = here();
     scrollSpots.set(key, { content: content.scrollTop, windowY: view.scrollY });
-    browser.sessionStorage?.setItem('hboard-scroll:' + key, String(content.scrollTop));
   };
   document.addEventListener('click', remember, true);
   document.addEventListener('scroll', remember, true);
