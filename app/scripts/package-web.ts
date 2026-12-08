@@ -33,9 +33,22 @@ try {
   if (/<script\b(?![^>]*\bsrc\s*=)[^>]*>/i.test(clean)) {
     throw new Error('The Exact shell still contains inline script.');
   }
-  const shell = clean.includes('src="/app/warm.js"')
-    ? clean
-    : clean.replace('<meta charset="utf-8">', '<meta charset="utf-8">\n<script type="module" src="/app/warm.js"></script>');
+  const icons = [
+    '<link rel="icon" type="image/svg+xml" href="/app/assets/favicon.svg">',
+    '<link rel="icon" type="image/png" sizes="32x32" href="/app/assets/favicon-32.png">',
+    '<link rel="apple-touch-icon" sizes="180x180" href="/app/assets/apple-touch-icon.png">',
+  ].join('\n');
+  const shell = new HTMLRewriter()
+    .on('link[rel="icon"]', { element: element => element.remove() })
+    .on('meta[charset]', {
+      element(element) {
+        const warm = clean.includes('src="/app/warm.js"')
+          ? ''
+          : '\n<script type="module" src="/app/warm.js"></script>';
+        element.after('\n' + icons + warm, { html: true });
+      },
+    })
+    .transform(clean);
   await Bun.write(resolve(stage, 'index.html'), shell);
   await Bun.write(resolve(stage, 'warm.js'), warmSource);
   const entry = /<script type="module" data-entry src="\/app\/([^"]+)"/.exec(clean)?.[1];
@@ -47,6 +60,11 @@ try {
   const assets = resolve(raw, 'assets');
   if (await stat(assets).then(info => info.isDirectory(), () => false)) {
     await cp(assets, resolve(stage, 'assets'), { recursive: true });
+  }
+  const iconDir = resolve(import.meta.dir, '../ui/assets');
+  await mkdir(resolve(stage, 'assets'), { recursive: true });
+  for (const name of ['favicon.svg', 'favicon-32.png', 'apple-touch-icon.png']) {
+    await cp(resolve(iconDir, name), resolve(stage, 'assets', name));
   }
   const entryPath = resolve(stage, entry);
   const source = await Bun.file(entryPath).text();

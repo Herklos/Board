@@ -35,7 +35,7 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
 
   const signedIn = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
   await signedIn.request.post(new URL('/login', origin).href, { data: { secret: 'fake-ui-secret' } });
-  const nav = ['Skip to content', 'Project', '/app/', '/app/board', '/app/domains', '/app/agents', '/app/settings/account'];
+  const nav = ['/app/', '/app/board', '/app/agents', '/app/domains', '/app/settings/account'];
   const domainControls = ['Domain', 'Retry domains'];
   const sections = [
     '/app/settings/account', '/app/settings/devices', '/app/settings/projects',
@@ -49,13 +49,13 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
     '/app/needs/question%3Aq-0', '/app/needs/question%3Aq-1',
   ];
   const screens = [
-    ['/app/', [...domainControls, '/app/new', '/app/', '/app/', ...inboxControls.slice(1)], 'All 7'],
-    ['/app/needs/approval%3Aa0', [...domainControls, ...inboxControls, 'Reject', 'Approve'], 'Approve'],
-    ['/app/board', [...domainControls, '/app/new', '/app/board', '/app/roadmap', '/app/releases', 'All statuses', 'Open', 'In progress', 'Done', 'fixture unknown', '/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'All statuses'],
+    ['/app/', ['/app/new', '/app/', '/app/', ...inboxControls.slice(1)], 'All 7'],
+    ['/app/needs/approval%3Aa0', [...inboxControls, 'Reject', 'Approve'], 'Approve'],
+    ['/app/board', ['/app/new', '/app/board', '/app/roadmap', '/app/releases', 'All statuses', 'Open', 'In progress', 'Done', 'fixture unknown', '/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'All statuses'],
     ['/app/board/r1', ['/app/board'], 'Back to Board'],
     ['/app/new', ['Title', 'Criterion', 'More options', 'Create item'], 'Create item'],
     ['/app/agents', [], 'Roles'],
-    ['/app/settings/account', ['Sign out', ...sections], 'This browser is signed in. The daemon does not say which device this is.'],
+    ['/app/settings/account', [...sections, 'Sign out'], 'This browser is signed in. The daemon does not say which device this is.'],
     ['/app/settings/devices', [...sections, 'Revoke', 'Pair another device'], 'Fixture device'],
     ['/app/settings/timing', [...sections, 'Build lease (minutes)', 'Review lease (minutes)', 'Inactivity (minutes)',
       'Leases per harness (leases)', 'Approval reminder (hours)', 'Idle device (days)', 'Reset to file values'], 'Build lease'],
@@ -64,14 +64,15 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
     const page = await signedIn.newPage();
     await page.goto(new URL(path, origin).href);
     await page.getByText(ready, { exact: true }).waitFor();
-    if (controls[0] === 'Domain') {
+    const hasDomainFilter = path === '/app/' || path.startsWith('/app/needs/') || path === '/app/board';
+    if (hasDomainFilter) {
       await page.getByRole('button', { name: 'Retry domains', exact: true }).waitFor();
     }
     if (path === '/app/new') {
       await page.waitForFunction(() => Array.from(document.querySelectorAll('button'))
         .some(button => button.textContent?.trim() === 'Create item' && !button.disabled));
     }
-    await expectStops(page, [...nav, ...controls]);
+    await expectStops(page, ['Skip to content', 'Project', ...(hasDomainFilter ? domainControls : []), ...nav, ...controls]);
     await page.setViewportSize({ width: 320, height: 900 });
     await page.getByTestId('mobile-tabs').waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= 320), path + ' overflows at 320px');

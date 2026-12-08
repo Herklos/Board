@@ -9,6 +9,12 @@ export const appHeaders = {
 
 export async function serveApp(request: Request, directory: string): Promise<Response | undefined> {
   const url = new URL(request.url);
+  if (url.pathname === '/favicon.ico') {
+    return new Response(null, {
+      status: 307,
+      headers: { ...appHeaders, Location: '/app/assets/favicon-32.png' },
+    });
+  }
   if (url.pathname === '/app') {
     return new Response(null, { status: 308, headers: { ...appHeaders, Location: '/app/' + url.search } });
   }

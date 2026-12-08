@@ -2,6 +2,17 @@
 
 Keep a changelog layout. Versions before 1.0 may change behavior between releases.
 
+## Unreleased
+
+### Changed
+
+- Move Domains next to Agents and Settings, and place the desktop domain filter below the project selector.
+- Keep the Settings tabs in place while switching sections or loading data, and move sign-out into the Account card.
+
+### Added
+
+- Add a favicon and Apple touch icon using the sidebar logo.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added
