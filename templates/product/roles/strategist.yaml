@@ -1,0 +1,7 @@
+class: manager
+title: "Strategist"
+description: "Drafts vision, decisions, and personas."
+skill: strategize
+tools: [read, write]
+reads: [vision, decision, persona, design, experience]
+writes: [vision, decision, persona]

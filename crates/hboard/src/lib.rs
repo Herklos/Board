@@ -5,6 +5,7 @@ pub mod app;
 pub mod cli;
 pub mod design_tokens;
 pub mod doctor;
+pub mod domain_templates;
 pub mod explain;
 pub mod export;
 pub mod first_run;

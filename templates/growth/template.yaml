@@ -1,0 +1,22 @@
+name: growth
+domain:
+    title: Growth
+    summary: Plan experiments and track their outcomes.
+    icon: chart
+    workflows: [roadmap-change]
+    ready: The experiment has a hypothesis and a success criterion.
+    done: The results and follow-up are recorded.
+    skills: {manager: plan, executor: build, validator: verify}
+    grants: {tools: [read, write, test], reads: [idea, epic, task], writes: [roadmap_phase, epic, milestone, risk, idea, task]}
+    mcp: [hboard]
+teams:
+  planning:
+    roles: [roadmapper, challenger]
+    workflows: [roadmap-change]
+roles:
+  - name: roadmapper
+    description: "Drafts and revises phases, epics, milestones, risks and ideas."
+    recommended: true
+  - name: challenger
+    description: "Reviews project-management revisions against the frozen bar."
+    recommended: true

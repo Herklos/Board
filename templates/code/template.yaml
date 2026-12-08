@@ -1,0 +1,31 @@
+name: code
+domain:
+    title: Code
+    summary: Build and maintain the product.
+    icon: code
+    workflows: [coding-task, spec-change]
+    ready: The spec and acceptance criteria are approved.
+    done: Tests pass and the validator can reproduce the evidence.
+    skills: {manager: plan, executor: build, validator: verify}
+    grants: {tools: [read, write, shell, test], reads: [spec_row, task, decision], writes: [task, spec_row, vision, persona, design, experience, decision]}
+    mcp: [hboard]
+teams:
+  implementation:
+    roles: [builder, reviewer]
+    workflows: [coding-task]
+  product:
+    roles: [planner, reviewer]
+    workflows: [spec-change]
+roles:
+  - name: planner
+    description: "Drafts specifications and plans for implementation."
+    recommended: true
+  - name: builder
+    description: "Implements approved work and reports test evidence."
+    recommended: true
+  - name: reviewer
+    description: "Independently checks the implementation and reproduces its evidence."
+    recommended: true
+parameters:
+  - name: check
+    description: Command the builder and reviewer run.

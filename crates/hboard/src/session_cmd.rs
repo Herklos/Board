@@ -100,8 +100,8 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
         vec![a.role.clone().unwrap_or_default()]
     };
     names.sort();
-    if names.is_empty() {
-        eprintln!("roles.yaml defines no roles");
+    if names.is_empty() || board.roles.roles.is_empty() {
+        eprintln!("roles.yaml defines no roles; run hboard domain add");
         return Ok(2);
     }
     let roles_path = hboard::first_run::absolute_config_file(&super::hboard_dir(), "roles.yaml");

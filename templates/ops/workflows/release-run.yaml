@@ -1,0 +1,6 @@
+name: release-run
+applies_to: release
+flow:
+  - step: releaser.checklist
+  - gate: human.approve
+    then: { status: approved }

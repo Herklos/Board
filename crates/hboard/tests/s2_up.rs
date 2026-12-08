@@ -474,7 +474,11 @@ fn init_from_installed_binary_in_empty_dir() {
     let fixture = Fixture::new("bin");
     let bin = fixture.root.join("hboard-copy");
     std::fs::copy(env!("CARGO_BIN_EXE_hboard"), &bin).unwrap();
-    let out = fixture.command(&bin).arg("init").output().unwrap();
+    let out = fixture
+        .command(&bin)
+        .args(["init", "--domain", "code", "--param", "check=cargo test"])
+        .output()
+        .unwrap();
     assert!(
         out.status.success(),
         "{}",

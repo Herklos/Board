@@ -1,0 +1,216 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
+//! Domain templates: init, add, remove, and isolation between projects.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "hboard-l8-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+
+    fn project(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(home: &Path, dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(args)
+        .env("HOME", home)
+        .env_remove("HBOARD_URL")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one home hosts the init, add, isolation, and remove checks"
+)]
+fn minimal_init_validates_and_domain_commands_cover_the_catalogue() {
+    let scratch = Scratch::new("main");
+    let home = scratch.project("home");
+    let one = scratch.project("one");
+    let two = scratch.project("two");
+
+    let init = run(&home, &one, &["init"]);
+    assert!(init.status.success(), "{}", text(&init.stderr));
+    assert!(!one.join(".hboard/domains.yaml").exists());
+    assert_eq!(
+        std::fs::read_to_string(one.join(".hboard/roles.yaml"))
+            .unwrap()
+            .trim(),
+        "roles: {}"
+    );
+    let validate = run(&home, &one, &["validate"]);
+    assert!(validate.status.success(), "{}", text(&validate.stderr));
+    assert!(text(&validate.stderr).contains("hboard domain add"));
+
+    let bare = run(&home, &one, &["domain", "add", "code"]);
+    assert!(!bare.status.success(), "{}", text(&bare.stdout));
+    assert!(text(&bare.stderr).contains("non-interactive"));
+    assert!(!one.join(".hboard/domains.yaml").exists());
+
+    let refused = run(
+        &home,
+        &one,
+        &[
+            "domain",
+            "add",
+            "code",
+            "--roles",
+            "builder",
+            "--param",
+            "check=cargo test",
+        ],
+    );
+    assert!(!refused.status.success(), "{}", text(&refused.stdout));
+    assert!(
+        text(&refused.stderr).contains("not added") || text(&refused.stderr).contains("refusing")
+    );
+    assert!(!one.join(".hboard/workflows/coding-task.yaml").exists());
+
+    let partial = run(
+        &home,
+        &one,
+        &[
+            "domain",
+            "add",
+            "code",
+            "--roles",
+            "builder,reviewer",
+            "--param",
+            "check=cargo test",
+        ],
+    );
+    assert!(partial.status.success(), "{}", text(&partial.stderr));
+    assert!(text(&partial.stdout).contains("spec-change"));
+    assert!(text(&partial.stdout).contains("restart required: hboard restart"));
+    assert!(one.join(".hboard/workflows/coding-task.yaml").is_file());
+    assert!(!one.join(".hboard/workflows/spec-change.yaml").exists());
+
+    let none = run(&home, &two, &["init"]);
+    assert!(none.status.success(), "{}", text(&none.stderr));
+    let no_roles = run(&home, &two, &["domain", "add", "product", "--no-roles"]);
+    assert!(no_roles.status.success(), "{}", text(&no_roles.stderr));
+    assert_eq!(
+        std::fs::read_to_string(two.join(".hboard/roles.yaml"))
+            .unwrap()
+            .trim(),
+        "roles: {}"
+    );
+    assert!(two.join(".hboard/domains.yaml").is_file());
+    let one_domains = std::fs::read_to_string(one.join(".hboard/domains.yaml")).unwrap();
+    let two_domains = std::fs::read_to_string(two.join(".hboard/domains.yaml")).unwrap();
+    assert!(
+        one_domains.contains("code:") && !one_domains.contains("product:"),
+        "{one_domains}"
+    );
+    assert!(
+        two_domains.contains("product:") && !two_domains.contains("code:"),
+        "{two_domains}"
+    );
+
+    let third = scratch.project("three");
+    let multi = run(
+        &home,
+        &third,
+        &[
+            "init",
+            "--domain",
+            "code,product,ops",
+            "--param",
+            "check=cargo test",
+        ],
+    );
+    assert!(multi.status.success(), "{}", text(&multi.stderr));
+    let domains = std::fs::read_to_string(third.join(".hboard/domains.yaml")).unwrap();
+    assert!(
+        domains.contains("code:") && domains.contains("product:") && domains.contains("ops:"),
+        "{domains}"
+    );
+    assert!(!one_domains.contains("ops:"), "{one_domains}");
+
+    let all = run(
+        &home,
+        &one,
+        &[
+            "domain",
+            "add",
+            "code",
+            "--all-roles",
+            "--param",
+            "check=cargo test",
+        ],
+    );
+    assert!(all.status.success(), "{}", text(&all.stderr));
+    assert!(text(&all.stdout).contains("conflict:"));
+    let roles = std::fs::read_to_string(one.join(".hboard/roles.yaml")).unwrap();
+    assert!(roles.contains("planner:"));
+    assert!(one.join(".hboard/workflows/spec-change.yaml").is_file());
+    let again = std::fs::read_to_string(one.join(".hboard/roles.yaml")).unwrap();
+    let repeat = run(
+        &home,
+        &one,
+        &[
+            "domain",
+            "add",
+            "code",
+            "--all-roles",
+            "--param",
+            "check=cargo test",
+        ],
+    );
+    assert!(repeat.status.success(), "{}", text(&repeat.stderr));
+    assert!(text(&repeat.stdout).contains("conflict:"));
+    assert_eq!(
+        again,
+        std::fs::read_to_string(one.join(".hboard/roles.yaml")).unwrap()
+    );
+
+    let listed = run(&home, &one, &["domain", "list"]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    assert!(text(&listed.stdout).contains("code\tactivated"));
+    assert!(text(&listed.stdout).contains("growth\tavailable"));
+
+    let removed = run(&home, &two, &["domain", "remove", "product"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(!two.join(".hboard/domains.yaml").exists());
+    assert!(text(&removed.stdout).contains("unused (kept):"));
+    assert_eq!(
+        std::fs::read_to_string(two.join(".hboard/roles.yaml"))
+            .unwrap()
+            .trim(),
+        "roles: {}"
+    );
+}

@@ -1,0 +1,8 @@
+class: manager
+title: Roadmapper
+description: "Drafts and revises phases, epics, milestones, risks and ideas."
+skill: plan
+tools: [read, spec]
+reads: [roadmap_phase, epic, release, milestone, risk, idea, decision, task]
+writes: [roadmap_phase, epic, milestone, risk, idea]
+check: "hboard validate"

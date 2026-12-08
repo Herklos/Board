@@ -1,0 +1,7 @@
+class: executor
+title: "Designer"
+description: "Drafts design tokens and experience documents."
+skill: design
+tools: [read, write]
+reads: [vision, decision, persona, design, experience]
+writes: [design, experience]

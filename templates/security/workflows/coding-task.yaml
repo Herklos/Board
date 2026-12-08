@@ -1,0 +1,9 @@
+name: coding-task
+applies_to: task
+flow:
+  - step: builder.implement
+    requires: [spec_rows_approved, tests_pass]
+  - step: reviewer.verify
+    on_reject: builder.implement
+    max_loops: 3
+    on_exhausted: human

@@ -1,0 +1,8 @@
+families:
+  - { contains: claude, family: anthropic }
+  - { contains: gpt,    family: openai }
+  - { contains: codex,  family: openai }
+  - { contains: gemini, family: google }
+  - { contains: qwen,   family: qwen }
+  - { contains: llama,  family: llama }
+  - { contains: mistral, family: mistral }

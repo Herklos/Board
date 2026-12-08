@@ -1,0 +1,25 @@
+name: ops
+domain:
+    title: Ops
+    summary: Prepare and supervise releases and maintenance.
+    icon: cycle
+    workflows: [release-prepare, release-run]
+    ready: The release and rollback plan are approved.
+    done: The release is verified in the target environment.
+    skills: {manager: plan, executor: build, validator: verify}
+    grants: {tools: [read, write, shell, test], reads: [release, task], writes: [release, task]}
+    mcp: [hboard]
+teams:
+  planning:
+    roles: [releaser, challenger, roadmapper]
+    workflows: [release-prepare, release-run]
+roles:
+  - name: releaser
+    description: "Assembles a release from finished work and runs the checklist."
+    recommended: true
+  - name: challenger
+    description: "Reviews project-management revisions against the frozen bar."
+    recommended: true
+  - name: roadmapper
+    description: "Drafts and revises phases, epics, milestones, risks and ideas."
+    recommended: true

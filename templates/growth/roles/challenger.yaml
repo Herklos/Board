@@ -1,0 +1,9 @@
+class: validator
+title: Challenger
+description: "Reviews project-management revisions against the frozen bar."
+skill: verify
+tools: [read, test]
+reads: [roadmap_phase, epic, release, milestone, risk, idea, decision, task]
+writes: []
+independent_of: roadmapper
+check: "hboard validate"

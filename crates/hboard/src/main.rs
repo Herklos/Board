@@ -2,7 +2,8 @@
 
 use hboard::api;
 use hboard::cli::{
-    Cli, Commands, DevicesAction, ExportAction, MirrorAction, TokenAction, TokensAction,
+    Cli, Commands, DevicesAction, DomainAction, ExportAction, MirrorAction, TokenAction,
+    TokensAction,
 };
 
 mod config_preflight;
@@ -167,9 +168,22 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
             let code = hboard::hook::run(action, &harness).await;
             std::process::exit(code);
         }
-        Commands::Init { port } => {
-            hboard::first_run::ensure_project_cwd();
-            cmd_init(port)?;
+        Commands::Domain { project, action } => {
+            if project.is_none() {
+                hboard::first_run::ensure_project_cwd();
+            }
+            cmd_domain(project.as_deref(), action)?;
+        }
+        Commands::Init {
+            port,
+            domain,
+            param,
+            project,
+        } => {
+            if project.is_none() {
+                hboard::first_run::ensure_project_cwd();
+            }
+            cmd_init(port, &domain, &param, project.as_deref())?;
         }
         Commands::Validate => {
             hboard::first_run::ensure_project_cwd();
@@ -521,6 +535,15 @@ fn hboard_dir() -> std::path::PathBuf {
     hboard::up::hboard_dir()
 }
 
+fn board_has_no_domain() -> bool {
+    let dir = hboard_dir();
+    if dir.join("domains.yaml").is_file() {
+        return false;
+    }
+    hboard_core::config::workflows::BoardConfig::load(&dir)
+        .is_ok_and(|cfg| cfg.roles.roles.is_empty())
+}
+
 fn home_dir() -> std::path::PathBuf {
     hboard::up::home_dir()
 }
@@ -533,6 +556,9 @@ fn home_dir() -> std::path::PathBuf {
 async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error::Error>> {
     let version = env!("CARGO_PKG_VERSION");
     hboard::up::init_missing()?;
+    if board_has_no_domain() {
+        eprintln!("no domain is activated; run hboard domain add");
+    }
     let home = home_dir();
     let cfg = hboard::up::load_probe_config(&home)?;
     config_preflight::check(&cfg, &daemon_projects(&cfg))?;
@@ -958,27 +984,261 @@ fn tail_file(path: &std::path::Path, n: usize) -> String {
     lines.get(from..).unwrap_or(&[]).join("\n")
 }
 
-fn cmd_init(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
-    // S2: the example tree is embedded in the binary (build.rs), so an
-    // installed hboard works with no source tree. Never overwrites.
-    let (created, daemon_exists) = hboard::up::init_with_port(port)?;
+fn cmd_init(
+    port: Option<u16>,
+    domains: &[String],
+    params: &[String],
+    project: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // The binary carries the template catalogue. A bare init writes a minimal
+    // project and never overwrites files that already exist.
+    let (created, daemon_exists) = if project.is_some() {
+        hboard::up::init_daemon_only(port)?
+    } else {
+        hboard::up::init_with_port(port)?
+    };
     if daemon_exists {
         stdout_println(format_args!(
             "daemon.yaml already exists, so --port was not applied. To change the port, edit the listen line in ~/.hboard/daemon.yaml, then run hboard restart."
         ));
     }
-    for created in created {
+    for created in &created {
         if created == ".hboard/" {
-            stdout_println(format_args!("Created .hboard/ from examples"));
+            if domains.is_empty() {
+                stdout_println(format_args!(
+                    "Created .hboard/ with no domain; run hboard domain add"
+                ));
+            } else {
+                stdout_println(format_args!("Created .hboard/"));
+            }
         } else {
             stdout_println(format_args!("Created {created}"));
         }
+    }
+    if project.is_some() {
+        let root = project_root(project)?;
+        if !root.join(".hboard").exists() {
+            hboard::domain_templates::write_minimal(&root.join(".hboard"))?;
+            stdout_println(format_args!("Created {}", root.join(".hboard").display()));
+        }
+    }
+    if !domains.is_empty() {
+        let root = project_root(project)?;
+        let parsed = parse_params(params)?;
+        for domain in domains {
+            let report = hboard::domain_templates::activate(
+                &root,
+                &hboard::domain_templates::Activation {
+                    domain: domain.clone(),
+                    roles: hboard::domain_templates::RoleSelection::Recommended,
+                    params: parsed.clone(),
+                },
+            )?;
+            print_activation(domain, &report);
+        }
+        stdout_println(format_args!("restart required: hboard restart"));
     }
     stdout_println(format_args!("hboard up"));
     let url = hboard::up::resolve_url(None)?;
     stdout_println(format_args!("Open: {url}/app/"));
     stdout_println(format_args!("hboard enroll"));
     Ok(())
+}
+
+fn cmd_domain(
+    project: Option<&str>,
+    action: DomainAction,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = project_root(project)?;
+    match action {
+        DomainAction::List => {
+            stdout_println(format_args!(
+                "{}",
+                hboard::domain_templates::list_text(&root)?
+            ));
+        }
+        DomainAction::Add {
+            name,
+            roles,
+            all_roles,
+            no_roles,
+            param,
+        } => {
+            let selection = domain_role_selection(&name, roles, all_roles, no_roles)?;
+            let mut params = parse_params(&param)?;
+            fill_missing_params(&root, &name, &mut params)?;
+            let report = hboard::domain_templates::activate(
+                &root,
+                &hboard::domain_templates::Activation {
+                    domain: name.clone(),
+                    roles: selection,
+                    params,
+                },
+            )?;
+            print_activation(&name, &report);
+            stdout_println(format_args!("restart required: hboard restart"));
+        }
+        DomainAction::Remove { name } => {
+            let db = project_db(&root, project);
+            let open = hboard::domain_templates::open_record_ids(&db, &name)?;
+            let unused = hboard::domain_templates::remove_domain(&root, &name, &open)?;
+            stdout_println(format_args!("removed domain {name}"));
+            if unused.is_empty() {
+                stdout_println(format_args!("no unused roles, skills, or workflows"));
+            } else {
+                stdout_println(format_args!("unused (kept): {}", unused.join(", ")));
+            }
+            stdout_println(format_args!("restart required: hboard restart"));
+        }
+    }
+    Ok(())
+}
+
+fn domain_role_selection(
+    domain: &str,
+    roles: Option<Vec<String>>,
+    all_roles: bool,
+    no_roles: bool,
+) -> Result<hboard::domain_templates::RoleSelection, Box<dyn std::error::Error>> {
+    let flags = [roles.is_some(), all_roles, no_roles]
+        .into_iter()
+        .filter(|on| *on)
+        .count();
+    if flags > 1 {
+        return Err("pass only one of --roles, --all-roles, or --no-roles".into());
+    }
+    if let Some(roles) = roles {
+        return Ok(hboard::domain_templates::RoleSelection::Named(roles));
+    }
+    if all_roles {
+        return Ok(hboard::domain_templates::RoleSelection::All);
+    }
+    if no_roles {
+        return Ok(hboard::domain_templates::RoleSelection::None);
+    }
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Err(
+            "non-interactive domain add requires --roles, --all-roles, or --no-roles".into(),
+        );
+    }
+    stdout_println(format_args!(
+        "{}",
+        hboard::domain_templates::role_prompt(domain)?
+    ));
+    let line = read_stdin_line()?;
+    let trimmed = line.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Ok(hboard::domain_templates::RoleSelection::None);
+    }
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("y") {
+        return Ok(hboard::domain_templates::RoleSelection::Recommended);
+    }
+    let names = trimmed
+        .split(',')
+        .map(|part| part.trim().to_owned())
+        .filter(|part| !part.is_empty())
+        .collect();
+    Ok(hboard::domain_templates::RoleSelection::Named(names))
+}
+
+fn fill_missing_params(
+    project: &std::path::Path,
+    domain: &str,
+    params: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let missing = hboard::domain_templates::missing_param_prompts(domain, params, project)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Ok(());
+    }
+    for (name, description, detected) in missing {
+        match &detected {
+            Some(value) => stdout_println(format_args!(
+                "parameter {name} ({description}); proposed {value}"
+            )),
+            None => stdout_println(format_args!("parameter {name} ({description})")),
+        }
+        let line = read_stdin_line()?;
+        let trimmed = line.trim();
+        let value = if trimmed.is_empty() {
+            detected.unwrap_or_default()
+        } else {
+            trimmed.to_owned()
+        };
+        if value.is_empty() {
+            return Err(format!("missing parameter '{name}'").into());
+        }
+        params.insert(name, value);
+    }
+    Ok(())
+}
+
+fn read_stdin_line() -> Result<String, Box<dyn std::error::Error>> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line)
+}
+
+fn parse_params(
+    params: &[String],
+) -> Result<std::collections::BTreeMap<String, String>, Box<dyn std::error::Error>> {
+    let mut map = std::collections::BTreeMap::new();
+    for item in params {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("--param {item} must be key=value").into());
+        };
+        if key.is_empty() || value.is_empty() {
+            return Err(format!("--param {item} must be a non-empty key=value").into());
+        }
+        map.insert(key.to_owned(), value.to_owned());
+    }
+    Ok(map)
+}
+
+fn print_activation(domain: &str, report: &hboard::domain_templates::ActivationReport) {
+    stdout_println(format_args!("activated {domain}"));
+    for (workflow, reason) in &report.skipped {
+        stdout_println(format_args!("workflow not added: {workflow}: {reason}"));
+    }
+    for conflict in &report.conflicts {
+        stdout_println(format_args!("conflict: {conflict}"));
+    }
+}
+
+fn project_root(project: Option<&str>) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let Some(name) = project else {
+        return Ok(std::env::current_dir()?);
+    };
+    let daemon = home_dir().join(".hboard/daemon.yaml");
+    let cfg = config::DaemonConfig::load(&daemon)?;
+    let found = cfg
+        .projects
+        .iter()
+        .find(|item| item.name == name)
+        .ok_or_else(|| format!("no project '{name}' in {}", daemon.display()))?;
+    Ok(std::path::PathBuf::from(&found.repo_path))
+}
+
+fn project_db(root: &std::path::Path, project: Option<&str>) -> std::path::PathBuf {
+    let daemon = home_dir().join(".hboard/daemon.yaml");
+    if let Ok(cfg) = config::DaemonConfig::load(&daemon) {
+        if let Some(name) = project {
+            if let Some(found) = cfg.projects.iter().find(|item| item.name == name) {
+                return std::path::PathBuf::from(&found.db_path);
+            }
+        }
+        let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        for item in &cfg.projects {
+            let repo = std::path::PathBuf::from(&item.repo_path);
+            let repo = repo.canonicalize().unwrap_or(repo);
+            if repo == root_canon {
+                return std::path::PathBuf::from(&item.db_path);
+            }
+        }
+    }
+    home_dir().join(".hboard/default/board.db")
 }
 
 fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
@@ -1030,6 +1290,9 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
     );
     if project_ok && daemon_err.is_none() && routing.is_empty() {
         stdout_println(format_args!("OK"));
+        if board_has_no_domain() {
+            eprintln!("no domain is activated; run hboard domain add");
+        }
         stdout_println(format_args!(
             "Not checked here: address resolution and binding, database locks and SQLite startup, and runtime state."
         ));

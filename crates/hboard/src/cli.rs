@@ -61,6 +61,35 @@ pub struct Cli {
     pub command: Option<Commands>,
 }
 
+/// `domain` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum DomainAction {
+    /// List templates and whether this project has activated them.
+    List,
+    /// Activate a template in this project.
+    Add {
+        /// Template name.
+        name: String,
+        /// Role names to add, comma-separated.
+        #[arg(long, value_delimiter = ',')]
+        roles: Option<Vec<String>>,
+        /// Add every role in the template.
+        #[arg(long)]
+        all_roles: bool,
+        /// Add the domain without roles.
+        #[arg(long)]
+        no_roles: bool,
+        /// Template parameter, as key=value.
+        #[arg(long = "param", value_name = "KEY=VALUE")]
+        param: Vec<String>,
+    },
+    /// Remove a domain entry from this project.
+    Remove {
+        /// Domain name.
+        name: String,
+    },
+}
+
 /// Subcommands of `hboard`.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
@@ -141,11 +170,29 @@ pub enum Commands {
         #[arg(long, default_value = "auto", global = true)]
         harness: String,
     },
-    /// Create .hboard/ in the current repo with examples.
+    /// Activate or inspect domain templates for one project.
+    Domain {
+        /// Project name from daemon.yaml. Defaults to the current directory.
+        #[arg(long, global = true)]
+        project: Option<String>,
+        /// List, add, or remove a domain.
+        #[command(subcommand)]
+        action: DomainAction,
+    },
+    /// Create a minimal .hboard/ and, with --domain, activate templates.
     Init {
         /// TCP port to save in daemon.yaml.
         #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
         port: Option<u16>,
+        /// Template names to activate, comma-separated or repeated.
+        #[arg(long, value_delimiter = ',')]
+        domain: Vec<String>,
+        /// Template parameter, as key=value. Repeat for each parameter.
+        #[arg(long = "param", value_name = "KEY=VALUE")]
+        param: Vec<String>,
+        /// Project name from daemon.yaml. Defaults to the current directory.
+        #[arg(long)]
+        project: Option<String>,
     },
     /// Validate .hboard/ configuration.
     Validate,

@@ -42,13 +42,13 @@ pub fn validate(cfg: &BoardConfig) -> Vec<Problem> {
         .collect();
     let wf_names: Vec<&str> = cfg.workflows.iter().map(|w| w.name.as_str()).collect();
 
-    // An empty roles file is itself a problem (otherwise every workflow step
-    // is reported as referencing an unknown role, hiding the real cause).
-    if cfg.roles.roles.is_empty() {
+    // An empty roles file hides unknown-role errors once any workflow exists.
+    // A project with no workflows and no roles is the minimal board.
+    if cfg.roles.roles.is_empty() && !cfg.workflows.is_empty() {
         problems.push(Problem {
             file: "roles.yaml".into(),
             line: 1,
-            message: "E-CFG-010: no roles defined".into(),
+            message: "E-CFG-010: no roles defined -> run hboard domain add".into(),
         });
     }
 
