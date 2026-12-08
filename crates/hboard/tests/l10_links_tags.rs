@@ -1272,3 +1272,42 @@ fn record_create_accepts_thirty_links_and_refuses_thirty_one() {
     assert_eq!(code_of(refused), "too_large");
     assert_eq!(record_count(&f), 2);
 }
+
+#[tokio::test]
+async fn role_tag_writes_return_http_forbidden() {
+    let f = fixture();
+    let session = join(&f);
+    let addr = serve(f).await;
+    let client = reqwest::Client::new();
+    for (tool, body) in [
+        (
+            "propose_document",
+            json!({
+                "session_id":session, "kind":"vision", "fields":{"tags":null},
+            }),
+        ),
+        (
+            "file_record",
+            json!({
+                "session_id":session, "kind":"task", "links":[{"new":{"fields":{"tags":[]}}}],
+            }),
+        ),
+    ] {
+        let response = client
+            .post(format!("http://{addr}/v1/call/{tool}"))
+            .bearer_auth("b-tok")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let reply: Value = response.json().await.unwrap();
+        assert_eq!(status, 403, "{tool}: {reply}");
+        let error = reply.json_field("error");
+        assert_eq!(error.json_field("code"), "tags_owner_only");
+        assert_eq!(
+            error.json_field("next"),
+            "Leave tags unset so the owner can manage them."
+        );
+    }
+}
