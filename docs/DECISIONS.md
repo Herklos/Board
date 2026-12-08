@@ -2393,3 +2393,15 @@ environment. The doctor already skipped `LC_CTYPE` and
 `__CF_USER_TEXT_ENCODING`. Those four names are platform names as well, so a
 parent that exports them does not produce `E-RUN-148`. A name outside that
 list still does when the parent exports it and the child reports it.
+
+## DN-395 — Save daemon port changes for an explicit restart
+
+Changing the listener can interrupt active requests and disconnect clients
+that still use the old URL. Save the port first and let the local owner
+choose when to run `hboard restart`. A paired device can manage the board
+from its existing connection. Changing where the service listens requires
+the UI file secret from loopback because it affects access for every client.
+
+Change only the `listen` line in `~/.hboard/daemon.yaml` so hand-written comments,
+ordering and unrelated configuration survive. Replace the file atomically
+so readers see a complete configuration before and after the edit.

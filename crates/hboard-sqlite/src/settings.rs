@@ -591,3 +591,87 @@ pub fn read_timing_rows_for_test(path: &Path) -> Result<TimingRows, StoreError> 
         overrides: read("SELECT key || '|' || value FROM timing_overrides ORDER BY key")?,
     })
 }
+
+/// A prepared address change contains the reply URL, audit ports and file edit.
+pub type PreparedAddressChange<F> = (String, Option<(u16, u16)>, F);
+
+/// Serialize address edits and persist their replay response and audit event.
+/// The callback prepares a new request. The file edit runs after the audit
+/// and replay rows have been staged, before committing the transaction.
+///
+/// # Errors
+/// Returns a settings store or callback error.
+pub fn apply_address_change<E: From<StoreError>, F: FnOnce() -> Result<(), E>>(
+    path: &Path,
+    when: i64,
+    request: (&str, &str),
+    prepare: impl FnOnce() -> Result<PreparedAddressChange<F>, E>,
+) -> Result<Option<String>, E> {
+    use rusqlite::{params, OptionalExtension, TransactionBehavior};
+
+    let mut conn = open(path)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sql_err)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS address_requests (
+            request_key TEXT PRIMARY KEY NOT NULL, fingerprint TEXT NOT NULL, url TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS address_events (
+            id INTEGER PRIMARY KEY, actor TEXT NOT NULL, changed_at INTEGER NOT NULL,
+            old_port INTEGER NOT NULL, new_port INTEGER NOT NULL
+        );",
+    )
+    .map_err(sql_err)?;
+    let (key, fingerprint) = request;
+    let previous: Option<(String, String)> = tx
+        .query_row(
+            "SELECT fingerprint, url FROM address_requests WHERE request_key = ?1",
+            [key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    if let Some((saved_fingerprint, url)) = previous {
+        return Ok((saved_fingerprint == fingerprint).then_some(url));
+    }
+    let (url, change, write) = prepare()?;
+    tx.execute(
+        "INSERT INTO address_requests VALUES (?1, ?2, ?3)",
+        params![key, fingerprint, url],
+    )
+    .map_err(sql_err)?;
+    if let Some((old, new)) = change {
+        tx.execute(
+            "INSERT INTO address_events (actor, changed_at, old_port, new_port)
+             VALUES ('local-ui', ?1, ?2, ?3)",
+            params![when, old, new],
+        )
+        .map_err(sql_err)?;
+    }
+    write()?;
+    tx.commit().map_err(sql_err)?;
+    Ok(Some(url))
+}
+
+/// One address audit entry: actor, timestamp, old port and new port.
+pub type AddressEvent = (String, i64, u16, u16);
+
+/// Inspect the local owner's address audit entries in insertion order.
+///
+/// # Errors
+/// Returns a store error when the audit entries cannot be read.
+#[doc(hidden)]
+pub fn read_address_events(path: &Path) -> Result<Vec<AddressEvent>, StoreError> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(sql_err)?;
+    let mut statement = conn
+        .prepare("SELECT actor, changed_at, old_port, new_port FROM address_events ORDER BY id")
+        .map_err(sql_err)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .map_err(sql_err)?;
+    rows.collect::<Result<_, _>>().map_err(sql_err)
+}

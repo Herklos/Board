@@ -167,9 +167,9 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
             let code = hboard::hook::run(action, &harness).await;
             std::process::exit(code);
         }
-        Commands::Init => {
+        Commands::Init { port } => {
             hboard::first_run::ensure_project_cwd();
-            cmd_init()?;
+            cmd_init(port)?;
         }
         Commands::Validate => {
             hboard::first_run::ensure_project_cwd();
@@ -958,10 +958,16 @@ fn tail_file(path: &std::path::Path, n: usize) -> String {
     lines.get(from..).unwrap_or(&[]).join("\n")
 }
 
-fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
+fn cmd_init(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
     // S2: the example tree is embedded in the binary (build.rs), so an
     // installed hboard works with no source tree. Never overwrites.
-    for created in hboard::up::init_missing()? {
+    let (created, daemon_exists) = hboard::up::init_with_port(port)?;
+    if daemon_exists {
+        stdout_println(format_args!(
+            "daemon.yaml already exists. To change the port, use PATCH /v1/settings/address as the local owner, then run hboard restart."
+        ));
+    }
+    for created in created {
         if created == ".hboard/" {
             stdout_println(format_args!("Created .hboard/ from examples"));
         } else {

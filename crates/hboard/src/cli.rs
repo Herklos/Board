@@ -142,7 +142,11 @@ pub enum Commands {
         harness: String,
     },
     /// Create .hboard/ in the current repo with examples.
-    Init,
+    Init {
+        /// TCP port to save in daemon.yaml.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
+        port: Option<u16>,
+    },
     /// Validate .hboard/ configuration.
     Validate,
     /// Manage role tokens. When a daemon answers, these call its owner
