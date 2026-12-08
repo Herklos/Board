@@ -485,6 +485,8 @@ uninstall() {
     else
         rm -f "${remove_paths[@]+${remove_paths[@]}}"
     fi
+    # The manifest directory belongs to hboard. Remove it only when empty.
+    rmdir "$(dirname "$manifest")" 2>/dev/null || true
 }
 
 install_or_update() {

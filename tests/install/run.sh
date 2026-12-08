@@ -386,8 +386,8 @@ rm -rf "$daemon"
 run install --version 2.0.0
 [[ -e "$bin/hboard" && ! -e "$daemon" ]]
 run uninstall --purge --yes
-[[ ! -e "$daemon" && ! -e "$bin/hboard" && ! -e "$manifest" ]]
-pass 'purge succeeds when there is no daemon home'
+[[ ! -e "$daemon" && ! -e "$bin/hboard" && ! -e "$manifest" && ! -e "$(dirname "$manifest")" ]]
+pass 'purge succeeds when there is no daemon home and leaves no empty manifest directory'
 
 cat "$installer" | "$runner" -s -- install --version 2.0.0 > "$work/output" 2>&1
 version_is "$bin/hboard" hboard 2.0.0
