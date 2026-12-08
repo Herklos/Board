@@ -18,13 +18,13 @@ teams:
     workflows: [spec-change]
 roles:
   - name: planner
-    description: "Drafts specifications and plans for implementation."
+    description: "Turns a request into one-line, testable spec rows and a short plan; never approves its own work."
     recommended: true
   - name: builder
-    description: "Implements approved work and reports test evidence."
+    description: "Implements one approved task in its own worktree, proves it with the project's check, and submits the exact commit."
     recommended: true
   - name: reviewer
-    description: "Independently checks the implementation and reproduces its evidence."
+    description: "Re-runs the check in a clean checkout, reads the diff against each clause of the bar, and critiques spec rows before approval."
     recommended: true
 parameters:
   - name: check
