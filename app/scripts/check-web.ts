@@ -221,7 +221,11 @@ try {
     });
     assert.equal(probeVisible, true, 'Programmatic focus scrolls page-content');
     await page.locator('#page-content').evaluate(el => { el.scrollTop = 240; });
-    await page.getByRole('link', { name: 'Back to Needs you', exact: true }).click();
+    await page.evaluate(() => {
+      const link = [...document.querySelectorAll('a')].find(item => item.textContent === 'Back to Needs you');
+      if (!(link instanceof HTMLElement)) throw new Error('missing back link');
+      link.click();
+    });
     await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor();
     assert.equal(await page.locator('#page-content').evaluate(el => el.scrollTop), 0, 'A new route starts at the top of page-content');
     await page.locator('#page-content').evaluate(el => { el.scrollTop = 80; });

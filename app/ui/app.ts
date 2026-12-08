@@ -31,13 +31,13 @@ const errorMessage = (error: ApiError) => {
 const polls = new Map<string, PollState>();
 let saving = { fingerprint: '', label: '' };
 let addressSaving = { fingerprint: '', label: '' };
-const scrollSpots = new Map<string, { content: number; windowY: number }>();
-let scrollUrl = '';
+const scrollSpots = new Map<string, number>();
 type ScrollNode = {
   scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
   contains: (node: unknown) => boolean;
   scrollIntoView: (options: { block: string; inline: string }) => void;
-  setAttribute: (name: string, value: string) => void;
 };
 const browser = globalThis as {
   document?: {
@@ -46,146 +46,61 @@ const browser = globalThis as {
   };
   location?: { pathname: string; search: string };
   history?: {
-    state?: unknown;
-    scrollRestoration?: string;
     pushState: (data: unknown, unused: string, url?: string | URL | null) => void;
     replaceState: (data: unknown, unused: string, url?: string | URL | null) => void;
   };
   window?: {
-    scrollY: number;
-    scrollTo: (x: number, y: number) => void;
-    addEventListener: (type: string, listener: (event: { state?: unknown }) => void, capture?: boolean) => void;
+    addEventListener: (type: string, listener: () => void) => void;
   };
-  performance?: { now: () => number };
-  queueMicrotask?: (callback: () => void) => void;
   requestAnimationFrame?: (callback: () => void) => number;
-  cancelAnimationFrame?: (handle: number) => void;
 };
-if (browser.document && browser.location && browser.history && browser.window && browser.queueMicrotask) {
+if (browser.document && browser.location && browser.history && browser.window && browser.requestAnimationFrame) {
   const document = browser.document;
   const location = browser.location;
   const history = browser.history;
-  const view = browser.window;
-  const later = browser.queueMicrotask;
-  history.scrollRestoration = 'manual';
+  const frame = browser.requestAnimationFrame;
   const here = () => location.pathname + location.search;
-  scrollUrl = here();
-  // A navigation click scrolls its target into view in the same turn. That scroll
-  // must not replace the position the reader had already settled on.
-  let committedTop = 0;
-  let committedY = 0;
-  let pendingTop = 0;
-  let pendingY = 0;
-  let clicked = false;
-  let restoring = 0;
-  let frozenUntil = 0;
-  let previousTop = 0;
-  let changedAt = 0;
-  let settleQueued = false;
   const scroller = () => document.getElementById('page-content');
-  const writeSpot = (key: string) => {
-    scrollSpots.set(key, { content: committedTop, windowY: committedY });
-  };
-  const settle = () => {
-    settleQueued = false;
-    if (!clicked) {
-      committedTop = pendingTop;
-      committedY = pendingY;
-      writeSpot(here());
-    }
-    clicked = false;
-  };
-  const place = (restore: boolean) => {
+  let queued = false;
+  let popped = false;
+  const remember = () => {
+    queued = false;
     const content = scroller();
-    const key = here();
-    if (restore) {
-      const saved = scrollSpots.get(key);
-      if (content && saved) {
-        content.scrollTop = saved.content;
-        committedTop = saved.content;
-      }
-      if (saved) {
-        view.scrollTo(0, saved.windowY);
-        committedY = saved.windowY;
-      }
-    } else if (key !== scrollUrl) {
-      if (content) content.scrollTop = 0;
-      view.scrollTo(0, 0);
-      committedTop = 0;
-      committedY = 0;
-    }
-    scrollUrl = key;
+    if (content) scrollSpots.set(here(), content.scrollTop);
   };
-  const push = history.pushState.bind(history);
-  const replace = history.replaceState.bind(history);
-  history.pushState = (data, unused, url) => {
-    clicked = true;
-    writeSpot(scrollUrl);
-    push(data, unused, url);
-    later(() => place(false));
-  };
-  history.replaceState = (data, unused, url) => {
-    replace(data, unused, url);
-  };
-  document.addEventListener('scroll', () => {
-    const content = scroller();
-    if (!content) return;
-    pendingTop = content.scrollTop;
-    pendingY = view.scrollY;
-    if (!settleQueued) {
-      settleQueued = true;
-      later(settle);
-    }
-  }, true);
-  const now = () => browser.performance?.now() ?? 0;
-  const freeze = () => { frozenUntil = now() + 400; };
-  const watch = () => {
-    if (!clicked && restoring === 0 && now() >= frozenUntil) {
+  const restore = () => {
+    const wanted = scrollSpots.get(here());
+    if (wanted === undefined) return;
+    let frames = 0;
+    const step = () => {
       const content = scroller();
-      if (content && content.scrollTop !== committedTop) {
-        previousTop = committedTop;
-        committedTop = content.scrollTop;
-        committedY = view.scrollY;
-        changedAt = now();
-        writeSpot(here());
-      }
-    }
-    browser.requestAnimationFrame?.(watch);
+      if (!content) return;
+      content.scrollTop = wanted;
+      frames += 1;
+      if (frames < 30 && content.scrollHeight - content.clientHeight < wanted) frame(step);
+    };
+    frame(step);
   };
-  browser.requestAnimationFrame?.(watch);
-  document.addEventListener('click', () => {
-    clicked = true;
-    freeze();
-    if (now() - changedAt < 700) committedTop = previousTop;
-    writeSpot(here());
-    const state = history.state;
-    if (state !== null && typeof state === 'object') {
-      replace({ ...state, hboardScroll: committedTop }, '');
+  document.addEventListener('scroll', event => {
+    const content = scroller();
+    if (!content || (event.target !== content && !content.contains(event.target))) return;
+    if (!queued) {
+      queued = true;
+      frame(remember);
     }
   }, true);
-  view.addEventListener('popstate', event => {
-    clicked = true;
-    freeze();
-    const state = event.state;
-    if (state !== null && typeof state === 'object' && 'hboardScroll' in state && typeof state.hboardScroll === 'number') {
-      scrollSpots.set(here(), { content: state.hboardScroll, windowY: view.scrollY });
-      committedTop = state.hboardScroll;
-    }
-    const restore = () => {
-      restoring++;
-      place(true);
-      later(() => { restoring--; });
-    };
+  const push = history.pushState.bind(history);
+  history.pushState = (data, unused, url) => {
+    const back = popped;
+    popped = false;
+    push(data, unused, url);
+    const content = scroller();
+    if (back) restore();
+    else if (content) content.scrollTop = 0;
+  };
+  browser.window.addEventListener('popstate', () => {
+    popped = true;
     restore();
-    later(restore);
-    browser.requestAnimationFrame?.(() => {
-      restore();
-      browser.requestAnimationFrame?.(restore);
-    });
-    const delay = (globalThis as { setTimeout?: (callback: () => void, ms: number) => number }).setTimeout;
-    delay?.(restore, 0);
-    delay?.(restore, 50);
-    delay?.(restore, 150);
   });
   document.addEventListener('focusin', event => {
     const target = event.target;
