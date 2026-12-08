@@ -2441,8 +2441,9 @@ order. The same idempotency key returns that response again.
 `fields.tags` is a list of strings on every kind. A write trims, lowercases,
 drops duplicates, and sorts. Each label is 1 to 32 characters from
 `a-z`, `0-9`, `-`, `_`, `/`, and `:`, and a record holds at most 12. The
-same key still selects product documents. `record_tags` is migration 22,
-filled from existing labels and refreshed when `fields_json` changes. One
+same key selects product documents. Migration 22 creates `record_tags`.
+Migration 23 drops the old triggers and rebuilds the index with the same Rust
+normalization used when records are written. One
 `tag` parameter filters the board, roadmap, needs-you, the aggregate inbox,
 and documents, and combines with `domain` by intersection. An unknown label
 is an empty list. A repeated parameter or a comma is `invalid_tag_filter`.

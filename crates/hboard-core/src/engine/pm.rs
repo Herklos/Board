@@ -553,6 +553,12 @@ fn tag_chars_ok(tag: &str) -> bool {
         })
 }
 
+/// Normalize label text consistently for historical and new records.
+#[must_use]
+pub fn normalize_tag_text(text: &str) -> String {
+    text.trim().to_ascii_lowercase()
+}
+
 /// Normalize one tag list: trim, lowercase, dedupe, lexical order.
 ///
 /// # Errors
@@ -567,7 +573,7 @@ pub fn normalize_tags(raw: &Value) -> Result<Vec<String>, PmFailure> {
         let Some(text) = item.as_str() else {
             return Err(invalid_tag(&item.to_string()));
         };
-        let tag = text.trim().to_ascii_lowercase();
+        let tag = normalize_tag_text(text);
         if !tag_chars_ok(&tag) {
             return Err(invalid_tag(text));
         }
@@ -617,7 +623,7 @@ pub fn stored_tags(fields_json: &str) -> Vec<String> {
         let Some(text) = item.as_str() else {
             continue;
         };
-        let tag = text.trim().to_ascii_lowercase();
+        let tag = normalize_tag_text(text);
         if tag.is_empty() || out.iter().any(|kept: &String| kept == &tag) {
             continue;
         }

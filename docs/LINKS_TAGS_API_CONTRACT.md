@@ -80,10 +80,11 @@ lowercases, drops duplicates, and sorts. A label is 1 to 32 characters from
 is HTTP 409 `invalid_tag`, and `error.key` is the label that failed. Product
 documents keep this same key; selection still compares the stored strings.
 
-SQLite migration 22 adds `record_tags(project, record_id, tag)` and an index
-on `(project, tag)`. Existing labels are copied in, lowercased and trimmed.
-Inserts and `fields_json` updates refresh the index. Export NDJSON carries the
-labels inside `fields_json`; importing those rows rebuilds the index.
+SQLite migration 22 adds `record_tags(project, record_id, tag)` and the
+index on `(project, tag)`. Migration 23 rebuilds the index safely from
+historical arrays and removes the old triggers. Record writes use the same
+Rust normalization as the rebuild. The index includes only nonempty strings
+from arrays. Export NDJSON carries the labels inside `fields_json`.
 
 Board and roadmap cursors carry the project, domain, and tag of the original
 request. Using a cursor with different filters returns `invalid_cursor`.
