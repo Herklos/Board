@@ -109,6 +109,7 @@ shape Labels
   linksShipsIn: string
   linksInforms: string
   linksNotFound: string
+  linksNone: string
   linksSearch: string
   linksCreateNow: string
   linksNewTitle: string
@@ -2125,7 +2126,7 @@ component RecordView
               column class=Card padding=20 gap=8 min-width=0 testId="record-links"
                 text labels.linksSection role="heading" aria-level=2 font-size=16 font-weight=600
                 if data.linkGroups.length == 0
-                  text "No links yet." color="muted"
+                  text labels.linksNone color="muted"
                 for group in data.linkGroups key=group.type
                   column gap=4
                     text group.label font-weight=600

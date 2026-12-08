@@ -135,6 +135,7 @@ export const strings = {
   linksShipsIn: 'Ships in',
   linksInforms: 'Informs',
   linksNotFound: 'Not found',
+  linksNone: 'No links yet.',
   linksSearch: 'Search by title',
   linksCreateNow: 'Create it now',
   linksNewTitle: 'New record title',

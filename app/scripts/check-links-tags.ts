@@ -131,7 +131,15 @@ await withWorld('links-tags', async world => {
     await page.getByTestId('add-dependency').click();
     await page.getByTestId('links-status').waitFor();
     assert.match(await page.getByTestId('links-status').innerText(), /cycle|closes/i);
-    assert(patches.some(body => body.includes('"links"') && !body.includes('"tags"')), patches.join('\n'));
+    assert(patches.some(body => {
+      const parsed = JSON.parse(body) as { tags?: unknown; links?: { type?: string; target?: string; new?: { title?: string; kind?: string; criterion?: string } }[] };
+      return !('tags' in parsed) && Array.isArray(parsed.links) && parsed.links.every(link => {
+        const keys = Object.keys(link).sort();
+        const contractKeys = keys.join(',') === 'target,type'
+          || (keys.join(',') === 'new,type' && link.new && Object.keys(link.new).sort().join(',') === 'criterion,kind,title');
+        return contractKeys;
+      });
+    }), patches.join('\n'));
     await page.getByTestId('dependency-target').fill(settledId);
     await page.getByTestId('add-dependency').click();
     await page.getByTestId('links-status').waitFor();

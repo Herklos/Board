@@ -72,8 +72,9 @@ function decorateGroups<T extends { id: string }>(groups: { status: string; labe
 }
 
 const linkLabels: Record<string, string> = {
-  depends_on: 'Depends on', blocks: 'Blocks', related_to: 'Related to', part_of: 'Part of',
-  targets: 'Targets', ships_in: 'Ships in', informs: 'Informs',
+  depends_on: strings.linksDependsOn, blocks: strings.linksBlocks, related_to: strings.linksRelatedTo,
+  part_of: strings.linksPartOf, targets: strings.linksTargets, ships_in: strings.linksShipsIn,
+  informs: strings.linksInforms,
 };
 
 function presentLinks(record: BoardRecord) {
@@ -91,7 +92,7 @@ function presentLinks(record: BoardRecord) {
     const group = groups.get(type) ?? { type, label: linkLabels[type] ?? type, rows: [] };
     group.rows.push({
       id: `${type}-${index}`,
-      title: missing ? `Not found: ${target}` : title,
+      title: missing ? `${strings.linksNotFound}: ${target}` : title,
       status: missing ? '' : status,
       missing,
       target,
@@ -320,7 +321,8 @@ const sources: Sources = {
     const labels = String(tags ?? '').split('\n').map(tag => tag.trim().toLowerCase()).filter(Boolean);
     const bad = labels.find(tag => tag.length > 32 || !tagPattern.test(tag));
     const body: JsonObject = {};
-    let outgoing: { type: string; target: string; title: string }[] = [];
+    let outgoing: { type: string; target: string }[] = [];
+    let named: { title?: string }[] = [];
     if (mode === 'tags') {
       if (bad) {
         return { ok: false, rule: `The tag “${bad}” is not valid.`, next: 'Use 1 to 32 characters from a-z, 0-9, hyphen, underscore, slash, and colon.', unauthorized: false, recordId: id, created: '' };
@@ -334,8 +336,9 @@ const sources: Sources = {
       outgoing = (Array.isArray((current.data.record as BoardRecord & { links?: unknown }).links)
         ? ((current.data.record as BoardRecord & { links?: unknown[] }).links ?? [])
         : []).map(asObject).filter(link => link.direction !== 'in' && link.type !== 'blocks' && typeof link.target === 'string')
-        .map(link => ({ type: String(link.type), target: String(link.target), title: String(link.target) }));
-      outgoing.push({ type: 'depends_on', target: target.trim(), title: target.trim() });
+        .map(link => ({ type: String(link.type), target: String(link.target) }));
+      outgoing.push({ type: 'depends_on', target: target.trim() });
+      named = outgoing.map(link => ({ title: link.target }));
       body.links = outgoing;
     } else {
       return { ok: false, rule: 'Nothing to save.', next: 'Change tags or add a dependency first.', unauthorized: false, recordId: id, created: '' };
@@ -347,7 +350,7 @@ const sources: Sources = {
     });
     return reply.ok
       ? { ok: true, rule: '', next: '', unauthorized: false, recordId: id, created: '' }
-      : { ok: false, ...linkFailure(reply.error, outgoing), unauthorized: requiresSignIn(reply.error), recordId: id, created: '' };
+      : { ok: false, ...linkFailure(reply.error, named), unauthorized: requiresSignIn(reply.error), recordId: id, created: '' };
   },
   roadmapView: async ([project, domain, tag]) => {
     if (!project) {
