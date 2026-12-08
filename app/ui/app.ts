@@ -37,6 +37,7 @@ type ScrollNode = {
   scrollTop: number;
   contains: (node: unknown) => boolean;
   scrollIntoView: (options: { block: string; inline: string }) => void;
+  setAttribute: (name: string, value: string) => void;
 };
 const browser = globalThis as {
   document?: {
@@ -45,16 +46,20 @@ const browser = globalThis as {
   };
   location?: { pathname: string; search: string };
   history?: {
+    state?: unknown;
+    scrollRestoration?: string;
     pushState: (data: unknown, unused: string, url?: string | URL | null) => void;
     replaceState: (data: unknown, unused: string, url?: string | URL | null) => void;
   };
   window?: {
     scrollY: number;
     scrollTo: (x: number, y: number) => void;
-    addEventListener: (type: string, listener: () => void) => void;
+    addEventListener: (type: string, listener: (event: { state?: unknown }) => void, capture?: boolean) => void;
   };
+  performance?: { now: () => number };
   queueMicrotask?: (callback: () => void) => void;
   requestAnimationFrame?: (callback: () => void) => number;
+  cancelAnimationFrame?: (handle: number) => void;
 };
 if (browser.document && browser.location && browser.history && browser.window && browser.queueMicrotask) {
   const document = browser.document;
@@ -62,27 +67,58 @@ if (browser.document && browser.location && browser.history && browser.window &&
   const history = browser.history;
   const view = browser.window;
   const later = browser.queueMicrotask;
+  history.scrollRestoration = 'manual';
   const here = () => location.pathname + location.search;
   scrollUrl = here();
+  // A navigation click scrolls its target into view in the same turn. That scroll
+  // must not replace the position the reader had already settled on.
+  let committedTop = 0;
+  let committedY = 0;
+  let pendingTop = 0;
+  let pendingY = 0;
+  let clicked = false;
+  let restoring = 0;
+  let frozenUntil = 0;
+  let settleQueued = false;
   const scroller = () => document.getElementById('page-content');
+  const writeSpot = (key: string) => {
+    scrollSpots.set(key, { content: committedTop, windowY: committedY });
+  };
+  const settle = () => {
+    settleQueued = false;
+    if (!clicked) {
+      committedTop = pendingTop;
+      committedY = pendingY;
+      writeSpot(here());
+    }
+    clicked = false;
+  };
   const place = (restore: boolean) => {
     const content = scroller();
     const key = here();
     if (restore) {
       const saved = scrollSpots.get(key);
-      if (content && saved) content.scrollTop = saved.content;
-      if (saved) view.scrollTo(0, saved.windowY);
+      if (content && saved) {
+        content.scrollTop = saved.content;
+        committedTop = saved.content;
+      }
+      if (saved) {
+        view.scrollTo(0, saved.windowY);
+        committedY = saved.windowY;
+      }
     } else if (key !== scrollUrl) {
       if (content) content.scrollTop = 0;
       view.scrollTo(0, 0);
+      committedTop = 0;
+      committedY = 0;
     }
     scrollUrl = key;
   };
   const push = history.pushState.bind(history);
   const replace = history.replaceState.bind(history);
   history.pushState = (data, unused, url) => {
-    const content = scroller();
-    if (content) scrollSpots.set(scrollUrl, { content: content.scrollTop, windowY: view.scrollY });
+    clicked = true;
+    writeSpot(scrollUrl);
     push(data, unused, url);
     later(() => place(false));
   };
@@ -90,17 +126,53 @@ if (browser.document && browser.location && browser.history && browser.window &&
     replace(data, unused, url);
     later(() => place(false));
   };
-  const remember = () => {
+  document.addEventListener('scroll', () => {
     const content = scroller();
     if (!content) return;
-    const key = here();
-    scrollSpots.set(key, { content: content.scrollTop, windowY: view.scrollY });
+    pendingTop = content.scrollTop;
+    pendingY = view.scrollY;
+    if (!settleQueued) {
+      settleQueued = true;
+      later(settle);
+    }
+  }, true);
+  const now = () => browser.performance?.now() ?? 0;
+  const freeze = () => { frozenUntil = now() + 400; };
+  const watch = () => {
+    if (!clicked && restoring === 0 && now() >= frozenUntil) {
+      const content = scroller();
+      if (content) {
+        committedTop = content.scrollTop;
+        committedY = view.scrollY;
+        writeSpot(here());
+      }
+    }
+    browser.requestAnimationFrame?.(watch);
   };
-  document.addEventListener('click', remember, true);
-  document.addEventListener('scroll', remember, true);
-  view.addEventListener('popstate', () => {
-    // The route render replaces #page-content after popstate. Restore again on the next frames.
-    const restore = () => place(true);
+  browser.requestAnimationFrame?.(watch);
+  document.addEventListener('click', () => {
+    clicked = true;
+    freeze();
+    writeSpot(here());
+    const state = history.state;
+    if (state !== null && typeof state === 'object') {
+      replace({ ...state, hboardScroll: committedTop }, '');
+    }
+  }, true);
+  view.addEventListener('popstate', event => {
+    clicked = true;
+    freeze();
+    const state = event.state;
+    if (state !== null && typeof state === 'object' && 'hboardScroll' in state && typeof state.hboardScroll === 'number') {
+      scrollSpots.set(here(), { content: state.hboardScroll, windowY: view.scrollY });
+      committedTop = state.hboardScroll;
+    }
+    const restore = () => {
+      restoring++;
+      place(true);
+      later(() => { restoring--; });
+    };
+    restore();
     later(restore);
     browser.requestAnimationFrame?.(() => {
       restore();
@@ -116,7 +188,9 @@ if (browser.document && browser.location && browser.history && browser.window &&
     const content = scroller();
     if (!content) return;
     if (target === content) {
-      content.scrollTop = 0;
+      const from = 'relatedTarget' in event ? event.relatedTarget : null;
+      const label = from !== null && typeof from === 'object' && 'textContent' in from ? from.textContent : '';
+      if (label === 'Skip to content') content.scrollTop = 0;
       return;
     }
     if (!content.contains(target)) return;

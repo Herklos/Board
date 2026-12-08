@@ -227,8 +227,12 @@ try {
     await page.locator('#page-content').evaluate(el => { el.scrollTop = 80; });
     await page.goBack();
     await page.waitForURL(url => url.pathname === '/app/nosuchpage');
-    const restored = await page.locator('#page-content').evaluate(el => el.scrollTop);
-    console.log('back scroll ' + restored + ' (warning: expected 240; not a failing check)');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+    const restored = await page.evaluate(() => ({
+      top: document.getElementById('page-content')?.scrollTop ?? -1,
+      restoration: history.scrollRestoration,
+    }));
+    assert.equal(restored.top, 240, 'Back restores the page-content position ' + JSON.stringify(restored));
     await page.goForward();
     await page.waitForURL(url => url.pathname === '/app/' || url.pathname === '/app');
     await page.locator('[data-testid="live-status"][aria-label="Live"]').waitFor();
