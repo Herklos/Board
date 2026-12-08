@@ -14,6 +14,7 @@ use hboard_core::store::Store;
 use hboard_sqlite::SqliteStore;
 use serde_json::{json, Value};
 use std::fs;
+use std::net::IpAddr;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -192,6 +193,9 @@ fn list_preview_and_unknown_project() {
         .find(|item| field(item, "id") == "code")
         .unwrap();
     assert_eq!(field(template, "title"), "Code");
+    for item in field(&body, "templates").as_array().unwrap() {
+        assert_ne!(field(item, "title").as_str().unwrap_or(""), "");
+    }
     assert_eq!(field(template, "activated"), false);
     let suggested = field(template, "parameters")
         .as_array()
@@ -314,6 +318,17 @@ fn refusals_idempotency_and_errors() {
     .unwrap();
     assert_eq!(missing_key.status(), 400);
     assert_eq!(code(&missing_key.json().unwrap()), "bad_idempotency_key");
+    let blank_key = owner(
+        &daemon,
+        reqwest::Method::POST,
+        "/v1/domain-templates/code/activate?project=alpha",
+    )
+    .header("Idempotency-Key", "   ")
+    .json(&body)
+    .send()
+    .unwrap();
+    assert_eq!(blank_key.status(), 400);
+    assert_eq!(code(&blank_key.json().unwrap()), "bad_idempotency_key");
 
     let missing_param = owner(
         &daemon,
@@ -663,6 +678,163 @@ fn concurrent_activations_see_each_other() {
     let domains = fs::read_to_string(repo.join(".hboard/domains.yaml")).unwrap();
     assert!(domains.contains("code"));
     assert!(domains.contains("product"));
+}
+
+#[test]
+fn absolute_config_dir_conflicts_stay_inside_the_project() {
+    let root = scratch("abs");
+    let repo = root.join("repo");
+    let outside = root.join("outside");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    write_daemon(
+        &root,
+        &project_yaml(
+            "alpha",
+            &repo,
+            &root.join(".hboard/alpha.db"),
+            Some(outside.to_str().unwrap()),
+        ),
+    );
+    let daemon = spawn(root);
+    let body = json!({"roles": "all", "params": {"check": "cargo test"}});
+    let first = owner(
+        &daemon,
+        reqwest::Method::POST,
+        "/v1/domain-templates/code/activate?project=alpha",
+    )
+    .header("Idempotency-Key", "abs-1")
+    .json(&body)
+    .send()
+    .unwrap();
+    let first_status = first.status();
+    let first_text = first.text().unwrap();
+    assert_eq!(first_status, 200, "{first_text}");
+    assert!(
+        !first_text.contains(outside.to_str().unwrap()),
+        "{first_text}"
+    );
+    let second = owner(
+        &daemon,
+        reqwest::Method::POST,
+        "/v1/domain-templates/code/preview?project=alpha",
+    )
+    .json(&body)
+    .send()
+    .unwrap();
+    let second_status = second.status();
+    let second_text = second.text().unwrap();
+    assert_eq!(second_status, 200, "{second_text}");
+    assert!(
+        !second_text.contains(outside.to_str().unwrap()),
+        "{second_text}"
+    );
+    assert!(!repo.join(".hboard").exists());
+}
+
+#[test]
+fn refused_peer_cannot_activate() {
+    let lan = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    lan.connect("192.0.2.1:80").unwrap();
+    let IpAddr::V4(lan) = lan.local_addr().unwrap().ip() else {
+        panic!("no IPv4 route");
+    };
+    assert!(!lan.is_loopback());
+    let root = scratch("peer");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(root.join(".hboard")).unwrap();
+    fs::write(
+        root.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 0.0.0.0:0\nlisten_all_interfaces: true\nprojects:\n{}",
+            project_yaml("alpha", &repo, &root.join(".hboard/alpha.db"), None)
+        ),
+    )
+    .unwrap();
+    let daemon = spawn(root);
+    let port = daemon.base.rsplit(':').next().unwrap();
+    let response = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .local_address(IpAddr::V4(lan))
+        .build()
+        .unwrap()
+        .post(format!(
+            "http://{lan}:{port}/v1/domain-templates/code/activate?project=alpha"
+        ))
+        .header("Cookie", format!("hboard_ui={}", daemon.secret))
+        .header("Idempotency-Key", "peer")
+        .json(&json!({"roles": "none", "params": {}}))
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    assert_eq!(code(&response.json().unwrap()), "source_not_allowed");
+}
+
+#[cfg(feature = "failpoints")]
+#[test]
+fn same_key_after_commit_crash_replays_the_stored_response() {
+    use std::os::unix::process::ExitStatusExt;
+    let root = scratch("crash");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    write_daemon(
+        &root,
+        &project_yaml("alpha", &repo, &root.join(".hboard/alpha.db"), None),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .arg("daemon")
+        .env("HOME", &root)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env("HBOARD_FAILPOINT", "domain_template_replay_committed")
+        .env("RUST_LOG", "off")
+        .current_dir(&repo)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let base = format!(
+        "http://{}",
+        line.trim()
+            .strip_prefix("listening on ")
+            .unwrap_or_else(|| panic!("{line:?}"))
+    );
+    let secret = fs::read_to_string(root.join(".hboard/ui-secret"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let crashed = client()
+        .post(format!(
+            "{base}/v1/domain-templates/code/activate?project=alpha"
+        ))
+        .header("Cookie", format!("hboard_ui={secret}"))
+        .header("Origin", &base)
+        .header("Idempotency-Key", "crash-key")
+        .json(&json!({"roles": "all", "params": {"check": "cargo test"}}))
+        .send();
+    assert!(crashed.is_err());
+    let status = child.wait().unwrap();
+    assert_eq!(status.signal(), Some(6));
+    assert!(repo.join(".hboard/domains.yaml").is_file());
+    let daemon = spawn(root);
+    let replay = owner(
+        &daemon,
+        reqwest::Method::POST,
+        "/v1/domain-templates/code/activate?project=alpha",
+    )
+    .header("Idempotency-Key", "crash-key")
+    .json(&json!({"roles": "all", "params": {"check": "cargo test"}}))
+    .send()
+    .unwrap();
+    let status = replay.status();
+    let replay: Value = replay.json().unwrap();
+    assert_eq!(status, 200, "{replay}");
+    assert_eq!(field(&replay, "restart_required"), true);
+    assert_eq!(field(&replay, "ok"), true);
 }
 
 fn copy_dir(from: &Path, to: &Path) {

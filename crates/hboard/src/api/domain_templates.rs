@@ -214,6 +214,12 @@ fn mutate(
         (&request_hash, &fingerprint),
         || prepare_mutation(state, project, id, &body, activating),
     );
+    // The replay row is committed inside `apply_address_change` after the
+    // filesystem callback returns. A crash here is after that commit and
+    // before the response is written.
+    if result.is_ok() {
+        hboard_core::failpoint!("domain_template_replay_committed");
+    }
     match result {
         Ok(Some(saved)) => {
             let parsed = serde_json::from_str::<Value>(&saved).unwrap_or(Value::Null);
@@ -244,13 +250,72 @@ fn prepare_mutation(
     activating: bool,
 ) -> Result<hboard_sqlite::settings::PreparedAddressChange<impl FnOnce() -> Result<(), Fail>>, Fail>
 {
-    let payload = if activating {
-        apply_activation(state, project, id, body)?
+    let (text, job) = if activating {
+        let request = request_of(id, body).map_err(Fail::Http)?;
+        let payload = activation_payload(state, project, &request)?;
+        (
+            payload.to_string(),
+            Edit::Activate {
+                repo: repo_of(project),
+                board: board_of(project),
+                library: library(state).map(Path::to_path_buf),
+                request: clone_activation(&request),
+            },
+        )
     } else {
-        apply_removal(state, project, id)?
+        let payload = removal_payload(project, id)?;
+        (
+            payload.to_string(),
+            Edit::Remove {
+                board: board_of(project),
+                name: id.to_owned(),
+            },
+        )
     };
-    let text = payload.to_string();
-    Ok((text, None, || Ok(())))
+    Ok((text, None, move || job.apply()))
+}
+
+enum Edit {
+    Activate {
+        repo: PathBuf,
+        board: PathBuf,
+        library: Option<PathBuf>,
+        request: crate::domain_templates::Activation,
+    },
+    Remove {
+        board: PathBuf,
+        name: String,
+    },
+}
+
+impl Edit {
+    fn apply(self) -> Result<(), Fail> {
+        match self {
+            Self::Activate {
+                repo,
+                board,
+                library,
+                request,
+            } => {
+                crate::domain_templates::activate_with(&repo, &board, library.as_deref(), &request)
+                    .map(|_| ())
+                    .map_err(|err| Fail::Http(stop_mapped(&err)))
+            }
+            Self::Remove { board, name } => crate::domain_templates::remove_at(&board, &name, &[])
+                .map(|_| ())
+                .map_err(|err| Fail::Http(stop_mapped(&err))),
+        }
+    }
+}
+
+fn clone_activation(
+    request: &crate::domain_templates::Activation,
+) -> crate::domain_templates::Activation {
+    crate::domain_templates::Activation {
+        domain: request.domain.clone(),
+        roles: request.roles.clone(),
+        params: request.params.clone(),
+    }
 }
 
 fn write_gate<'a>(
@@ -307,15 +372,15 @@ fn idempotency_key(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .filter(|value| !value.trim().is_empty() && value.len() <= 128)
 }
 
 fn catalogue(state: &ApiState, project: &ProjectConfig) -> Result<Value, Box<Response>> {
     let names = crate::domain_templates::template_names()
-        .map_err(|_redacted| stop(StatusCode::UNPROCESSABLE_ENTITY, "unknown_template"))?;
+        .map_err(|_redacted| stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))?;
     let board = board_of(project);
     let listed = crate::domain_templates::list_text_at(&board, library(state))
-        .map_err(|_redacted| stop(StatusCode::UNPROCESSABLE_ENTITY, "unknown_template"))?;
+        .map_err(|_redacted| stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))?;
     let mut templates = Vec::new();
     for name in names {
         let doc = TEMPLATE_DOCS
@@ -519,21 +584,42 @@ fn plan_on_copy(
     plan.map_err(|err| stop_mapped(&err))
 }
 
-fn apply_activation(
+fn activation_payload(
     state: &ApiState,
     project: &ProjectConfig,
-    id: &str,
-    body: &Value,
+    request: &crate::domain_templates::Activation,
 ) -> Result<Value, Fail> {
-    let request = request_of(id, body).map_err(Fail::Http)?;
     let repo = repo_of(project);
     let board = board_of(project);
     let before = snapshot(&board);
-    let report = crate::domain_templates::activate_with(&repo, &board, library(state), &request)
-        .map_err(|err| Fail::Http(stop_mapped(&err)))?;
-    let after = snapshot(&board);
-    let plan = describe_plan(&repo, &board, &before, &after, id, &report);
-    let written = changed_rels(&repo, &board, &before, &after);
+    let scratch_dir = std::env::temp_dir().join(format!(
+        "hboard-activate-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos())
+    ));
+    let _ = std::fs::remove_dir_all(&scratch_dir);
+    if board.is_dir() {
+        copy_tree(&board, &scratch_dir).map_err(|_redacted| {
+            Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
+        })?;
+    }
+    let report =
+        crate::domain_templates::activate_with(&repo, &scratch_dir, library(state), request);
+    let planned = report.map(|mut report| {
+        let from = scratch_dir.display().to_string();
+        let onto = board.display().to_string();
+        for conflict in &mut report.conflicts {
+            *conflict = conflict.replace(&from, &onto);
+        }
+        let after = snapshot(&scratch_dir);
+        let plan = describe_plan(&repo, &board, &before, &after, &request.domain, &report);
+        let written = changed_rels(&repo, &board, &before, &after);
+        (plan, written)
+    });
+    let _ = std::fs::remove_dir_all(&scratch_dir);
+    let (plan, written) = planned.map_err(|err| Fail::Http(stop_mapped(&err)))?;
     Ok(json!({
         "ok": true,
         "restart_required": true,
@@ -551,7 +637,7 @@ fn apply_activation(
     }))
 }
 
-fn apply_removal(_state: &ApiState, project: &ProjectConfig, id: &str) -> Result<Value, Fail> {
+fn removal_payload(project: &ProjectConfig, id: &str) -> Result<Value, Fail> {
     let repo = repo_of(project);
     let board = board_of(project);
     let open =
@@ -570,9 +656,24 @@ fn apply_removal(_state: &ApiState, project: &ProjectConfig, id: &str) -> Result
         )));
     }
     let before = snapshot(&board);
-    let unused = crate::domain_templates::remove_at(&board, id, &[])
-        .map_err(|err| Fail::Http(stop_mapped(&err)))?;
-    let after = snapshot(&board);
+    let scratch_dir = std::env::temp_dir().join(format!(
+        "hboard-remove-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos())
+    ));
+    let _ = std::fs::remove_dir_all(&scratch_dir);
+    if board.is_dir() {
+        copy_tree(&board, &scratch_dir).map_err(|_redacted| {
+            Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
+        })?;
+    }
+    let unused = crate::domain_templates::remove_at(&scratch_dir, id, &[])
+        .map_err(|err| Fail::Http(stop_mapped(&err)));
+    let after = snapshot(&scratch_dir);
+    let _ = std::fs::remove_dir_all(&scratch_dir);
+    let unused = unused?;
     let removed = deleted_rels(&repo, &board, &before, &after);
     let kept = kept_paths(&repo, &board, &unused);
     Ok(json!({
@@ -810,7 +911,8 @@ fn describe_plan(
         }));
     }
     for conflict in &report.conflicts {
-        if let Some(path) = conflict_path(repo, conflict) {
+        let path = conflict_path(repo, board, conflict);
+        if path != "config" {
             writes.push(json!({
                 "path": path,
                 "action": "keep",
@@ -838,7 +940,7 @@ fn describe_plan(
         "roles_kept": roles_kept,
         "workflows_playable": playable,
         "workflows_not_playable": not_playable,
-        "conflicts": report.conflicts.iter().map(|item| conflict_json(repo, item)).collect::<Vec<_>>(),
+        "conflicts": report.conflicts.iter().map(|item| conflict_json(repo, board, item)).collect::<Vec<_>>(),
         "default_domain_becomes": becomes,
     })
 }
@@ -905,22 +1007,31 @@ fn missing_roles(reason: &str) -> Vec<String> {
     names
 }
 
-fn conflict_path(repo: &Path, text: &str) -> Option<String> {
-    let inside = text.split_once('(')?.1.split_once(')')?.0;
+fn conflict_path(repo: &Path, board: &Path, text: &str) -> String {
+    let Some(inside) = text
+        .split_once('(')
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .map(|(path, _)| path)
+    else {
+        return "config".to_owned();
+    };
     let path = Path::new(inside);
-    Some(path.strip_prefix(repo).map_or_else(
-        |_| inside.to_owned(),
-        |rel| rel.to_string_lossy().into_owned(),
-    ))
+    if let Ok(rel) = path.strip_prefix(repo) {
+        return rel.to_string_lossy().replace('\\', "/");
+    }
+    if let Ok(rel) = path.strip_prefix(board) {
+        return rel.to_string_lossy().replace('\\', "/");
+    }
+    "config".to_owned()
 }
 
-fn conflict_json(repo: &Path, text: &str) -> Value {
+fn conflict_json(repo: &Path, board: &Path, text: &str) -> Value {
     let mut words = text.split_whitespace();
     let kind = words.next().unwrap_or("file");
     let name = words.next().unwrap_or("");
     json!({
         "kind": kind,
         "name": name,
-        "path": conflict_path(repo, text).unwrap_or_default(),
+        "path": conflict_path(repo, board, text),
     })
 }
