@@ -2415,6 +2415,8 @@ stays derived from `depends_on` and is still not stored. A link to the same
 record, a repeated target, or a missing target is refused. There is no cycle
 check and no date check for `related_to`.
 
+A reverse write returns `duplicate_link` and keeps the original direction.
+
 ## DN-397 — An unsettled `depends_on` keeps a task out of the queue
 
 A task with `depends_on` is not offered by `claim_next` or counted by

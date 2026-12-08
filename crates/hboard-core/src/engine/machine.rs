@@ -3870,7 +3870,7 @@ impl Engine {
         let links_json = links_value.to_string();
         let links = super::pm::parse_links(&links_json);
         let id = format!("{}#{}", self.config.project, self.uid("rec"));
-        super::pm::reject_related_shape(&id, &links).map_err(|failure| pm_err(&failure))?;
+        super::pm::reject_related_shape(store, &id, &links).map_err(|failure| pm_err(&failure))?;
         self.validate_overrides(&kind, &links)?;
         super::pm::validate_links(store, &kind, &links).map_err(|failure| pm_err(&failure))?;
         let now = self.now();
@@ -3986,7 +3986,8 @@ impl Engine {
             }
         }
         let links = super::pm::parse_links(&links_value.to_string());
-        super::pm::reject_related_shape(&rec.id, &links).map_err(|failure| pm_err(&failure))?;
+        super::pm::reject_related_shape(store, &rec.id, &links)
+            .map_err(|failure| pm_err(&failure))?;
         self.validate_overrides(&rec.kind, &links)?;
         super::pm::validate_links(store, &rec.kind, &links).map_err(|failure| pm_err(&failure))?;
         let workflow = if change.workflow.is_empty() {
@@ -4554,7 +4555,7 @@ impl Engine {
                 task.links_json = serde_json::json!(current).to_string();
             }
             let parsed = super::pm::parse_links(&task.links_json);
-            super::pm::reject_related_shape(&task.id, &parsed)
+            super::pm::reject_related_shape(store, &task.id, &parsed)
                 .map_err(|failure| pm_err(&failure))?;
             super::pm::validate_links(store, "task", &parsed)
                 .map_err(|failure| pm_err(&failure))?;

@@ -667,7 +667,7 @@ impl Engine {
                 key: failure.key,
             })
         };
-        crate::engine::pm::reject_related_shape(&rec.id, &parsed).map_err(refused)?;
+        crate::engine::pm::reject_related_shape(store, &rec.id, &parsed).map_err(refused)?;
         crate::engine::pm::validate_links(store, &rec.kind, &parsed).map_err(refused)?;
         rec.links_json = links.to_string();
         Ok(())

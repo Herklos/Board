@@ -452,12 +452,16 @@ pub const MAX_NEW_RECORDS: usize = 10;
 /// At most this many tags on one record.
 pub const MAX_TAGS: usize = 12;
 
-/// Refuse a `related_to` link to `from_id` or a repeated `related_to` target.
+/// Refuse a self-link or a duplicate in either direction.
 ///
 /// # Errors
 ///
 /// Returns `link_self` or `duplicate_link`.
-pub fn reject_related_shape(from_id: &str, links: &[LinkItem]) -> Result<(), PmFailure> {
+pub fn reject_related_shape(
+    store: &dyn Store,
+    from_id: &str,
+    links: &[LinkItem],
+) -> Result<(), PmFailure> {
     let mut seen = std::collections::BTreeSet::new();
     for link in links {
         let LinkItem::Typed { link_type, target } = link else {
@@ -478,6 +482,27 @@ pub fn reject_related_shape(from_id: &str, links: &[LinkItem]) -> Result<(), PmF
                 "duplicate_link",
                 format!("related_to '{target}' is repeated."),
                 "Keep one related_to link.",
+            ));
+        }
+        let target_record = match store.get_record(target) {
+            Ok(record) => record,
+            Err(StoreError::NotFound(_)) => continue,
+            Err(error) => {
+                return Err(PmFailure::new(
+                    "link_target_missing",
+                    error.to_string(),
+                    "Retry the write.",
+                ))
+            }
+        };
+        if parse_links(&target_record.links_json).iter().any(|link| {
+            matches!(link, LinkItem::Typed { link_type, target }
+                if link_type == "related_to" && target == from_id)
+        }) {
+            return Err(PmFailure::new(
+                "duplicate_link",
+                format!("'{target}' already has a related_to link to '{from_id}'."),
+                "Keep the existing related_to link.",
             ));
         }
     }

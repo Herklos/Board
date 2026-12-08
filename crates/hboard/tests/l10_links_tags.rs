@@ -856,3 +856,41 @@ async fn filtered_roadmap_ignores_settled_dependency() {
     assert_eq!(epics.len(), 1);
     assert_eq!(epics.first().unwrap().json_field("blockers"), &json!([]));
 }
+
+#[test]
+fn reverse_related_link_is_rejected_after_grouped_creation() {
+    let f = fixture();
+    let filed = epic(
+        &f,
+        "Parent",
+        Some(json!([{"type":"related_to", "new":{"title":"Child"}}])),
+    )
+    .unwrap();
+    let parent = filed.json_field("record_id").as_str().unwrap();
+    let child = filed
+        .json_field("created")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let child_row = f.store.get_record(child).unwrap();
+    f.store
+        .update_run_state(child_row.run_id.as_deref().unwrap(), "done")
+        .unwrap();
+    let reversed = f
+        .engine
+        .propose_record_change(&hboard_core::engine::pm::RecordChange {
+            record_id: child.into(),
+            workflow: "roadmap-change".into(),
+            title: "Child".into(),
+            criterion: "Finish".into(),
+            fields: None,
+            links: Some(json!([{"type":"related_to", "target":parent}])),
+            restore_revision: None,
+            key: key("reverse"),
+        });
+    assert_eq!(code_of(reversed.unwrap_err()), "duplicate_link");
+    assert_eq!(f.store.get_record(child).unwrap().links_json, "[]");
+}

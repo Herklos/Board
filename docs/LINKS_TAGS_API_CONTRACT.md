@@ -46,6 +46,9 @@ existing field:
 
 `GET /v1/records/{id}` puts the same fields and the `links` array on `record`.
 
+A reverse write for an existing `related_to` relation returns
+`duplicate_link`. The original relation is visible from both records.
+
 ## Creating records inside `links`
 
 `POST /v1/records` accepts the existing `{"type","target"}` link and, for
