@@ -29,7 +29,8 @@ pub(in crate::api) fn view(state: &ApiState) -> Value {
     let saved = state
         .settings_paths
         .daemon_config()
-        .and_then(|path| DaemonConfig::load(path).ok());
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| serde_yaml::from_str::<DaemonConfig>(&text).ok());
     let listen = saved
         .as_ref()
         .map_or(state.own_addr.as_str(), |cfg| &cfg.listen);
@@ -84,7 +85,7 @@ pub(super) async fn patch(
         state.settings_paths.data_dir(),
         state.settings_paths.daemon_config(),
     ) else {
-        return error(StatusCode::CONFLICT, "daemon_config_unavailable");
+        return config_unavailable();
     };
     let request_hash = crate::tokens::hash_token(key);
     let fingerprint = crate::tokens::hash_token(&body.to_string());
@@ -100,7 +101,8 @@ pub(super) async fn patch(
         }))
         .into_response(),
         Ok(None) => error(StatusCode::CONFLICT, "idempotency_conflict"),
-        Err(EditError::Unavailable) => error(StatusCode::CONFLICT, "daemon_config_unavailable"),
+        Err(EditError::Unavailable) => config_unavailable(),
+        Err(EditError::Changed) => error(StatusCode::CONFLICT, "daemon_config_changed"),
         Err(EditError::InvalidListen) => error(StatusCode::UNPROCESSABLE_ENTITY, "E-CFG-043"),
         Err(EditError::Occupied) => error(StatusCode::CONFLICT, "port_in_use"),
         Err(EditError::Bind) => error(StatusCode::UNPROCESSABLE_ENTITY, "port_unavailable"),
@@ -108,8 +110,20 @@ pub(super) async fn patch(
     }
 }
 
+fn config_unavailable() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({"ok": false, "error": {
+            "code": "daemon_config_unavailable",
+            "message": "Edit the top-level listen line in daemon.yaml by hand, then run hboard restart.",
+        }})),
+    )
+        .into_response()
+}
+
 enum EditError {
     Unavailable,
+    Changed,
     InvalidListen,
     Occupied,
     Bind,
@@ -126,7 +140,8 @@ fn prepare<'a>(
     path: &'a Path,
     state: &ApiState,
     port: u16,
-) -> Result<PreparedAddressChange<impl FnOnce() -> Result<(), EditError> + 'a>, EditError> {
+) -> Result<PreparedAddressChange<impl FnOnce(&Commit<'_>) -> Result<(), EditError> + 'a>, EditError>
+{
     let text = fs::read_to_string(path).map_err(|_redacted| EditError::Unavailable)?;
     let cfg: DaemonConfig =
         serde_yaml::from_str(&text).map_err(|_redacted| EditError::Unavailable)?;
@@ -145,13 +160,10 @@ fn prepare<'a>(
         .listen
         .rsplit_once(':')
         .map(|(host, _)| host);
-    let running_port = state
-        .own_addr
-        .parse::<SocketAddr>()
-        .ok()
-        .map(|addr| addr.port());
-    // The port already saved, and the port this process is bound to, need no probe.
-    let held = old_port == port || (running_host == Some(host) && running_port == Some(port));
+    let active = state.own_addr.parse::<SocketAddr>().ok();
+    let held = active.is_some_and(|addr| {
+        listen.parse() == Ok(addr) || (running_host == Some(host) && addr.port() == port)
+    });
     let reservation = if held {
         None
     } else {
@@ -166,19 +178,56 @@ fn prepare<'a>(
     let revised = (old_port != port)
         .then(|| replace_listen(&text, &cfg.listen, &listen))
         .transpose()?;
-    let change = revised.as_ref().map(|_| (old_port, port));
-    Ok((url(&listen), change, move || {
-        let _reservation = reservation;
-        if let Some(revised) = revised {
-            write_config(path, &revised).map_err(|_redacted| EditError::Unavailable)?;
+    Ok((
+        url(&listen),
+        (old_port, port),
+        move |commit: &Commit<'_>| {
+            let _reservation = reservation;
+            let Some(revised) = revised else {
+                check_current(path, &text)?;
+                return commit();
+            };
+            write_config(path, &text, &revised)?;
+            let result = sync_parent(path).and_then(|()| commit_address(commit));
+            if let Err(err) = result {
+                write_config(path, &revised, &text)?;
+                sync_parent(path)?;
+                return Err(err);
+            }
+            Ok(())
+        },
+    ))
+}
+
+type Commit<'a> = dyn Fn() -> Result<(), EditError> + 'a;
+
+fn commit_address(commit: &Commit<'_>) -> Result<(), EditError> {
+    #[cfg(feature = "failpoints")]
+    {
+        if std::env::var("HBOARD_FAILPOINT").as_deref() == Ok("address_after_rename") {
+            std::process::exit(86);
         }
-        Ok(())
-    }))
+        if std::env::var("HBOARD_FAILPOINT").as_deref() == Ok("address_commit_error") {
+            return Err(EditError::Store);
+        }
+    }
+    commit()
 }
 
 fn replace_listen(text: &str, old: &str, new: &str) -> Result<String, EditError> {
     let mut expected: serde_yaml::Mapping =
         serde_yaml::from_str(text).map_err(|_redacted| EditError::Unavailable)?;
+    let first = text
+        .lines()
+        .find(|line| {
+            let trimmed = line.trim();
+            !trimmed.is_empty() && !trimmed.starts_with(['#', '%']) && trimmed != "---"
+        })
+        .ok_or(EditError::Unavailable)?;
+    let indent = first.len() - first.trim_start().len();
+    if first.trim_start().starts_with('{') {
+        return Err(EditError::Unavailable);
+    }
     let key = serde_yaml::Value::String("listen".into());
     let mut revised = String::new();
     if expected
@@ -190,6 +239,7 @@ fn replace_listen(text: &str, old: &str, new: &str) -> Result<String, EditError>
             revised.push('\n');
         }
         let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        revised.push_str(first.get(..indent).ok_or(EditError::Unavailable)?);
         revised.push_str("listen: ");
         revised.push_str(new);
         revised.push_str(ending);
@@ -199,7 +249,10 @@ fn replace_listen(text: &str, old: &str, new: &str) -> Result<String, EditError>
                 revised.push_str(line);
                 continue;
             };
-            if matches!(key.trim_end(), "listen" | "'listen'" | "\"listen\"") {
+            let name = key.trim_start();
+            if key.len() - name.len() == indent
+                && matches!(name.trim_end(), "listen" | "'listen'" | "\"listen\"")
+            {
                 revised.push_str(key);
                 revised.push(':');
                 let comment = tail.find('#').unwrap_or(tail.len());
@@ -213,25 +266,69 @@ fn replace_listen(text: &str, old: &str, new: &str) -> Result<String, EditError>
     }
     match serde_yaml::from_str::<serde_yaml::Mapping>(&revised) {
         Ok(actual) if actual == expected => Ok(revised),
-        _ => Err(EditError::Unavailable),
+        Ok(_) | Err(_) => Err(EditError::Unavailable),
     }
 }
 
-fn write_config(path: &Path, content: &str) -> io::Result<()> {
-    let permissions = fs::metadata(path)?.permissions();
+fn write_config(path: &Path, expected: &str, content: &str) -> Result<(), EditError> {
+    let unavailable = |_redacted| EditError::Unavailable;
+    let permissions = fs::metadata(path)
+        .map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                EditError::Changed
+            } else {
+                EditError::Unavailable
+            }
+        })?
+        .permissions();
     let temp = path.with_extension(format!("{:016x}.tmp", rand::random::<u64>()));
     let mut options = fs::OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temp)?;
-    let result = file
-        .write_all(content.as_bytes())
-        .and_then(|()| file.set_permissions(permissions))
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&temp, path));
+    let mut file = options.open(&temp).map_err(unavailable)?;
+    let result = (|| {
+        file.write_all(content.as_bytes()).map_err(unavailable)?;
+        file.set_permissions(permissions).map_err(unavailable)?;
+        file.sync_all().map_err(unavailable)?;
+        #[cfg(feature = "failpoints")]
+        if std::env::var("HBOARD_FAILPOINT").as_deref() == Ok("address_before_rename") {
+            let mut external = fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .map_err(unavailable)?;
+            external
+                .write_all(b"# concurrent edit\n")
+                .map_err(unavailable)?;
+        }
+        check_current(path, expected)?;
+        fs::rename(&temp, path).map_err(unavailable)
+    })();
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+fn check_current(path: &Path, expected: &str) -> Result<(), EditError> {
+    match fs::read(path) {
+        Ok(current) if current == expected.as_bytes() => Ok(()),
+        Ok(_) => Err(EditError::Changed),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Err(EditError::Changed),
+        Err(_) => Err(EditError::Unavailable),
+    }
+}
+
+fn sync_parent(path: &Path) -> Result<(), EditError> {
+    let parent = path.parent().ok_or(EditError::Unavailable)?;
+    if let Err(err) = fs::File::open(parent).and_then(|dir| dir.sync_all()) {
+        let unsupported = matches!(
+            err.kind(),
+            io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+        ) || (cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied);
+        if !unsupported {
+            return Err(EditError::Unavailable);
+        }
+    }
+    Ok(())
 }

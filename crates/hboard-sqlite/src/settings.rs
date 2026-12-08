@@ -592,21 +592,26 @@ pub fn read_timing_rows_for_test(path: &Path) -> Result<TimingRows, StoreError> 
     })
 }
 
-/// A prepared address change contains the reply URL, audit ports and file edit.
-pub type PreparedAddressChange<F> = (String, Option<(u16, u16)>, F);
+/// A prepared address change contains the reply URL, saved and requested ports,
+/// and an edit that calls the commit callback after writing the file.
+pub type PreparedAddressChange<F> = (String, (u16, u16), F);
 
 /// Serialize address edits and persist their replay response and audit event.
-/// The callback prepares a new request. The file edit runs after the audit
-/// and replay rows have been staged, before committing the transaction.
+/// The edit calls the commit callback while it can still restore the file on
+/// failure. A saved port absent from the latest audit is reconciled on demand.
 ///
 /// # Errors
 /// Returns a settings store or callback error.
-pub fn apply_address_change<E: From<StoreError>, F: FnOnce() -> Result<(), E>>(
+pub fn apply_address_change<E, F>(
     path: &Path,
     when: i64,
     request: (&str, &str),
     prepare: impl FnOnce() -> Result<PreparedAddressChange<F>, E>,
-) -> Result<Option<String>, E> {
+) -> Result<Option<String>, E>
+where
+    E: From<StoreError>,
+    F: FnOnce(&dyn Fn() -> Result<(), E>) -> Result<(), E>,
+{
     use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
     let mut conn = open(path)?;
@@ -635,22 +640,40 @@ pub fn apply_address_change<E: From<StoreError>, F: FnOnce() -> Result<(), E>>(
     if let Some((saved_fingerprint, url)) = previous {
         return Ok((saved_fingerprint == fingerprint).then_some(url));
     }
-    let (url, change, write) = prepare()?;
+    let (url, (saved, requested), edit) = prepare()?;
     tx.execute(
         "INSERT INTO address_requests VALUES (?1, ?2, ?3)",
         params![key, fingerprint, url],
     )
     .map_err(sql_err)?;
-    if let Some((old, new)) = change {
+    let (actor, old) = if saved == requested {
+        let latest: Option<u16> = tx
+            .query_row(
+                "SELECT new_port FROM address_events ORDER BY id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        if latest == Some(requested) {
+            (None, saved)
+        } else {
+            (Some("local-ui (reconciled)"), latest.unwrap_or(saved))
+        }
+    } else {
+        (Some("local-ui"), saved)
+    };
+    if let Some(actor) = actor {
         tx.execute(
             "INSERT INTO address_events (actor, changed_at, old_port, new_port)
-             VALUES ('local-ui', ?1, ?2, ?3)",
-            params![when, old, new],
+             VALUES (?1, ?2, ?3, ?4)",
+            params![actor, when, old, requested],
         )
         .map_err(sql_err)?;
     }
-    write()?;
-    tx.commit().map_err(sql_err)?;
+    // Keep the transaction alive during restoration if COMMIT fails and
+    // SQLite still holds the write lock.
+    edit(&|| tx.execute_batch("COMMIT").map_err(sql_err).map_err(E::from))?;
     Ok(Some(url))
 }
 

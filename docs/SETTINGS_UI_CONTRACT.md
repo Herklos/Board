@@ -78,17 +78,19 @@ daemon itself holds it on the configured host. The port must still be
 available when the daemon restarts. The edit replaces the saved
 `listen` line atomically and preserves the file mode, comments and
 other settings. A block mapping that uses the default listener can gain
-a `listen` line.
+a `listen` line. Edit a flow mapping by hand.
 
 ```json
 {"ok":true,"restart_required":true,"restart_command":"hboard restart","url":"http://127.0.0.1:8123"}
 ```
 
 The same key and body replay the original response. A changed port
-creates one audit event with the actor, time, old port and new port. A
-request for the port already saved leaves the file and audit unchanged.
-The daemon continues serving its current address until explicitly
-restarted.
+creates one audit event with the actor, time, old port and new port.
+A request for the port already saved leaves the file unchanged. If the
+latest audit does not cover that port, the request records a reconciled
+event before returning success. This lets either the original key or a
+fresh key recover an edit interrupted after the file was saved. The
+daemon continues serving its current address until explicitly restarted.
 
 | HTTP status | Error code | Meaning |
 | --- | --- | --- |
@@ -97,7 +99,8 @@ restarted.
 | 403 | `source_not_allowed`, `wrong_credential`, `device_expired`, `foreign_origin` | The existing owner or origin checks rejected the request. |
 | 409 | `idempotency_conflict` | The owner already used this key for a different body. |
 | 409 | `port_in_use` | Another listener occupies the requested address. |
-| 409 | `daemon_config_unavailable` | The daemon file is unavailable or cannot be edited in place. |
+| 409 | `daemon_config_unavailable` | The daemon file is unavailable or cannot be edited in place. The error message identifies the file and the line to edit manually. |
+| 409 | `daemon_config_changed` | The daemon file changed during the request. Review it before retrying. |
 | 422 | `invalid_port` | Supply only an integer `port` from 1024 through 65535. |
 | 422 | `E-CFG-043` | The resulting listen address fails the listen policy. |
 | 422 | `port_unavailable` | The daemon could not bind the requested address. |
