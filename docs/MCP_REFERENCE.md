@@ -38,3 +38,13 @@ grants. An uncited filed record without a source has an empty `links_json` array
 The OpenCode runner permits `hboard_submit` for every role. Generated Codex
 profiles expose `submit` only for roles with a `write` grant. The daemon still
 requires the current lease to submit.
+
+## `claim_next`
+
+An empty result stays `{ "step_id": null }` and includes `reason`. When the
+session's own queue has a task whose `depends_on` target is missing or not
+settled, and nothing else is claimable, `reason` is `blocked_by:dependency`
+and `next` names the waiting record (`Wait for <id>.`). A task with no
+`depends_on` link is unchanged. `peek_work` uses the same filter: the task is
+not counted in `claimable`, and `next` is set when `claimable` is 0 for that
+reason. A role token cannot change `tags`.

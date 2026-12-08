@@ -84,10 +84,25 @@ impl Engine {
             ));
         }
         let agent_revision = session_id.is_some() && record_id.is_some();
+        if session_id.is_some() && record_id.is_some() && fields.get("tags").is_some() {
+            return Err(err(
+                "tags_role_denied",
+                "A role token cannot change tags.",
+                "Leave tags unset. The owner sets them.",
+            ));
+        }
         if !agent_revision {
             Self::require_object_fields(fields)?;
         }
         let mut clean = sanitize_value(fields);
+        crate::engine::pm::apply_tags(&mut clean).map_err(|failure| {
+            EngineError::Tool(super::ToolError {
+                code: failure.code,
+                rule: failure.rule,
+                next: failure.next,
+                key: failure.key,
+            })
+        })?;
         if kind == "decision" {
             if let Some(map) = clean.as_object_mut() {
                 map.remove("status");
@@ -144,7 +159,7 @@ impl Engine {
     ///
     /// Returns [`EngineError::Store`] when the store read fails.
     pub fn list_documents(&self, kind: Option<&str>) -> Result<CallResult, EngineError> {
-        self.list_domain_documents(kind, None)
+        self.list_domain_documents(kind, None, None)
     }
 
     /// List documents restricted to a domain when provided.
@@ -155,6 +170,7 @@ impl Engine {
         &self,
         kind: Option<&str>,
         domain: Option<&str>,
+        tag: Option<&str>,
     ) -> Result<CallResult, EngineError> {
         if kind.is_some_and(|name| !name.is_empty() && !is_product_kind(name)) {
             return Ok(serde_json::json!({ "documents": [] }));
@@ -174,6 +190,13 @@ impl Engine {
                 continue;
             }
             if kind.is_some_and(|name| !name.is_empty() && name != rec.kind) {
+                continue;
+            }
+            if tag.is_some_and(|name| {
+                !crate::engine::pm::stored_tags(&rec.fields_json)
+                    .iter()
+                    .any(|item| item == name)
+            }) {
                 continue;
             }
             let view = self.document_view(&rec)?;
@@ -634,6 +657,22 @@ impl Engine {
         Ok(Some(rec))
     }
 
+    fn bind_links(store: &dyn Store, rec: &mut Record, links: &Value) -> Result<(), EngineError> {
+        let parsed = crate::engine::pm::parse_links(&links.to_string());
+        let refused = |failure: crate::engine::pm::PmFailure| {
+            EngineError::Tool(super::ToolError {
+                code: failure.code,
+                rule: failure.rule,
+                next: failure.next,
+                key: failure.key,
+            })
+        };
+        crate::engine::pm::reject_related_shape(&rec.id, &parsed).map_err(refused)?;
+        crate::engine::pm::validate_links(store, &rec.kind, &parsed).map_err(refused)?;
+        rec.links_json = links.to_string();
+        Ok(())
+    }
+
     fn write_target(
         &self,
         store: &dyn Store,
@@ -652,9 +691,11 @@ impl Engine {
             );
             rec.domains = self.record_domains(draft.domains.as_ref())?;
             if let Some(links) = links {
-                rec.links_json = links.to_string();
+                Self::bind_links(store, &mut rec, links)?;
             }
             store.create_record(&rec)?;
+            let parsed = crate::engine::pm::parse_links(&rec.links_json);
+            Self::refuse_dependency_cycle(store, &parsed)?;
             return Ok(id);
         };
         let links = if let Some(links) = links {
@@ -681,11 +722,14 @@ impl Engine {
                 rec.fields_json = draft.fields.to_string();
             }
             if let Some(links) = links {
-                rec.links_json = links;
+                let value: Value = serde_json::from_str(&links).unwrap_or(Value::Null);
+                Self::bind_links(store, &mut rec, &value)?;
             }
             rec.version += 1;
             rec.updated_at = self.now();
             store.update_record(&rec)?;
+            let parsed = crate::engine::pm::parse_links(&rec.links_json);
+            Self::refuse_dependency_cycle(store, &parsed)?;
         }
         Ok(rec.id)
     }

@@ -30,7 +30,7 @@ const LANDING_DETAIL_MAX: usize = 2 * 1024;
 /// N3: open and passed questions on one step.
 const MAX_UNANSWERED_QUESTIONS: usize = 5;
 
-/// A structured refusal: code, rule, next.
+/// A structured refusal: code, rule, next, and an optional offending key.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolError {
     /// Stable refusal code.
@@ -39,6 +39,9 @@ pub struct ToolError {
     pub rule: String,
     /// What the caller should do next.
     pub next: String,
+    /// Offending value, when the code names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// Engine error wraps tool errors and store errors.
@@ -89,6 +92,48 @@ fn err(code: &str, rule: &str, next: &str) -> EngineError {
         code: code.to_string(),
         rule: rule.to_string(),
         next: next.to_string(),
+        key: None,
+    })
+}
+
+fn err_key(code: &str, rule: &str, next: &str, key: Option<&str>) -> EngineError {
+    EngineError::Tool(ToolError {
+        code: code.to_string(),
+        rule: rule.to_string(),
+        next: next.to_string(),
+        key: key.map(str::to_string),
+    })
+}
+
+fn split_task_links(raw: &serde_json::Value) -> (serde_json::Value, serde_json::Value) {
+    let Some(items) = raw.as_array() else {
+        return (raw.clone(), serde_json::json!([]));
+    };
+    let mut canon = Vec::new();
+    let mut structural = Vec::new();
+    for item in items {
+        let link_type = item
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if link_type == "depends_on" || link_type == "related_to" {
+            structural.push(item.clone());
+        } else {
+            canon.push(item.clone());
+        }
+    }
+    (
+        serde_json::Value::Array(canon),
+        serde_json::Value::Array(structural),
+    )
+}
+
+fn pm_err(failure: &super::pm::PmFailure) -> EngineError {
+    EngineError::Tool(ToolError {
+        code: failure.code.clone(),
+        rule: failure.rule.clone(),
+        next: failure.next.clone(),
+        key: failure.key.clone(),
     })
 }
 
@@ -104,9 +149,15 @@ fn nth<T>(items: &[T], idx: i64) -> Option<&T> {
 
 fn err_to_value(e: &EngineError) -> serde_json::Value {
     match e {
-        EngineError::Tool(t) => serde_json::json!({
-            "tool": { "code": t.code, "rule": t.rule, "next": t.next }
-        }),
+        EngineError::Tool(t) => {
+            let mut tool = serde_json::json!({ "code": t.code, "rule": t.rule, "next": t.next });
+            if let Some(key) = &t.key {
+                if let Some(map) = tool.as_object_mut() {
+                    map.insert("key".into(), serde_json::json!(key));
+                }
+            }
+            serde_json::json!({ "tool": tool })
+        }
         EngineError::Store(s) => serde_json::json!({ "store": s.to_string() }),
     }
 }
@@ -133,6 +184,10 @@ fn value_to_err(s: &str) -> EngineError {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
                 .to_string(),
+            key: t
+                .get("key")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
         });
     }
     EngineError::Store(StoreError::Backend(
@@ -1287,6 +1342,16 @@ impl Engine {
                 self, store, &step, &sess.role, &sess.team, record_id, &domains,
             )? {
                 super::eligibility::VerifyingSelect::Open => {}
+                super::eligibility::VerifyingSelect::Waiting(next) => {
+                    if blocked_err.is_none() {
+                        blocked_err = Some(err(
+                            "dependency_unsettled",
+                            "Task waits on an unsettled dependency.",
+                            &next,
+                        ));
+                    }
+                    continue;
+                }
                 super::eligibility::VerifyingSelect::PassOver
                 | super::eligibility::VerifyingSelect::Held => continue,
             }
@@ -1330,6 +1395,15 @@ impl Engine {
         // Nothing was claimable. A guard on this session's own queue is a
         // reason, not a bare null. Other errors (a busy resource) stay errors.
         if let Some(e) = blocked_err {
+            if let EngineError::Tool(tool) = &e {
+                if tool.code == "dependency_unsettled" {
+                    return Ok(serde_json::json!({
+                        "step_id": null,
+                        "reason": "blocked_by:dependency",
+                        "next": tool.next,
+                    }));
+                }
+            }
             if let Some(clause) = blocked_clause(&e) {
                 return Ok(serde_json::json!({
                     "step_id": null,
@@ -3395,6 +3469,164 @@ impl Engine {
 
     // ---- M4: file handoff and landing ----
 
+    fn team_for_workflow(&self, workflow: &str) -> String {
+        self.config
+            .board
+            .teams
+            .teams
+            .iter()
+            .find(|(_, team)| team.workflows.iter().any(|name| name == workflow))
+            .map_or_else(|| "implementation".into(), |(name, _)| name.clone())
+    }
+
+    fn align_team(&self, store: &dyn Store, id: &str, team: &str) -> Result<(), EngineError> {
+        let mut rec = store.get_record(id)?;
+        if rec.team.as_deref() != Some(team) {
+            rec.team = Some(team.to_string());
+            rec.updated_at = self.now();
+            rec.version += 1;
+            store.update_record(&rec)?;
+        }
+        for mut step in store.list_steps_for_record(id)? {
+            if step.team != team {
+                step.team = team.to_string();
+                store.update_step(&step)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn refuse_dependency_cycle(
+        store: &dyn Store,
+        links: &[super::pm::LinkItem],
+    ) -> Result<(), EngineError> {
+        let depends = links.iter().any(|link| {
+            matches!(link, super::pm::LinkItem::Typed { link_type, .. } if link_type == "depends_on")
+        });
+        if !depends {
+            return Ok(());
+        }
+        if super::pm::dependency_cycle(store)? {
+            return Err(err(
+                "dependency_cycle",
+                "depends_on links contain a cycle.",
+                "Remove a depends_on link so the graph is a DAG.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn materialize_new_links(
+        &self,
+        store: &dyn Store,
+        parent_kind: &str,
+        parent_domains: &[String],
+        parent_team: &str,
+        raw: Option<&serde_json::Value>,
+        parent_key: &str,
+    ) -> Result<(serde_json::Value, Vec<String>), EngineError> {
+        let Some(raw) = raw else {
+            return Ok((serde_json::json!([]), Vec::new()));
+        };
+        super::pm::measure_links(raw).map_err(|failure| pm_err(&failure))?;
+        let Some(items) = raw.as_array() else {
+            return Ok((raw.clone(), Vec::new()));
+        };
+        let mut resolved = Vec::with_capacity(items.len());
+        let mut created = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            if item.get("new").is_none() {
+                resolved.push(item.clone());
+                continue;
+            }
+            let link_type = item
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if link_type != "depends_on" && link_type != "related_to" {
+                return Err(err(
+                    "unknown_link_type",
+                    "Only depends_on and related_to can create a record.",
+                    "Use an existing target for other link types.",
+                ));
+            }
+            let spec = item.get("new").cloned().unwrap_or(serde_json::Value::Null);
+            let id = self.create_linked_child(
+                store,
+                parent_kind,
+                parent_domains,
+                parent_team,
+                &spec,
+                &format!("{parent_key}:new:{index}"),
+            )?;
+            created.push(id.clone());
+            resolved.push(serde_json::json!({ "type": link_type, "target": id }));
+        }
+        Ok((serde_json::Value::Array(resolved), created))
+    }
+
+    fn create_linked_child(
+        &self,
+        store: &dyn Store,
+        parent_kind: &str,
+        parent_domains: &[String],
+        parent_team: &str,
+        spec: &serde_json::Value,
+        key: &str,
+    ) -> Result<String, EngineError> {
+        let spec = spec.as_object().ok_or_else(|| {
+            err(
+                "bad_fields",
+                "new must be an object.",
+                "Send title and an optional kind.",
+            )
+        })?;
+        let title = spec
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if title.is_empty() {
+            return Err(err(
+                "bad_fields",
+                "A new linked record needs a title.",
+                "Set new.title.",
+            ));
+        }
+        let child_kind = spec
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .filter(|kind| !kind.is_empty())
+            .unwrap_or(parent_kind);
+        let child_kind = super::pm::normalize_kind(child_kind);
+        let criterion = spec
+            .get("criterion")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(title);
+        let domains = serde_json::json!(parent_domains);
+        let workflow = self.pm_workflow(store, &child_kind, "", "")?;
+        let result = self.file_record_inner(
+            store,
+            &child_kind,
+            &workflow,
+            title,
+            criterion,
+            &[],
+            "",
+            &[],
+            key,
+            None,
+            &[],
+            Some(&domains),
+        )?;
+        let id = result
+            .get("record_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| StoreError::Backend("Linked record has no id.".into()))?
+            .to_string();
+        self.align_team(store, &id, parent_team)?;
+        Ok(id)
+    }
+
     /// File a project-management record for the owner and enter after the draft step.
     ///
     /// # Errors
@@ -3448,7 +3680,7 @@ impl Engine {
         let title = sanitize_text(&file.title);
         let criterion = sanitize_text(&file.criterion);
         let fields = super::pm::merge_file_fields(&kind, &title, &criterion, file.fields.as_ref())
-            .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
+            .map_err(|failure| pm_err(&failure))?;
         if kind == "epic"
             && (fields.get("done").and_then(serde_json::Value::as_bool) == Some(true)
                 || fields.get("status").and_then(serde_json::Value::as_str) == Some("done"))
@@ -3459,18 +3691,24 @@ impl Engine {
                 "Finish the tasks. Do not set done on the epic.",
             ));
         }
-        let links_json = file
-            .links
-            .clone()
-            .unwrap_or_else(|| serde_json::json!([]))
-            .to_string();
-        let links = super::pm::parse_links(&links_json);
-        self.validate_overrides(&kind, &links)?;
-        super::pm::validate_links(store, &kind, &links)
-            .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
-        let now = self.now();
-        let id = format!("{}#{}", self.config.project, self.uid("rec"));
+        let domains = self.record_domains(file.domains.as_ref())?;
         let workflow = self.pm_workflow(store, &kind, &file.workflow, "")?;
+        let team = self.team_for_workflow(&workflow);
+        let (links_value, created) = self.materialize_new_links(
+            store,
+            &kind,
+            &domains,
+            &team,
+            file.links.as_ref(),
+            &file.key,
+        )?;
+        let links_json = links_value.to_string();
+        let links = super::pm::parse_links(&links_json);
+        let id = format!("{}#{}", self.config.project, self.uid("rec"));
+        super::pm::reject_related_shape(&id, &links).map_err(|failure| pm_err(&failure))?;
+        self.validate_overrides(&kind, &links)?;
+        super::pm::validate_links(store, &kind, &links).map_err(|failure| pm_err(&failure))?;
+        let now = self.now();
         let rec = Record {
             id: id.clone(),
             project: self.config.project.clone(),
@@ -3486,12 +3724,18 @@ impl Engine {
             version: 1,
             created_at: now.clone(),
             updated_at: now,
-            domains: self.record_domains(file.domains.as_ref())?,
+            domains,
         };
         store.create_record(&rec)?;
+        Self::refuse_dependency_cycle(store, &links)?;
         let started =
             self.start_run_inner(store, &id, &workflow, &format!("{}:start", file.key))?;
-        let result = self.enter_after_draft(store, &id, &started)?;
+        let mut result = self.enter_after_draft(store, &id, &started)?;
+        if !created.is_empty() {
+            if let Some(map) = result.as_object_mut() {
+                map.insert("created".into(), serde_json::json!(created));
+            }
+        }
         self.log_event(
             store,
             &self.config.project,
@@ -3551,13 +3795,15 @@ impl Engine {
             };
             let fields =
                 super::pm::merge_file_fields(&rec.kind, &title, &criterion, change.fields.as_ref())
-                    .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
+                    .map_err(|failure| pm_err(&failure))?;
             let links_value = change
                 .links
                 .clone()
                 .unwrap_or_else(|| serde_json::json!([]));
             (fields, links_value)
         };
+        let mut fields = fields;
+        super::pm::apply_tags(&mut fields).map_err(|failure| pm_err(&failure))?;
         if rec.kind == "epic" {
             let marking_done = fields.get("done").and_then(serde_json::Value::as_bool)
                 == Some(true)
@@ -3571,9 +3817,9 @@ impl Engine {
             }
         }
         let links = super::pm::parse_links(&links_value.to_string());
+        super::pm::reject_related_shape(&rec.id, &links).map_err(|failure| pm_err(&failure))?;
         self.validate_overrides(&rec.kind, &links)?;
-        super::pm::validate_links(store, &rec.kind, &links)
-            .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
+        super::pm::validate_links(store, &rec.kind, &links).map_err(|failure| pm_err(&failure))?;
         let workflow = if change.workflow.is_empty() {
             rec.workflow.clone().unwrap_or_default()
         } else {
@@ -3584,6 +3830,7 @@ impl Engine {
         rec.updated_at = self.now();
         rec.version += 1;
         store.update_record(&rec)?;
+        Self::refuse_dependency_cycle(store, &links)?;
         let started =
             self.start_run_inner(store, &rec.id, &workflow, &format!("{}:start", change.key))?;
         let result = self.enter_after_draft(store, &rec.id, &started)?;
@@ -3743,8 +3990,7 @@ impl Engine {
         }
         let mut fields = if super::pm::is_new_pm_kind(kind) {
             let mapped = super::pm::fields_for_file(kind, title, criterion);
-            super::pm::validate_fields(kind, &mapped)
-                .map_err(|failure| err(&failure.code, &failure.rule, &failure.next))?;
+            super::pm::validate_fields(kind, &mapped).map_err(|failure| pm_err(&failure))?;
             mapped
         } else {
             serde_json::json!({
@@ -4085,16 +4331,37 @@ impl Engine {
             if let Some(result) = Self::check_idem(store, &file.key)? {
                 return Ok(result);
             }
-            let result = self.file_record_inner(
+            let domains = self.record_domains(file.domains.as_ref())?;
+            let workflow = if file.workflow.is_empty() {
+                self.pm_workflow(store, "task", "", source)?
+            } else {
+                file.workflow.clone()
+            };
+            let team = self.team_for_workflow(&workflow);
+            let (resolved, created) = self.materialize_new_links(
                 store,
                 "task",
-                &file.workflow,
+                &domains,
+                &team,
+                file.links.as_ref(),
+                &file.key,
+            )?;
+            let (canon, deps) = split_task_links(&resolved);
+            let file_key = if created.is_empty() {
+                file.key.clone()
+            } else {
+                format!("{}:record", file.key)
+            };
+            let mut result = self.file_record_inner(
+                store,
+                "task",
+                &workflow,
                 &file.title,
                 &file.criterion,
                 cited,
                 source,
                 &[],
-                &file.key,
+                &file_key,
                 None,
                 &[],
                 file.domains.as_ref(),
@@ -4102,10 +4369,43 @@ impl Engine {
             let id = result
                 .get("record_id")
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| StoreError::Backend("Filed task has no record id.".into()))?;
-            let mut task = store.get_record(id)?;
-            self.apply_task_context(store, &mut task, file.fields.as_ref(), file.links.as_ref())?;
+                .ok_or_else(|| StoreError::Backend("Filed task has no record id.".into()))?
+                .to_string();
+            let mut task = store.get_record(&id)?;
+            let canon_links = canon
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+                .then_some(&canon);
+            self.apply_task_context(store, &mut task, file.fields.as_ref(), canon_links)?;
+            if let Some(extra) = deps.as_array().filter(|items| !items.is_empty()) {
+                let mut current: Vec<serde_json::Value> =
+                    serde_json::from_str(&task.links_json).map_err(StoreError::Json)?;
+                current.extend(extra.iter().cloned());
+                task.links_json = serde_json::json!(current).to_string();
+            }
+            let parsed = super::pm::parse_links(&task.links_json);
+            super::pm::reject_related_shape(&task.id, &parsed)
+                .map_err(|failure| pm_err(&failure))?;
+            super::pm::validate_links(store, "task", &parsed)
+                .map_err(|failure| pm_err(&failure))?;
             store.update_record(&task)?;
+            Self::refuse_dependency_cycle(store, &parsed)?;
+            self.align_team(store, &id, &team)?;
+            if !created.is_empty() {
+                if let Some(map) = result.as_object_mut() {
+                    map.insert("created".into(), serde_json::json!(created));
+                }
+                self.log_event(
+                    store,
+                    &self.config.project,
+                    Some(&id),
+                    None,
+                    None,
+                    "file",
+                    Some(&file.key),
+                    Some(&result.to_string()),
+                )?;
+            }
             Ok(result)
         })
     }

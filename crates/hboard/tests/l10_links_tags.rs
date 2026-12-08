@@ -1,0 +1,659 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration tests use panics as assertions"
+)]
+
+//! Typed `related_to` links, dependency claims, atomic creates, and record tags.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use hboard::api::server::{router, ApiState};
+use hboard::JsonField;
+use hboard_core::config::workflows::BoardConfig;
+use hboard_core::engine::clock::FakeClock;
+use hboard_core::engine::eligibility::peek_work;
+use hboard_core::engine::machine::{Engine, EngineConfig, EngineError};
+use hboard_core::engine::pm::OwnerFile;
+use hboard_core::store::{Agent, RecordFilter, Store};
+use hboard_sqlite::SqliteStore;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+const NOW: i64 = 1_700_000_000;
+
+static KEYS: AtomicU64 = AtomicU64::new(1);
+
+fn key(prefix: &str) -> String {
+    format!("{prefix}-{}", KEYS.fetch_add(1, Ordering::SeqCst))
+}
+
+fn hash_token(token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(token.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn repo_root() -> std::path::PathBuf {
+    std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).to_path_buf()
+}
+
+struct F {
+    engine: Engine,
+    store: Arc<SqliteStore>,
+    clock: Arc<FakeClock>,
+}
+
+fn fixture() -> F {
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    board.domains = hboard_core::config::domains::DomainsFile::default();
+    let shared: hboard_core::engine::clock::SharedClock = Arc::<FakeClock>::clone(&clock);
+    let engine = Engine::new(
+        Arc::<SqliteStore>::clone(&store),
+        shared,
+        EngineConfig {
+            board,
+            project: "default".into(),
+            ..EngineConfig::default()
+        },
+    );
+    store
+        .create_agent(&Agent {
+            id: "b-lap".into(),
+            role: "builder".into(),
+            machine: "laptop".into(),
+            token_hash: hash_token("b-tok"),
+            last_seen_at: None,
+            project: String::new(),
+            created_at: None,
+            revoked_at: None,
+            memberships: None,
+        })
+        .unwrap();
+    store
+        .set_agent_domains("b-lap", &["default".into()])
+        .unwrap();
+    F {
+        engine,
+        store,
+        clock,
+    }
+}
+
+fn code_of(err: EngineError) -> String {
+    match err {
+        EngineError::Tool(tool) => tool.code,
+        EngineError::Store(error) => panic!("expected a tool error, got {error}"),
+    }
+}
+
+fn key_of(err: EngineError) -> Option<String> {
+    match err {
+        EngineError::Tool(tool) => tool.key,
+        EngineError::Store(error) => panic!("expected a tool error, got {error}"),
+    }
+}
+
+fn task(f: &F, title: &str, links: Option<Value>) -> String {
+    let filed = f
+        .engine
+        .file_task_with_canon(
+            &OwnerFile {
+                kind: "task".into(),
+                workflow: "coding-task".into(),
+                title: title.into(),
+                criterion: format!("[test] {title}"),
+                fields: None,
+                links,
+                domains: None,
+                key: key("task"),
+            },
+            &[],
+            "",
+        )
+        .unwrap();
+    filed.json_field("record_id").as_str().unwrap().to_string()
+}
+
+fn epic(f: &F, title: &str, links: Option<Value>) -> Result<Value, EngineError> {
+    f.engine.file_owner_proposal(&OwnerFile {
+        kind: "epic".into(),
+        workflow: "roadmap-change".into(),
+        title: title.into(),
+        criterion: format!("accept {title}"),
+        fields: None,
+        links,
+        domains: None,
+        key: key("epic"),
+    })
+}
+
+fn record_count(f: &F) -> usize {
+    f.store
+        .list_records(&RecordFilter::default())
+        .unwrap()
+        .len()
+}
+
+fn join(f: &F) -> String {
+    f.engine
+        .join(
+            "b-tok",
+            "t",
+            "gpt-test",
+            None,
+            "implementation",
+            "builder",
+            &key("join"),
+        )
+        .unwrap()
+        .json_field("session_id")
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn settle(f: &F, id: &str) {
+    let mut rec = f.store.get_record(id).unwrap();
+    rec.status = "done".into();
+    f.store.update_record(&rec).unwrap();
+    for mut step in f.store.list_steps_for_record(id).unwrap() {
+        step.state = "accepted".into();
+        f.store.update_step(&step).unwrap();
+    }
+}
+
+#[test]
+fn related_to_refuses_self_duplicate_and_missing_target() {
+    let f = fixture();
+    let first = epic(&f, "First", None).unwrap();
+    let first_id = first.json_field("record_id").as_str().unwrap().to_string();
+    let before = record_count(&f);
+
+    let missing = epic(
+        &f,
+        "Missing",
+        Some(json!([{"type": "related_to", "target": "default#absent"}])),
+    );
+    assert_eq!(code_of(missing.unwrap_err()), "link_target_missing");
+    assert_eq!(record_count(&f), before);
+
+    let duplicated = epic(
+        &f,
+        "Twice",
+        Some(json!([
+            {"type": "related_to", "target": first_id},
+            {"type": "related_to", "target": first_id}
+        ])),
+    );
+    assert_eq!(code_of(duplicated.unwrap_err()), "duplicate_link");
+    assert_eq!(record_count(&f), before);
+
+    let run = f
+        .store
+        .get_run(first.json_field("run_id").as_str().unwrap())
+        .unwrap();
+    // The open run blocks a change. Mark it finished so the self link is the refusal.
+    f.store.update_run_state(&run.id, "done").unwrap();
+    let self_link = f
+        .engine
+        .propose_record_change(&hboard_core::engine::pm::RecordChange {
+            record_id: first_id.clone(),
+            workflow: String::new(),
+            title: "First".into(),
+            criterion: "accept First".into(),
+            fields: None,
+            links: Some(json!([{"type": "related_to", "target": first_id}])),
+            restore_revision: None,
+            key: key("self"),
+        });
+    assert_eq!(code_of(self_link.unwrap_err()), "link_self");
+    let stored = f
+        .store
+        .get_record(first.json_field("record_id").as_str().unwrap())
+        .unwrap();
+    assert_eq!(stored.links_json, "[]");
+}
+
+#[test]
+fn dependency_chain_blocks_claim_until_settled_or_removed() {
+    let f = fixture();
+    let a = task(&f, "A", None);
+    let b = task(&f, "B", Some(json!([{"type": "depends_on", "target": a}])));
+    let c = task(&f, "C", Some(json!([{"type": "depends_on", "target": b}])));
+    let session = join(&f);
+
+    let first = f.engine.claim_next(&session, None, &key("claim")).unwrap();
+    assert_eq!(first.json_field("record_id").as_str(), Some(a.as_str()));
+
+    let blocked = f.engine.claim_next(&session, None, &key("claim")).unwrap();
+    assert!(blocked.get("step_id").unwrap().is_null());
+    assert_eq!(
+        blocked.json_field("reason").as_str(),
+        Some("blocked_by:dependency")
+    );
+    assert!(blocked.json_field("next").as_str().unwrap().contains(&a));
+    let peek = peek_work(&f.engine, &session).unwrap();
+    assert_eq!(peek.claimable, 0);
+    assert!(peek.next.unwrap().contains(&a));
+
+    settle(&f, &a);
+    let second = f.engine.claim_next(&session, None, &key("claim")).unwrap();
+    assert_eq!(second.json_field("record_id").as_str(), Some(b.as_str()));
+
+    let mut waiting = f.store.get_record(&c).unwrap();
+    waiting.links_json = "[]".into();
+    f.store.update_record(&waiting).unwrap();
+    let third = f.engine.claim_next(&session, None, &key("claim")).unwrap();
+    assert_eq!(third.json_field("record_id").as_str(), Some(c.as_str()));
+
+    let dangling = task(&f, "D", Some(json!([{"type": "depends_on", "target": a}])));
+    let mut row = f.store.get_record(&dangling).unwrap();
+    row.links_json = json!([{"type": "depends_on", "target": "default#gone"}]).to_string();
+    f.store.update_record(&row).unwrap();
+    for id in [&b, &c] {
+        for mut step in f.store.list_steps_for_record(id).unwrap() {
+            if step.lease_owner.is_some() {
+                step.state = "accepted".into();
+                step.lease_owner = None;
+                f.store.update_step(&step).unwrap();
+            }
+        }
+    }
+    let absent = f.engine.claim_next(&session, None, &key("claim")).unwrap();
+    assert!(absent.get("step_id").unwrap().is_null());
+    assert!(absent
+        .json_field("next")
+        .as_str()
+        .unwrap()
+        .contains("default#gone"));
+}
+
+#[test]
+fn a_dependency_cycle_is_refused_and_writes_nothing() {
+    let f = fixture();
+    let left = epic(&f, "Left", None).unwrap();
+    let left_id = left.json_field("record_id").as_str().unwrap().to_string();
+    let right = epic(
+        &f,
+        "Right",
+        Some(json!([{"type": "depends_on", "target": left_id}])),
+    )
+    .unwrap();
+    let right_id = right.json_field("record_id").as_str().unwrap().to_string();
+    f.store
+        .update_run_state(left.json_field("run_id").as_str().unwrap(), "done")
+        .unwrap();
+    let before = f.store.get_record(&left_id).unwrap().links_json;
+    let cycled = f
+        .engine
+        .propose_record_change(&hboard_core::engine::pm::RecordChange {
+            record_id: left_id.clone(),
+            workflow: String::new(),
+            title: "Left".into(),
+            criterion: "accept Left".into(),
+            fields: None,
+            links: Some(json!([{"type": "depends_on", "target": right_id}])),
+            restore_revision: None,
+            key: key("cycle"),
+        });
+    assert_eq!(code_of(cycled.unwrap_err()), "dependency_cycle");
+    assert_eq!(f.store.get_record(&left_id).unwrap().links_json, before);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one transaction covers success, replay, rollback, and the size cap"
+)]
+fn atomic_create_inherits_domains_and_rolls_back() {
+    let f = fixture();
+    let anchor = task(&f, "Anchor", None);
+    let before = record_count(&f);
+    let filed = f
+        .engine
+        .file_task_with_canon(
+            &OwnerFile {
+                kind: "task".into(),
+                workflow: "coding-task".into(),
+                title: "Parent".into(),
+                criterion: "[test] parent".into(),
+                fields: Some(json!({"tags": [" Hello ", "Hello", "zed"]})),
+                links: Some(json!([
+                    {"type": "depends_on", "new": {"title": "Child A", "criterion": "[test] a"}},
+                    {"type": "related_to", "target": anchor},
+                    {"type": "related_to", "new": {"title": "Child B"}}
+                ])),
+                domains: Some(json!(["default"])),
+                key: "atomic-parent".into(),
+            },
+            &[],
+            "",
+        )
+        .unwrap();
+    let created = filed.json_field("created").as_array().unwrap();
+    assert_eq!(created.len(), 2);
+    let parent = filed.json_field("record_id").as_str().unwrap();
+    let parent_row = f.store.get_record(parent).unwrap();
+    assert!(parent_row
+        .links_json
+        .contains(created.first().and_then(Value::as_str).unwrap()));
+    assert!(parent_row
+        .links_json
+        .contains(created.get(1).and_then(Value::as_str).unwrap()));
+    assert!(parent_row.fields_json.contains("hello"));
+    assert_eq!(parent_row.domains, vec!["default".to_string()]);
+    for child in created {
+        let row = f.store.get_record(child.as_str().unwrap()).unwrap();
+        assert_eq!(row.domains, parent_row.domains);
+        assert_eq!(row.team, parent_row.team);
+        assert_eq!(
+            f.store.record_tag_index(&row.id).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+    assert_eq!(
+        f.store.record_tag_index(parent).unwrap(),
+        vec!["hello".to_string(), "zed".to_string()]
+    );
+
+    let replay = f
+        .engine
+        .file_task_with_canon(
+            &OwnerFile {
+                kind: "task".into(),
+                workflow: "coding-task".into(),
+                title: "Parent".into(),
+                criterion: "[test] parent".into(),
+                fields: None,
+                links: None,
+                domains: None,
+                key: "atomic-parent".into(),
+            },
+            &[],
+            "",
+        )
+        .unwrap();
+    assert_eq!(replay.json_field("created"), filed.json_field("created"));
+    assert_eq!(record_count(&f), before + 3);
+
+    let broken = f.engine.file_task_with_canon(
+        &OwnerFile {
+            kind: "task".into(),
+            workflow: "coding-task".into(),
+            title: "Nope".into(),
+            criterion: "[test] nope".into(),
+            fields: None,
+            links: Some(json!([
+                {"type": "depends_on", "new": {"title": "Kept"}},
+                {"type": "depends_on", "new": {"title": "Bad", "kind": "release", "criterion": "soon"}}
+            ])),
+            domains: None,
+            key: key("bad"),
+        },
+        &[],
+        "",
+    );
+    let _ = broken.unwrap_err();
+    assert_eq!(record_count(&f), before + 3);
+
+    let huge = f.engine.file_task_with_canon(
+        &OwnerFile {
+            kind: "task".into(),
+            workflow: "coding-task".into(),
+            title: "Huge".into(),
+            criterion: "[test] huge".into(),
+            fields: None,
+            links: Some(json!((0..11)
+                .map(|n| json!({"type":"depends_on","new":{"title": format!("N{n}")}}))
+                .collect::<Vec<_>>())),
+            domains: None,
+            key: key("huge"),
+        },
+        &[],
+        "",
+    );
+    assert_eq!(code_of(huge.unwrap_err()), "too_large");
+    assert_eq!(record_count(&f), before + 3);
+}
+
+#[test]
+fn tags_normalize_and_a_role_token_cannot_set_them() {
+    let f = fixture();
+    let bad = f.engine.file_task_with_canon(
+        &OwnerFile {
+            kind: "task".into(),
+            workflow: "coding-task".into(),
+            title: "Bad tag".into(),
+            criterion: "[test] bad".into(),
+            fields: Some(json!({"tags": ["Hello!"]})),
+            links: None,
+            domains: None,
+            key: key("bad-tag-2"),
+        },
+        &[],
+        "",
+    );
+    assert_eq!(key_of(bad.unwrap_err()).as_deref(), Some("Hello!"));
+
+    let many: Vec<_> = (0..13).map(|n| format!("t{n:02}")).collect();
+    let capped = f.engine.file_task_with_canon(
+        &OwnerFile {
+            kind: "task".into(),
+            workflow: "coding-task".into(),
+            title: "Cap".into(),
+            criterion: "[test] cap".into(),
+            fields: Some(json!({"tags": many})),
+            links: None,
+            domains: None,
+            key: key("cap"),
+        },
+        &[],
+        "",
+    );
+    assert_eq!(code_of(capped.unwrap_err()), "invalid_tag");
+
+    let denied = f.engine.propose_document(
+        Some("sess"),
+        "decision",
+        "body",
+        &json!({"tags": ["offline"]}),
+        Some("default#existing"),
+        false,
+        &key("agent-tag"),
+    );
+    assert_eq!(code_of(denied.unwrap_err()), "tags_role_denied");
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one server covers tags, filters, and derived links"
+)]
+async fn http_lists_tags_filters_and_derived_links() {
+    let f = fixture();
+    let a = task(&f, "Shown", None);
+    let _hidden = task(&f, "Hidden", None);
+    f.engine
+        .file_task_with_canon(
+            &OwnerFile {
+                kind: "task".into(),
+                workflow: "coding-task".into(),
+                title: "Linked".into(),
+                criterion: "[test] linked".into(),
+                fields: Some(json!({"tags": ["alpha"]})),
+                links: Some(json!([
+                    {"type": "depends_on", "target": a},
+                    {"type": "related_to", "target": a}
+                ])),
+                domains: None,
+                key: key("linked"),
+            },
+            &[],
+            "",
+        )
+        .unwrap();
+    let linked = f
+        .store
+        .list_records(&RecordFilter {
+            kind: Some("task".into()),
+            ..RecordFilter::default()
+        })
+        .unwrap()
+        .into_iter()
+        .find(|rec| rec.fields_json.contains("alpha"))
+        .unwrap()
+        .id;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let engine = Arc::new(f.engine);
+    let shared: hboard_core::engine::clock::SharedClock = Arc::<FakeClock>::clone(&f.clock);
+    let mut state = ApiState::single(Arc::clone(&engine), shared, "secret".into());
+    state.own_addr = addr.to_string();
+    let state = Arc::new(state);
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+    let client = reqwest::Client::new();
+    let get = |path: &str| {
+        let client = client.clone();
+        let url = format!("http://{addr}{path}");
+        async move {
+            client
+                .get(url)
+                .header("Cookie", "hboard_ui=secret")
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    let tags = get("/v1/tags?project=default").await;
+    let status = tags.status();
+    let text = tags.text().await.unwrap();
+    assert_eq!(status, 200, "{text}");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    let tags = body.json_field("tags").as_array().unwrap();
+    assert_eq!(tags.len(), 1);
+    let tag = tags.first().unwrap();
+    assert_eq!(tag.json_field("name").as_str(), Some("alpha"));
+    assert_eq!(tag.json_field("count").as_i64(), Some(1));
+
+    let filtered = get("/v1/board?project=default&tag=alpha").await;
+    assert_eq!(filtered.status(), 200);
+    let board: Value = filtered.json().await.unwrap();
+    let records = board.json_field("records").as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    let card = records.first().unwrap();
+    assert_eq!(card.json_field("id").as_str(), Some(linked.as_str()));
+    assert!(card
+        .json_field("blocked_by")
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|id| id.as_str() == Some(a.as_str())));
+    assert_eq!(card.json_field("related_count").as_i64(), Some(1));
+
+    let detail = get(&format!(
+        "/v1/records/{}?project=default",
+        a.replace('#', "%23")
+    ))
+    .await;
+    let detail_status = detail.status();
+    let detail_text = detail.text().await.unwrap();
+    assert_eq!(detail_status, 200, "{detail_text}");
+    let detail: Value = serde_json::from_str(&detail_text).unwrap();
+    let links = detail
+        .json_field("record")
+        .json_field("links")
+        .as_array()
+        .unwrap();
+    let incoming = |kind: &str| {
+        links.iter().any(|link| {
+            link.json_field("type").as_str() == Some(kind)
+                && link.json_field("direction").as_str() == Some("in")
+                && link.json_field("target").as_str() == Some(linked.as_str())
+        })
+    };
+    assert!(incoming("blocks"));
+    assert!(incoming("related_to"));
+
+    let repeated = get("/v1/board?project=default&tag=alpha&tag=beta").await;
+    assert_eq!(repeated.status(), 400);
+    let repeated: Value = repeated.json().await.unwrap();
+    assert_eq!(
+        repeated.json_field("error").json_field("code").as_str(),
+        Some("invalid_tag_filter")
+    );
+
+    let unknown = get("/v1/board?project=default&tag=missing").await;
+    assert_eq!(unknown.status(), 200);
+    let unknown: Value = unknown.json().await.unwrap();
+    assert_eq!(unknown.json_field("records").as_array().unwrap().len(), 0);
+
+    let both = get("/v1/needs-you?project=default&domain=default&tag=missing").await;
+    assert_eq!(both.status(), 200);
+    let both: Value = both.json().await.unwrap();
+    assert_eq!(both.json_field("approvals").as_array().unwrap().len(), 0);
+
+    let docs = get("/v1/documents?project=default&tag=alpha").await;
+    assert_eq!(docs.status(), 200);
+    let docs: Value = docs.json().await.unwrap();
+    assert_eq!(docs.json_field("documents").as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn tag_export_round_trip_rebuilds_the_index() {
+    let f = fixture();
+    let id = f
+        .engine
+        .file_task_with_canon(
+            &OwnerFile {
+                kind: "task".into(),
+                workflow: "coding-task".into(),
+                title: "Exported".into(),
+                criterion: "[test] exported".into(),
+                fields: Some(json!({"tags": ["Beta", " alpha "]})),
+                links: None,
+                domains: None,
+                key: key("export"),
+            },
+            &[],
+            "",
+        )
+        .unwrap()
+        .json_field("record_id")
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dir = std::env::temp_dir().join(format!("hboard-l10-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    hboard::export::export_project(
+        f.store.as_ref(),
+        "default",
+        &dir,
+        None,
+        "2026-01-01T00:00:00Z",
+        hboard_sqlite::SCHEMA_VERSION,
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(dir.join("records.ndjson")).unwrap();
+    let fresh = SqliteStore::in_memory().unwrap();
+    for line in text.lines().filter(|line| !line.is_empty()) {
+        let rec: hboard_core::store::Record = serde_json::from_str(line).unwrap();
+        fresh.create_record(&rec).unwrap();
+    }
+    assert_eq!(
+        fresh.record_tag_index(&id).unwrap(),
+        vec!["alpha".to_string(), "beta".to_string()]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -333,6 +333,7 @@ fn tool(code: &str, rule: &str, next: &str) -> EngineError {
         code: code.to_string(),
         rule: rule.to_string(),
         next: next.to_string(),
+        key: None,
     })
 }
 

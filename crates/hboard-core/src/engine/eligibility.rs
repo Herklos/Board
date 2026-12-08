@@ -34,13 +34,15 @@ pub struct Peek {
     pub held_back: u32,
     /// A step the session must finish before the hook lets it stop for an empty queue.
     pub unsubmitted_step_id: Option<String>,
+    /// Set when nothing is claimable because a task waits on a dependency.
+    pub next: Option<String>,
 }
 
 impl Peek {
     /// Tool result. Titles stay here for the owner; hook text uses ids from the decision core.
     #[must_use]
     pub fn to_tool_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "leased": self.leased.iter().map(|item| json!({
                 "step_id": item.step_id,
                 "record_id": item.record_id,
@@ -48,7 +50,13 @@ impl Peek {
             })).collect::<Vec<_>>(),
             "claimable": self.claimable,
             "held_back": self.held_back,
-        })
+        });
+        if let Some(next) = &self.next {
+            if let Some(map) = value.as_object_mut() {
+                map.insert("next".into(), json!(next));
+            }
+        }
+        value
     }
 }
 
@@ -133,9 +141,15 @@ fn store_error(error: StoreError) -> EngineError {
 
 fn error_to_value(error: &EngineError) -> Value {
     match error {
-        EngineError::Tool(tool) => json!({
-            "tool": { "code": tool.code, "rule": tool.rule, "next": tool.next }
-        }),
+        EngineError::Tool(tool) => {
+            let mut body = json!({ "code": tool.code, "rule": tool.rule, "next": tool.next });
+            if let Some(key) = &tool.key {
+                if let Some(map) = body.as_object_mut() {
+                    map.insert("key".into(), json!(key));
+                }
+            }
+            json!({ "tool": body })
+        }
         EngineError::Store(store) => json!({ "store": store.to_string() }),
     }
 }
@@ -161,6 +175,7 @@ fn value_to_error(text: &str) -> EngineError {
                 .and_then(Value::as_str)
                 .unwrap_or("Retry.")
                 .to_string(),
+            key: tool.get("key").and_then(Value::as_str).map(str::to_string),
         });
     }
     EngineError::Store(StoreError::Backend(
@@ -257,7 +272,9 @@ fn runner_scan(
             domains,
         ) {
             Ok(VerifyingSelect::Open) => {}
-            Ok(VerifyingSelect::Held | VerifyingSelect::PassOver) => continue,
+            Ok(VerifyingSelect::Held | VerifyingSelect::PassOver | VerifyingSelect::Waiting(_)) => {
+                continue
+            }
             Err(EngineError::Tool(_)) => {
                 decided.insert(step.record_id);
                 continue;
@@ -280,6 +297,7 @@ fn scan(engine: &Engine, store: &dyn Store, session_id: &str) -> Result<Peek, En
             code: "no_session".into(),
             rule: "No session with that id. Join first.".into(),
             next: "Call join first and keep the session id.".into(),
+            key: None,
         })
     })?;
     let domains = engine.effective_session_domains(store, session_id)?;
@@ -322,6 +340,7 @@ fn scan(engine: &Engine, store: &dyn Store, session_id: &str) -> Result<Peek, En
     let mut claimable = 0u32;
     let mut held_back = 0u32;
     let mut stopped = false;
+    let mut waiting = None;
     if !at_cap {
         let queued = store.list_queued_steps(project, &session.role, &session.team)?;
         classify_queued(
@@ -336,6 +355,7 @@ fn scan(engine: &Engine, store: &dyn Store, session_id: &str) -> Result<Peek, En
             &mut claimable,
             &mut held_back,
             &mut stopped,
+            &mut waiting,
         )?;
         if !stopped {
             classify_verifying(
@@ -348,6 +368,7 @@ fn scan(engine: &Engine, store: &dyn Store, session_id: &str) -> Result<Peek, En
                 &mut extra,
                 &mut claimable,
                 &mut held_back,
+                &mut waiting,
             )?;
         }
     }
@@ -359,6 +380,7 @@ fn scan(engine: &Engine, store: &dyn Store, session_id: &str) -> Result<Peek, En
         claimable,
         held_back,
         unsubmitted_step_id: unsubmitted,
+        next: (claimable == 0).then_some(waiting).flatten(),
     })
 }
 
@@ -378,6 +400,7 @@ fn classify_queued(
     claimable: &mut u32,
     held_back: &mut u32,
     stopped: &mut bool,
+    waiting: &mut Option<String>,
 ) -> Result<(), EngineError> {
     for step in queued {
         match queued_candidate(
@@ -395,7 +418,12 @@ fn classify_queued(
                 note_uses(store, step, extra);
             }
             Candidate::Skip => {}
-            Candidate::Held => *held_back = held_back.saturating_add(1),
+            Candidate::Held(next) => {
+                *held_back = held_back.saturating_add(1);
+                if waiting.is_none() {
+                    *waiting = next;
+                }
+            }
             Candidate::Fatal => {
                 *stopped = true;
                 break;
@@ -419,6 +447,7 @@ fn classify_verifying(
     extra: &mut std::collections::HashMap<String, i64>,
     claimable: &mut u32,
     held_back: &mut u32,
+    waiting: &mut Option<String>,
 ) -> Result<(), EngineError> {
     let verifying = store.list_steps_by_state(&engine.config.project, "verifying")?;
     for step in verifying {
@@ -426,6 +455,13 @@ fn classify_verifying(
             VerifyingSelect::PassOver => continue,
             VerifyingSelect::Held => {
                 *held_back = held_back.saturating_add(1);
+                continue;
+            }
+            VerifyingSelect::Waiting(next) => {
+                *held_back = held_back.saturating_add(1);
+                if waiting.is_none() {
+                    *waiting = Some(next);
+                }
                 continue;
             }
             VerifyingSelect::Open => {}
@@ -458,6 +494,8 @@ pub(crate) enum VerifyingSelect {
     PassOver,
     /// This role's verification step is on hold.
     Held,
+    /// A task `depends_on` an unsettled record. The string is the `next` text.
+    Waiting(String),
     /// Filters passed. The caller acquires resources next.
     Open,
 }
@@ -517,6 +555,13 @@ pub(crate) fn select_queued(
             &failure.next,
         ))));
     }
+    if let Some(waiting) = super::pm::first_unsettled_dependency(store, &record)? {
+        return Ok(QueuedSelect::Blocked(Some(tool_err(
+            "dependency_unsettled",
+            &format!("Task waits on unsettled dependency '{waiting}'."),
+            &format!("Wait for {waiting}."),
+        ))));
+    }
     Ok(QueuedSelect::Open)
 }
 
@@ -558,6 +603,9 @@ pub(crate) fn select_verifying(
     if store.get_hold(&step.record_id)?.is_some() {
         return Ok(VerifyingSelect::Held);
     }
+    if let Some(waiting) = super::pm::first_unsettled_dependency(store, &record)? {
+        return Ok(VerifyingSelect::Waiting(format!("Wait for {waiting}.")));
+    }
     Ok(VerifyingSelect::Open)
 }
 
@@ -588,18 +636,27 @@ fn claim_grant_denial<T>(
     ))
 }
 
+fn dependency_next(error: Option<&EngineError>) -> Option<String> {
+    let EngineError::Tool(tool) = error? else {
+        return None;
+    };
+    (tool.code == "dependency_unsettled").then(|| tool.next.clone())
+}
+
 fn tool_err(code: &str, rule: &str, next: &str) -> EngineError {
     EngineError::Tool(ToolError {
         code: code.to_string(),
         rule: rule.to_string(),
         next: next.to_string(),
+        key: None,
     })
 }
 
 enum Candidate {
     Claim,
     Skip,
-    Held,
+    /// Held back. The string is the dependency `next` text, when that is why.
+    Held(Option<String>),
     Fatal,
 }
 
@@ -625,12 +682,14 @@ fn queued_candidate(
 ) -> Result<Candidate, EngineError> {
     let record = store.get_record(&step.record_id)?;
     match select_queued(engine, store, step, None, domains)? {
-        QueuedSelect::Blocked(_) => return Ok(Candidate::Held),
+        QueuedSelect::Blocked(error) => {
+            return Ok(Candidate::Held(dependency_next(error.as_ref())));
+        }
         QueuedSelect::PassOver => return Ok(Candidate::Skip),
         QueuedSelect::Open => {}
     }
     match resources_of(engine, store, step, now, extra)? {
-        Resource::Busy => return Ok(Candidate::Held),
+        Resource::Busy => return Ok(Candidate::Held(None)),
         Resource::Unknown(_) => return Ok(Candidate::Fatal),
         Resource::Free => {}
     }
@@ -916,6 +975,7 @@ fn peek_to_value(peek: &Peek) -> Value {
         "claimable": peek.claimable,
         "held_back": peek.held_back,
         "unsubmitted_step_id": peek.unsubmitted_step_id,
+        "next": peek.next,
     })
 }
 
@@ -959,6 +1019,10 @@ fn peek_from_value(value: &Value) -> Peek {
             .unwrap_or(0),
         unsubmitted_step_id: value
             .get("unsubmitted_step_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        next: value
+            .get("next")
             .and_then(Value::as_str)
             .map(str::to_string),
     }

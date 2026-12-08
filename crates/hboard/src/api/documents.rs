@@ -105,7 +105,11 @@ pub(super) async fn list_documents(
         Ok(domain) => domain,
         Err(response) => return *response,
     };
-    match engine.list_domain_documents(kind, domain) {
+    let tag = match super::requested_tag(&uri, &query) {
+        Ok(tag) => tag,
+        Err(response) => return *response,
+    };
+    match engine.list_domain_documents(kind, domain, tag.as_deref()) {
         Ok(value) => Json(super::DomainsLast(&value)).into_response(),
         Err(error) => refused(&error),
     }
