@@ -566,6 +566,70 @@ fn domain_in_use_then_closed() {
 }
 
 #[test]
+fn deactivation_lists_deleted_paths_and_keeps_the_other_domain() {
+    let root = scratch("kept");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    write_daemon(
+        &root,
+        &project_yaml("alpha", &repo, &root.join(".hboard/alpha.db"), None),
+    );
+    let daemon = spawn(root);
+    for (template, key) in [("code", "kept-code"), ("product", "kept-product")] {
+        let activated = owner(
+            &daemon,
+            reqwest::Method::POST,
+            &format!("/v1/domain-templates/{template}/activate?project=alpha"),
+        )
+        .header("Idempotency-Key", key)
+        .json(&json!({"roles": "all", "params": {"check": "cargo test"}}))
+        .send()
+        .unwrap();
+        assert_eq!(activated.status(), 200, "{}", activated.text().unwrap());
+    }
+    let product_workflow = repo.join(".hboard/workflows/product-change.yaml");
+    assert!(product_workflow.is_file());
+    let reply = owner(
+        &daemon,
+        reqwest::Method::POST,
+        "/v1/domain-templates/code/deactivate?project=alpha",
+    )
+    .header("Idempotency-Key", "kept-off")
+    .json(&json!({}))
+    .send()
+    .unwrap();
+    assert_eq!(reply.status(), 200, "{}", reply.text().unwrap());
+    let body: Value = reply.json().unwrap();
+    let removed = field(&body, "removed").as_array().unwrap();
+    let kept = field(&body, "kept").as_array().unwrap();
+    assert!(removed
+        .iter()
+        .all(|path| path.as_str() != Some(".hboard/domains.yaml")));
+    for path in removed {
+        let rel = path.as_str().unwrap();
+        assert!(!rel.starts_with('/'), "{rel}");
+        assert!(!rel.contains(".."), "{rel}");
+        assert!(!repo.join(rel).exists(), "removed path still exists: {rel}");
+    }
+    assert!(kept.iter().any(|item| {
+        field(item, "path")
+            .as_str()
+            .unwrap_or("")
+            .ends_with("roles.yaml")
+            && !field(item, "reason").as_str().unwrap_or("").is_empty()
+    }));
+    for item in kept {
+        let rel = field(item, "path").as_str().unwrap();
+        assert!(!rel.starts_with('/'), "{rel}");
+        assert!(repo.join(rel).exists(), "kept path missing: {rel}");
+    }
+    let domains = fs::read_to_string(repo.join(".hboard/domains.yaml")).unwrap();
+    assert!(domains.contains("product"));
+    assert!(!domains.contains("\n  code:"));
+    assert!(product_workflow.is_file());
+}
+
+#[test]
 fn concurrent_activations_see_each_other() {
     let root = scratch("race");
     let repo = root.join("repo");
