@@ -57,12 +57,17 @@ struct Daemon {
 }
 
 async fn real_daemon(root: Scratch) -> Daemon {
+    address_daemon(root, "").await
+}
+
+async fn address_daemon(root: Scratch, failpoint: &str) -> Daemon {
     use tokio::io::AsyncBufReadExt as _;
     let data = root.0.join(".hboard");
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
         .arg("daemon")
         .env("HOME", &root.0)
         .env("RUST_LOG", "off")
+        .env("HBOARD_FAILPOINT", failpoint)
         .current_dir(root.0.join("project"))
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true)
@@ -817,7 +822,7 @@ fn init_fixed_port_refuses_invalid_and_occupied_ports_and_preserves_existing_fil
         std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
             .args(["init", "--port", port])
             .env("HOME", &root.0)
-            .env_remove("HBOARD_URL")
+            .env("HBOARD_URL", format!("http://127.0.0.1:{port}"))
             .env_remove("HBOARD_TOKEN")
             .current_dir(&project)
             .output()
@@ -860,6 +865,7 @@ impl Daemon {
     fn patch_address(&self, key: &str, body: &Value) -> reqwest::RequestBuilder {
         reqwest::Client::builder()
             .no_proxy()
+            .timeout(Duration::from_secs(10))
             .build()
             .unwrap()
             .patch(format!("{}/v1/settings/address", self.base))
@@ -954,7 +960,13 @@ async fn address_edit_preserves_file_and_audits_once_without_restarting() {
         .iter()
         .map(|(actor, _, old, new)| (actor.as_str(), *old, *new))
         .collect();
-    assert_eq!(changes, [("local-ui", running_port, port)]);
+    assert_eq!(
+        changes,
+        [
+            ("local-ui (reconciled)", running_port, running_port),
+            ("local-ui", running_port, port),
+        ]
+    );
     daemon.child.kill().await.unwrap();
     drop(now_occupied);
     let mut restarted = real_daemon(daemon.root).await;
@@ -1056,4 +1068,203 @@ async fn address_edit_rejects_devices_occupied_ports_and_invalid_bodies_without_
     .await;
     assert_eq!(std::fs::read_to_string(path).unwrap(), public_bind);
     daemon.child.kill().await.unwrap();
+}
+
+fn free_address_port() -> u16 {
+    ephemeral_listener().local_addr().unwrap().port()
+}
+
+#[tokio::test]
+async fn saved_address_is_probed_unless_it_is_active() {
+    let daemon = real_daemon(fixture()).await;
+    let active = daemon
+        .base
+        .rsplit_once(':')
+        .unwrap()
+        .1
+        .parse::<u16>()
+        .unwrap();
+    let port = free_address_port();
+    daemon.save_address(port).await;
+    let _occupied = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    assert_error(
+        daemon
+            .patch_address("new", &json!({"port": port}))
+            .send()
+            .await
+            .unwrap(),
+        409,
+        "port_in_use",
+    )
+    .await;
+    assert_eq!(
+        daemon
+            .patch_address("active", &json!({"port": active}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200,
+    );
+}
+
+#[tokio::test]
+async fn missing_address_file_reports_active_listener() {
+    let daemon = real_daemon(fixture()).await;
+    std::fs::remove_file(daemon.root.0.join(".hboard/daemon.yaml")).unwrap();
+    let settings = daemon.settings().await;
+    assert_eq!(
+        settings.json_field("daemon_address").json_field("url"),
+        &daemon.base
+    );
+}
+
+#[tokio::test]
+async fn address_edit_handles_indented_and_flow_mappings() {
+    let mut results = Vec::new();
+    for flow in [false, true] {
+        let root = fixture();
+        let path = root.0.join(".hboard/daemon.yaml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = if flow {
+            let config: Value = serde_yaml::from_str(&text).unwrap();
+            config.to_string()
+        } else {
+            let mut indented = String::new();
+            for line in text.split_inclusive('\n') {
+                indented.push_str("  ");
+                indented.push_str(line);
+            }
+            indented
+        };
+        std::fs::write(&path, &text).unwrap();
+        let daemon = real_daemon(root).await;
+        let port = free_address_port();
+        let response = daemon
+            .patch_address("format", &json!({"port": port}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.unwrap();
+        let saved = std::fs::read_to_string(path).unwrap();
+        let correct_file = if flow {
+            saved == text
+        } else {
+            saved == text.replacen("127.0.0.1:0", &format!("127.0.0.1:{port}"), 1)
+        };
+        results.push((status, body, correct_file));
+    }
+    let [(indented, success, updated), (flow, rejected, preserved)] = results.as_slice() else {
+        panic!("expected both YAML layouts");
+    };
+    assert_eq!((*indented, *flow), (200, 409), "{success} / {rejected}");
+    assert!(*updated && *preserved);
+    let error = rejected.json_field("error");
+    assert_eq!(error.json_field("code"), "daemon_config_unavailable");
+    assert!(
+        error
+            .get("message")
+            .and_then(Value::as_str)
+            .is_some_and(|message| {
+                message.contains("daemon.yaml") && message.contains("listen")
+            }),
+        "{error}"
+    );
+}
+
+#[cfg(feature = "failpoints")]
+#[tokio::test]
+async fn address_edit_recovers_a_crash_with_either_key() {
+    for key in ["interrupted", "fresh"] {
+        let mut daemon = address_daemon(fixture(), "address_after_rename").await;
+        let port = free_address_port();
+        let error = daemon
+            .patch_address("interrupted", &json!({"port": port}))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(!error.is_timeout(), "{error}");
+        let exit = tokio::time::timeout(Duration::from_secs(10), daemon.child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(exit.code(), Some(86));
+        let daemon = real_daemon(daemon.root).await;
+        assert_eq!(daemon.base, format!("http://127.0.0.1:{port}"));
+        let response = daemon
+            .patch_address(key, &json!({"port": port}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let audit = hboard_sqlite::settings::read_address_events(&daemon.settings_db()).unwrap();
+        assert_eq!(audit.len(), 1);
+        let event = audit.first().unwrap();
+        assert!(event.0.contains("reconciled"), "{event:?}");
+        assert_eq!(event.3, port);
+        let replay = daemon
+            .patch_address(key, &json!({"port": port}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), 200);
+        assert_eq!(
+            hboard_sqlite::settings::read_address_events(&daemon.settings_db()).unwrap(),
+            audit
+        );
+    }
+}
+
+#[cfg(feature = "failpoints")]
+#[tokio::test]
+async fn address_edit_restores_file_on_commit_failure() {
+    let mut daemon = address_daemon(fixture(), "address_commit_error").await;
+    let path = daemon.root.0.join(".hboard/daemon.yaml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    let port = free_address_port();
+    let response = daemon
+        .patch_address("commit", &json!({"port": port}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 500);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    daemon.child.kill().await.unwrap();
+
+    let daemon = real_daemon(daemon.root).await;
+    let retry = daemon
+        .patch_address("commit", &json!({"port": port}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry.status(), 200);
+    let audit = hboard_sqlite::settings::read_address_events(&daemon.settings_db()).unwrap();
+    assert_eq!(audit.len(), 1);
+    let event = audit.first().unwrap();
+    assert_eq!(event.0, "local-ui");
+    assert_eq!(event.3, port);
+}
+
+#[cfg(feature = "failpoints")]
+#[tokio::test]
+async fn address_edit_refuses_a_concurrent_file_change() {
+    let daemon = address_daemon(fixture(), "address_before_rename").await;
+    let path = daemon.root.0.join(".hboard/daemon.yaml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    let port = free_address_port();
+    assert_error(
+        daemon
+            .patch_address("race", &json!({"port": port}))
+            .send()
+            .await
+            .unwrap(),
+        409,
+        "daemon_config_changed",
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        format!("{original}# concurrent edit\n")
+    );
 }

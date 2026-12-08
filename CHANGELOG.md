@@ -13,6 +13,11 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 - Add a favicon and Apple touch icon using the sidebar logo.
 
+### Fixed
+
+- Reconcile interrupted daemon port edits with the audit log and restore the saved listener when committing the edit fails.
+- Check whether a saved daemon port is occupied before accepting a new request for it. Report the active listener if the configuration file is missing.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added

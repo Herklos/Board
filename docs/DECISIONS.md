@@ -2406,6 +2406,20 @@ Change only the `listen` line in `~/.hboard/daemon.yaml` so hand-written comment
 ordering and unrelated configuration survive. Replace the file atomically
 so readers see a complete configuration before and after the edit.
 
+The address endpoint stages the audit and replay response in an immediate
+SQLite transaction. It checks the original file contents again just before
+the rename and syncs the containing directory where supported. It commits
+after the rename and restores the original file if the commit fails.
+
+An interruption between rename and commit can leave a saved port ahead of
+the audit. On a new request for that saved port, compare it with the most
+recent audit entry and record a `local-ui (reconciled)` event if they differ.
+The replay response and the audit commit together. Either the interrupted
+request key or a fresh key can complete this recovery. If no prior event
+exists, record the saved port in both port fields because the previous
+value is unknown. This also covers a port set manually. A fresh request
+still checks port availability unless the daemon itself holds the listener.
+
 ## DN-396 — `related_to` is stored once and read from both sides
 
 `related_to` joins any planning record with any other planning record or
