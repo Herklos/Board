@@ -888,7 +888,7 @@ fn reverse_related_link_is_rejected_after_grouped_creation() {
 }
 
 #[tokio::test]
-async fn spec_rows_and_product_documents_persist_owner_links() {
+async fn spec_row_create_persists_tags_and_links() {
     let f = fixture();
     let target = task(&f, "Anchor", None);
     let addr = serve(f).await;
@@ -948,7 +948,26 @@ async fn spec_rows_and_product_documents_persist_owner_links() {
         tags.json_field("tags"),
         &json!([{"name":"spec-tag","count":1}])
     );
+}
 
+#[tokio::test]
+async fn product_related_link_is_bound() {
+    let f = fixture();
+    let target = task(&f, "Anchor", None);
+    let addr = serve(f).await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    let post = |path| {
+        client
+            .post(format!("{base}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+            .header("Origin", &base)
+    };
+    let get = |path| {
+        client
+            .get(format!("{base}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+    };
     let vision = post("/v1/documents")
         .json(&json!({
             "kind":"vision", "body":"Vision", "fields": {
@@ -985,6 +1004,23 @@ async fn spec_rows_and_product_documents_persist_owner_links() {
         links.first().unwrap().json_field("target").as_str(),
         Some(target.as_str())
     );
+    let target_path = format!("/v1/records/{}", target.replace('#', "%23"));
+    let anchor: Value = get(target_path.as_str())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let incoming = anchor
+        .json_field("record")
+        .json_field("links")
+        .as_array()
+        .unwrap();
+    assert!(incoming
+        .iter()
+        .any(|link| link.json_field("target").as_str() == Some(id)
+            && link.json_field("title") == "A tagged vision"));
 }
 
 #[tokio::test]
