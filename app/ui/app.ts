@@ -2,7 +2,7 @@ import type { Answer, Sources } from './app.contract.d.ts';
 import { presentAgents, roleRefusal } from './agents';
 import { presentDomains } from './domains';
 import { validatorUsage } from './validator-usage';
-import { collectPages, createApi, requiresSignIn, type ApiError, type BoardEvent, type BoardRecord } from './api';
+import { collectPages, createApi, requiresSignIn, type ApiError, type ApiResult, type BoardEvent, type BoardRecord } from './api';
 import { presentBoard, presentRecord } from './board';
 import { presentPairing } from './devices';
 import { runDecision } from './decisions';
@@ -127,18 +127,67 @@ function linkFailure(error: ApiError, links: { title?: string }[]) {
   return errorCopy(error);
 }
 
+async function ownerJson(path: string, init: RequestInit = {}): Promise<ApiResult<JsonObject>> {
+  let response: Response;
+  try {
+    response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init });
+  } catch {
+    return { ok: false, error: { status: 0, code: 'connection_failed', rule: '', next: '' } };
+  }
+  let payload: unknown;
+  try {
+    payload = response.status === 204 ? {} : await response.json();
+  } catch {
+    return { ok: false, error: { status: response.status, code: 'invalid_response', rule: '', next: '' } };
+  }
+  const body = asObject(payload);
+  if (response.ok && body.ok !== false) return { ok: true, data: body };
+  const problem = asObject(body.error);
+  const text = (value: unknown) => typeof value === 'string' ? value : '';
+  return {
+    ok: false,
+    error: {
+      status: response.status,
+      code: text(problem.code) || 'request_failed',
+      rule: text(problem.rule),
+      next: text(problem.next),
+      ...(typeof problem.key === 'string' && { key: problem.key }),
+    },
+  };
+}
+
+function filteredQuery(project: string, domain: string, tag: string, page?: { limit: number; after?: string }) {
+  const params = new URLSearchParams({ project });
+  if (domain) params.set('domain', domain);
+  if (tag) params.set('tag', tag);
+  if (page) {
+    params.set('limit', String(page.limit));
+    if (page.after) params.set('after', page.after);
+  }
+  return params.toString();
+}
+
 async function tagOptions(project: string, domain: string) {
   if (!project) return [];
-  const reply = await api.tags(project, domain);
+  const reply = await ownerJson('/v1/tags?' + filteredQuery(project, domain, ''));
   if (!reply.ok || !Array.isArray(reply.data.tags)) return [];
-  return reply.data.tags.map(tag => ({ name: String(tag.name), label: `${tag.name} (${tag.count})` }));
+  return reply.data.tags.map(tag => {
+    const row = asObject(tag);
+    return { name: String(row.name), label: `${row.name} (${row.count})` };
+  });
 }
 
 async function readBoard(project: string, limit = Infinity, domain = '', tag = '') {
   return collectPages<BoardRecord>(async page => {
-    const reply = await api.board(project, page, domain, tag);
+    const reply = await ownerJson('/v1/board?' + filteredQuery(project, domain, tag, page));
     return reply.ok
-      ? { ok: true, data: { rows: reply.data.records ?? [], next_after: reply.data.next_after } }
+      ? {
+        ok: true,
+        data: {
+          rows: (Array.isArray(reply.data.records) ? reply.data.records : []) as BoardRecord[],
+          next_after: typeof reply.data.next_after === 'string' ? reply.data.next_after : null,
+        },
+      }
       : reply;
   }, limit);
 }
@@ -225,15 +274,19 @@ const sources: Sources = {
     if (bad) {
       return { ok: false, rule: `The tag “${bad}” is not valid.`, next: 'Use 1 to 32 characters from a-z, 0-9, hyphen, underscore, slash, and colon.', unauthorized: false, recordId: '', created: '' };
     }
-    const reply = await api.createRecord(project, {
-      title: title.trim(), criterion: criterion.trim(),
-      ...(kind.trim() && { kind: kind.trim() }),
-      ...((workflow.trim() || (links.length ? 'coding-task' : '')) && { workflow: workflow.trim() || 'coding-task' }),
-      ...(cited.trim() && { cited: cited.split(',').map(id => id.trim()).filter(Boolean).join(',') }),
-      ...(source.trim() && { source: source.trim() }),
-      ...(labels.length > 0 && { fields: { tags: labels } }),
-      ...(links.length > 0 && { links }),
-    }, key);
+    const reply = await ownerJson('/v1/records?' + new URLSearchParams({ project }), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify({
+        title: title.trim(), criterion: criterion.trim(),
+        ...(kind.trim() && { kind: kind.trim() }),
+        ...((workflow.trim() || (links.length ? 'coding-task' : '')) && { workflow: workflow.trim() || 'coding-task' }),
+        ...(cited.trim() && { cited: cited.split(',').map(id => id.trim()).filter(Boolean).join(',') }),
+        ...(source.trim() && { source: source.trim() }),
+        ...(labels.length > 0 && { fields: { tags: labels } }),
+        ...(links.length > 0 && { links }),
+      }),
+    });
     const result = reply.ok ? asObject(reply.data.result) : {};
     const recordId = typeof result.record_id === 'string' ? result.record_id : '';
     const created = Array.isArray(result.created) ? result.created.filter((id): id is string => typeof id === 'string').join(', ') : '';
@@ -270,10 +323,14 @@ const sources: Sources = {
       : []).map(asObject).filter(link => link.direction !== 'in' && link.type !== 'blocks' && typeof link.target === 'string')
       .map(link => ({ type: String(link.type), target: String(link.target), title: String(link.target) }));
     if (target.trim()) outgoing.push({ type: 'depends_on', target: target.trim(), title: target.trim() });
-    const reply = await api.patchLinksTags(project, id, {
-      ...(String(tags ?? '').trim() !== '' || labels.length === 0 ? { tags: labels } : {}),
-      ...(target.trim() ? { links: outgoing } : { tags: labels }),
-    }, key);
+    const reply = await ownerJson(`/v1/records/${encodeURIComponent(id)}/links-tags?` + new URLSearchParams({ project }), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify({
+        ...(String(tags ?? '').trim() !== '' || labels.length === 0 ? { tags: labels } : {}),
+        ...(target.trim() ? { links: outgoing } : { tags: labels }),
+      }),
+    });
     return reply.ok
       ? { ok: true, rule: '', next: '', unauthorized: false, recordId: id, created: '' }
       : { ok: false, ...linkFailure(reply.error, outgoing), unauthorized: requiresSignIn(reply.error), recordId: id, created: '' };
@@ -294,7 +351,7 @@ const sources: Sources = {
       };
     }
     const [roadmap, board, releases, tags] = await Promise.all([
-      api.roadmap(project, domain, tag), readBoard(project, Infinity, domain, tag), api.releases(project, domain), tagOptions(project, domain),
+      ownerJson('/v1/roadmap?' + filteredQuery(project, domain, tag)), readBoard(project, Infinity, domain, tag), api.releases(project, domain), tagOptions(project, domain),
     ]);
     const rows = board.ok ? board.data.rows : [];
     const view = presentRoadmap(roadmap, rows, releases);
