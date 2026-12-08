@@ -152,6 +152,23 @@ async fn app_serves_dir_bundle_with_content_types() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn favicon_redirects_only_when_the_bundle_holds_the_icon() {
+    let d = fixture_dir("favicon");
+    let fx = fixture("favicon", Some(d.clone())).await;
+    let (status, _, _) = raw_get(&fx.base, "/favicon.ico").await;
+    assert_eq!(status, 404, "a bundle without the icon must not redirect");
+    std::fs::create_dir_all(d.join("assets")).unwrap();
+    std::fs::write(d.join("assets/favicon-32.png"), b"png").unwrap();
+    let (status, head, _) = raw_get(&fx.base, "/favicon.ico").await;
+    assert_eq!(status, 307);
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("location: /app/assets/favicon-32.png"),
+        "{head}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn app_traversal_and_encoded_paths_are_404() {
     let fx = fixture("trav", None).await; // embedded placeholder
     for raw in [

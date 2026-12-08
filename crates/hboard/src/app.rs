@@ -256,6 +256,11 @@ fn resolve_file(state: &ApiState, rel: &str) -> Option<(Vec<u8>, String)> {
     }
 }
 
+/// True when the served bundle holds this file (the fallback bundle has no icons).
+pub(crate) fn has_file(state: &ApiState, rel: &str) -> bool {
+    resolve_file(state, rel).is_some()
+}
+
 /// GET /app -> 308 /app/.
 pub async fn app_redirect() -> Response {
     (

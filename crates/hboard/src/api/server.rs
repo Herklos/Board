@@ -325,9 +325,14 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
     }
 }
 
-/// Public icon. A missing favicon must not become a 404 or a login redirect.
-async fn favicon() -> Response {
-    axum::response::Redirect::temporary("/app/assets/favicon-32.png").into_response()
+/// Public icon. Redirect only when the served bundle holds the icon: the
+/// fallback bundle has none, and a redirect to a 404 helps nobody.
+async fn favicon(State(state): State<Arc<ApiState>>) -> Response {
+    if crate::app::has_file(&state, "assets/favicon-32.png") {
+        axum::response::Redirect::temporary("/app/assets/favicon-32.png").into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
 }
 
 /// Builds the axum router for call, app, owner, and pair routes.
@@ -340,7 +345,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v1/loop/commit", post(loop_commit))
         .route("/v1/loop/policy", post(loop_policy))
         // S1: the static app bundle on its own origin path, no login.
-        // Browsers ask for /favicon.ico before the shell. Redirect, do not 404.
+        // Browsers ask for /favicon.ico before the shell.
         .route("/favicon.ico", get(favicon))
         .route("/app", get(crate::app::app_redirect))
         .route("/app/", get(crate::app::app_file))

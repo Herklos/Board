@@ -962,11 +962,6 @@ fn cmd_init(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
     // S2: the example tree is embedded in the binary (build.rs), so an
     // installed hboard works with no source tree. Never overwrites.
     let (created, daemon_exists) = hboard::up::init_with_port(port)?;
-    if daemon_exists {
-        stdout_println(format_args!(
-            "daemon.yaml already exists, so --port was not applied. To change the port, edit the listen line in ~/.hboard/daemon.yaml, then run hboard restart."
-        ));
-    }
     for created in created {
         if created == ".hboard/" {
             stdout_println(format_args!("Created .hboard/ from examples"));
@@ -978,6 +973,12 @@ fn cmd_init(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
     let url = hboard::up::resolve_url(None)?;
     stdout_println(format_args!("Open: {url}/app/"));
     stdout_println(format_args!("hboard enroll"));
+    if let (Some(port), true) = (port, daemon_exists) {
+        return Err(format!(
+            "daemon.yaml already exists, so --port {port} was not applied. To change the port, edit the listen line in ~/.hboard/daemon.yaml, then run hboard restart."
+        )
+        .into());
+    }
     Ok(())
 }
 
