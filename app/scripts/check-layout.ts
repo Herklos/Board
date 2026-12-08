@@ -249,9 +249,21 @@ await withWorld(name, async world => {
             if (width < 1024) {
               const tabs = page.getByTestId('mobile-tabs').locator('a,button');
               assert.equal(await tabs.count(), 5, 'UI-20 mobile navigation count');
+              assert.deepEqual(await tabs.evaluateAll(items => items.map(item =>
+                item instanceof HTMLAnchorElement ? new URL(item.href).pathname : item.tagName,
+              )), ['/app/', '/app/board', '/app/agents', '/app/domains', 'BUTTON']);
               for (const tab of await tabs.all()) {
                 assert((await tab.boundingBox())!.height >= 44, 'UI-20 mobile navigation target');
               }
+            } else {
+              assert.deepEqual(await nav.locator(':scope > a').evaluateAll(anchors =>
+                anchors.map(anchor => new URL((anchor as HTMLAnchorElement).href).pathname)),
+              ['/app/', '/app/board']);
+              const domains = nav.getByTestId('nav-domains');
+              assert.deepEqual(await domains.locator('..').getByRole('link').evaluateAll(anchors =>
+                anchors.map(anchor => new URL((anchor as HTMLAnchorElement).href).pathname)),
+              ['/app/agents', '/app/domains', '/app/settings/account']);
+              assert.equal(await domains.locator('..').evaluate(group => getComputedStyle(group).marginTop === '0px'), false);
             }
             const filters = page.getByTestId('inbox-list').locator('button[data-testid^="filter-"]');
             assert.equal(await filters.count(), 5, 'UI-20 inbox filters');

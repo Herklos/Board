@@ -74,6 +74,11 @@ shape Labels
   boardColumnEmpty: string
   boardSubtitle: string
   devicesSubtitle: string
+  accountSubtitle: string
+  aboutSubtitle: string
+  timingSubtitle: string
+  networkSubtitle: string
+  projectsSubtitle: string
   showDone: string
   waitingOwner: string
   roadmapSubtitle: string
@@ -928,6 +933,7 @@ component Ui
   derive validatorRoute = current.name == "domainTab" and current.params.tab == "usage"
   derive agentsRoute = current.name == "agents" or current.name == "agentPage" or current.name == "agentRole"
   derive settingsRoute = current.name == "settings" or current.name == "settingsAccount" or current.name == "settingsDevices" or current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsTiming" or current.name == "settingsAbout"
+  derive settingsTab = (current.name == "settingsDevices" ? "devices" : current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : current.name == "settingsTiming" ? "timing" : current.name == "settingsAbout" ? "about" : "account")
   derive showCreated = current.name == "board" and searchParam(current, "created") == "1"
   derive highlightId = (current.name == "board" ? searchParam(current, "item") : "")
   resource labels = labels() as shape Labels
@@ -941,7 +947,6 @@ component Ui
   derive domain = (domainRoute ? searchParam(current, "domain") : "")
   derive filterQuery = projectQuery + (domain == "" ? "" : `&domain=${encodeURIComponent(domain)}`)
   resource domainOptions = domainFilter((session.signedIn and domainRoute ? session.project : "")) as shape DomainFilter
-  derive listedDomain = domainOptions.options.filter(entry => entry.name == domain).length > 0
   derive watchEvents = session.signedIn
   derive pmForm = current.name == "pmNew" or current.name == "pmEdit"
   derive productForm = current.name == "productNew" or current.name == "productEdit"
@@ -1190,28 +1195,22 @@ component Ui
               if wide or viewport.width >= 320
                 text labels.brand color="ink" font-size=(wide ? 20 : 18) font-weight=600
               box width=8 height=8 border-radius=4 box-sizing="border-box" flex-shrink=0 border-width=2 border-style="solid" border-color=(showLive ? "accent" : "amber-ink") background-color=(showLive ? "accent" : "surface") role="status" aria-label=(unreachableSince != "" ? "Daemon unreachable" : showLive ? labels.live : labels.reconnecting) title=(unreachableSince != "" ? "Daemon unreachable" : showLive ? labels.live : labels.reconnecting) testId="live-status"
-            select class=Field min-width=0 flex=(wide ? "none" : "1") background-color="ground" font-family="ui-monospace" font-size=13 value=session.project change=selectProject aria-label=labels.project testId="project"
-              for name in session.projects key=name
-                option name value=name
+            column gap=4 min-width=0 flex=(wide ? "none" : "1")
+              if wide
+                text labels.project font-weight=600
+              select class=Field min-width=0 background-color="ground" font-family="ui-monospace" font-size=13 value=session.project change=selectProject aria-label=labels.project testId="project"
+                for name in session.projects key=name
+                  option name value=name
             if wide
+              if domainRoute
+                DomainSelector(domain=domain, options=domainOptions, loading=pending(domainOptions), selectDomain=selectDomain, retry=retryDomainOptions)
               Navigation(labels=labels, projectQuery=projectQuery, filterQuery=filterQuery, agents=session.agents, wide=wide, current=navPage, count=(inbox.aggregate ? inbox.totalCount : inbox.allCount + inbox.questions.length + inbox.stuckSessions.length), countKnown=inboxRoute and inbox.ok and not pending(inbox))
           column id="page-content" tabindex=-1 flex=1 min-width=0 padding=(wide ? 24 : 16) gap=16
             column aria-live="polite"
               if unreachableSince != ""
                 text ("Daemon unreachable since " + unreachableSince + ". Displayed data is frozen.") background-color="amber-wash" color="amber-ink" padding=12 border-radius=10 testId="daemon-offline"
-            if domainRoute
-              column gap=4 min-width=0
-                text "Domain" font-weight=600
-                select class=Field aria-label="Domain" value=domain change=selectDomain width="100%" max-width="320px" min-width=0 testId="domain-filter"
-                  option "All domains" value=""
-                  if domain != "" and not listedDomain
-                    option "Current domain (not listed)" value=domain
-                  for entry in domainOptions.options key=entry.name
-                    option entry.label value=entry.name
-                if not pending(domainOptions) and not domainOptions.ok
-                  text "Could not load domains." role="status"
-                  button class=NavLink press=retryDomainOptions align-self="start"
-                    text "Retry domains"
+            if domainRoute and not wide
+              DomainSelector(domain=domain, options=domainOptions, loading=pending(domainOptions), selectDomain=selectDomain, retry=retryDomainOptions)
             if inboxRoute
               row align-items="center" justify-content="space-between" gap=12 flex-wrap="wrap"
                 column gap=4 min-width=0
@@ -1308,25 +1307,30 @@ component Ui
               PlanningHeading(title=(current.name == "agentPage" ? current.params.id : current.name == "agentRole" ? current.params.name : labels.agents), subtitle=(current.name == "agentPage" ? "Agent" : current.name == "agentRole" ? "Role" : labels.agentsSubtitle), href="", actionLabel="")
               AgentsScreen(data=agentsData, labels=labels, loading=pending(agentsData), retry=retryAgents, projectQuery=projectQuery, project=session.project, lostSession=retry, mode=(current.name == "agentPage" ? "agent" : current.name == "agentRole" ? "role" : "list"), target=(current.name == "agentPage" ? current.params.id : current.name == "agentRole" ? current.params.name : ""))
             else if settingsRoute
-              text (current.name == "settingsDevices" ? labels.devices : current.name == "settingsProjects" ? labels.projects : current.name == "settingsNetwork" ? labels.network : current.name == "settingsTiming" ? labels.timing : current.name == "settingsAbout" ? labels.about : labels.account) role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
-              if current.name == "settingsDevices"
-                text labels.devicesSubtitle color="ink-3" font-size=15 overflow-wrap="anywhere"
-              if current.name == "settingsAccount" or current.name == "settings"
-                button class=Primary press=signOut align-self="start" testId="sign-out"
-                  text labels.signOut
-              SettingsNav(labels=labels, projectQuery=projectQuery, devices=session.devices, current=(current.name == "settingsDevices" ? "devices" : current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : current.name == "settingsTiming" ? "timing" : current.name == "settingsAbout" ? "about" : "account"))
-              if current.name == "settingsDevices"
-                if session.devices
-                  DevicesView(labels=labels, epochAtZero=time.epochAtZero, refreshSession=retry)
+              text (settingsTab == "devices" ? labels.devices : settingsTab == "projects" ? labels.projects : settingsTab == "network" ? labels.network : settingsTab == "timing" ? labels.timing : settingsTab == "about" ? labels.about : labels.account) role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
+              column height=22 min-width=0 width="100%" overflow="hidden" flex-shrink=0 testId="settings-subtitle"
+                text (settingsTab == "devices" ? labels.devicesSubtitle : settingsTab == "projects" ? labels.projectsSubtitle : settingsTab == "network" ? labels.networkSubtitle : settingsTab == "timing" ? labels.timingSubtitle : settingsTab == "about" ? labels.aboutSubtitle : labels.accountSubtitle) color="ink-3" font-size=15 line-height="22px" white-space="nowrap"
+              SettingsNav(labels=labels, projectQuery=projectQuery, devices=session.devices, current=settingsTab)
+              if pending(settingsData)
+                column class=Card padding=16 gap=12 height=112 min-height=112 max-height=112 box-sizing="border-box" overflow="hidden" testId="settings-loading"
+                  box height=12 width="75%" background-color="border" border-radius=10
+                  box height=12 width="55%" background-color="border" border-radius=10
+                  text labels.loadingSettings role="status"
+              column display=(pending(settingsData) ? "none" : "flex") gap=16 min-width=0
+                if settingsTab == "devices"
+                  if session.devices
+                    DevicesView(labels=labels, epochAtZero=time.epochAtZero, refreshSession=retry)
+                  else
+                    text labels.devicesUnavailable role="status" color="muted"
+                else if settingsTab == "timing"
+                  TimingScreen(data=settingsData, labels=labels, loading=pending(settingsData), retry=retrySettings, lostSession=retry)
+                else if settingsTab == "account"
+                  column class=Card padding=16 gap=8 min-width=0 testId="settings-this-device"
+                    text labels.thisDevice color="ink-3" overflow-wrap="anywhere"
+                    button class=Secondary press=signOut align-self="start" testId="sign-out"
+                      text labels.signOut
                 else
-                  text labels.devicesUnavailable role="status" color="muted"
-              else if current.name == "settingsTiming"
-                TimingScreen(data=settingsData, labels=labels, loading=pending(settingsData), retry=retrySettings, lostSession=retry)
-              else if current.name == "settingsAccount" or current.name == "settings"
-                column class=Card padding=16 gap=8 min-width=0
-                  text labels.thisDevice color="ink-3" overflow-wrap="anywhere"
-              else if current.name == "settingsProjects" or current.name == "settingsNetwork" or current.name == "settingsAbout"
-                SettingsBody(data=settingsData, labels=labels, loading=pending(settingsData), section=(current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : "about"), retry=retrySettings)
+                  SettingsBody(data=settingsData, labels=labels, section=settingsTab, retry=retrySettings)
             else if current.name == "notfound"
               text "Page not found" role="heading" aria-level=1 testId="page-title" class=PageTitle
               link class=NavLink href=(path("home") + projectQuery)
@@ -1343,6 +1347,28 @@ component Ui
           else
             text labels.loading role="status"
 
+component DomainSelector
+  props
+    domain: string
+    options: DomainFilter
+    loading: bool
+    selectDomain: action
+    retry: action
+  derive listedDomain = options.options.filter(entry => entry.name == domain).length > 0
+  view
+    column gap=4 min-width=0
+      text "Domain" font-weight=600
+      select class=Field aria-label="Domain" value=domain change=selectDomain width="100%" max-width="320px" min-width=0 testId="domain-filter"
+        option "All domains" value=""
+        if domain != "" and not listedDomain
+          option "Current domain (not listed)" value=domain
+        for entry in options.options key=entry.name
+          option entry.label value=entry.name
+      if not loading and not options.ok
+        text "Could not load domains." role="status"
+        button class=NavLink press=retry align-self="start"
+          text "Retry domains"
+
 component Navigation
   props
     labels: Labels
@@ -1353,7 +1379,7 @@ component Navigation
     current: string
     count: number
     countKnown: bool
-  derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + filterQuery), NavEntry(id="project", label="Board", href=path("board") + filterQuery), NavEntry(id="domains", label="Domains", href=path("domains") + projectQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
+  derive entries = [NavEntry(id="needs", label=labels.needsYou, href=path("home") + filterQuery), NavEntry(id="project", label="Board", href=path("board") + filterQuery), NavEntry(id="agents", label=labels.agents, href=path("agents") + projectQuery), NavEntry(id="domains", label="Domains", href=path("domains") + projectQuery), NavEntry(id="settings", label=labels.settings, href=path("settingsAccount") + projectQuery)].filter(entry => entry.id != "agents" or agents)
   derive tabs = entries.filter(entry => entry.id != "settings")
   derive moreCurrent = current == "settings"
   state more = false
@@ -1362,16 +1388,16 @@ component Navigation
   view
     if wide
       column role="navigation" aria-label="Main" background-color="surface" gap=4 min-width=0 flex=1
-        for entry in entries.filter(entry => entry.id != "settings" and entry.id != "agents") key=entry.id
+        for entry in entries.filter(entry => entry.id == "needs" or entry.id == "project") key=entry.id
           link class=NavLink href=entry.href min-width=0 aria-current=(entry.id == current ? "page" : "false") background-color=(entry.id == current ? "accent-wash" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2") font-weight=(entry.id == current ? 600 : 500) gap=12
-            text (entry.id == "needs" ? "◇" : entry.id == "project" ? "⚑" : entry.id == "domains" ? "▦" : entry.id == "agents" ? "♙" : "⚙") font-size=20 width=20 aria-hidden="true"
+            text (entry.id == "needs" ? "◇" : "⚑") font-size=20 width=20 aria-hidden="true"
             text entry.label overflow-wrap="anywhere" flex=1
             if entry.id == "needs" and countKnown
               text `${count}` background-color="accent" color="surface" font-family="ui-monospace" font-size=12 border-radius=999 padding-left=8 padding-right=8 testId="needs-count"
         column gap=4 margin-top="auto" min-width=0
-          for entry in entries.filter(entry => entry.id == "agents" or entry.id == "settings") key=entry.id
-            link class=NavLink href=entry.href min-width=0 aria-current=(entry.id == current ? "page" : "false") background-color=(entry.id == current ? "accent-wash" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2") font-weight=(entry.id == current ? 600 : 500) gap=12 testId=(entry.id == "agents" ? "nav-agents" : "nav-settings")
-              text (entry.id == "agents" ? "♙" : "⚙") font-size=20 width=20 aria-hidden="true"
+          for entry in entries.filter(entry => entry.id == "agents" or entry.id == "domains" or entry.id == "settings") key=entry.id
+            link class=NavLink href=entry.href min-width=0 aria-current=(entry.id == current ? "page" : "false") background-color=(entry.id == current ? "accent-wash" : "surface") color=(entry.id == current ? "accent-ink" : "ink-2") font-weight=(entry.id == current ? 600 : 500) gap=12 testId=(entry.id == "agents" ? "nav-agents" : entry.id == "domains" ? "nav-domains" : "nav-settings")
+              text (entry.id == "agents" ? "♙" : entry.id == "domains" ? "▦" : "⚙") font-size=20 width=20 aria-hidden="true"
               text entry.label overflow-wrap="anywhere" flex=1
     else
       column role="navigation" aria-label="Main" background-color="surface" position="sticky" bottom=0 z-index=1 min-width=0 padding-bottom="env(safe-area-inset-bottom)"
@@ -2209,16 +2235,11 @@ component SettingsBody
   props
     data: SettingsView
     labels: Labels
-    loading: bool
     section: string
     retry: action
   view
     column gap=12 min-width=0 width="100%" testId="settings-body"
-      if loading and data.listen == "" and data.projects.length == 0
-        column class=Card padding=16 gap=12
-          box height=12 width="75%" background-color="border" border-radius=10
-          text labels.loadingSettings role="status"
-      else if not data.ok
+      if not data.ok
         column class=Card padding=16 gap=8 background-color="amber-wash"
           text (data.unavailable ? labels.unavailable : (data.rule == "" ? labels.settingsFailed : data.rule)) role="status" color="amber-ink" overflow-wrap="anywhere"
           if data.next != ""
@@ -3196,6 +3217,12 @@ component TimingScreen
   state recent: string[] = []
   state summary: string[] = []
   state sent = ""
+  state restoreStatusFocus = false
+  task focusSavedStatus when restoreStatusFocus and not loading
+    after(1, focusStatus)
+  action focusStatus
+    restoreStatusFocus = false
+    focus("timing-status")
   derive typed = data.timing.map(row => TimingRow(row, draft=(draftKeys.includes(row.key) ? (match draftValues.at(draftKeys.indexOf(row.key)) { case some(value) => value, case none => row.original }) : row.original)))
   derive rows = typed.map(row => TimingRow(row, changed=(row.editable and row.draft.trim() != row.original and (match parseNumber(row.draft) { case some(value) => value != row.value, case none => true })), invalid=(row.editable and row.draft.trim() != row.original ? (match parseNumber(row.draft) { case some(value) => (floor(value) != value or value < row.min or value > row.max ? `Enter a whole number from ${row.min} to ${row.max}.` : ""), case none => `Enter a whole number from ${row.min} to ${row.max}.` }) : "")))
   derive changedRows = rows.filter(row => row.changed)
@@ -3230,17 +3257,13 @@ component TimingScreen
           draftKeys = []
           draftValues = []
           recent = summary.concat(recent.filter(line => not summary.includes(line))).slice(0, 8)
+          restoreStatusFocus = true
           retry()
-          focus("timing-status")
       case none
         sent = ""
   view
     column gap=16 min-width=0 width="100%" testId="timing-body"
-      if loading and data.timing.length == 0 and data.listen == ""
-        column class=Card padding=16 gap=12
-          box height=12 width="75%" background-color="border" border-radius=10
-          text labels.loadingSettings role="status"
-      else if not data.ok
+      if not data.ok
         column class=Card padding=16 gap=8 background-color="amber-wash"
           text (data.unavailable ? labels.unavailable : (data.rule == "" ? labels.settingsFailed : data.rule)) role="status" color="amber-ink" overflow-wrap="anywhere"
           if data.next != ""

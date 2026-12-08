@@ -53,6 +53,7 @@ async function checkTimingAgainstDaemon(world: Awaited<Parameters<Parameters<typ
   assert.equal(sent.length, 0, 'Typing must not save');
   await save.click();
   await page.getByText('Saved. The change applies after the daemon restarts.').waitFor();
+  await page.waitForFunction(() => document.activeElement?.id === 'timing-status');
   assert.deepEqual(sent.map(item => item.body), [{ lease_build_minutes: wanted }]);
   assert(sent[0].key && sent[0].key.length <= 128);
   const after = (await world.owner('/v1/settings')).timing.lease_build_minutes;
@@ -103,6 +104,62 @@ async function checkTimingAgainstDaemon(world: Awaited<Parameters<Parameters<typ
   console.log(JSON.stringify({ world: name, timing: { saved: wanted, refused: true, replay: true, reset: true } }));
 }
 
+async function checkSettingsHeader(page: Page, origin: string) {
+  const tabs = ['Account', 'Devices', 'Projects', 'Network', 'Timing', 'About'];
+  const nav = page.getByRole('navigation', { name: 'Settings', exact: true });
+  const subtitle = page.getByTestId('settings-subtitle');
+  const skeleton = page.getByTestId('settings-loading');
+  const endpoint = '**/v1/settings';
+  async function measure(tab: string) {
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    assert.equal(await nav.getByRole('link', { name: tab, exact: true }).getAttribute('aria-current'), 'page');
+    assert.equal(await subtitle.count(), 1);
+    assert((await subtitle.innerText()).trim().length > 0, tab + ' has an empty subtitle');
+    return nav.evaluate(element => {
+      const subtitle = element.previousElementSibling;
+      if (subtitle?.getAttribute('data-testid') !== 'settings-subtitle' ||
+          subtitle.previousElementSibling?.getAttribute('data-testid') !== 'page-title') {
+        throw new Error('Expected the Settings title, subtitle and navigation in sequence');
+      }
+      return element.getBoundingClientRect().top;
+    });
+  }
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const positions = [];
+    for (const tab of tabs) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      await page.route(endpoint, async route => {
+        await promise;
+        if (name === 'degraded') await route.fallback();
+        else await route.continue();
+      });
+      try {
+        await Promise.all([
+          page.waitForRequest(endpoint, { timeout: 7500 }),
+          page.goto(origin + '/app/settings/' + tab.toLowerCase() + '?project=default'),
+        ]);
+        await skeleton.waitFor();
+        const loading = await measure(tab);
+        assert.equal(await skeleton.evaluate(element => element.getBoundingClientRect().height), 112);
+        resolve();
+        await skeleton.waitFor({ state: 'hidden' });
+        const loaded = await measure(tab);
+        positions.push({ tab, loading, loaded });
+      } finally {
+        resolve();
+        await page.unroute(endpoint);
+      }
+    }
+    const expected = positions[0].loaded;
+    for (const { tab, loading, loaded } of positions) {
+      assert.equal(loading, expected, tab + ' pending Settings navigation at ' + width);
+      assert.equal(loaded, expected, tab + ' loaded Settings navigation at ' + width);
+    }
+    console.log(JSON.stringify({ width, settingsNav: positions }));
+  }
+}
+
 await withWorld(name, async world => {
   const settings = await world.owner('/v1/settings');
   const about = await world.owner('/v1/about');
@@ -123,6 +180,8 @@ await withWorld(name, async world => {
         body: JSON.stringify({ ok: false, error: { code: 'not_found', rule: '', next: '' } }),
       }));
     }
+
+    await checkSettingsHeader(page, world.url);
 
     await page.setViewportSize({ width: 160, height: 400 });
     await page.goto(world.url + '/app/devices?project=default');
@@ -194,7 +253,7 @@ await withWorld(name, async world => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(world.url + '/app/board');
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
-    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.getByTestId('settings-this-device').getByTestId('sign-out').click();
     await page.waitForURL(url => url.pathname === '/app/signin', { timeout: 7500 });
 
     const guest = await browser.newContext({ viewport: { width: 390, height: 844 } });

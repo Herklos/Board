@@ -167,6 +167,31 @@ await withWorld('empty', async world => {
     };
     for (const width of [320, 768, 1280]) {
       await page.setViewportSize({ width, height: 900 });
+      await visit('board', '');
+      const layout = await page.getByTestId('domain-filter').evaluate(select => {
+        const project = document.querySelector('[data-testid="project"]')!;
+        const nav = document.querySelector('[role="navigation"][aria-label="Main"]')!;
+        const content = document.querySelector('#page-content')!;
+        const bounds = (element: Element) => {
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return { x, y, width, height };
+        };
+        return {
+          count: document.querySelectorAll('[data-testid="domain-filter"]').length,
+          label: select.previousElementSibling?.textContent,
+          inContent: content.contains(select),
+          belowProject: project.parentElement?.nextElementSibling === select.parentElement,
+          project: bounds(project),
+          domain: bounds(select),
+          nav: bounds(nav),
+        };
+      });
+      assert.equal(layout.count, 1);
+      assert.equal(layout.label, 'Domain');
+      assert.equal(layout.inContent, width < 1024);
+      assert.equal(layout.belowProject, width >= 1024);
+      if (width >= 1024) assert.equal(layout.project.x, layout.domain.x);
+      console.log({ width, layout });
       for (const domain of ['', ...names]) {
         const params = new URLSearchParams({ project: 'default', ...(domain && { domain }) });
         const [board, roadmap, inbox] = await Promise.all(['board', 'roadmap', 'needs-you'].map(

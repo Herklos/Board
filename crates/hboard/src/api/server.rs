@@ -319,6 +319,11 @@ fn owner_method_router(path: &str, method: &str) -> MethodRouter<Arc<ApiState>> 
     }
 }
 
+/// Public icon. A missing favicon must not become a 404 or a login redirect.
+async fn favicon() -> Response {
+    axum::response::Redirect::temporary("/app/assets/favicon-32.png").into_response()
+}
+
 /// Builds the axum router for call, app, owner, and pair routes.
 pub fn router(state: Arc<ApiState>) -> Router {
     let mut r = Router::new()
@@ -329,6 +334,8 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v1/loop/commit", post(loop_commit))
         .route("/v1/loop/policy", post(loop_policy))
         // S1: the static app bundle on its own origin path, no login.
+        // Browsers ask for /favicon.ico before the shell. Redirect, do not 404.
+        .route("/favicon.ico", get(favicon).head(favicon))
         .route("/app", get(crate::app::app_redirect))
         .route("/app/", get(crate::app::app_file))
         .route("/app/{*path}", get(crate::app::app_file));
@@ -4440,7 +4447,7 @@ async fn login_form(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Response {
         return source_not_allowed();
     }
     with_csp(Html(
-        "<!doctype html><html><head><meta charset='utf-8'><title>HBoard login</title></head><body><h1>HBoard</h1><form method='post' action='/login'><input type='password' name='secret' placeholder='UI secret'><button>Log in</button></form></body></html>",
+        "<!doctype html><html><head><meta charset='utf-8'><title>HBoard login</title><link rel='icon' type='image/svg+xml' href='/app/assets/favicon.svg'><link rel='icon' type='image/png' sizes='32x32' href='/app/assets/favicon-32.png'><link rel='apple-touch-icon' sizes='180x180' href='/app/assets/apple-touch-icon.png'></head><body><h1>HBoard</h1><form method='post' action='/login'><input type='password' name='secret' placeholder='UI secret'><button>Log in</button></form></body></html>",
     ).into_response())
 }
 
