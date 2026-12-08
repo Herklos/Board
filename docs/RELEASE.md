@@ -38,6 +38,12 @@ stop the daemon and review the reported backup and restore commands
 before restoring any data. Fish users can use `fish scripts/rebuild.fish`
 with the same options.
 
+## Upgrade a v0.1.0 database
+
+`bash scripts/upgrade-test.sh` checks a real v0.1.0 database against the candidate binary. Pass the candidate as `HBOARD_BIN`. Omit `V010_BIN` to download the official v0.1.0 archive for this host (`darwin-arm64` or `linux-x86_64`) into `${XDG_CACHE_HOME:-$HOME/.cache}/hboard-upgrade-test/` and check it against the release `SHA256SUMS`. On darwin-arm64 the script also checks the binary against the pinned official sha256. Set `HEAVY_LOCK` to a `lockf` path to hold that lock only while a daemon is starting.
+
+The script uses a temporary home and an ephemeral loopback port. It files data with v0.1.0, migrates with the candidate (schema 22, record tags), checks `GET /v1/board` and `GET /v1/tags`, restores `hboard backup` into a second home, and records what v0.1.0 does on the pre-migration copy and on the migrated database. The last line is `UPGRADE OK` when every check passed.
+
 ## Checklist (owner)
 
 1. Update main with `git pull --ff-only` and confirm the working tree is clean.
