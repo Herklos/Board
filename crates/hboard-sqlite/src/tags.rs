@@ -1,4 +1,4 @@
-//! Tag index. The table is filled from `fields_json` and kept by triggers.
+//! Tag index derived from `fields_json` using the engine’s tag normalization.
 
 use crate::{sql_err, SqliteStore};
 use hboard_core::store::{Record, StoreError};
@@ -13,40 +13,89 @@ pub(crate) const MIGRATION: &str = "
         FOREIGN KEY (project, record_id) REFERENCES records(project, id) ON DELETE CASCADE
     );
     CREATE INDEX record_tags_project_tag ON record_tags(project, tag);
-    INSERT INTO record_tags (project, record_id, tag)
-    SELECT r.project, r.id, lower(trim(j.value))
-    FROM records r, json_each(json_extract(r.fields_json, '$.tags')) j
-    WHERE json_valid(r.fields_json)
-      AND json_type(json_extract(r.fields_json, '$.tags')) = 'array'
-      AND j.\"type\" = 'text'
-      AND length(trim(j.value)) > 0
-    ON CONFLICT(project, record_id, tag) DO NOTHING;
-    CREATE TRIGGER record_tags_after_insert
-    AFTER INSERT ON records
-    BEGIN
-        INSERT INTO record_tags (project, record_id, tag)
-        SELECT NEW.project, NEW.id, lower(trim(j.value))
-        FROM json_each(json_extract(NEW.fields_json, '$.tags')) j
-        WHERE json_valid(NEW.fields_json)
-          AND json_type(json_extract(NEW.fields_json, '$.tags')) = 'array'
-          AND j.\"type\" = 'text'
-          AND length(trim(j.value)) > 0
-        ON CONFLICT(project, record_id, tag) DO NOTHING;
-    END;
-    CREATE TRIGGER record_tags_after_update
-    AFTER UPDATE OF fields_json ON records
-    BEGIN
-        DELETE FROM record_tags WHERE project = NEW.project AND record_id = NEW.id;
-        INSERT INTO record_tags (project, record_id, tag)
-        SELECT NEW.project, NEW.id, lower(trim(j.value))
-        FROM json_each(json_extract(NEW.fields_json, '$.tags')) j
-        WHERE json_valid(NEW.fields_json)
-          AND json_type(json_extract(NEW.fields_json, '$.tags')) = 'array'
-          AND j.\"type\" = 'text'
-          AND length(trim(j.value)) > 0
-        ON CONFLICT(project, record_id, tag) DO NOTHING;
-    END;
 ";
+
+pub(crate) const REBUILD_MIGRATION: &str = "
+    DROP TRIGGER IF EXISTS record_tags_after_insert;
+    DROP TRIGGER IF EXISTS record_tags_after_update;
+    DELETE FROM record_tags;
+";
+
+pub(crate) fn rebuild(conn: &Connection) -> Result<(), StoreError> {
+    let mut statement = conn
+        .prepare(
+            "SELECT r.project, r.id, CASE WHEN r.kind = 'memory'
+                THEN json_extract(a.revision_json, '$.fields')
+                ELSE r.fields_json END
+             FROM records r LEFT JOIN approved_revisions a
+               ON a.doc_id = r.id AND a.revision_id = r.current_revision",
+        )
+        .map_err(sql_err)?;
+    let mut rows = statement.query([]).map_err(sql_err)?;
+    while let Some(row) = rows.next().map_err(sql_err)? {
+        let fields: Option<String> = row.get(2).map_err(sql_err)?;
+        if let Some(fields) = fields {
+            insert(
+                conn,
+                &row.get::<_, String>(0).map_err(sql_err)?,
+                &row.get::<_, String>(1).map_err(sql_err)?,
+                &fields,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn refresh(conn: &Connection, rec: &Record) -> Result<(), StoreError> {
+    if rec.kind == "memory" {
+        return refresh_memory(conn, &rec.id);
+    }
+    replace(conn, &rec.project, &rec.id, &rec.fields_json)
+}
+
+pub(crate) fn refresh_memory(conn: &Connection, id: &str) -> Result<(), StoreError> {
+    use rusqlite::OptionalExtension;
+    let entry = conn
+        .query_row(
+            "SELECT r.project, COALESCE(json_extract(a.revision_json, '$.fields'), '{}')
+         FROM records r LEFT JOIN approved_revisions a
+           ON a.doc_id = r.id AND a.revision_id = r.current_revision
+         WHERE r.id = ?1 AND r.kind = 'memory'",
+            [id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    if let Some((project, fields)) = entry {
+        replace(conn, &project, id, &fields)?;
+    }
+    Ok(())
+}
+
+fn replace(conn: &Connection, project: &str, id: &str, fields: &str) -> Result<(), StoreError> {
+    conn.execute(
+        "DELETE FROM record_tags WHERE project = ?1 AND record_id = ?2",
+        params![project, id],
+    )
+    .map_err(sql_err)?;
+    insert(conn, project, id, fields)
+}
+
+fn insert(conn: &Connection, project: &str, id: &str, fields: &str) -> Result<(), StoreError> {
+    let tags = hboard_core::engine::pm::stored_tags(fields);
+    if tags.is_empty() {
+        return Ok(());
+    }
+    let mut statement = conn
+        .prepare_cached("INSERT INTO record_tags (project, record_id, tag) VALUES (?1, ?2, ?3)")
+        .map_err(sql_err)?;
+    for tag in tags {
+        statement
+            .execute(params![project, id, tag])
+            .map_err(sql_err)?;
+    }
+    Ok(())
+}
 
 pub(crate) fn list_filtered(
     conn: &Connection,
@@ -62,6 +111,7 @@ pub(crate) fn list_filtered(
     let sql = crate::record_rows(
         "SELECT r.* FROM records r
          WHERE r.project = ?1
+           AND (r.kind != 'memory' OR r.current_revision IS NOT NULL)
            AND (?2 IS NULL OR EXISTS (
                 SELECT 1 FROM record_domains d
                 WHERE d.project = r.project AND d.record_id = r.id AND d.domain = ?2))

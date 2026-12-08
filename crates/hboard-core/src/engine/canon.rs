@@ -429,11 +429,15 @@ impl Context<'_> {
             .chain(targets(&doc_links, &["informs"]))
             .chain(fields.get("supersedes").and_then(Value::as_str))
             .any(|id| self.epics.iter().any(|epic| epic == id));
-        let related_tag = strings(fields, "tags").any(|tag| {
-            std::iter::once(self.fields)
-                .chain(self.epic_fields)
-                .any(|item| strings(item, "tags").any(|item_tag| item_tag == tag))
-        });
+        let decision_tags: BTreeSet<_> = strings(fields, "tags")
+            .map(crate::engine::pm::normalize_tag_text)
+            .filter(|tag| !tag.is_empty())
+            .collect();
+        let related_tag = std::iter::once(self.fields)
+            .chain(self.epic_fields)
+            .flat_map(|item| strings(item, "tags"))
+            .map(crate::engine::pm::normalize_tag_text)
+            .any(|tag| decision_tags.contains(&tag));
         (related_epic || related_tag).then_some(Priority::Decision)
     }
 }
@@ -550,7 +554,43 @@ pub(super) fn bar_digest(record: &Record, canon: Option<&Value>) -> String {
     }
 }
 
+fn canon_link_error() -> EngineError {
+    err(
+        "bad_links",
+        "Task canon links require a typed informs or part_of target.",
+        "Send an array of typed links to product documents or part_of links to approved epics.",
+    )
+}
+
 impl Engine {
+    pub(super) fn validate_task_canon_link(
+        &self,
+        store: &dyn Store,
+        project: &str,
+        link: &LinkItem,
+    ) -> Result<(), EngineError> {
+        let LinkItem::Typed { link_type, target } = link else {
+            return Err(canon_link_error());
+        };
+        let target = match store.get_record(target) {
+            Ok(record) if record.project == project => record,
+            Ok(_) | Err(StoreError::NotFound(_)) => {
+                self.inherited_target(target).ok_or_else(canon_link_error)?
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let product = crate::product::is_product_kind(&target.kind);
+        let accepted = match link_type.as_str() {
+            "informs" => product,
+            "part_of" => product || (target.kind == "epic" && target.status == "approved"),
+            _ => false,
+        };
+        if !accepted {
+            return Err(canon_link_error());
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_task_context(
         &self,
         store: &dyn Store,
@@ -596,9 +636,6 @@ impl Engine {
         }
         task.fields_json = json!(fields).to_string();
         if let Some(links) = links {
-            let canon_link_error = || {
-                err("bad_links", "Task canon links require a typed informs or part_of target.", "Send an array of typed links to product documents or part_of links to approved epics.")
-            };
             let values = links.as_array().ok_or_else(canon_link_error)?;
             let parsed = parse_links(&links.to_string());
             if parsed.len() != values.len() {
@@ -607,25 +644,7 @@ impl Engine {
             let mut current: Vec<Value> =
                 serde_json::from_str(&task.links_json).map_err(StoreError::Json)?;
             for (link, raw) in parsed.iter().zip(values) {
-                let LinkItem::Typed { link_type, target } = link else {
-                    return Err(canon_link_error());
-                };
-                let target = match store.get_record(target) {
-                    Ok(target) if target.project == task.project => target,
-                    Ok(_) | Err(StoreError::NotFound(_)) => {
-                        self.inherited_target(target).ok_or_else(canon_link_error)?
-                    }
-                    Err(error) => return Err(error.into()),
-                };
-                let product = crate::product::is_product_kind(&target.kind);
-                let accepted = match link_type.as_str() {
-                    "informs" => product,
-                    "part_of" => product || (target.kind == "epic" && target.status == "approved"),
-                    _ => false,
-                };
-                if !accepted {
-                    return Err(canon_link_error());
-                }
+                self.validate_task_canon_link(store, &task.project, link)?;
                 if !current.contains(raw) {
                     current.push(raw.clone());
                 }

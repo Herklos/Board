@@ -46,6 +46,9 @@ existing field:
 
 `GET /v1/records/{id}` puts the same fields and the `links` array on `record`.
 
+A reverse write for an existing `related_to` relation returns
+`duplicate_link`. The original relation is visible from both records.
+
 ## Creating records inside `links`
 
 `POST /v1/records` accepts the existing `{"type","target"}` link and, for
@@ -58,23 +61,39 @@ existing field:
 `kind` defaults to the parent's kind. `criterion` defaults to `title`. The new
 records are created in the same transaction as the parent, with the parent's
 domains and team, and the same field checks as a normal create of that kind.
-One invalid element writes nothing. The resulting `depends_on` graph is checked
-for a cycle. More than 10 new records or more than 30 links returns `too_large`
+A malformed element rejects the entire request and reports its zero-based index
+as `links[index]`. The resulting `depends_on` graph is checked for a cycle. More than 10 new records or more than 30 links returns `too_large`
 and writes nothing. The result includes `created`, the new ids in link order.
-The same `Idempotency-Key` returns that result again.
+The same `Idempotency-Key` and request return that result again. Reusing the
+key with different content returns `idempotency_conflict`. Grouped creation
+reserves the `grouped:` key prefix for internal calls.
+
+An owner may send fields and links when filing a `spec_row`, including
+`related_to` and `depends_on` links to existing or newly filed records.
+Product document proposals accept `fields.links` containing typed
+`related_to` or `overrides` links to existing records.
 
 ## Tags
 
 `fields.tags` is an array of strings on every kind. On write the daemon trims,
 lowercases, drops duplicates, and sorts. A label is 1 to 32 characters from
 `a-z`, `0-9`, `-`, `_`, `/`, and `:`. A record holds at most 12. A bad label
-is HTTP 409 `invalid_tag`, and `error.key` is the label that failed. Product
-documents keep this same key; selection still compares the stored strings.
+is HTTP 409 `invalid_tag`, and `error.key` is the label that failed. Product documents use the same normalized labels for canon selection.
 
-SQLite migration 22 adds `record_tags(project, record_id, tag)` and an index
-on `(project, tag)`. Existing labels are copied in, lowercased and trimmed.
-Inserts and `fields_json` updates refresh the index. Export NDJSON carries the
-labels inside `fields_json`; importing those rows rebuilds the index.
+Only the owner may create, change, or remove tags. A role request that supplies
+a tag field returns HTTP 403 `tags_owner_only` on creation, linked creation,
+document proposals, submit evidence, and workflow filing. Approval of a
+role-authored product revision copies the previous approved revision’s tags.
+
+SQLite migration 22 adds `record_tags(project, record_id, tag)` and the
+index on `(project, tag)`. Migration 23 rebuilds the index safely from
+historical arrays and removes the old triggers. Record writes use the same
+Rust normalization as the rebuild. The index includes only nonempty strings
+from arrays. Export NDJSON carries the labels inside `fields_json`.
+
+Board and roadmap cursors carry the project, domain, and tag of the original
+request. Using a cursor with different filters returns `invalid_cursor`.
+Start a fresh page to replace a cursor issued before filter binding.
 
 One `tag=<name>` parameter filters `GET /v1/board`, `GET /v1/roadmap`,
 `GET /v1/needs-you`, `GET /v1/needs-you/all`, and `GET /v1/documents`. It
@@ -90,8 +109,5 @@ not 404. A cursor is valid only for the same route, project, domain, and tag.
 
 The list is ordered by `count` descending, then `name` ascending, and stops
 at 200. `domain` uses the same single-name rule as the other filtered reads.
-
-The owner changes `tags` through the same `fields` object as the other owner
-fields. A new product document may still include `tags`. A role token that
-sends `tags` while revising an existing record receives `tags_role_denied`
-and writes nothing.
+A memory record contributes only the tags and link label from its approved
+revision.

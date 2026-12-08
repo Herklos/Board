@@ -76,6 +76,7 @@ impl Engine {
         key: &str,
         domains: Option<&Value>,
     ) -> Result<CallResult, EngineError> {
+        super::validate_client_key(key)?;
         if !is_product_kind(kind) {
             return Err(err(
                 "not_product_kind",
@@ -84,17 +85,14 @@ impl Engine {
             ));
         }
         let agent_revision = session_id.is_some() && record_id.is_some();
-        if session_id.is_some() && record_id.is_some() && fields.get("tags").is_some() {
-            return Err(err(
-                "tags_role_denied",
-                "A role token cannot change tags.",
-                "Leave tags unset. The owner sets them.",
-            ));
-        }
         if !agent_revision {
             Self::require_object_fields(fields)?;
         }
         let mut clean = sanitize_value(fields);
+        if session_id.is_some() {
+            crate::engine::pm::reject_role_tags(&clean)
+                .map_err(|failure| super::pm_err(&failure))?;
+        }
         crate::engine::pm::apply_tags(&mut clean).map_err(|failure| {
             EngineError::Tool(super::ToolError {
                 code: failure.code,
@@ -110,13 +108,9 @@ impl Engine {
         }
         let body = super::sanitize_text(body);
         Self::limit_bytes(&body, self.config.limits.max_text_bytes, "body")?;
-        let links = clean.as_object_mut().and_then(|fields| {
-            let links = fields.get("links")?;
-            let parsed = crate::engine::pm::parse_links(&links.to_string());
-            let has_override =
-                parsed.iter().any(is_override) || links.as_array().is_some_and(Vec::is_empty);
-            has_override.then(|| fields.remove("links")).flatten()
-        });
+        let links = clean
+            .as_object_mut()
+            .and_then(|fields| fields.remove("links"));
         let evidence = if let Some(links) = links {
             serde_json::json!({ "body": body, "fields": clean, "links": links })
         } else {
@@ -376,10 +370,17 @@ impl Engine {
             ));
         };
         let (body, mut fields) = product::proposal_parts(&record, Some(&evidence));
+        if let Some(fields) = fields.as_object_mut() {
+            fields.remove("links");
+        }
         if record.kind == "decision" {
             if let Some(map) = fields.as_object_mut() {
                 map.insert("status".to_string(), Value::String("accepted".into()));
             }
+        }
+        let author = Self::submitter_of(draft).unwrap_or_else(|| "owner".to_string());
+        if author != "owner" {
+            Self::inherit_product_tags(store, &record.id, &mut fields)?;
         }
         let digest = content_digest(&body, &fields);
         let links = proposed_links(&evidence)?.unwrap_or_else(|| {
@@ -389,6 +390,7 @@ impl Engine {
             &record.kind,
             &crate::engine::pm::parse_links(&links.to_string()),
         )?;
+        Self::validate_document_links(store, &record, &links)?;
         Ok(Some(Revision {
             doc_id: record.id.clone(),
             revision_id: self.uid("rev"),
@@ -397,9 +399,27 @@ impl Engine {
             body,
             fields,
             links,
-            author: Self::submitter_of(draft).unwrap_or_else(|| "owner".to_string()),
+            author,
             created_at: self.now(),
         }))
+    }
+
+    fn inherit_product_tags(
+        store: &dyn Store,
+        id: &str,
+        fields: &mut Value,
+    ) -> Result<(), EngineError> {
+        let Some(fields) = fields.as_object_mut() else {
+            return Ok(());
+        };
+        fields.remove("tags");
+        if let Some(pointer) = store.document_pointer(id)? {
+            let approved = store.read_approved_revision(id, &pointer.revision_id)?;
+            if let Some(tags) = approved.fields.get("tags") {
+                fields.insert("tags".into(), tags.clone());
+            }
+        }
+        Ok(())
     }
 
     /// Approve time. A revision captured when the gate opened is the one that
@@ -424,6 +444,7 @@ impl Engine {
             store.stage_content_proposal(approval_id, ADAPTER, &built)?;
             built
         };
+        Self::validate_document_links(store, &record, &revision.links)?;
         let stored_links: Value = serde_json::from_str(&record.links_json).unwrap_or(Value::Null);
         if stored_links != revision.links {
             record.links_json = revision.links.to_string();
@@ -658,6 +679,16 @@ impl Engine {
     }
 
     fn bind_links(store: &dyn Store, rec: &mut Record, links: &Value) -> Result<(), EngineError> {
+        Self::validate_document_links(store, rec, links)?;
+        rec.links_json = links.to_string();
+        Ok(())
+    }
+
+    fn validate_document_links(
+        store: &dyn Store,
+        rec: &Record,
+        links: &Value,
+    ) -> Result<(), EngineError> {
         let parsed = crate::engine::pm::parse_links(&links.to_string());
         let refused = |failure: crate::engine::pm::PmFailure| {
             EngineError::Tool(super::ToolError {
@@ -667,9 +698,8 @@ impl Engine {
                 key: failure.key,
             })
         };
-        crate::engine::pm::reject_related_shape(&rec.id, &parsed).map_err(refused)?;
+        crate::engine::pm::reject_related_shape(store, &rec.id, &parsed).map_err(refused)?;
         crate::engine::pm::validate_links(store, &rec.kind, &parsed).map_err(refused)?;
-        rec.links_json = links.to_string();
         Ok(())
     }
 
@@ -946,23 +976,49 @@ fn is_override(link: &crate::engine::pm::LinkItem) -> bool {
 }
 
 fn proposed_links(evidence: &str) -> Result<Option<Value>, EngineError> {
-    let Some(links) = serde_json::from_str::<Value>(evidence)
-        .ok()
-        .and_then(|mut proposal| proposal.as_object_mut()?.remove("links"))
-    else {
+    let Ok(mut proposal) = serde_json::from_str::<Value>(evidence) else {
         return Ok(None);
     };
-    let parsed = crate::engine::pm::parse_links(&links.to_string());
-    if links
-        .as_array()
-        .is_none_or(|values| values.len() != parsed.len())
-        || !parsed.iter().all(is_override)
-    {
+    let Some(proposal) = proposal.as_object_mut() else {
+        return Ok(None);
+    };
+    let top_level = proposal.remove("links");
+    let nested = proposal
+        .get_mut("fields")
+        .and_then(Value::as_object_mut)
+        .and_then(|fields| fields.remove("links"));
+    if top_level.is_some() && nested.is_some() {
         return Err(err(
-            "invalid_override",
-            "Proposal links must be typed overrides links.",
-            "Send a list of {type, target} links.",
+            "bad_fields",
+            "The proposal supplies links twice.",
+            "Send links in one place.",
         ));
+    }
+    let Some(links) = top_level.or(nested) else {
+        return Ok(None);
+    };
+    let items = links.as_array().ok_or_else(|| {
+        err(
+            "bad_fields",
+            "Document links must be an array.",
+            "Send typed links to existing records.",
+        )
+    })?;
+    for (index, item) in items.iter().enumerate() {
+        let link_type = item.get("type").and_then(Value::as_str);
+        let target = item.get("target").and_then(Value::as_str);
+        if !matches!(link_type, Some("overrides" | "related_to"))
+            || target.is_none_or(|id| id.trim().is_empty())
+            || item.get("new").is_some()
+        {
+            return Err(err(
+                "invalid_override",
+                &format!(
+                    "links[{index}] must be an overrides or related_to link to an existing record."
+                ),
+                "Send a typed link to an existing record.",
+            ));
+        }
     }
     Ok(Some(links))
 }
@@ -993,7 +1049,7 @@ fn object() -> Value {
     Value::Object(Map::new())
 }
 
-fn sanitize_value(value: &Value) -> Value {
+pub(super) fn sanitize_value(value: &Value) -> Value {
     match value {
         Value::String(text) => Value::String(super::sanitize_text(text)),
         Value::Array(items) => Value::Array(items.iter().map(sanitize_value).collect()),

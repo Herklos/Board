@@ -2429,12 +2429,15 @@ stays derived from `depends_on` and is still not stored. A link to the same
 record, a repeated target, or a missing target is refused. There is no cycle
 check and no date check for `related_to`.
 
+A reverse write returns `duplicate_link` and keeps the original direction.
+
 ## DN-397 — An unsettled `depends_on` keeps a task out of the queue
 
 A task with `depends_on` is not offered by `claim_next` or counted by
 `peek_work` until every target is settled. A task is settled when it is
 accepted. Every other kind is settled at `approved` or `done`. A missing
-target stays unsettled. The empty claim names that target in `next`. There is
+target stays unsettled. The empty claim and queue preview name that target
+in `next` with `(not found)`. There is
 no switch: a record without `depends_on` is unchanged, and the block lifts
 on its own when the target becomes settled. A second switch would let two
 queues disagree about the same link.
@@ -2446,15 +2449,17 @@ beside links to existing ids. The new rows, their runs, and the parent are
 one transaction. They take the parent's domains and the parent's team. A bad
 element, a cycle in the resulting `depends_on` graph, more than 10 new rows,
 or more than 30 links writes nothing. The response lists the new ids in link
-order. The same idempotency key returns that response again.
+order. Malformed elements report their zero-based index. An idempotency key
+replays only the same request. Child keys include the request hash.
 
 ## DN-399 — Tags are short labels, indexed like domains
 
 `fields.tags` is a list of strings on every kind. A write trims, lowercases,
 drops duplicates, and sorts. Each label is 1 to 32 characters from
 `a-z`, `0-9`, `-`, `_`, `/`, and `:`, and a record holds at most 12. The
-same key still selects product documents. `record_tags` is migration 22,
-filled from existing labels and refreshed when `fields_json` changes. One
+same key selects product documents. Migration 22 creates `record_tags`.
+Migration 23 drops the old triggers and rebuilds the index with the same Rust
+normalization used when records are written. One
 `tag` parameter filters the board, roadmap, needs-you, the aggregate inbox,
 and documents, and combines with `domain` by intersection. An unknown label
 is an empty list. A repeated parameter or a comma is `invalid_tag_filter`.
@@ -2462,8 +2467,8 @@ A cursor is valid only with the same filters.
 
 ## DN-400 — Role tokens do not write tags
 
-The owner sets `tags` on the same field path as the other owner fields.
-Filing a new product document may still include `tags`, because that key
-selects decisions. A role token that sends `tags` while revising an existing
-record receives `tags_role_denied` and writes nothing. This lot does not add
-a grant for that field.
+Only the owner may set, change, or remove tags. Role requests carrying tags
+are refused with `tags_owner_only` (HTTP 403) when creating records, proposing
+documents, submitting evidence, or filing records through a workflow. Approval
+of a role-authored product revision copies tags from the previous approved
+revision.

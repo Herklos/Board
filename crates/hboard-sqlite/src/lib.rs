@@ -166,10 +166,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     (20, "daily domain usage", domain_usage::MIGRATION),
     (21, "session skill identity", "ALTER TABLE sessions ADD COLUMN skill_name TEXT; ALTER TABLE sessions ADD COLUMN skill_digest TEXT;"),
     (22, "record tags", tags::MIGRATION),
+    (23, "rebuild record tags", tags::REBUILD_MIGRATION),
 ];
 
 /// Highest schema version this binary knows.
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// The v1 schema SQL, exposed for migration tests.
 #[must_use]
@@ -394,6 +395,9 @@ fn run_migrations(
         }
         conn.execute_batch("BEGIN IMMEDIATE;").map_err(sql_err)?;
         let r = conn.execute_batch(sql).map_err(sql_err).and_then(|()| {
+            if *version == 23 {
+                tags::rebuild(conn)?;
+            }
             conn.execute_batch(MIGRATIONS_TABLE).map_err(sql_err)?;
             conn.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, '')",
@@ -961,8 +965,10 @@ impl Store for SqliteStore {
     }
 
     fn update_record(&self, rec: &Record) -> Result<(), StoreError> {
-        let c = self.lock()?;
-        update_record(&c, rec)
+        let mut c = self.lock()?;
+        let tx = c.transaction().map_err(sql_err)?;
+        update_record(&tx, rec)?;
+        tx.commit().map_err(sql_err)
     }
 
     fn list_records(&self, f: &RecordFilter) -> Result<Vec<Record>, StoreError> {
@@ -1584,7 +1590,7 @@ pub(crate) fn create_record(c: &Connection, rec: &Record) -> Result<(), StoreErr
     if !rec.domains.is_empty() {
         domains::replace_memberships(c, &rec.project, &rec.id, &rec.domains)?;
     }
-    Ok(())
+    tags::refresh(c, rec)
 }
 
 // Materialize the requested record page before joining and aggregating its memberships.
@@ -1615,10 +1621,13 @@ pub(crate) fn get_record(c: &Connection, id: &str) -> Result<Record, StoreError>
 }
 
 pub(crate) fn update_record(c: &Connection, rec: &Record) -> Result<(), StoreError> {
-    c.execute(
+    let changed = c.execute(
             "UPDATE records SET project=?2, kind=?3, status=?4, fields_json=?5, links_json=?6, team=?7, workflow=?8, run_id=?9, frozen_digest=?10, hold_json=?11, version=?12, created_at=?13, updated_at=?14 WHERE id=?1",
             params![rec.id, rec.project, rec.kind, rec.status, rec.fields_json, rec.links_json, rec.team, rec.workflow, rec.run_id, rec.frozen_digest, rec.hold_json, rec.version, rec.created_at, rec.updated_at],
         ).map_err(sql_err)?;
+    if changed != 0 {
+        tags::refresh(c, rec)?;
+    }
     Ok(())
 }
 

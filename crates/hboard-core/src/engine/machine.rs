@@ -137,6 +137,108 @@ fn pm_err(failure: &super::pm::PmFailure) -> EngineError {
     })
 }
 
+struct LinkedChild<'a> {
+    link_type: &'a str,
+    kind: String,
+    workflow: String,
+    title: &'a str,
+    criterion: &'a str,
+}
+
+const GROUPED_KEY_PREFIX: &str = "grouped:";
+
+/// Validate an idempotency key at a public write boundary.
+///
+/// # Errors
+///
+/// Returns `idempotency_conflict` if the key is reserved for grouped records.
+pub fn validate_client_key(key: &str) -> Result<(), EngineError> {
+    let candidate = key.strip_prefix("file:").unwrap_or(key);
+    if candidate.starts_with(GROUPED_KEY_PREFIX) {
+        return Err(idempotency_conflict());
+    }
+    Ok(())
+}
+
+fn grouped_request_hash(
+    project: &str,
+    file: &super::pm::OwnerFile,
+    cited: &[String],
+    source: &str,
+) -> Option<String> {
+    let links = file.links.as_ref()?.as_array()?;
+    if links.iter().all(|link| link.get("new").is_none()) {
+        return None;
+    }
+    let request = serde_json::json!([
+        project,
+        file.key,
+        super::pm::normalize_kind(&file.kind),
+        file.workflow,
+        file.title,
+        file.criterion,
+        file.fields,
+        file.links,
+        file.domains,
+        cited,
+        source,
+    ]);
+    Some(hex::encode(Sha256::digest(request.to_string().as_bytes())))
+}
+
+fn idempotency_conflict() -> EngineError {
+    err(
+        "idempotency_conflict",
+        "This idempotency key already belongs to a different request.",
+        "Retry with the original request or use a new key.",
+    )
+}
+
+fn grouped_replay(
+    store: &dyn Store,
+    key: &str,
+    request_hash: Option<&str>,
+) -> Result<Option<CallResult>, EngineError> {
+    validate_client_key(key)?;
+    let Some(mut result) = Engine::check_idem(store, key)? else {
+        return Ok(None);
+    };
+    let stored_hash = result
+        .as_object_mut()
+        .and_then(|object| object.remove("request_hash"));
+    if let Some(stored_hash) = stored_hash.as_ref().and_then(serde_json::Value::as_str) {
+        if Some(stored_hash) != request_hash {
+            return Err(idempotency_conflict());
+        }
+    }
+    Ok(Some(result))
+}
+
+fn grouped_result(result: &CallResult, request_hash: Option<&str>) -> String {
+    let mut result = result.clone();
+    if let (Some(hash), Some(object)) = (request_hash, result.as_object_mut()) {
+        object.insert("request_hash".into(), serde_json::json!(hash));
+    }
+    result.to_string()
+}
+
+fn unused_group_key(store: &dyn Store, hash: &str, suffix: &str) -> Result<String, EngineError> {
+    let key = format!("{GROUPED_KEY_PREFIX}{hash}:{suffix}");
+    if store.get_event_by_key(&key)?.is_some()
+        || store.get_event_by_key(&format!("file:{key}"))?.is_some()
+    {
+        return Err(idempotency_conflict());
+    }
+    Ok(key)
+}
+
+fn indexed_link_error(index: usize, mut error: EngineError) -> EngineError {
+    if let EngineError::Tool(tool) = &mut error {
+        tool.rule = format!("links[{index}]: {}", tool.rule);
+    }
+    error
+}
+
 /// Lengths that fit in `i64` pass through. A longer collection saturates.
 fn to_i64_len(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
@@ -1265,6 +1367,7 @@ impl Engine {
         // Bug B2: a candidate blocked by spec_rows_approved must not abort the
         // whole search; remember the first such error and keep looking.
         let mut blocked_err: Option<EngineError> = None;
+        let mut dependency_wait = None;
         for mut step in queued {
             // Read-only filters shared with peek_work. Resource acquisition
             // stays the next step, including the DN-92 older-waiter check.
@@ -1272,7 +1375,9 @@ impl Engine {
                 super::eligibility::QueuedSelect::Open => {}
                 super::eligibility::QueuedSelect::PassOver => continue,
                 super::eligibility::QueuedSelect::Blocked(block) => {
-                    if blocked_err.is_none() {
+                    if let Some(next) = super::eligibility::dependency_next(block.as_ref()) {
+                        dependency_wait.get_or_insert(next);
+                    } else if blocked_err.is_none() {
                         blocked_err = block;
                     }
                     continue;
@@ -1294,14 +1399,17 @@ impl Engine {
             // Independence: verifier must not be same family as the actual
             // submitter (D5; checked at claim for reviewer steps).
             if self.claim_same_family(store, &step, &sess.role, &sess.model_family)? {
-                return Err(err(
-                    "same_family",
-                    &format!(
-                        "Verifier family '{}' equals builder family; independence required.",
-                        sess.model_family
-                    ),
-                    "Wait for a verifier from a different model family.",
-                ));
+                if dependency_wait.is_none() {
+                    return Err(err(
+                        "same_family",
+                        &format!(
+                            "Verifier family '{}' equals builder family; independence required.",
+                            sess.model_family
+                        ),
+                        "Wait for a verifier from a different model family.",
+                    ));
+                }
+                continue;
             }
             let canon = self.freeze_claim_bar(store, &step, session_id)?;
             let lease_secs = if step.role == "builder" {
@@ -1343,13 +1451,7 @@ impl Engine {
             )? {
                 super::eligibility::VerifyingSelect::Open => {}
                 super::eligibility::VerifyingSelect::Waiting(next) => {
-                    if blocked_err.is_none() {
-                        blocked_err = Some(err(
-                            "dependency_unsettled",
-                            "Task waits on an unsettled dependency.",
-                            &next,
-                        ));
-                    }
+                    dependency_wait.get_or_insert(next);
                     continue;
                 }
                 super::eligibility::VerifyingSelect::PassOver
@@ -1394,16 +1496,14 @@ impl Engine {
         }
         // Nothing was claimable. A guard on this session's own queue is a
         // reason, not a bare null. Other errors (a busy resource) stay errors.
+        if let Some(next) = dependency_wait {
+            return Ok(serde_json::json!({
+                "step_id": null,
+                "reason": "blocked_by:dependency",
+                "next": next,
+            }));
+        }
         if let Some(e) = blocked_err {
-            if let EngineError::Tool(tool) = &e {
-                if tool.code == "dependency_unsettled" {
-                    return Ok(serde_json::json!({
-                        "step_id": null,
-                        "reason": "blocked_by:dependency",
-                        "next": tool.next,
-                    }));
-                }
-            }
             if let Some(clause) = blocked_clause(&e) {
                 return Ok(serde_json::json!({
                     "step_id": null,
@@ -2084,6 +2184,9 @@ impl Engine {
         evidence: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(evidence) {
+            super::pm::reject_role_tags(&value).map_err(|failure| pm_err(&failure))?;
+        }
         if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
@@ -3523,93 +3626,177 @@ impl Engine {
         parent_domains: &[String],
         parent_team: &str,
         raw: Option<&serde_json::Value>,
-        parent_key: &str,
+        request_hash: Option<&str>,
     ) -> Result<(serde_json::Value, Vec<String>), EngineError> {
         let Some(raw) = raw else {
             return Ok((serde_json::json!([]), Vec::new()));
         };
         super::pm::measure_links(raw).map_err(|failure| pm_err(&failure))?;
-        let Some(items) = raw.as_array() else {
-            return Ok((raw.clone(), Vec::new()));
-        };
+        let items = raw.as_array().ok_or_else(|| {
+            err(
+                "bad_fields",
+                "links must be an array.",
+                "Send an array of links.",
+            )
+        })?;
+        let mut related = std::collections::HashSet::new();
+        let specs = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let spec = self
+                    .linked_child_spec(store, parent_kind, item)
+                    .map_err(|error| indexed_link_error(index, error))?;
+                if item.get("type").and_then(serde_json::Value::as_str) == Some("related_to") {
+                    if let Some(target) = item.get("target").and_then(serde_json::Value::as_str) {
+                        if !related.insert(target) {
+                            return Err(indexed_link_error(
+                                index,
+                                err(
+                                    "duplicate_link",
+                                    "The related_to target is repeated.",
+                                    "Keep one link to the target.",
+                                ),
+                            ));
+                        }
+                    }
+                }
+                Ok(spec)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut resolved = Vec::with_capacity(items.len());
         let mut created = Vec::new();
-        for (index, item) in items.iter().enumerate() {
-            if item.get("new").is_none() {
+        for (index, (item, spec)) in items.iter().zip(specs).enumerate() {
+            let Some(child) = spec else {
                 resolved.push(item.clone());
                 continue;
-            }
-            let link_type = item
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            if link_type != "depends_on" && link_type != "related_to" {
-                return Err(err(
-                    "unknown_link_type",
-                    "Only depends_on and related_to can create a record.",
-                    "Use an existing target for other link types.",
-                ));
-            }
-            let spec = item.get("new").cloned().unwrap_or(serde_json::Value::Null);
-            let id = self.create_linked_child(
-                store,
-                parent_kind,
-                parent_domains,
-                parent_team,
-                &spec,
-                &format!("{parent_key}:new:{index}"),
-            )?;
+            };
+            let hash = request_hash.ok_or_else(idempotency_conflict)?;
+            let key = unused_group_key(store, hash, &format!("new:{index}"))?;
+            let id = self
+                .create_linked_child(store, parent_domains, parent_team, &child, &key)
+                .map_err(|error| indexed_link_error(index, error))?;
             created.push(id.clone());
-            resolved.push(serde_json::json!({ "type": link_type, "target": id }));
+            resolved.push(serde_json::json!({ "type": child.link_type, "target": id }));
         }
         Ok((serde_json::Value::Array(resolved), created))
+    }
+
+    fn linked_child_spec<'a>(
+        &self,
+        store: &dyn Store,
+        parent_kind: &str,
+        item: &'a serde_json::Value,
+    ) -> Result<Option<LinkedChild<'a>>, EngineError> {
+        let invalid = || {
+            err(
+                "bad_fields",
+                "Invalid link shape.",
+                "Send a link with a type and either a target or a new record.",
+            )
+        };
+        if let Some(id) = item.as_str().filter(|id| !id.trim().is_empty()) {
+            let link = super::pm::LinkItem::Bare(id.to_string());
+            if parent_kind == "task" {
+                self.validate_task_canon_link(store, &self.config.project, &link)?;
+            } else {
+                super::pm::validate_links(store, parent_kind, &[link])
+                    .map_err(|failure| pm_err(&failure))?;
+            }
+            return Ok(None);
+        }
+        let link_type = item
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(invalid)?;
+        let Some(spec) = item.get("new") else {
+            let target = item
+                .get("target")
+                .and_then(serde_json::Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(invalid)?;
+            let link = super::pm::LinkItem::Typed {
+                link_type: link_type.to_string(),
+                target: target.to_string(),
+            };
+            if parent_kind == "task" && !matches!(link_type, "depends_on" | "related_to") {
+                self.validate_task_canon_link(store, &self.config.project, &link)?;
+            } else {
+                self.validate_overrides(parent_kind, std::slice::from_ref(&link))?;
+                super::pm::validate_links(store, parent_kind, &[link])
+                    .map_err(|failure| pm_err(&failure))?;
+            }
+            return Ok(None);
+        };
+        if item.get("target").is_some() {
+            return Err(invalid());
+        }
+        if link_type != "depends_on" && link_type != "related_to" {
+            return Err(err(
+                "unknown_link_type",
+                "Only depends_on and related_to can create a record.",
+                "Use an existing target for other link types.",
+            ));
+        }
+        let spec = spec.as_object().ok_or_else(invalid)?;
+        let title = spec
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(invalid)?;
+        let child_kind = spec.get("kind").map_or(Ok(parent_kind), |value| {
+            value
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(invalid)
+        })?;
+        let child_kind = super::pm::normalize_kind(child_kind);
+        super::pm::validate_link_pair(link_type, parent_kind, &child_kind)
+            .map_err(|failure| pm_err(&failure))?;
+        let criterion = spec
+            .get("criterion")
+            .map_or(Ok(title), |value| value.as_str().ok_or_else(invalid))?;
+        self.limit_title(title)?;
+        Self::limit_bytes(
+            criterion,
+            self.config.limits.max_criterion_bytes,
+            "criterion",
+        )?;
+        Self::filed_body(
+            store,
+            &child_kind,
+            &sanitize_text(title),
+            &sanitize_text(criterion),
+            &[],
+            "",
+            &[],
+        )?;
+        let workflow = self.pm_workflow(store, &child_kind, "", "")?;
+        Ok(Some(LinkedChild {
+            link_type,
+            kind: child_kind,
+            workflow,
+            title,
+            criterion,
+        }))
     }
 
     fn create_linked_child(
         &self,
         store: &dyn Store,
-        parent_kind: &str,
         parent_domains: &[String],
         parent_team: &str,
-        spec: &serde_json::Value,
+        child: &LinkedChild<'_>,
         key: &str,
     ) -> Result<String, EngineError> {
-        let spec = spec.as_object().ok_or_else(|| {
-            err(
-                "bad_fields",
-                "new must be an object.",
-                "Send title and an optional kind.",
-            )
-        })?;
-        let title = spec
-            .get("title")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        if title.is_empty() {
-            return Err(err(
-                "bad_fields",
-                "A new linked record needs a title.",
-                "Set new.title.",
-            ));
-        }
-        let child_kind = spec
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .filter(|kind| !kind.is_empty())
-            .unwrap_or(parent_kind);
-        let child_kind = super::pm::normalize_kind(child_kind);
-        let criterion = spec
-            .get("criterion")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or(title);
         let domains = serde_json::json!(parent_domains);
-        let workflow = self.pm_workflow(store, &child_kind, "", "")?;
         let result = self.file_record_inner(
             store,
-            &child_kind,
-            &workflow,
-            title,
-            criterion,
+            &child.kind,
+            &child.workflow,
+            child.title,
+            child.criterion,
             &[],
             "",
             &[],
@@ -3652,6 +3839,7 @@ impl Engine {
         &self,
         change: &super::pm::RecordChange,
     ) -> Result<CallResult, EngineError> {
+        validate_client_key(&change.key)?;
         self.run_tx(|store| self.propose_record_change_inner(store, change))
     }
 
@@ -3660,7 +3848,8 @@ impl Engine {
         store: &dyn Store,
         file: &super::pm::OwnerFile,
     ) -> Result<CallResult, EngineError> {
-        if let Some(stored) = Self::check_idem(store, &file.key)? {
+        let request_hash = grouped_request_hash(&self.config.project, file, &[], "");
+        if let Some(stored) = grouped_replay(store, &file.key, request_hash.as_deref())? {
             return Ok(stored);
         }
         let kind = super::pm::normalize_kind(&file.kind);
@@ -3700,12 +3889,12 @@ impl Engine {
             &domains,
             &team,
             file.links.as_ref(),
-            &file.key,
+            request_hash.as_deref(),
         )?;
         let links_json = links_value.to_string();
         let links = super::pm::parse_links(&links_json);
         let id = format!("{}#{}", self.config.project, self.uid("rec"));
-        super::pm::reject_related_shape(&id, &links).map_err(|failure| pm_err(&failure))?;
+        super::pm::reject_related_shape(store, &id, &links).map_err(|failure| pm_err(&failure))?;
         self.validate_overrides(&kind, &links)?;
         super::pm::validate_links(store, &kind, &links).map_err(|failure| pm_err(&failure))?;
         let now = self.now();
@@ -3728,8 +3917,12 @@ impl Engine {
         };
         store.create_record(&rec)?;
         Self::refuse_dependency_cycle(store, &links)?;
-        let started =
-            self.start_run_inner(store, &id, &workflow, &format!("{}:start", file.key))?;
+        let start_key = if let Some(hash) = request_hash.as_deref() {
+            unused_group_key(store, hash, "start")?
+        } else {
+            format!("{}:start", file.key)
+        };
+        let started = self.start_run_inner(store, &id, &workflow, &start_key)?;
         let mut result = self.enter_after_draft(store, &id, &started)?;
         if !created.is_empty() {
             if let Some(map) = result.as_object_mut() {
@@ -3744,7 +3937,7 @@ impl Engine {
             None,
             "file",
             Some(&file.key),
-            Some(&result.to_string()),
+            Some(&grouped_result(&result, request_hash.as_deref())),
         )?;
         Ok(result)
     }
@@ -3817,7 +4010,8 @@ impl Engine {
             }
         }
         let links = super::pm::parse_links(&links_value.to_string());
-        super::pm::reject_related_shape(&rec.id, &links).map_err(|failure| pm_err(&failure))?;
+        super::pm::reject_related_shape(store, &rec.id, &links)
+            .map_err(|failure| pm_err(&failure))?;
         self.validate_overrides(&rec.kind, &links)?;
         super::pm::validate_links(store, &rec.kind, &links).map_err(|failure| pm_err(&failure))?;
         let workflow = if change.workflow.is_empty() {
@@ -3894,6 +4088,17 @@ impl Engine {
                         ..super::guards::GuardCtx::empty(store, &self.config.project)
                     };
                     if let Err(failure) = super::guards::evaluate(guard, &ctx) {
+                        // Test evidence belongs to the builder submit. An owner
+                        // edit still stands, and the producing step stays queued.
+                        if failure.code == "tests_not_passing" {
+                            return Ok(serde_json::json!({
+                                "record_id": record_id,
+                                "workflow": started.get("workflow").and_then(serde_json::Value::as_str).unwrap_or(""),
+                                "run_id": run_id,
+                                "step_id": check.id,
+                                "entered_after": "draft",
+                            }));
+                        }
                         return Err(err(&failure.code, &failure.rule, &failure.next));
                     }
                 }
@@ -3988,7 +4193,7 @@ impl Engine {
                 }
             }
         }
-        let mut fields = if super::pm::is_new_pm_kind(kind) {
+        let mut fields = if super::pm::is_pm_content_kind(kind) {
             let mapped = super::pm::fields_for_file(kind, title, criterion);
             super::pm::validate_fields(kind, &mapped).map_err(|failure| pm_err(&failure))?;
             mapped
@@ -4298,6 +4503,7 @@ impl Engine {
         key: &str,
         domains: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
+        validate_client_key(key)?;
         self.run_tx(|store| {
             self.file_record_inner(
                 store,
@@ -4327,34 +4533,58 @@ impl Engine {
         cited: &[String],
         source: &str,
     ) -> Result<CallResult, EngineError> {
+        self.file_owner_work_item(file, cited, source, "task")
+    }
+
+    /// File an owner's specification row, including its fields and links.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the record or a linked record cannot be filed.
+    pub fn file_spec_row(
+        &self,
+        file: &super::pm::OwnerFile,
+        cited: &[String],
+        source: &str,
+    ) -> Result<CallResult, EngineError> {
+        self.file_owner_work_item(file, cited, source, "spec_row")
+    }
+
+    fn file_owner_work_item(
+        &self,
+        file: &super::pm::OwnerFile,
+        cited: &[String],
+        source: &str,
+        kind: &str,
+    ) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
-            if let Some(result) = Self::check_idem(store, &file.key)? {
+            let request_hash = grouped_request_hash(&self.config.project, file, cited, source);
+            if let Some(result) = grouped_replay(store, &file.key, request_hash.as_deref())? {
                 return Ok(result);
             }
             let domains = self.record_domains(file.domains.as_ref())?;
             let workflow = if file.workflow.is_empty() {
-                self.pm_workflow(store, "task", "", source)?
+                self.pm_workflow(store, kind, "", source)?
             } else {
                 file.workflow.clone()
             };
             let team = self.team_for_workflow(&workflow);
             let (resolved, created) = self.materialize_new_links(
                 store,
-                "task",
+                kind,
                 &domains,
                 &team,
                 file.links.as_ref(),
-                &file.key,
+                request_hash.as_deref(),
             )?;
-            let (canon, deps) = split_task_links(&resolved);
-            let file_key = if created.is_empty() {
-                file.key.clone()
+            let file_key = if let Some(hash) = request_hash.as_deref() {
+                unused_group_key(store, hash, "record")?
             } else {
-                format!("{}:record", file.key)
+                file.key.clone()
             };
             let mut result = self.file_record_inner(
                 store,
-                "task",
+                kind,
                 &workflow,
                 &file.title,
                 &file.criterion,
@@ -4371,24 +4601,27 @@ impl Engine {
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| StoreError::Backend("Filed task has no record id.".into()))?
                 .to_string();
-            let mut task = store.get_record(&id)?;
-            let canon_links = canon
-                .as_array()
-                .is_some_and(|items| !items.is_empty())
-                .then_some(&canon);
-            self.apply_task_context(store, &mut task, file.fields.as_ref(), canon_links)?;
-            if let Some(extra) = deps.as_array().filter(|items| !items.is_empty()) {
-                let mut current: Vec<serde_json::Value> =
-                    serde_json::from_str(&task.links_json).map_err(StoreError::Json)?;
-                current.extend(extra.iter().cloned());
-                task.links_json = serde_json::json!(current).to_string();
+            let mut record = store.get_record(&id)?;
+            if kind == "task" {
+                let (canon, deps) = split_task_links(&resolved);
+                let canon_links = canon
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+                    .then_some(&canon);
+                self.apply_task_context(store, &mut record, file.fields.as_ref(), canon_links)?;
+                if let Some(extra) = deps.as_array().filter(|items| !items.is_empty()) {
+                    let mut current: Vec<serde_json::Value> =
+                        serde_json::from_str(&record.links_json).map_err(StoreError::Json)?;
+                    current.extend(extra.iter().cloned());
+                    record.links_json = serde_json::json!(current).to_string();
+                }
+            } else {
+                Self::apply_spec_context(&mut record, file, &resolved)?;
             }
-            let parsed = super::pm::parse_links(&task.links_json);
-            super::pm::reject_related_shape(&task.id, &parsed)
+            let parsed = super::pm::parse_links(&record.links_json);
+            super::pm::reject_related_shape(store, &record.id, &parsed)
                 .map_err(|failure| pm_err(&failure))?;
-            super::pm::validate_links(store, "task", &parsed)
-                .map_err(|failure| pm_err(&failure))?;
-            store.update_record(&task)?;
+            store.update_record(&record)?;
             Self::refuse_dependency_cycle(store, &parsed)?;
             self.align_team(store, &id, &team)?;
             if !created.is_empty() {
@@ -4403,11 +4636,42 @@ impl Engine {
                     None,
                     "file",
                     Some(&file.key),
-                    Some(&result.to_string()),
+                    Some(&grouped_result(&result, request_hash.as_deref())),
                 )?;
             }
             Ok(result)
         })
+    }
+
+    fn apply_spec_context(
+        record: &mut Record,
+        file: &super::pm::OwnerFile,
+        links: &serde_json::Value,
+    ) -> Result<(), EngineError> {
+        let mut fields: serde_json::Value =
+            serde_json::from_str(&record.fields_json).map_err(StoreError::Json)?;
+        if let Some(given) = &file.fields {
+            let given = given.as_object().ok_or_else(|| {
+                err(
+                    "bad_fields",
+                    "Fields must be an object.",
+                    "Send the fields as an object.",
+                )
+            })?;
+            if let Some(object) = fields.as_object_mut() {
+                object.extend(
+                    given
+                        .iter()
+                        .map(|(key, value)| (key.clone(), documents::sanitize_value(value))),
+                );
+            }
+        }
+        super::pm::apply_tags(&mut fields).map_err(|failure| pm_err(&failure))?;
+        record.fields_json = fields.to_string();
+        if file.links.is_some() {
+            record.links_json = links.to_string();
+        }
+        Ok(())
     }
 
     /// N2: batch file. `items` is a JSON array of
@@ -4428,6 +4692,7 @@ impl Engine {
         items: &[serde_json::Value],
         key: &str,
     ) -> Result<CallResult, EngineError> {
+        validate_client_key(key)?;
         self.run_tx(|store| {
             if let Some(r) = Self::check_idem(store, key)? {
                 return Ok(r);
@@ -4669,6 +4934,9 @@ impl Engine {
         domains: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
         if let Some(r) = Self::check_idem(store, key)? {
+            if r.get("created").is_some() && r.get("record_id").is_some() {
+                return Err(idempotency_conflict());
+            }
             return Ok(r);
         }
         // H2: title and criterion limits; sanitize before storing.

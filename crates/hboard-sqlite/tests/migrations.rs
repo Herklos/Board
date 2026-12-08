@@ -556,3 +556,59 @@ fn record_tags_are_backfilled_from_existing_fields() {
     drop(store);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn historical_tag_shapes_are_safe_on_migration_and_write() {
+    let (path, old) = database_at("historical-tags", 21);
+    let shapes = [
+        ("scalar", r#"{"tags":"offline"}"#),
+        ("object", r#"{"tags":{"label":"offline"}}"#),
+        ("null", r#"{"tags":null}"#),
+        ("number", r#"{"tags":17}"#),
+        (
+            "mixed",
+            r#"{"tags":["\tOffline\r\n","offline",17,null,{},[],true,"\u2003LOCAL\u00a0"]}"#,
+        ),
+    ];
+    for (id, fields) in shapes {
+        old.execute(
+            "INSERT INTO records (id, project, kind, status, fields_json, links_json, version, created_at, updated_at)
+             VALUES (?1,'default','task','open',?2,'[]',1,'t','t')",
+            rusqlite::params![id, fields],
+        ).unwrap();
+    }
+    drop(old);
+    let store = SqliteStore::open(path.to_str().unwrap()).unwrap();
+    for (id, fields) in shapes {
+        let expected = if id == "mixed" {
+            vec!["local", "offline"]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            store.record_tag_index(id).unwrap(),
+            expected,
+            "migrated {id}"
+        );
+        let mut record = store.get_record(id).unwrap();
+        record.id = format!("{id}-created");
+        record.fields_json = "{}".into();
+        store.create_record(&record).unwrap();
+        record.fields_json = fields.into();
+        store.update_record(&record).unwrap();
+        assert_eq!(
+            store.record_tag_index(&record.id).unwrap(),
+            expected,
+            "updated {id}"
+        );
+        record.id = format!("{id}-inserted");
+        store.create_record(&record).unwrap();
+        assert_eq!(
+            store.record_tag_index(&record.id).unwrap(),
+            expected,
+            "created {id}"
+        );
+    }
+    drop(store);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

@@ -23,6 +23,9 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 - Reconcile interrupted daemon port edits with the audit log and restore the saved listener when committing the edit fails.
 - Check whether a saved daemon port is occupied before accepting a new request for it. Report the active listener if the configuration file is missing.
+- Validate linked records before grouped creation and bind retries to the original request.
+- Store each related-record link once, preserve owner-managed tags on role-authored revisions, and keep draft memory out of link labels and tag counts.
+- Bind board and roadmap cursors to their filters and resolve roadmap dependencies against the full project.
 
 ## [0.1.0] - 2026-12-07
 

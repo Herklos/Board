@@ -16,7 +16,7 @@ use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::eligibility::peek_work;
 use hboard_core::engine::machine::{Engine, EngineConfig, EngineError};
 use hboard_core::engine::pm::OwnerFile;
-use hboard_core::store::{Agent, RecordFilter, Store};
+use hboard_core::store::{Agent, Event, RecordFilter, Store};
 use hboard_sqlite::SqliteStore;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -157,12 +157,16 @@ fn join(f: &F) -> String {
 }
 
 fn settle(f: &F, id: &str) {
-    let mut rec = f.store.get_record(id).unwrap();
+    settle_record(f.store.as_ref(), id);
+}
+
+fn settle_record(store: &dyn Store, id: &str) {
+    let mut rec = store.get_record(id).unwrap();
     rec.status = "done".into();
-    f.store.update_record(&rec).unwrap();
-    for mut step in f.store.list_steps_for_record(id).unwrap() {
+    store.update_record(&rec).unwrap();
+    for mut step in store.list_steps_for_record(id).unwrap() {
         step.state = "accepted".into();
-        f.store.update_step(&step).unwrap();
+        store.update_step(&step).unwrap();
     }
 }
 
@@ -269,7 +273,12 @@ fn dependency_chain_blocks_claim_until_settled_or_removed() {
         .json_field("next")
         .as_str()
         .unwrap()
-        .contains("default#gone"));
+        .contains("default#gone (not found)"));
+    let peek = peek_work(&f.engine, &session).unwrap();
+    assert_eq!(
+        peek.next.as_deref(),
+        Some("Wait for default#gone (not found).")
+    );
 }
 
 #[test]
@@ -368,9 +377,13 @@ fn atomic_create_inherits_domains_and_rolls_back() {
                 workflow: "coding-task".into(),
                 title: "Parent".into(),
                 criterion: "[test] parent".into(),
-                fields: None,
-                links: None,
-                domains: None,
+                fields: Some(json!({"tags": [" Hello ", "Hello", "zed"]})),
+                links: Some(json!([
+                    {"type": "depends_on", "new": {"title": "Child A", "criterion": "[test] a"}},
+                    {"type": "related_to", "target": anchor},
+                    {"type": "related_to", "new": {"title": "Child B"}}
+                ])),
+                domains: Some(json!(["default"])),
                 key: "atomic-parent".into(),
             },
             &[],
@@ -465,7 +478,25 @@ fn tags_normalize_and_a_role_token_cannot_set_them() {
         false,
         &key("agent-tag"),
     );
-    assert_eq!(code_of(denied.unwrap_err()), "tags_role_denied");
+    assert_eq!(code_of(denied.unwrap_err()), "tags_owner_only");
+}
+
+async fn serve(f: F) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let engine = Arc::new(f.engine);
+    let shared: hboard_core::engine::clock::SharedClock = Arc::<FakeClock>::clone(&f.clock);
+    let mut state = ApiState::single(Arc::clone(&engine), shared, "secret".into());
+    state.own_addr = addr.to_string();
+    let state = Arc::new(state);
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+    addr
 }
 
 #[tokio::test]
@@ -508,20 +539,7 @@ async fn http_lists_tags_filters_and_derived_links() {
         .unwrap()
         .id;
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let engine = Arc::new(f.engine);
-    let shared: hboard_core::engine::clock::SharedClock = Arc::<FakeClock>::clone(&f.clock);
-    let mut state = ApiState::single(Arc::clone(&engine), shared, "secret".into());
-    state.own_addr = addr.to_string();
-    let state = Arc::new(state);
-    tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await;
-    });
+    let addr = serve(f).await;
     let client = reqwest::Client::new();
     let get = |path: &str| {
         let client = client.clone();
@@ -656,4 +674,921 @@ fn tag_export_round_trip_rebuilds_the_index() {
         vec!["alpha".to_string(), "beta".to_string()]
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn grouped_create_rejects_malformed_link_at_its_index() {
+    let f = fixture();
+    for (invalid, code) in [
+        (json!({"type": "related_to"}), "bad_fields"),
+        (
+            json!({"type": "related_to", "new": {"title": "Invalid", "kind": 7}}),
+            "bad_fields",
+        ),
+        (
+            json!({"type": "related_to", "new": {"title": "Invalid", "kind": "roadmap_phase", "criterion": ""}}),
+            "pm_field_missing",
+        ),
+    ] {
+        let result = epic(
+            &f,
+            "Parent",
+            Some(json!([
+                {"type": "related_to", "new": {"title": "Child"}},
+                invalid,
+            ])),
+        );
+        let EngineError::Tool(error) = result.unwrap_err() else {
+            panic!("expected a tool error");
+        };
+        assert_eq!(error.code, code);
+        assert!(error.rule.contains("links[1]"), "{}", error.rule);
+        assert_eq!(record_count(&f), 0);
+    }
+}
+
+#[test]
+fn grouped_create_never_reuses_an_unrelated_record() {
+    let f = fixture();
+    let mut existing = OwnerFile {
+        kind: "task".into(),
+        workflow: "coding-task".into(),
+        title: "Existing task".into(),
+        criterion: "[test] existing".into(),
+        fields: None,
+        links: None,
+        domains: None,
+        key: "grouped-collision:new:0".into(),
+    };
+    let prior = f.engine.file_task_with_canon(&existing, &[], "").unwrap();
+    let prior_id = prior.json_field("record_id").as_str().unwrap();
+    let prior_row = f.store.get_record(prior_id).unwrap();
+
+    existing.key = "grouped-collision".into();
+    existing.title = "Parent".into();
+    existing.links = Some(json!([{"type": "related_to", "new": {"title": "Child"}}]));
+    let grouped = f.engine.file_task_with_canon(&existing, &[], "").unwrap();
+    let child = grouped
+        .json_field("created")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    assert_ne!(child.as_str(), Some(prior_id));
+    let after = f.store.get_record(prior_id).unwrap();
+    assert_eq!(after.team, prior_row.team);
+    assert_eq!(after.fields_json, prior_row.fields_json);
+
+    let replay = f.engine.file_task_with_canon(&existing, &[], "").unwrap();
+    assert_eq!(replay, grouped);
+    existing.links = Some(json!([{"type": "related_to", "new": {"title": "Different child"}}]));
+    let error = f
+        .engine
+        .file_task_with_canon(&existing, &[], "")
+        .unwrap_err();
+    assert_eq!(code_of(error), "idempotency_conflict");
+    existing.key = "grouped:reserved".into();
+    let reserved = f
+        .engine
+        .file_task_with_canon(&existing, &[], "")
+        .unwrap_err();
+    assert_eq!(code_of(reserved), "idempotency_conflict");
+    assert_eq!(record_count(&f), 3);
+}
+
+#[tokio::test]
+async fn board_and_roadmap_cursors_are_bound_to_their_filters() {
+    let f = fixture();
+    for title in ["First phase", "Second phase"] {
+        f.engine
+            .file_owner_proposal(&OwnerFile {
+                kind: "roadmap_phase".into(),
+                workflow: "roadmap-change".into(),
+                title: title.into(),
+                criterion: "Finish the phase".into(),
+                fields: Some(json!({"tags": ["offline"]})),
+                links: None,
+                domains: None,
+                key: key("phase"),
+            })
+            .unwrap();
+    }
+    let addr = serve(f).await;
+    let client = reqwest::Client::new();
+    for endpoint in ["board", "roadmap"] {
+        let path = format!("http://{addr}/v1/{endpoint}");
+        let get = |query: &[(&str, &str)]| {
+            client
+                .get(&path)
+                .header("Cookie", "hboard_ui=secret")
+                .query(query)
+        };
+        let response = get(&[("limit", "1"), ("tag", "offline"), ("domain", "default")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body: Value = response.json().await.unwrap();
+        let cursor = body.json_field("next_after").as_str().unwrap();
+        let replay = get(&[
+            ("limit", "1"),
+            ("after", cursor),
+            ("tag", "offline"),
+            ("domain", "default"),
+        ])
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(replay.status(), 200);
+        for filters in [
+            [("after", cursor), ("limit", "1"), ("domain", "default")],
+            [("after", cursor), ("limit", "1"), ("tag", "offline")],
+        ] {
+            let mismatch = get(&filters).send().await.unwrap();
+            let status = mismatch.status();
+            let body: Value = mismatch.json().await.unwrap();
+            assert_eq!(status, 400, "{endpoint} {body}");
+            assert_eq!(
+                body.json_field("error").json_field("code"),
+                "invalid_cursor"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn filtered_roadmap_ignores_settled_dependency() {
+    let f = fixture();
+    let settled = epic(&f, "Settled", None).unwrap();
+    let settled_id = settled.json_field("record_id").as_str().unwrap();
+    settle(&f, settled_id);
+    f.engine
+        .file_owner_proposal(&OwnerFile {
+            kind: "epic".into(),
+            workflow: "roadmap-change".into(),
+            title: "Tagged".into(),
+            criterion: "Finish".into(),
+            fields: Some(json!({"tags": ["offline"]})),
+            links: Some(json!([{"type":"depends_on", "target": settled_id}])),
+            domains: None,
+            key: key("tagged"),
+        })
+        .unwrap();
+
+    let addr = serve(f).await;
+    let response = reqwest::Client::new()
+        .get(format!("http://{addr}/v1/roadmap?tag=offline"))
+        .header("Cookie", "hboard_ui=secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let roadmap: Value = response.json().await.unwrap();
+    let orphan_group = roadmap
+        .json_field("later")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    let epics = orphan_group.json_field("epics").as_array().unwrap();
+    assert_eq!(epics.len(), 1);
+    assert_eq!(epics.first().unwrap().json_field("blockers"), &json!([]));
+}
+
+#[test]
+fn reverse_related_link_is_rejected_after_grouped_creation() {
+    let f = fixture();
+    let filed = epic(
+        &f,
+        "Parent",
+        Some(json!([{"type":"related_to", "new":{"title":"Child"}}])),
+    )
+    .unwrap();
+    let parent = filed.json_field("record_id").as_str().unwrap();
+    let child = filed
+        .json_field("created")
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let child_row = f.store.get_record(child).unwrap();
+    f.store
+        .update_run_state(child_row.run_id.as_deref().unwrap(), "done")
+        .unwrap();
+    let reversed = f
+        .engine
+        .propose_record_change(&hboard_core::engine::pm::RecordChange {
+            record_id: child.into(),
+            workflow: "roadmap-change".into(),
+            title: "Child".into(),
+            criterion: "Finish".into(),
+            fields: None,
+            links: Some(json!([{"type":"related_to", "target":parent}])),
+            restore_revision: None,
+            key: key("reverse"),
+        });
+    assert_eq!(code_of(reversed.unwrap_err()), "duplicate_link");
+    assert_eq!(f.store.get_record(child).unwrap().links_json, "[]");
+}
+
+#[tokio::test]
+async fn spec_row_create_persists_tags_and_links() {
+    let f = fixture();
+    let target = task(&f, "Anchor", None);
+    let addr = serve(f).await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    let post = |path| {
+        client
+            .post(format!("{base}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+            .header("Origin", &base)
+    };
+    let get = |path| {
+        client
+            .get(format!("{base}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+    };
+    let spec = post("/v1/records").json(&json!({
+        "kind":"spec_row", "title":"Specification", "criterion":"Check it",
+        "workflow":"spec-change", "fields":{"tags":["spec-tag"]},
+        "links":[{"type":"related_to","target":target},{"type":"related_to","new":{"title":"Follow up","kind":"task"}}],
+    })).send().await.unwrap();
+    let spec_status = spec.status();
+    let spec: Value = spec.json().await.unwrap();
+    assert_eq!(spec_status, 200, "{spec}");
+    assert_eq!(
+        spec.json_field("result")
+            .json_field("created")
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let spec_id = spec
+        .json_field("result")
+        .json_field("record_id")
+        .as_str()
+        .unwrap();
+    let spec_path = format!("/v1/records/{}", spec_id.replace('#', "%23"));
+    let detail: Value = get(spec_path.as_str())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        detail
+            .json_field("record")
+            .json_field("links")
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let tags: Value = get("/v1/tags").send().await.unwrap().json().await.unwrap();
+    assert_eq!(
+        tags.json_field("tags"),
+        &json!([{"name":"spec-tag","count":1}])
+    );
+}
+
+#[tokio::test]
+async fn product_related_link_is_bound() {
+    let f = fixture();
+    let target = task(&f, "Anchor", None);
+    let addr = serve(f).await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    let post = |path| {
+        client
+            .post(format!("{base}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+            .header("Origin", &base)
+    };
+    let get = |path| {
+        client
+            .get(format!("{base}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+    };
+    let vision = post("/v1/documents")
+        .json(&json!({
+            "kind":"vision", "body":"Vision", "fields": {
+                "statement":"A tagged vision", "principles":["plain"], "non_goals":["none"],
+                "links":[{"type":"related_to","target":target}],
+            },
+        }))
+        .send()
+        .await
+        .unwrap();
+    let document_status = vision.status();
+    let document: Value = vision.json().await.unwrap();
+    assert_eq!(document_status, 200, "{document}");
+    let id = document
+        .json_field("result")
+        .json_field("record_id")
+        .as_str()
+        .unwrap();
+    let detail_path = format!("/v1/records/{}", id.replace('#', "%23"));
+    let detail: Value = get(detail_path.as_str())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let links = detail
+        .json_field("record")
+        .json_field("links")
+        .as_array()
+        .unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        links.first().unwrap().json_field("target").as_str(),
+        Some(target.as_str())
+    );
+    let target_path = format!("/v1/records/{}", target.replace('#', "%23"));
+    let anchor: Value = get(target_path.as_str())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let incoming = anchor
+        .json_field("record")
+        .json_field("links")
+        .as_array()
+        .unwrap();
+    assert!(incoming
+        .iter()
+        .any(|link| link.json_field("target").as_str() == Some(id)
+            && link.json_field("title") == "A tagged vision"));
+}
+
+#[tokio::test]
+async fn pending_memory_does_not_leak_through_links_or_tags() {
+    let f = fixture();
+    let memory = f
+        .engine
+        .propose_document(
+            None,
+            "memory",
+            "Private draft body",
+            &json!({"title":"Private draft title", "tags":["secret-marker"]}),
+            None,
+            true,
+            &key("pending-memory"),
+        )
+        .unwrap();
+    let memory_id = memory.json_field("record_id").as_str().unwrap();
+    let entry = task(
+        &f,
+        "Linked task",
+        Some(json!([{"type":"informs", "target":memory_id}])),
+    );
+    let addr = serve(f).await;
+    let client = reqwest::Client::new();
+    let get = |path: &str| {
+        client
+            .get(format!("http://{addr}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+    };
+    let detail = get(&format!("/v1/records/{}", entry.replace('#', "%23")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(detail.status(), 200);
+    let detail = detail.text().await.unwrap();
+    assert!(!detail.contains("Private draft title"), "{detail}");
+    assert!(!detail.contains("Private draft body"), "{detail}");
+    let tags: Value = get("/v1/tags").send().await.unwrap().json().await.unwrap();
+    assert_eq!(tags.json_field("tags"), &json!([]));
+}
+
+#[tokio::test]
+async fn product_invalid_tag_exposes_key() {
+    let addr = serve(fixture()).await;
+    let base = format!("http://{addr}");
+    let response = reqwest::Client::new()
+        .post(format!("{base}/v1/documents"))
+        .header("Cookie", "hboard_ui=secret")
+        .header("Origin", &base)
+        .json(&json!({
+            "kind":"vision", "body":"Vision", "fields":{
+                "statement":"A vision", "principles":["plain"], "non_goals":["none"], "tags":["Bad!"],
+            },
+        }))
+        .send().await.unwrap();
+    let status = response.status();
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(status, 409, "{body}");
+    let error = body.json_field("error");
+    assert_eq!(error.json_field("code"), "invalid_tag");
+    assert_eq!(error.json_field("key"), "Bad!");
+}
+
+#[test]
+fn task_and_product_writes_refuse_reverse_related_links() {
+    let f = fixture();
+    let first = task(&f, "First", None);
+    let second = task(
+        &f,
+        "Second",
+        Some(json!([{"type":"related_to","target":first}])),
+    );
+    let first_row = f.store.get_record(&first).unwrap();
+    f.store
+        .update_run_state(first_row.run_id.as_deref().unwrap(), "done")
+        .unwrap();
+    let reverse = f
+        .engine
+        .propose_record_change(&hboard_core::engine::pm::RecordChange {
+            record_id: first,
+            title: "First".into(),
+            criterion: "Finish".into(),
+            workflow: "coding-task".into(),
+            fields: None,
+            links: Some(json!([{"type":"related_to","target":second}])),
+            restore_revision: None,
+            key: key("reverse-task"),
+        });
+    assert_eq!(code_of(reverse.unwrap_err()), "duplicate_link");
+
+    let fields = json!({"statement":"Vision","principles":["plain"],"non_goals":["none"]});
+    let vision = f
+        .engine
+        .propose_document(
+            None,
+            "vision",
+            "Vision",
+            &fields,
+            None,
+            true,
+            &key("vision"),
+        )
+        .unwrap();
+    let vision_id = vision.json_field("record_id").as_str().unwrap();
+    let linked_task = task(
+        &f,
+        "Task",
+        Some(json!([{"type":"related_to","target":vision_id}])),
+    );
+    f.store
+        .update_run_state(vision.json_field("run_id").as_str().unwrap(), "done")
+        .unwrap();
+    let mut revision = fields;
+    revision.as_object_mut().unwrap().insert(
+        "links".into(),
+        json!([{"type":"related_to","target":linked_task}]),
+    );
+    let reverse = f.engine.propose_document(
+        None,
+        "vision",
+        "Vision edit",
+        &revision,
+        Some(vision_id),
+        true,
+        &key("reverse-product"),
+    );
+    assert_eq!(code_of(reverse.unwrap_err()), "duplicate_link");
+}
+
+#[tokio::test]
+async fn api_removes_a_dependency_and_reduces_distinct_block_count() {
+    let f = fixture();
+    let target = task(&f, "Dependency", None);
+    let dependent = task(
+        &f,
+        "Dependent",
+        Some(json!([
+            {"type":"depends_on","target":target},
+            {"type":"depends_on","target":target},
+        ])),
+    );
+    let dependent_row = f.store.get_record(&dependent).unwrap();
+    f.store
+        .update_run_state(dependent_row.run_id.as_deref().unwrap(), "done")
+        .unwrap();
+    let addr = serve(f).await;
+    let base = format!("http://{addr}");
+    let target_path = format!("{base}/v1/records/{}", target.replace('#', "%23"));
+    let client = reqwest::Client::new();
+    let get = || {
+        client
+            .get(&target_path)
+            .header("Cookie", "hboard_ui=secret")
+    };
+    let before: Value = get().send().await.unwrap().json().await.unwrap();
+    assert_eq!(before.json_field("record").json_field("blocks_count"), 1);
+    let remove = client
+        .post(format!(
+            "{base}/v1/records/{}/proposals",
+            dependent.replace('#', "%23")
+        ))
+        .header("Cookie", "hboard_ui=secret")
+        .header("Origin", &base)
+        .json(&json!({
+            "title":"Dependent", "criterion":"Check it", "workflow":"coding-task", "links":[],
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = remove.status();
+    let body: Value = remove.json().await.unwrap();
+    assert_eq!(status, 200, "{body}");
+    let after: Value = get().send().await.unwrap().json().await.unwrap();
+    assert_eq!(after.json_field("record").json_field("blocks_count"), 0);
+}
+
+#[tokio::test]
+async fn runner_queue_excludes_tasks_with_unsettled_dependencies() {
+    let f = fixture();
+    let target = task(&f, "Dependency", None);
+    task(
+        &f,
+        "Dependent",
+        Some(json!([{"type":"depends_on","target":target}])),
+    );
+    let builder = join(&f);
+    f.engine
+        .claim_next(&builder, Some(&target), &key("claim-anchor"))
+        .unwrap();
+    let token = "hb-runner-l10-fixture";
+    f.store
+        .create_agent(&Agent {
+            id: "runner".into(),
+            role: "runner".into(),
+            machine: "test".into(),
+            token_hash: hash_token(token),
+            last_seen_at: None,
+            project: "default".into(),
+            created_at: None,
+            revoked_at: None,
+            memberships: None,
+        })
+        .unwrap();
+    f.store
+        .set_agent_domains("runner", &["default".into()])
+        .unwrap();
+    let store = Arc::clone(&f.store);
+    let addr = serve(f).await;
+    let client = reqwest::Client::new();
+    let queue = || async {
+        let response = client.get(format!(
+            "http://{addr}/v1/runner/queue?project=default&team=implementation&role=builder&domains=default&model_family=openai"
+        )).bearer_auth(token).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        response.json::<Value>().await.unwrap()
+    };
+    assert_eq!(queue().await.json_field("count"), 0);
+    settle_record(store.as_ref(), &target);
+    assert_eq!(queue().await.json_field("count"), 1);
+}
+
+#[test]
+fn record_create_accepts_thirty_links_and_refuses_thirty_one() {
+    let f = fixture();
+    let target = task(&f, "Target", None);
+    let mut file = OwnerFile {
+        kind: "task".into(),
+        workflow: "coding-task".into(),
+        title: "Count links".into(),
+        criterion: "Check limits".into(),
+        fields: None,
+        links: Some(json!(vec![
+            json!({"type":"depends_on","target":target});
+            30
+        ])),
+        domains: None,
+        key: key("thirty-links"),
+    };
+    f.engine.file_task_with_canon(&file, &[], "").unwrap();
+    file.links
+        .as_mut()
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"depends_on","target":target}));
+    file.key = key("thirty-one-links");
+    let refused = f.engine.file_task_with_canon(&file, &[], "").unwrap_err();
+    assert_eq!(code_of(refused), "too_large");
+    assert_eq!(record_count(&f), 2);
+}
+
+#[tokio::test]
+async fn role_tag_writes_return_http_forbidden() {
+    let f = fixture();
+    let session = join(&f);
+    let addr = serve(f).await;
+    let client = reqwest::Client::new();
+    for (tool, body) in [
+        (
+            "propose_document",
+            json!({
+                "session_id":session, "kind":"vision", "fields":{"tags":null},
+            }),
+        ),
+        (
+            "file_record",
+            json!({
+                "session_id":session, "kind":"task", "links":[{"new":{"fields":{"tags":[]}}}],
+            }),
+        ),
+    ] {
+        let response = client
+            .post(format!("http://{addr}/v1/call/{tool}"))
+            .bearer_auth("b-tok")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let reply: Value = response.json().await.unwrap();
+        assert_eq!(status, 403, "{tool}: {reply}");
+        let error = reply.json_field("error");
+        assert_eq!(error.json_field("code"), "tags_owner_only");
+        assert_eq!(
+            error.json_field("next"),
+            "Leave tags unset so the owner can manage them."
+        );
+    }
+}
+
+#[test]
+fn sanitized_tag_key_is_refused_for_a_role() {
+    let f = fixture();
+    let denied = f.engine.propose_document(
+        Some("sess"),
+        "decision",
+        "body",
+        &json!({"ta\u{0000}gs": ["offline"]}),
+        None,
+        false,
+        &key("dirty-tag-key"),
+    );
+    assert_eq!(code_of(denied.unwrap_err()), "tags_owner_only");
+}
+
+#[test]
+fn historical_grouped_result_without_hash_replays() {
+    let f = fixture();
+    f.store
+        .append_event(&Event {
+            seq: 0,
+            at: "2020-01-01T00:00:00Z".into(),
+            project: "default".into(),
+            record_id: None,
+            step_id: None,
+            session_id: None,
+            kind: "file".into(),
+            idempotency_key: Some("legacy-grouped".into()),
+            result_json: Some(
+                r#"{"record_id":"default#legacy","created":["default#child"]}"#.into(),
+            ),
+        })
+        .unwrap();
+    let replay = f
+        .engine
+        .file_task_with_canon(
+            &OwnerFile {
+                kind: "task".into(),
+                workflow: "coding-task".into(),
+                title: "Replay".into(),
+                criterion: "[test] replay".into(),
+                fields: None,
+                links: Some(json!([{"type":"related_to","new":{"title":"Other"}}])),
+                domains: None,
+                key: "legacy-grouped".into(),
+            },
+            &[],
+            "",
+        )
+        .unwrap();
+    assert_eq!(
+        replay.json_field("record_id").as_str(),
+        Some("default#legacy")
+    );
+    assert_eq!(replay.json_field("created").as_array().unwrap().len(), 1);
+    assert_eq!(record_count(&f), 0);
+}
+
+fn vision_fields() -> Value {
+    json!({
+        "statement": "A board people trust.",
+        "principles": ["plain"],
+        "non_goals": ["none"]
+    })
+}
+
+fn product_engine() -> (Engine, Arc<SqliteStore>, String, String) {
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let clock = Arc::new(FakeClock::new(NOW));
+    let board = BoardConfig::load(&repo_root().join("examples/hboard")).unwrap();
+    let domain = board.domains.default_domain.clone();
+    let shared: hboard_core::engine::clock::SharedClock = Arc::<FakeClock>::clone(&clock);
+    let engine = Engine::new(
+        Arc::<SqliteStore>::clone(&store),
+        shared,
+        EngineConfig {
+            board,
+            project: "default".into(),
+            ..EngineConfig::default()
+        },
+    );
+    for (id, role, token) in [
+        ("strategist", "strategist", "s-tok"),
+        ("critic-gpt", "critic", "c-gpt"),
+    ] {
+        store
+            .create_agent(&Agent {
+                id: id.into(),
+                role: role.into(),
+                machine: "laptop".into(),
+                token_hash: hash_token(token),
+                last_seen_at: None,
+                project: String::new(),
+                created_at: None,
+                revoked_at: None,
+                memberships: None,
+            })
+            .unwrap();
+        store
+            .set_agent_domains(id, std::slice::from_ref(&domain))
+            .unwrap();
+    }
+    let strategist = engine
+        .join(
+            "s-tok",
+            "t",
+            "claude-sonnet",
+            None,
+            "design",
+            "strategist",
+            &key("j-s"),
+        )
+        .unwrap()
+        .json_field("session_id")
+        .as_str()
+        .unwrap()
+        .to_string();
+    let critic = engine
+        .join("c-gpt", "t", "gpt-5", None, "design", "critic", &key("j-c"))
+        .unwrap()
+        .json_field("session_id")
+        .as_str()
+        .unwrap()
+        .to_string();
+    (engine, store, strategist, critic)
+}
+
+fn approve_pending(engine: &Engine, store: &SqliteStore, record_id: &str, stamp: &str) {
+    let approvals = store.list_pending_approvals("default").unwrap();
+    let approval = approvals
+        .iter()
+        .find(|item| {
+            store
+                .get_step(&item.step_id)
+                .is_ok_and(|step| step.record_id == record_id)
+        })
+        .unwrap();
+    engine
+        .decide_approval(&approval.id, "approve", None, &key(stamp))
+        .unwrap();
+}
+
+fn review_and_open_gate(engine: &Engine, critic: &str, record_id: &str) {
+    let claimed = engine
+        .claim_next(critic, Some(record_id), &key("critic-claim"))
+        .unwrap();
+    let step_id = claimed.json_field("step_id").as_str().unwrap().to_string();
+    engine
+        .verify(
+            critic,
+            &step_id,
+            "accept",
+            Some("ok"),
+            None,
+            None,
+            &key("critic-verify"),
+        )
+        .unwrap();
+}
+
+#[test]
+fn reciprocal_product_links_are_refused_at_approval() {
+    let (engine, store, strategist, critic) = product_engine();
+    let mut ids = Vec::new();
+    for name in ["a", "b"] {
+        let created = engine
+            .propose_document(
+                None,
+                "vision",
+                "Vision",
+                &vision_fields(),
+                None,
+                true,
+                &key(name),
+            )
+            .unwrap();
+        let id = created
+            .json_field("record_id")
+            .as_str()
+            .unwrap()
+            .to_string();
+        review_and_open_gate(&engine, &critic, &id);
+        approve_pending(&engine, store.as_ref(), &id, name);
+        ids.push(id);
+    }
+    for (index, id) in ids.iter().enumerate() {
+        let other = ids.get(1 - index).expect("two ids");
+        let proposed = engine
+            .propose_document(
+                Some(&strategist),
+                "vision",
+                "Vision",
+                &vision_fields(),
+                Some(id),
+                false,
+                &key("revise"),
+            )
+            .unwrap();
+        let step_id = proposed.json_field("step_id").as_str().unwrap().to_string();
+        engine
+            .claim_next(&strategist, Some(id), &key("claim-revise"))
+            .unwrap();
+        let mut fields = vision_fields();
+        fields.as_object_mut().unwrap().insert(
+            "links".into(),
+            json!([{"type":"related_to","target": other}]),
+        );
+        engine
+            .submit(
+                &strategist,
+                &step_id,
+                "abc123",
+                &json!({"body":"Vision","fields": fields}).to_string(),
+                &key("submit-revise"),
+            )
+            .unwrap();
+        review_and_open_gate(&engine, &critic, id);
+    }
+    let first_id = ids.first().unwrap().clone();
+    let second_id = ids.get(1).expect("second id").clone();
+    approve_pending(&engine, store.as_ref(), &first_id, "approve-a");
+    let second = engine.decide_approval(
+        &store
+            .list_pending_approvals("default")
+            .unwrap()
+            .iter()
+            .find(|item| {
+                store
+                    .get_step(&item.step_id)
+                    .is_ok_and(|step| step.record_id == second_id)
+            })
+            .unwrap()
+            .id,
+        "approve",
+        None,
+        &key("approve-b"),
+    );
+    assert_eq!(code_of(second.unwrap_err()), "duplicate_link");
+    let published = store.get_record(&second_id).unwrap();
+    assert!(
+        !published.links_json.contains(&first_id),
+        "{}",
+        published.links_json
+    );
+}
+
+#[tokio::test]
+async fn board_record_detail_and_tags_are_scoped_to_the_project() {
+    let f = fixture();
+    let local = task(&f, "Local", None);
+    let mut foreign = f.store.get_record(&local).unwrap();
+    foreign.project = "foreign".into();
+    foreign.id = "foreign#record".into();
+    foreign.fields_json = json!({"title":"Other project", "tags":["foreign-tag"]}).to_string();
+    f.store.create_record(&foreign).unwrap();
+    let addr = serve(f).await;
+    let client = reqwest::Client::new();
+    let get = |path| {
+        client
+            .get(format!("http://{addr}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+    };
+    let board: Value = get("/v1/board").send().await.unwrap().json().await.unwrap();
+    let records = board.json_field("records").as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records.first().unwrap().json_field("id").as_str(),
+        Some(local.as_str())
+    );
+    let detail = get("/v1/records/foreign%23record").send().await.unwrap();
+    assert_eq!(detail.status(), 404);
+    let tags: Value = get("/v1/tags").send().await.unwrap().json().await.unwrap();
+    assert_eq!(tags.json_field("tags"), &json!([]));
 }

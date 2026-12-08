@@ -351,7 +351,7 @@ pub fn validate_links(store: &dyn Store, kind: &str, links: &[LinkItem]) -> Resu
         }
         return Ok(());
     }
-    if kind == "task" || crate::product::is_product_kind(kind) {
+    if matches!(kind, "task" | "spec_row") || crate::product::is_product_kind(kind) {
         for link in links {
             if let LinkItem::Typed { link_type, target } = link {
                 if link_type == "overrides" {
@@ -398,13 +398,18 @@ fn check_typed(
             PmFailure::new("link_target_missing", other.to_string(), "Retry the write.")
         }
     })?;
-    if !pair_ok(link_type, from_kind, &target_rec.kind) {
+    validate_link_pair(link_type, from_kind, &target_rec.kind)
+}
+
+pub(super) fn validate_link_pair(
+    link_type: &str,
+    from_kind: &str,
+    to_kind: &str,
+) -> Result<(), PmFailure> {
+    if !pair_ok(link_type, from_kind, to_kind) {
         return Err(PmFailure::new(
             "link_kind_mismatch",
-            format!(
-                "Link {link_type} cannot run from '{from_kind}' to '{}'.",
-                target_rec.kind
-            ),
+            format!("Link {link_type} cannot run from '{from_kind}' to '{to_kind}'."),
             "Use a link type that matches the two kinds.",
         ));
     }
@@ -447,12 +452,16 @@ pub const MAX_NEW_RECORDS: usize = 10;
 /// At most this many tags on one record.
 pub const MAX_TAGS: usize = 12;
 
-/// Refuse a `related_to` link to `from_id` or a repeated `related_to` target.
+/// Refuse a self-link or a duplicate in either direction.
 ///
 /// # Errors
 ///
 /// Returns `link_self` or `duplicate_link`.
-pub fn reject_related_shape(from_id: &str, links: &[LinkItem]) -> Result<(), PmFailure> {
+pub fn reject_related_shape(
+    store: &dyn Store,
+    from_id: &str,
+    links: &[LinkItem],
+) -> Result<(), PmFailure> {
     let mut seen = std::collections::BTreeSet::new();
     for link in links {
         let LinkItem::Typed { link_type, target } = link else {
@@ -473,6 +482,27 @@ pub fn reject_related_shape(from_id: &str, links: &[LinkItem]) -> Result<(), PmF
                 "duplicate_link",
                 format!("related_to '{target}' is repeated."),
                 "Keep one related_to link.",
+            ));
+        }
+        let target_record = match store.get_record(target) {
+            Ok(record) => record,
+            Err(StoreError::NotFound(_)) => continue,
+            Err(error) => {
+                return Err(PmFailure::new(
+                    "link_target_missing",
+                    error.to_string(),
+                    "Retry the write.",
+                ))
+            }
+        };
+        if parse_links(&target_record.links_json).iter().any(|link| {
+            matches!(link, LinkItem::Typed { link_type, target }
+                if link_type == "related_to" && target == from_id)
+        }) {
+            return Err(PmFailure::new(
+                "duplicate_link",
+                format!("'{target}' already has a related_to link to '{from_id}'."),
+                "Keep the existing related_to link.",
             ));
         }
     }
@@ -504,6 +534,46 @@ pub fn measure_links(raw: &Value) -> Result<(usize, usize), PmFailure> {
     Ok((items.len(), new_count))
 }
 
+/// Refuse tag input on a role write, including linked or workflow-filed records.
+///
+/// # Errors
+///
+/// Returns `tags_owner_only` on any supplied tag field.
+pub fn reject_role_tags(value: &Value) -> Result<(), PmFailure> {
+    fn has_tags(value: &Value) -> bool {
+        value.get("tags").is_some()
+            || value
+                .get("fields")
+                .is_some_and(|fields| fields.get("tags").is_some())
+    }
+    fn has_link_tags(value: &Value) -> bool {
+        value
+            .get("links")
+            .and_then(Value::as_array)
+            .is_some_and(|links| {
+                links
+                    .iter()
+                    .any(|link| link.get("new").is_some_and(has_tags))
+            })
+    }
+    let tagged = |item: &Value| {
+        has_tags(item) || has_link_tags(item) || item.get("fields").is_some_and(has_link_tags)
+    };
+    if tagged(value)
+        || value
+            .get("items")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(tagged))
+    {
+        return Err(PmFailure::new(
+            "tags_owner_only",
+            "Only the owner can write tags.",
+            "Leave tags unset so the owner can manage them.",
+        ));
+    }
+    Ok(())
+}
+
 fn invalid_tag(raw: &str) -> PmFailure {
     PmFailure {
         code: "invalid_tag".into(),
@@ -523,6 +593,12 @@ fn tag_chars_ok(tag: &str) -> bool {
         })
 }
 
+/// Normalize label text consistently for historical and new records.
+#[must_use]
+pub fn normalize_tag_text(text: &str) -> String {
+    text.trim().to_ascii_lowercase()
+}
+
 /// Normalize one tag list: trim, lowercase, dedupe, lexical order.
 ///
 /// # Errors
@@ -537,7 +613,7 @@ pub fn normalize_tags(raw: &Value) -> Result<Vec<String>, PmFailure> {
         let Some(text) = item.as_str() else {
             return Err(invalid_tag(&item.to_string()));
         };
-        let tag = text.trim().to_ascii_lowercase();
+        let tag = normalize_tag_text(text);
         if !tag_chars_ok(&tag) {
             return Err(invalid_tag(text));
         }
@@ -587,7 +663,7 @@ pub fn stored_tags(fields_json: &str) -> Vec<String> {
         let Some(text) = item.as_str() else {
             continue;
         };
-        let tag = text.trim().to_ascii_lowercase();
+        let tag = normalize_tag_text(text);
         if tag.is_empty() || out.iter().any(|kept: &String| kept == &tag) {
             continue;
         }
@@ -607,6 +683,18 @@ pub fn target_settled(store: &dyn Store, rec: &Record) -> bool {
     rec.status == "approved" || rec.status == "done"
 }
 
+pub(super) struct UnsettledDependency {
+    pub(super) target: String,
+    missing: bool,
+}
+
+impl UnsettledDependency {
+    pub(super) fn next(&self) -> String {
+        let marker = if self.missing { " (not found)" } else { "" };
+        format!("Wait for {}{marker}.", self.target)
+    }
+}
+
 /// First unsettled `depends_on` target on a task, including a missing target.
 ///
 /// Other kinds return `None`: only a task is withheld from claim.
@@ -615,10 +703,10 @@ pub fn target_settled(store: &dyn Store, rec: &Record) -> bool {
 ///
 /// Returns a store error when a target lookup fails for a reason other than
 /// a missing row.
-pub fn first_unsettled_dependency(
+pub(super) fn first_unsettled_dependency(
     store: &dyn Store,
     rec: &Record,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<UnsettledDependency>, StoreError> {
     if rec.kind != "task" {
         return Ok(None);
     }
@@ -630,10 +718,20 @@ pub fn first_unsettled_dependency(
             continue;
         }
         match store.get_record(&target) {
-            Err(StoreError::NotFound(_)) => return Ok(Some(target)),
+            Err(StoreError::NotFound(_)) => {
+                return Ok(Some(UnsettledDependency {
+                    target,
+                    missing: true,
+                }))
+            }
             Err(error) => return Err(error),
             Ok(other) if target_settled(store, &other) => {}
-            Ok(_) => return Ok(Some(target)),
+            Ok(_) => {
+                return Ok(Some(UnsettledDependency {
+                    target,
+                    missing: false,
+                }))
+            }
         }
     }
     Ok(None)

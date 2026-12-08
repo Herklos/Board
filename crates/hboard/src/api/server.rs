@@ -1262,6 +1262,7 @@ fn finish_call(
             let status = match e.code.as_str() {
                 "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
                 "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
+                "tags_owner_only" => StatusCode::FORBIDDEN,
                 _ => StatusCode::OK,
             };
             (status, Json(json!({ "ok": false, "error": e }))).into_response()
@@ -1431,6 +1432,17 @@ fn dispatch(
     // B8: every call authenticates the role token, so a revoked or
     // rotated-out token is refused on its next call with bad_token.
     let agent = engine.authenticate_call(token, sid)?;
+    hboard_core::engine::machine::validate_client_key(key)?;
+    if matches!(tool, "submit" | "propose_document" | "file_record") {
+        pm::reject_role_tags(body).map_err(|failure| {
+            EngineError::Tool(hboard_core::engine::machine::ToolError {
+                code: failure.code,
+                rule: failure.rule,
+                next: failure.next,
+                key: failure.key,
+            })
+        })?;
+    }
     // WO-37: counted in memory only, and only after authentication, so an
     // unauthenticated caller cannot grow the counters.
     if tool != "join" && tool != "claim_next" {
@@ -2750,32 +2762,39 @@ pub(super) fn page_store_error() -> Response {
         .into_response()
 }
 
-fn board_cursor_id<'a>(cursor: &'a str, project: &str) -> Result<&'a str, Box<Response>> {
-    let (owner_matches, id) = if let Some(encoded) = cursor.strip_prefix("board:") {
-        let (owner, id) = encoded
-            .split_once(':')
-            .ok_or_else(|| Box::new(bad_cursor("board")))?;
-        let owner = hex::decode(owner).map_err(|_err| Box::new(bad_cursor("board")))?;
-        (owner == project.as_bytes(), id)
-    } else {
-        // Accept cursors issued before project names were encoded.
-        let (owner, id) = cursor
-            .strip_prefix("board-")
-            .and_then(|s| s.split_once('-'))
-            .ok_or_else(|| Box::new(bad_cursor("board")))?;
-        (owner == project, id)
-    };
-    if id.is_empty() {
-        return Err(Box::new(bad_cursor("board")));
+struct FilteredCursor {
+    endpoint: &'static str,
+    scope: String,
+}
+
+impl FilteredCursor {
+    fn new(endpoint: &'static str, project: &str, domain: Option<&str>, tag: Option<&str>) -> Self {
+        Self {
+            endpoint,
+            scope: hex::encode(json!([project, domain, tag]).to_string()),
+        }
     }
-    if !owner_matches {
-        return Err(Box::new(pagination_error(
-            "wrong_project_cursor",
-            "The cursor belongs to a different project.",
-            "Use a cursor issued for this project.",
-        )));
+
+    fn encode(&self, id: &str) -> String {
+        format!("{}:v2:{}:{id}", self.endpoint, self.scope)
     }
-    Ok(id)
+
+    fn id<'a>(&self, cursor: &'a str) -> Result<&'a str, Box<Response>> {
+        let (scope, id) = cursor
+            .strip_prefix(self.endpoint)
+            .and_then(|suffix| suffix.strip_prefix(":v2:"))
+            .and_then(|suffix| suffix.split_once(':'))
+            .filter(|(_, id)| !id.is_empty())
+            .ok_or_else(|| Box::new(bad_cursor(self.endpoint)))?;
+        if scope != self.scope {
+            return Err(Box::new(pagination_error(
+                "invalid_cursor",
+                "The cursor belongs to a different project or filter.",
+                "Use a cursor issued with these filters.",
+            )));
+        }
+        Ok(id)
+    }
 }
 
 fn requested_domain<'a>(
@@ -2825,7 +2844,7 @@ fn requested_tag(
             "Use one tag parameter.",
         )));
     }
-    Ok(Some(tag.trim().to_ascii_lowercase()))
+    Ok(Some(pm::normalize_tag_text(tag)))
 }
 
 fn domain_defined(engine: &Engine, domain: &str) -> bool {
@@ -2967,34 +2986,40 @@ async fn board(
         Ok(tag) => tag,
         Err(response) => return *response,
     };
+    let project = &engine.config.project;
     if domain.is_none() && tag.is_none() && !pagination.is_requested() {
-        let mut records = engine
-            .store
-            .list_records(&RecordFilter::default())
-            .unwrap_or_default();
+        let Ok(mut records) = engine.store.list_records_page(project, None, None) else {
+            return page_store_error();
+        };
         return board_records(&engine, &mut records, false, None);
     }
 
-    let project = &engine.config.project;
+    let cursor_scope = FilteredCursor::new("board", project, domain, tag.as_deref());
     let anchor = if let Some(cursor) = pagination.after {
-        let id = match board_cursor_id(cursor, project) {
+        let id = match cursor_scope.id(cursor) {
             Ok(id) => id,
             Err(r) => return *r,
         };
-        match engine.store.get_record(id) {
-            Ok(record)
-                if &record.project == project
-                    && domain
-                        .is_none_or(|name| record.domains.iter().any(|member| member == name))
-                    && tag
-                        .as_deref()
-                        .is_none_or(|name| record_has_tag(&record, name)) =>
-            {
-                Some(record)
-            }
+        let mut record = match engine.store.get_record(id) {
+            Ok(record) if &record.project == project => record,
             Ok(_) | Err(StoreError::NotFound(_)) => return bad_cursor("board"),
             Err(_) => return page_store_error(),
+        };
+        if record.kind == "memory" {
+            match Engine::project_memory(engine.store.as_ref(), &mut record) {
+                Ok(Some(_)) => {}
+                Ok(None) => return bad_cursor("board"),
+                Err(_) => return page_store_error(),
+            }
         }
+        if domain.is_some_and(|name| !record.domains.iter().any(|member| member == name))
+            || tag
+                .as_deref()
+                .is_some_and(|name| !record_has_tag(&record, name))
+        {
+            return bad_cursor("board");
+        }
+        Some(record)
     } else {
         None
     };
@@ -3010,9 +3035,7 @@ async fn board(
     );
     match records {
         Ok(mut records) => {
-            let next_after = pagination.trim(&mut records, |r| {
-                format!("board:{}:{}", hex::encode(project.as_bytes()), r.id)
-            });
+            let next_after = pagination.trim(&mut records, |r| cursor_scope.encode(&r.id));
             board_records(&engine, &mut records, pagination.is_requested(), next_after)
         }
         Err(_) => page_store_error(),
@@ -3031,7 +3054,12 @@ fn board_records(
         pagination: std::collections::BTreeMap<&'static str, Option<String>>,
         records: Vec<Value>,
     }
-    let catalog = project_records(engine.store.as_ref(), &engine.config.project);
+    let Ok(catalog) = visible_project_catalog(engine) else {
+        return page_store_error();
+    };
+    let Ok(accepted) = accepted_task_ids(engine) else {
+        return page_store_error();
+    };
     let mut visible = Vec::with_capacity(records.len());
     for record in records {
         if record.kind == "memory" {
@@ -3041,7 +3069,7 @@ fn board_records(
                 Err(_) => return page_store_error(),
             }
         }
-        match shown_record(engine.store.as_ref(), record, &catalog) {
+        match shown_record(record, &catalog, &accepted) {
             Ok(value) => visible.push(value),
             Err(_) => return page_store_error(),
         }
@@ -3252,6 +3280,8 @@ fn file_owner_record(
 ) -> Result<Value, EngineError> {
     if pm::is_pm_content_kind(&file.kind) {
         engine.file_owner_proposal(file)
+    } else if file.kind == "spec_row" {
+        engine.file_spec_row(file, cited, source)
     } else if file.kind == "task" && (file.fields.is_some() || file.links.is_some()) {
         engine.file_task_with_canon(file, cited, source)
     } else {
@@ -3292,6 +3322,11 @@ async fn record_detail(
         return r;
     }
     let engine = state.resolve_query(q.get("project").map(std::string::String::as_str));
+    let show_record = |record: &Record| {
+        let catalog = visible_project_catalog(&engine)?;
+        let accepted = accepted_task_ids(&engine)?;
+        shown_record(record, &catalog, &accepted)
+    };
     match engine.store.get_record(&id) {
         Ok(mut rec) if rec.kind == "memory" && rec.project == engine.config.project => {
             match Engine::project_memory(engine.store.as_ref(), &mut rec) {
@@ -3299,11 +3334,7 @@ async fn record_detail(
                     drifted: false,
                     inherited_by: Vec::new(),
                     questions: Vec::new(),
-                    record: match shown_record(
-                        engine.store.as_ref(),
-                        &rec,
-                        &project_records(engine.store.as_ref(), &engine.config.project),
-                    ) {
+                    record: match show_record(&rec) {
                         Ok(value) => value,
                         Err(_) => return page_store_error(),
                     },
@@ -3317,7 +3348,7 @@ async fn record_detail(
                 Err(_) => page_store_error(),
             }
         }
-        Ok(rec) if rec.kind != "memory" => {
+        Ok(rec) if rec.kind != "memory" && rec.project == engine.config.project => {
             let verdicts = engine
                 .store
                 .list_verdicts_for_record(&id)
@@ -3345,11 +3376,7 @@ async fn record_detail(
                     .into_iter()
                     .map(|question| json!(question))
                     .collect(),
-                record: match shown_record(
-                    engine.store.as_ref(),
-                    &rec,
-                    &project_records(engine.store.as_ref(), &engine.config.project),
-                ) {
+                record: match show_record(&rec) {
                     Ok(value) => value,
                     Err(_) => return page_store_error(),
                 },
@@ -3515,6 +3542,17 @@ fn project_records(store: &dyn Store, project: &str) -> Vec<Record> {
         .collect()
 }
 
+fn visible_project_catalog(engine: &Engine) -> Result<Vec<Record>, StoreError> {
+    let store = engine.store.as_ref();
+    let mut records = Vec::new();
+    for mut record in store.list_records_page(&engine.config.project, None, None)? {
+        if record.kind != "memory" || Engine::project_memory(store, &mut record)?.is_some() {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
 fn typed_target(rec: &Record, link_type: &str) -> Option<String> {
     pm::parse_links(&rec.links_json)
         .into_iter()
@@ -3550,13 +3588,8 @@ fn record_has_tag(rec: &Record, tag: &str) -> bool {
 }
 
 fn link_label(rec: &Record) -> String {
-    if let Some(title) = record_title(rec) {
-        if !title.is_empty() {
-            return title;
-        }
-    }
     let fields = parsed_fields(rec);
-    for key in ["goal", "pitch", "version", "title"] {
+    for key in ["title", "name", "statement", "goal", "pitch", "version"] {
         if let Some(text) = fields.get(key).and_then(Value::as_str) {
             if !text.is_empty() {
                 return text.to_string();
@@ -3566,7 +3599,20 @@ fn link_label(rec: &Record) -> String {
     String::new()
 }
 
-fn shown_record(store: &dyn Store, rec: &Record, catalog: &[Record]) -> Result<Value, StoreError> {
+fn accepted_task_ids(engine: &Engine) -> Result<std::collections::HashSet<String>, StoreError> {
+    Ok(engine
+        .store
+        .list_steps_by_state(&engine.config.project, "accepted")?
+        .into_iter()
+        .map(|step| step.record_id)
+        .collect())
+}
+
+fn shown_record(
+    rec: &Record,
+    catalog: &[Record],
+    accepted: &std::collections::HashSet<String>,
+) -> Result<Value, StoreError> {
     let mut value = serde_json::to_value(crate::RecordOutput(rec)).map_err(StoreError::Json)?;
     let Some(map) = value.as_object_mut() else {
         return Ok(value);
@@ -3575,8 +3621,22 @@ fn shown_record(store: &dyn Store, rec: &Record, catalog: &[Record]) -> Result<V
         .iter()
         .map(|item| (item.id.as_str(), item))
         .collect();
-    let blocked_by = pm::unsettled_dependencies(store, rec)?;
-    let mut blocks_count = 0_i64;
+    let blocked_by: Vec<String> = pm::parse_links(&rec.links_json)
+        .into_iter()
+        .filter_map(|link| match link {
+            LinkItem::Typed { link_type, target }
+                if link_type == "depends_on"
+                    && by_id.get(target.as_str()).is_none_or(|record| {
+                        !matches!(record.status.as_str(), "done" | "approved")
+                            || (record.kind == "task" && !accepted.contains(&record.id))
+                    }) =>
+            {
+                Some(target)
+            }
+            LinkItem::Typed { .. } | LinkItem::Bare(_) => None,
+        })
+        .collect();
+    let mut blocks = std::collections::BTreeSet::new();
     let mut related = std::collections::BTreeSet::new();
     let mut links = Vec::new();
     for link in pm::parse_links(&rec.links_json) {
@@ -3610,8 +3670,7 @@ fn shown_record(store: &dyn Store, rec: &Record, catalog: &[Record]) -> Result<V
             if target != rec.id {
                 continue;
             }
-            if link_type == "depends_on" {
-                blocks_count += 1;
+            if link_type == "depends_on" && blocks.insert(other.id.as_str()) {
                 links.push(json!({
                     "type": "blocks",
                     "target": other.id,
@@ -3632,7 +3691,7 @@ fn shown_record(store: &dyn Store, rec: &Record, catalog: &[Record]) -> Result<V
         }
     }
     map.insert("blocked_by".into(), json!(blocked_by));
-    map.insert("blocks_count".into(), json!(blocks_count));
+    map.insert("blocks_count".into(), json!(blocks.len()));
     map.insert(
         "related_count".into(),
         json!(i64::try_from(related.len()).unwrap_or(i64::MAX)),
@@ -3785,31 +3844,22 @@ fn cursor_id<'a>(cursor: &'a str, prefix: &str, project: &str) -> Result<&'a str
     Ok(id)
 }
 
-fn page_records(
+fn page_records<'a>(
     mut rows: Vec<Record>,
-    pagination: &Pagination<'_>,
-    prefix: &str,
-    project: &str,
+    pagination: &Pagination<'a>,
+    endpoint: &str,
+    decode: impl FnOnce(&'a str) -> Result<&'a str, Box<Response>>,
+    encode: impl FnOnce(&str) -> String,
 ) -> Result<(Vec<Record>, Option<String>), Box<Response>> {
     rows.sort_by(|left, right| (&left.created_at, &left.id).cmp(&(&right.created_at, &right.id)));
     if let Some(cursor) = pagination.after {
-        let id = cursor_id(cursor, prefix, project)?;
+        let id = decode(cursor)?;
         let Some(pos) = rows.iter().position(|rec| rec.id == id) else {
-            return Err(Box::new(bad_cursor(prefix.trim_end_matches(':'))));
+            return Err(Box::new(bad_cursor(endpoint)));
         };
         rows = rows.split_off(pos.saturating_add(1));
     }
-    let next_after = if let Some(limit) = pagination.limit.and_then(|n| usize::try_from(n).ok()) {
-        if rows.len() > limit {
-            rows.truncate(limit);
-            rows.last()
-                .map(|rec| format!("{prefix}{}:{}", hex::encode(project.as_bytes()), rec.id))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let next_after = pagination.trim(&mut rows, |rec| encode(&rec.id));
     Ok((rows, next_after))
 }
 
@@ -3817,9 +3867,10 @@ fn grouped_roadmap(
     store: &dyn Store,
     phases: &[Record],
     records: &[Record],
+    catalog: &[Record],
     include_orphans: bool,
 ) -> Value {
-    let by_id: HashMap<String, &Record> = records.iter().map(|rec| (rec.id.clone(), rec)).collect();
+    let by_id: HashMap<String, &Record> = catalog.iter().map(|rec| (rec.id.clone(), rec)).collect();
     let all_phases: HashMap<String, &Record> = records
         .iter()
         .filter(|rec| rec.kind == pm::PHASE_KIND)
@@ -3907,14 +3958,33 @@ async fn roadmap(
         .filter(|rec| rec.kind == pm::PHASE_KIND)
         .cloned()
         .collect();
-    let (page, next_after) = match page_records(phases, &pagination, "roadmap:", &project) {
+    let cursor_scope = FilteredCursor::new("roadmap", &project, domain, tag.as_deref());
+    let (page, next_after) = match page_records(
+        phases,
+        &pagination,
+        "roadmap",
+        |cursor| cursor_scope.id(cursor),
+        |id| cursor_scope.encode(id),
+    ) {
         Ok(page) => page,
         Err(r) => return *r,
+    };
+    let catalog = if domain.is_some() || tag.is_some() {
+        let Ok(all) = engine
+            .store
+            .list_filtered_records(&project, None, None, None, None)
+        else {
+            return page_store_error();
+        };
+        Some(all)
+    } else {
+        None
     };
     let mut body = grouped_roadmap(
         engine.store.as_ref(),
         &page,
         &records,
+        catalog.as_deref().unwrap_or(&records),
         !pagination.is_requested(),
     );
     if pagination.is_requested() {
@@ -4005,7 +4075,13 @@ async fn releases(
         .filter(|rec| rec.kind == "release")
         .cloned()
         .collect();
-    let (page, next_after) = match page_records(rows, &pagination, "releases:", &project) {
+    let (page, next_after) = match page_records(
+        rows,
+        &pagination,
+        "releases",
+        |cursor| cursor_id(cursor, "releases:", &project),
+        |id| format!("releases:{}:{id}", hex::encode(project.as_bytes())),
+    ) {
         Ok(page) => page,
         Err(r) => return *r,
     };
