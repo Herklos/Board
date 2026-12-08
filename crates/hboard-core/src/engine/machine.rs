@@ -1349,6 +1349,7 @@ impl Engine {
         // Bug B2: a candidate blocked by spec_rows_approved must not abort the
         // whole search; remember the first such error and keep looking.
         let mut blocked_err: Option<EngineError> = None;
+        let mut dependency_wait = None;
         for mut step in queued {
             // Read-only filters shared with peek_work. Resource acquisition
             // stays the next step, including the DN-92 older-waiter check.
@@ -1356,7 +1357,9 @@ impl Engine {
                 super::eligibility::QueuedSelect::Open => {}
                 super::eligibility::QueuedSelect::PassOver => continue,
                 super::eligibility::QueuedSelect::Blocked(block) => {
-                    if blocked_err.is_none() {
+                    if let Some(next) = super::eligibility::dependency_next(block.as_ref()) {
+                        dependency_wait.get_or_insert(next);
+                    } else if blocked_err.is_none() {
                         blocked_err = block;
                     }
                     continue;
@@ -1427,13 +1430,7 @@ impl Engine {
             )? {
                 super::eligibility::VerifyingSelect::Open => {}
                 super::eligibility::VerifyingSelect::Waiting(next) => {
-                    if blocked_err.is_none() {
-                        blocked_err = Some(err(
-                            "dependency_unsettled",
-                            "Task waits on an unsettled dependency.",
-                            &next,
-                        ));
-                    }
+                    dependency_wait.get_or_insert(next);
                     continue;
                 }
                 super::eligibility::VerifyingSelect::PassOver
@@ -1478,22 +1475,14 @@ impl Engine {
         }
         // Nothing was claimable. A guard on this session's own queue is a
         // reason, not a bare null. Other errors (a busy resource) stay errors.
+        if let Some(next) = dependency_wait {
+            return Ok(serde_json::json!({
+                "step_id": null,
+                "reason": "blocked_by:dependency",
+                "next": next,
+            }));
+        }
         if let Some(e) = blocked_err {
-            if let EngineError::Tool(tool) = &e {
-                if tool.code == "dependency_unsettled" {
-                    return Ok(serde_json::json!({
-                        "step_id": null,
-                        "reason": "blocked_by:dependency",
-                        "next": tool.next,
-                    }));
-                }
-            }
-            if let Some(clause) = blocked_clause(&e) {
-                return Ok(serde_json::json!({
-                    "step_id": null,
-                    "reason": format!("blocked_by:{clause}"),
-                }));
-            }
             return Err(e);
         }
         let reason = self.idle_claim_reason(store, &sess, &domains)?;

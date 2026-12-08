@@ -537,6 +537,13 @@ pub(crate) fn select_queued(
     {
         return Ok(QueuedSelect::Blocked(None));
     }
+    if let Some(waiting) = super::pm::first_unsettled_dependency(store, &record)? {
+        return Ok(QueuedSelect::Blocked(Some(tool_err(
+            "dependency_unsettled",
+            &format!("Task waits on unsettled dependency '{}'.", waiting.target),
+            &waiting.next(),
+        ))));
+    }
     if after_pending(store, &record) {
         return Ok(QueuedSelect::Blocked(Some(tool_err(
             "after_pending",
@@ -553,13 +560,6 @@ pub(crate) fn select_queued(
             &failure.code,
             &failure.rule,
             &failure.next,
-        ))));
-    }
-    if let Some(waiting) = super::pm::first_unsettled_dependency(store, &record)? {
-        return Ok(QueuedSelect::Blocked(Some(tool_err(
-            "dependency_unsettled",
-            &format!("Task waits on unsettled dependency '{waiting}'."),
-            &format!("Wait for {waiting}."),
         ))));
     }
     Ok(QueuedSelect::Open)
@@ -604,7 +604,7 @@ pub(crate) fn select_verifying(
         return Ok(VerifyingSelect::Held);
     }
     if let Some(waiting) = super::pm::first_unsettled_dependency(store, &record)? {
-        return Ok(VerifyingSelect::Waiting(format!("Wait for {waiting}.")));
+        return Ok(VerifyingSelect::Waiting(waiting.next()));
     }
     Ok(VerifyingSelect::Open)
 }
@@ -636,7 +636,7 @@ fn claim_grant_denial<T>(
     ))
 }
 
-fn dependency_next(error: Option<&EngineError>) -> Option<String> {
+pub(super) fn dependency_next(error: Option<&EngineError>) -> Option<String> {
     let EngineError::Tool(tool) = error? else {
         return None;
     };

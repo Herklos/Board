@@ -269,7 +269,12 @@ fn dependency_chain_blocks_claim_until_settled_or_removed() {
         .json_field("next")
         .as_str()
         .unwrap()
-        .contains("default#gone"));
+        .contains("default#gone (not found)"));
+    let peek = peek_work(&f.engine, &session).unwrap();
+    assert_eq!(
+        peek.next.as_deref(),
+        Some("Wait for default#gone (not found).")
+    );
 }
 
 #[test]

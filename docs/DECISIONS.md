@@ -2422,7 +2422,8 @@ A reverse write returns `duplicate_link` and keeps the original direction.
 A task with `depends_on` is not offered by `claim_next` or counted by
 `peek_work` until every target is settled. A task is settled when it is
 accepted. Every other kind is settled at `approved` or `done`. A missing
-target stays unsettled. The empty claim names that target in `next`. There is
+target stays unsettled. The empty claim and queue preview name that target
+in `next` with `(not found)`. There is
 no switch: a record without `depends_on` is unchanged, and the block lifts
 on its own when the target becomes settled. A second switch would let two
 queues disagree about the same link.

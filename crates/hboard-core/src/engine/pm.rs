@@ -683,6 +683,18 @@ pub fn target_settled(store: &dyn Store, rec: &Record) -> bool {
     rec.status == "approved" || rec.status == "done"
 }
 
+pub(super) struct UnsettledDependency {
+    pub(super) target: String,
+    missing: bool,
+}
+
+impl UnsettledDependency {
+    pub(super) fn next(&self) -> String {
+        let marker = if self.missing { " (not found)" } else { "" };
+        format!("Wait for {}{marker}.", self.target)
+    }
+}
+
 /// First unsettled `depends_on` target on a task, including a missing target.
 ///
 /// Other kinds return `None`: only a task is withheld from claim.
@@ -691,10 +703,10 @@ pub fn target_settled(store: &dyn Store, rec: &Record) -> bool {
 ///
 /// Returns a store error when a target lookup fails for a reason other than
 /// a missing row.
-pub fn first_unsettled_dependency(
+pub(super) fn first_unsettled_dependency(
     store: &dyn Store,
     rec: &Record,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<UnsettledDependency>, StoreError> {
     if rec.kind != "task" {
         return Ok(None);
     }
@@ -706,10 +718,20 @@ pub fn first_unsettled_dependency(
             continue;
         }
         match store.get_record(&target) {
-            Err(StoreError::NotFound(_)) => return Ok(Some(target)),
+            Err(StoreError::NotFound(_)) => {
+                return Ok(Some(UnsettledDependency {
+                    target,
+                    missing: true,
+                }))
+            }
             Err(error) => return Err(error),
             Ok(other) if target_settled(store, &other) => {}
-            Ok(_) => return Ok(Some(target)),
+            Ok(_) => {
+                return Ok(Some(UnsettledDependency {
+                    target,
+                    missing: false,
+                }))
+            }
         }
     }
     Ok(None)
