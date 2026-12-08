@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from '../.exact/node_modules/playwright-core/index.mjs';
 import { pairForTest } from './native-pair';
@@ -209,6 +209,31 @@ async function checkSettingsHeader(page: Page, origin: string) {
   }
 }
 
+function yamlScalar(value: string) {
+  if (value === '' || /[:#\n{}[\],&*!|>'"%@`]|^\s|\s$/.test(value) || value !== value.trim()) return JSON.stringify(value);
+  return value;
+}
+
+function blockYaml(value: unknown, indent = 0): string {
+  const pad = '  '.repeat(indent);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]\n';
+    return value.map(item => {
+      const rendered = blockYaml(item, indent + 1);
+      if (item !== null && typeof item === 'object') return `${pad}-\n${rendered}`;
+      return `${pad}- ${rendered.trim()}\n`;
+    }).join('');
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.entries(value).map(([key, item]) => {
+      if (item !== null && typeof item === 'object') return `${pad}${key}:\n${blockYaml(item, indent + 1)}`;
+      const scalar = item === null ? 'null' : typeof item === 'string' ? yamlScalar(item) : String(item);
+      return `${pad}${key}: ${scalar}\n`;
+    }).join('');
+  }
+  return `${value === null ? 'null' : typeof value === 'string' ? yamlScalar(value) : String(value)}\n`;
+}
+
 async function freePort() {
   const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {}, open() {} } });
   const port = server.port;
@@ -295,15 +320,7 @@ async function checkDaemonPort(world: { url: string; folder: string }, browser: 
     assert.equal(await readFile(yamlPath, 'utf8'), beforeFile, 'port_in_use changed the daemon file');
     // The fixture writes daemon.yaml as one JSON line. The address editor rewrites a listen
     // line and refuses a file it cannot put back unchanged. Block YAML is the file shape it edits.
-    const converted = Bun.spawn(['python3', '-c', `
-import json, yaml
-path = ${JSON.stringify(yamlPath)}
-with open(path) as source:
-    data = json.load(source)
-with open(path, "w") as target:
-    yaml.safe_dump(data, target, sort_keys=False)
-`], { stdout: 'pipe', stderr: 'pipe' });
-    assert.equal(await converted.exited, 0, await new Response(converted.stderr).text());
+    await writeFile(yamlPath, blockYaml(JSON.parse(beforeFile)));
     await owner.getByTestId('port-input').fill(String(wanted));
     await owner.getByTestId('port-save').click();
     await owner.getByText('Saved. Restart hboard to use port ' + wanted + '.').waitFor();

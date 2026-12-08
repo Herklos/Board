@@ -6,10 +6,8 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ### Fixed
 
-- On a narrow window the page scrolls again, so Back restores that position, and the tab bar stays clear of the last controls.
+- On a narrow screen the page scrolls, as in 0.1.0: Back restores that position, and the tab bar no longer covers the content.
 - Report UI checks that did not run, including a missing tailnet address, without failing the run.
-- On a narrow window, scroll the page content with the skip link, keyboard focus, and route changes, and restore that position on Back.
-- Keep the mobile tab bar from covering the decision buttons at the bottom of a narrow window.
 - Show Devices and Account while the other Settings sections are still loading.
 - Move focus to a saved Timing status only when focus has already been lost.
 
