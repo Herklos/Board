@@ -248,6 +248,8 @@ configuration-file codes.
 | `unknown_link_type` | The type is outside the vocabulary, or `new` is used with a type other than `depends_on` or `related_to` | Use `part_of`, `depends_on`, `targets`, `ships_in`, `informs`, or `related_to` |
 | `dependency_cycle` | The resulting `depends_on` graph contains a cycle | Remove a `depends_on` link |
 | `too_large` | One request has more than 30 links or more than 10 new records | Split the request |
+| `idempotency_conflict` | A grouped creation key already belongs to a different request | Retry with the original request or use a new key. |
+| `invalid_cursor` | A board or roadmap cursor belongs to a different project, domain, or tag | Request the first page with the desired filters. |
 | `invalid_tag` | A tag is empty, longer than 32 characters, uses another character, or the record would have more than 12 tags. `error.key` is the offending label | Send 1 to 32 characters from `a-z`, `0-9`, `-`, `_`, `/`, `:` |
 | `invalid_tag_filter` | `tag` is repeated or contains a comma | Send one `tag` parameter |
 | `tags_owner_only` | A role supplied a tag field on a write (HTTP 403) | Leave tags unset so the owner can manage them. |

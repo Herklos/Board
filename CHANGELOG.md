@@ -13,6 +13,12 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 - Add a favicon and Apple touch icon using the sidebar logo.
 
+### Fixed
+
+- Validate linked records before grouped creation and bind retries to the original request.
+- Store each related-record link once, preserve owner-managed tags on role-authored revisions, and keep draft memory out of link labels and tag counts.
+- Bind board and roadmap cursors to their filters and resolve roadmap dependencies against the full project.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added

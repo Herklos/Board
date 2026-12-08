@@ -2435,7 +2435,8 @@ beside links to existing ids. The new rows, their runs, and the parent are
 one transaction. They take the parent's domains and the parent's team. A bad
 element, a cycle in the resulting `depends_on` graph, more than 10 new rows,
 or more than 30 links writes nothing. The response lists the new ids in link
-order. The same idempotency key returns that response again.
+order. Malformed elements report their zero-based index. An idempotency key
+replays only the same request. Child keys include the request hash.
 
 ## DN-399 — Tags are short labels, indexed like domains
 
