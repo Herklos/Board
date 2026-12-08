@@ -4,7 +4,7 @@ Fresh-machine walkthrough of work order 13, run on 2026-12-02.
 
 The walkthrough used a temporary HOME under `/tmp` and left the account's `~/.hboard` unchanged. The temporary home was removed after the run. `claude` and `codex` were stand-in executables on `PATH`. They recorded their arguments and printed `launched`. Token values are redacted below. The live command printed each token once. Nothing listened on port 7878.
 
-`hboard init --domain code` writes a daemon config with an available loopback port, activates the code template, and prints the next commands and URL. Before the first startup, `hboard status` exits 2 and directs you to `hboard up`. The historical run below used `127.0.0.1:0` so the daemon selected the port at startup. Current `hboard init` without `--domain` writes a minimal project and does not copy the example roles.
+`hboard init --domain code --param check="cargo test"` writes a daemon config with an available loopback port, activates the code template, and prints the next commands and URL. The command does not ask for `check`; without `--param` and without a recognized manifest it exits with an error. Before the first startup, `hboard status` exits 2 and directs you to `hboard up`. The historical run below used `127.0.0.1:0` so the daemon selected the port at startup. Current `hboard init` without `--domain` writes a minimal project and does not copy the example roles.
 
 Pairing A enrolls every role for Claude Code and prints bash. Pairing B enrolls every role for Codex, on a second machine name, and prints fish. Launch then execs the harness recorded in that role's env file. The recorded argv is what the stand-in executable received. It does not include the token.
 
@@ -165,7 +165,7 @@ this directory's .hboard is the daemon home, not a project; run from a project d
 ## restart refuses a listener that is not an hboard daemon
 foreign listener: 127.0.0.1:58853 pid 98374
 
-$ hboard init --domain code
+$ hboard init --domain code --param check="cargo test"
 exit 0
 
 $ hboard restart

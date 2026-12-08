@@ -5,6 +5,8 @@
 )]
 //! Domain templates: init, add, remove, and isolation between projects.
 
+use hboard_core::store::{Record, Store as _};
+use hboard_sqlite::SqliteStore;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -255,4 +257,55 @@ fn enroll_on_minimal_init_points_at_domain_add() {
     assert_eq!(enroll.status.code(), Some(2), "{}", text(&enroll.stderr));
     let err = text(&enroll.stderr);
     assert!(err.contains("hboard domain add"), "{err}");
+}
+
+#[test]
+fn domain_remove_refuses_an_open_sqlite_record() {
+    let scratch = Scratch::new("open-record");
+    let home = scratch.project("home");
+    let project = scratch.project("proj");
+    let init = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["init", "--domain", "code", "--param", "check=cargo test"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", text(&init.stderr));
+    let db = home.join(".hboard/default/board.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
+    store
+        .create_record(&Record {
+            id: "rec-open".into(),
+            project: "default".into(),
+            kind: "task".into(),
+            status: "open".into(),
+            fields_json: r#"{"title":"open"}"#.into(),
+            links_json: "[]".into(),
+            team: None,
+            workflow: None,
+            run_id: None,
+            frozen_digest: None,
+            hold_json: None,
+            version: 1,
+            created_at: "2026-12-08T00:00:00Z".into(),
+            updated_at: "2026-12-08T00:00:00Z".into(),
+            domains: vec!["code".into()],
+        })
+        .unwrap();
+    let removed = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["domain", "remove", "code"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(!removed.status.success(), "{}", text(&removed.stdout));
+    let err = text(&removed.stderr);
+    assert!(err.contains("rec-open"), "{err}");
+    let catalog = std::fs::read_to_string(project.join(".hboard/domains.yaml")).unwrap();
+    assert!(catalog.contains("code:"), "{catalog}");
 }

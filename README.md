@@ -28,7 +28,7 @@
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Herklos/Board/main/install.sh | bash
 cd your-repo
-hboard init --domain code
+hboard init --domain code --param check="cargo test"
 hboard up
 ```
 
@@ -89,12 +89,12 @@ hboard --version
 
 ```sh
 cd your-repo
-hboard init --domain code
+hboard init --domain code --param check="cargo test"
 hboard validate
 hboard up
 ```
 
-`hboard init --domain code` asks for `check` when the project has no `Cargo.toml`, `package.json`, `pyproject.toml`, or `go.mod`. Pass it with `--param check=COMMAND`.
+`hboard init --domain code` does not prompt. It fails unless `check` is passed with `--param check=COMMAND`, or the project has a `Cargo.toml`, `package.json`, `pyproject.toml`, or `go.mod` that supplies `cargo test`, `npm test`, `pytest`, or `go test ./...`.
 
 Open the URL `hboard up` prints (`/` redirects to `/app/`), or set `HBOARD_URL` to that address. `hboard init`, and `hboard up` when `~/.hboard/daemon.yaml` is missing, write a free loopback port into that file. Log in with `~/.hboard/ui-secret`.
 
