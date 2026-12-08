@@ -2986,15 +2986,14 @@ async fn board(
         Ok(tag) => tag,
         Err(response) => return *response,
     };
+    let project = &engine.config.project;
     if domain.is_none() && tag.is_none() && !pagination.is_requested() {
-        let mut records = engine
-            .store
-            .list_records(&RecordFilter::default())
-            .unwrap_or_default();
+        let Ok(mut records) = engine.store.list_records_page(project, None, None) else {
+            return page_store_error();
+        };
         return board_records(&engine, &mut records, false, None);
     }
 
-    let project = &engine.config.project;
     let cursor_scope = FilteredCursor::new("board", project, domain, tag.as_deref());
     let anchor = if let Some(cursor) = pagination.after {
         let id = match cursor_scope.id(cursor) {
@@ -3349,7 +3348,7 @@ async fn record_detail(
                 Err(_) => page_store_error(),
             }
         }
-        Ok(rec) if rec.kind != "memory" => {
+        Ok(rec) if rec.kind != "memory" && rec.project == engine.config.project => {
             let verdicts = engine
                 .store
                 .list_verdicts_for_record(&id)

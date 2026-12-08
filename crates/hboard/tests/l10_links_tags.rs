@@ -1317,3 +1317,32 @@ async fn role_tag_writes_return_http_forbidden() {
         );
     }
 }
+
+#[tokio::test]
+async fn board_record_detail_and_tags_are_scoped_to_the_project() {
+    let f = fixture();
+    let local = task(&f, "Local", None);
+    let mut foreign = f.store.get_record(&local).unwrap();
+    foreign.project = "foreign".into();
+    foreign.id = "foreign#record".into();
+    foreign.fields_json = json!({"title":"Other project", "tags":["foreign-tag"]}).to_string();
+    f.store.create_record(&foreign).unwrap();
+    let addr = serve(f).await;
+    let client = reqwest::Client::new();
+    let get = |path| {
+        client
+            .get(format!("http://{addr}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+    };
+    let board: Value = get("/v1/board").send().await.unwrap().json().await.unwrap();
+    let records = board.json_field("records").as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records.first().unwrap().json_field("id").as_str(),
+        Some(local.as_str())
+    );
+    let detail = get("/v1/records/foreign%23record").send().await.unwrap();
+    assert_eq!(detail.status(), 404);
+    let tags: Value = get("/v1/tags").send().await.unwrap().json().await.unwrap();
+    assert_eq!(tags.json_field("tags"), &json!([]));
+}
