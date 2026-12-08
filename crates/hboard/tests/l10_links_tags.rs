@@ -735,3 +735,74 @@ fn grouped_create_never_reuses_an_unrelated_record() {
     assert_eq!(code_of(error), "idempotency_conflict");
     assert_eq!(record_count(&f), 3);
 }
+
+#[tokio::test]
+async fn board_and_roadmap_cursors_are_bound_to_their_filters() {
+    let f = fixture();
+    for title in ["First phase", "Second phase"] {
+        f.engine
+            .file_owner_proposal(&OwnerFile {
+                kind: "roadmap_phase".into(),
+                workflow: "roadmap-change".into(),
+                title: title.into(),
+                criterion: "Finish the phase".into(),
+                fields: Some(json!({"tags": ["offline"]})),
+                links: None,
+                domains: None,
+                key: key("phase"),
+            })
+            .unwrap();
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut state = ApiState::single(Arc::new(f.engine), f.clock, "secret".into());
+    state.own_addr = addr.to_string();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router(Arc::new(state)).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let client = reqwest::Client::new();
+    for endpoint in ["board", "roadmap"] {
+        let path = format!("http://{addr}/v1/{endpoint}");
+        let get = |query: &[(&str, &str)]| {
+            client
+                .get(&path)
+                .header("Cookie", "hboard_ui=secret")
+                .query(query)
+        };
+        let response = get(&[("limit", "1"), ("tag", "offline"), ("domain", "default")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body: Value = response.json().await.unwrap();
+        let cursor = body.json_field("next_after").as_str().unwrap();
+        let replay = get(&[
+            ("limit", "1"),
+            ("after", cursor),
+            ("tag", "offline"),
+            ("domain", "default"),
+        ])
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(replay.status(), 200);
+        for filters in [
+            [("after", cursor), ("limit", "1"), ("domain", "default")],
+            [("after", cursor), ("limit", "1"), ("tag", "offline")],
+        ] {
+            let mismatch = get(&filters).send().await.unwrap();
+            let status = mismatch.status();
+            let body: Value = mismatch.json().await.unwrap();
+            assert_eq!(status, 400, "{endpoint} {body}");
+            assert_eq!(
+                body.json_field("error").json_field("code"),
+                "invalid_cursor"
+            );
+        }
+    }
+}

@@ -2750,32 +2750,39 @@ pub(super) fn page_store_error() -> Response {
         .into_response()
 }
 
-fn board_cursor_id<'a>(cursor: &'a str, project: &str) -> Result<&'a str, Box<Response>> {
-    let (owner_matches, id) = if let Some(encoded) = cursor.strip_prefix("board:") {
-        let (owner, id) = encoded
-            .split_once(':')
-            .ok_or_else(|| Box::new(bad_cursor("board")))?;
-        let owner = hex::decode(owner).map_err(|_err| Box::new(bad_cursor("board")))?;
-        (owner == project.as_bytes(), id)
-    } else {
-        // Accept cursors issued before project names were encoded.
-        let (owner, id) = cursor
-            .strip_prefix("board-")
-            .and_then(|s| s.split_once('-'))
-            .ok_or_else(|| Box::new(bad_cursor("board")))?;
-        (owner == project, id)
-    };
-    if id.is_empty() {
-        return Err(Box::new(bad_cursor("board")));
+struct FilteredCursor {
+    endpoint: &'static str,
+    scope: String,
+}
+
+impl FilteredCursor {
+    fn new(endpoint: &'static str, project: &str, domain: Option<&str>, tag: Option<&str>) -> Self {
+        Self {
+            endpoint,
+            scope: hex::encode(json!([project, domain, tag]).to_string()),
+        }
     }
-    if !owner_matches {
-        return Err(Box::new(pagination_error(
-            "wrong_project_cursor",
-            "The cursor belongs to a different project.",
-            "Use a cursor issued for this project.",
-        )));
+
+    fn encode(&self, id: &str) -> String {
+        format!("{}:v2:{}:{id}", self.endpoint, self.scope)
     }
-    Ok(id)
+
+    fn id<'a>(&self, cursor: &'a str) -> Result<&'a str, Box<Response>> {
+        let (scope, id) = cursor
+            .strip_prefix(self.endpoint)
+            .and_then(|suffix| suffix.strip_prefix(":v2:"))
+            .and_then(|suffix| suffix.split_once(':'))
+            .filter(|(_, id)| !id.is_empty())
+            .ok_or_else(|| Box::new(bad_cursor(self.endpoint)))?;
+        if scope != self.scope {
+            return Err(Box::new(pagination_error(
+                "invalid_cursor",
+                "The cursor belongs to a different project or filter.",
+                "Use a cursor issued with these filters.",
+            )));
+        }
+        Ok(id)
+    }
 }
 
 fn requested_domain<'a>(
@@ -2976,8 +2983,9 @@ async fn board(
     }
 
     let project = &engine.config.project;
+    let cursor_scope = FilteredCursor::new("board", project, domain, tag.as_deref());
     let anchor = if let Some(cursor) = pagination.after {
-        let id = match board_cursor_id(cursor, project) {
+        let id = match cursor_scope.id(cursor) {
             Ok(id) => id,
             Err(r) => return *r,
         };
@@ -3010,9 +3018,7 @@ async fn board(
     );
     match records {
         Ok(mut records) => {
-            let next_after = pagination.trim(&mut records, |r| {
-                format!("board:{}:{}", hex::encode(project.as_bytes()), r.id)
-            });
+            let next_after = pagination.trim(&mut records, |r| cursor_scope.encode(&r.id));
             board_records(&engine, &mut records, pagination.is_requested(), next_after)
         }
         Err(_) => page_store_error(),
@@ -3785,31 +3791,22 @@ fn cursor_id<'a>(cursor: &'a str, prefix: &str, project: &str) -> Result<&'a str
     Ok(id)
 }
 
-fn page_records(
+fn page_records<'a>(
     mut rows: Vec<Record>,
-    pagination: &Pagination<'_>,
-    prefix: &str,
-    project: &str,
+    pagination: &Pagination<'a>,
+    endpoint: &str,
+    decode: impl FnOnce(&'a str) -> Result<&'a str, Box<Response>>,
+    encode: impl FnOnce(&str) -> String,
 ) -> Result<(Vec<Record>, Option<String>), Box<Response>> {
     rows.sort_by(|left, right| (&left.created_at, &left.id).cmp(&(&right.created_at, &right.id)));
     if let Some(cursor) = pagination.after {
-        let id = cursor_id(cursor, prefix, project)?;
+        let id = decode(cursor)?;
         let Some(pos) = rows.iter().position(|rec| rec.id == id) else {
-            return Err(Box::new(bad_cursor(prefix.trim_end_matches(':'))));
+            return Err(Box::new(bad_cursor(endpoint)));
         };
         rows = rows.split_off(pos.saturating_add(1));
     }
-    let next_after = if let Some(limit) = pagination.limit.and_then(|n| usize::try_from(n).ok()) {
-        if rows.len() > limit {
-            rows.truncate(limit);
-            rows.last()
-                .map(|rec| format!("{prefix}{}:{}", hex::encode(project.as_bytes()), rec.id))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let next_after = pagination.trim(&mut rows, |rec| encode(&rec.id));
     Ok((rows, next_after))
 }
 
@@ -3907,7 +3904,14 @@ async fn roadmap(
         .filter(|rec| rec.kind == pm::PHASE_KIND)
         .cloned()
         .collect();
-    let (page, next_after) = match page_records(phases, &pagination, "roadmap:", &project) {
+    let cursor_scope = FilteredCursor::new("roadmap", &project, domain, tag.as_deref());
+    let (page, next_after) = match page_records(
+        phases,
+        &pagination,
+        "roadmap",
+        |cursor| cursor_scope.id(cursor),
+        |id| cursor_scope.encode(id),
+    ) {
         Ok(page) => page,
         Err(r) => return *r,
     };
@@ -4005,7 +4009,13 @@ async fn releases(
         .filter(|rec| rec.kind == "release")
         .cloned()
         .collect();
-    let (page, next_after) = match page_records(rows, &pagination, "releases:", &project) {
+    let (page, next_after) = match page_records(
+        rows,
+        &pagination,
+        "releases",
+        |cursor| cursor_id(cursor, "releases:", &project),
+        |id| format!("releases:{}:{id}", hex::encode(project.as_bytes())),
+    ) {
         Ok(page) => page,
         Err(r) => return *r,
     };

@@ -77,6 +77,10 @@ on `(project, tag)`. Existing labels are copied in, lowercased and trimmed.
 Inserts and `fields_json` updates refresh the index. Export NDJSON carries the
 labels inside `fields_json`; importing those rows rebuilds the index.
 
+Board and roadmap cursors carry the project, domain, and tag of the original
+request. Using a cursor with different filters returns `invalid_cursor`.
+Start a fresh page to replace a cursor issued before filter binding.
+
 One `tag=<name>` parameter filters `GET /v1/board`, `GET /v1/roadmap`,
 `GET /v1/needs-you`, `GET /v1/needs-you/all`, and `GET /v1/documents`. It
 combines with `domain` by intersection. A repeated `tag` or a comma is HTTP
