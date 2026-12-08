@@ -223,6 +223,12 @@ try {
     await page.addStyleTag({ content: '#page-content::after{content:"";display:block;height:2000px;min-height:2000px;flex:0 0 2000px}' });
     await page.locator('#page-content').evaluate(el => { el.scrollTop = 240; });
     await page.evaluate(() => {
+      const probe = document.getElementById('scroll-probe');
+      if (!(probe instanceof HTMLElement)) throw new Error('missing scroll probe');
+      probe.click();
+    });
+    assert.equal(await page.locator('#page-content').evaluate(el => el.scrollTop), 240, 'A click that stays on the route keeps the scroll position');
+    await page.evaluate(() => {
       const link = [...document.querySelectorAll('a')].find(item => item.textContent === 'Back to Needs you');
       if (!(link instanceof HTMLElement)) throw new Error('missing back link');
       link.click();

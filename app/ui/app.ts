@@ -61,15 +61,7 @@ if (browser.document && browser.location && browser.history && browser.window &&
   const frame = browser.requestAnimationFrame;
   const here = () => location.pathname + location.search;
   const scroller = () => document.getElementById('page-content');
-  let queued = false;
   let popped = false;
-  let suppress = false;
-  const remember = () => {
-    queued = false;
-    if (suppress) return;
-    const content = scroller();
-    if (content) scrollSpots.set(here(), content.scrollTop);
-  };
   const restore = () => {
     const wanted = scrollSpots.get(here());
     if (wanted === undefined) return;
@@ -84,20 +76,24 @@ if (browser.document && browser.location && browser.history && browser.window &&
     frame(step);
   };
   document.addEventListener('click', () => {
-    if (popped) return;
-    const content = scroller();
-    if (!content) return;
-    suppress = true;
-    content.scrollTop = 0;
-    frame(() => { suppress = false; });
+    const before = here();
+    let frames = 0;
+    const watch = () => {
+      frames += 1;
+      if (popped) return;
+      if (here() === before) {
+        if (frames < 30) frame(watch);
+        return;
+      }
+      const content = scroller();
+      if (content) content.scrollTop = 0;
+    };
+    frame(watch);
   });
   document.addEventListener('scroll', event => {
     const content = scroller();
     if (!content || (event.target !== content && !content.contains(event.target))) return;
-    if (!queued) {
-      queued = true;
-      frame(remember);
-    }
+    scrollSpots.set(here(), content.scrollTop);
   }, true);
   const push = history.pushState.bind(history);
   history.pushState = (data, unused, url) => {
