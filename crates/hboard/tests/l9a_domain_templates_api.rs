@@ -13,9 +13,10 @@ use hboard_core::engine::machine::{Engine, EngineConfig};
 use hboard_core::store::Store;
 use hboard_sqlite::SqliteStore;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fs;
-use std::net::IpAddr;
 use std::io::{BufRead, BufReader};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -126,6 +127,48 @@ fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
     value.get(key).unwrap_or(&Value::Null)
 }
 
+fn catalogue_matches_disk(listed: &Value) {
+    let templates_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates");
+    let mut on_disk = BTreeSet::new();
+    for entry in fs::read_dir(&templates_dir).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().join("template.yaml").is_file() {
+            on_disk.insert(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    let listed = listed.as_array().unwrap();
+    for item in listed {
+        assert_ne!(field(item, "title").as_str().unwrap_or(""), "", "{id}");
+        let id = field(item, "id").as_str().unwrap();
+        assert!(on_disk.contains(id), "{id}");
+        let mut workflows = BTreeSet::new();
+        let folder = templates_dir.join(id).join("workflows");
+        if folder.is_dir() {
+            for workflow in fs::read_dir(folder).unwrap() {
+                let workflow = workflow.unwrap();
+                if workflow.path().extension().is_some_and(|ext| ext == "yaml") {
+                    workflows.insert(
+                        workflow
+                            .path()
+                            .file_stem()
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
+        }
+        let returned: BTreeSet<_> = field(item, "workflows")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|workflow| field(workflow, "id").as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(returned, workflows, "{id}");
+    }
+    assert_eq!(listed.len(), on_disk.len(), "{on_disk:?}");
+}
+
 fn code(body: &Value) -> String {
     field(field(body, "error"), "code")
         .as_str()
@@ -193,9 +236,7 @@ fn list_preview_and_unknown_project() {
         .find(|item| field(item, "id") == "code")
         .unwrap();
     assert_eq!(field(template, "title"), "Code");
-    for item in field(&body, "templates").as_array().unwrap() {
-        assert_ne!(field(item, "title").as_str().unwrap_or(""), "");
-    }
+    catalogue_matches_disk(field(&body, "templates"));
     assert_eq!(field(template, "activated"), false);
     let suggested = field(template, "parameters")
         .as_array()
@@ -730,6 +771,34 @@ fn absolute_config_dir_conflicts_stay_inside_the_project() {
         "{second_text}"
     );
     assert!(!repo.join(".hboard").exists());
+    let product = owner(
+        &daemon,
+        reqwest::Method::POST,
+        "/v1/domain-templates/product/activate?project=alpha",
+    )
+    .header("Idempotency-Key", "abs-product")
+    .json(&json!({"roles": "all", "params": {}}))
+    .send()
+    .unwrap();
+    assert_eq!(product.status(), 200, "{}", product.text().unwrap());
+    let off = owner(
+        &daemon,
+        reqwest::Method::POST,
+        "/v1/domain-templates/code/deactivate?project=alpha",
+    )
+    .header("Idempotency-Key", "abs-off")
+    .json(&json!({}))
+    .send()
+    .unwrap();
+    let off_status = off.status();
+    let off_body: Value = off.json().unwrap();
+    assert_eq!(off_status, 200, "{off_body}");
+    let kept = field(&off_body, "kept").as_array().unwrap();
+    assert!(kept.iter().any(|item| {
+        let path = field(item, "path").as_str().unwrap_or("");
+        !path.starts_with('/') && outside.join(path).exists()
+    }));
+    assert!(!off_body.to_string().contains(outside.to_str().unwrap()));
 }
 
 #[test]
@@ -835,6 +904,112 @@ fn same_key_after_commit_crash_replays_the_stored_response() {
     assert_eq!(status, 200, "{replay}");
     assert_eq!(field(&replay, "restart_required"), true);
     assert_eq!(field(&replay, "ok"), true);
+}
+
+#[cfg(feature = "failpoints")]
+#[test]
+fn deactivate_sees_a_record_filed_before_the_write() {
+    let root = scratch("race");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let db = root.join(".hboard/alpha.db");
+    write_daemon(&root, &project_yaml("alpha", &repo, &db, None));
+    let gate = root.join("race-gate");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .arg("daemon")
+        .env("HOME", &root)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env("HBOARD_REMOVE_RACE", &gate)
+        .env("RUST_LOG", "off")
+        .current_dir(&repo)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let base = format!(
+        "http://{}",
+        line.trim()
+            .strip_prefix("listening on ")
+            .unwrap_or_else(|| panic!("{line:?}"))
+    );
+    let secret = fs::read_to_string(root.join(".hboard/ui-secret"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let activated = client()
+        .post(format!(
+            "{base}/v1/domain-templates/code/activate?project=alpha"
+        ))
+        .header("Cookie", format!("hboard_ui={secret}"))
+        .header("Origin", &base)
+        .header("Idempotency-Key", "race-on")
+        .json(&json!({"roles": "all", "params": {"check": "cargo test"}}))
+        .send()
+        .unwrap();
+    assert_eq!(activated.status(), 200, "{}", activated.text().unwrap());
+    let base2 = base.clone();
+    let secret2 = secret.clone();
+    let posted = std::thread::spawn(move || {
+        client()
+            .post(format!(
+                "{base2}/v1/domain-templates/code/deactivate?project=alpha"
+            ))
+            .header("Cookie", format!("hboard_ui={secret2}"))
+            .header("Origin", &base2)
+            .header("Idempotency-Key", "race-off")
+            .json(&json!({}))
+            .send()
+            .unwrap()
+    });
+    let ready = PathBuf::from(format!("{}.ready", gate.display()));
+    let start = std::time::Instant::now();
+    while !ready.is_file() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(ready.is_file(), "deactivate did not reach the write step");
+    let store = Arc::new(SqliteStore::open(db.to_str().unwrap()).unwrap());
+    let engine = Engine::new(
+        store.clone(),
+        Arc::new(RealClock),
+        EngineConfig {
+            board: BoardConfig::load(&repo.join(".hboard")).unwrap(),
+            project: "alpha".into(),
+            ..EngineConfig::default()
+        },
+    );
+    let filed = engine
+        .file_record(
+            "task",
+            "coding-task",
+            "Raced",
+            "filed during deactivate",
+            &[],
+            "alpha#src",
+            "l9a-race",
+        )
+        .unwrap();
+    store
+        .replace_record_domains(
+            filed.json_field("record_id").as_str().unwrap(),
+            &["code".into()],
+        )
+        .unwrap();
+    fs::write(&gate, "go\n").unwrap();
+    let reply = posted.join().unwrap();
+    let status = reply.status();
+    let body: Value = reply.json().unwrap();
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(code(&body), "domain_in_use");
+    assert!(fs::read_to_string(repo.join(".hboard/domains.yaml"))
+        .unwrap()
+        .contains("code"));
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&root);
 }
 
 fn copy_dir(from: &Path, to: &Path) {

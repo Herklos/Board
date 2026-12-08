@@ -269,6 +269,8 @@ fn prepare_mutation(
             Edit::Remove {
                 board: board_of(project),
                 name: id.to_owned(),
+                db: PathBuf::from(&project.db_path),
+                project: project.name.clone(),
             },
         )
     };
@@ -285,6 +287,8 @@ enum Edit {
     Remove {
         board: PathBuf,
         name: String,
+        db: PathBuf,
+        project: String,
     },
 }
 
@@ -301,9 +305,41 @@ impl Edit {
                     .map(|_| ())
                     .map_err(|err| Fail::Http(stop_mapped(&err)))
             }
-            Self::Remove { board, name } => crate::domain_templates::remove_at(&board, &name, &[])
-                .map(|_| ())
-                .map_err(|err| Fail::Http(stop_mapped(&err))),
+            Self::Remove {
+                board,
+                name,
+                db,
+                project,
+            } => {
+                #[cfg(feature = "failpoints")]
+                removal_race_window();
+                let open = crate::domain_templates::open_record_ids(&db, &project, &name).map_err(
+                    |_redacted| {
+                        Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
+                    },
+                )?;
+                crate::domain_templates::remove_at(&board, &name, &open)
+                    .map(|_| ())
+                    .map_err(|err| Fail::Http(stop_mapped(&err)))
+            }
+        }
+    }
+}
+
+#[cfg(feature = "failpoints")]
+fn removal_race_window() {
+    let Ok(gate) = std::env::var("HBOARD_REMOVE_RACE") else {
+        return;
+    };
+    let ready = format!("{gate}.ready");
+    if std::fs::write(&ready, "ready").is_err() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(5) {
+        match std::fs::read_to_string(&gate) {
+            Ok(text) if text.trim() == "go" => return,
+            _ => std::thread::sleep(std::time::Duration::from_millis(20)),
         }
     }
 }
@@ -802,7 +838,7 @@ fn kept_paths(repo: &Path, board: &Path, unused: &[String]) -> Vec<Value> {
         if paths.iter().any(|item| item == &shown) {
             continue;
         }
-        if repo.join(&shown).exists() {
+        if repo.join(&shown).exists() || board.join(&shown).exists() {
             paths.push(shown);
         }
     }

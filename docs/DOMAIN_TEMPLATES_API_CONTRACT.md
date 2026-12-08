@@ -43,7 +43,7 @@ Success is `200`:
 `POST /v1/domain-templates/{id}/deactivate?project=<id>` uses the same local-owner gate and idempotency key. Success is `200`:
 
 ```json
-{"ok":true,"restart_required":true,"removed":[".hboard/domains.yaml"],"kept":[{"path":"role builder","reason":"still used or unused by another domain"}]}
+{"ok":true,"restart_required":true,"removed":[],"kept":[{"path":".hboard/roles.yaml","reason":"left on disk for another domain"}]}
 ```
 
 Open records in that domain return `409 domain_in_use` with `open_records` (at most 20 ids) and `count`. Files still needed by another domain are not deleted.

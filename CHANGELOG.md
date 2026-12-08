@@ -55,6 +55,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 - Settings can save a daemon port for a later `hboard restart`, from the machine that runs hboard.
 - Add owner routes to list, preview, activate, and deactivate domain templates. Activation still applies on the next restart.
 - Stage a domain-template edit only after its idempotency key is recorded, and keep paths in conflicts inside the project.
+- Refuse to deactivate a domain when an open record appears before the config write.
 - Add a favicon and Apple touch icon using the sidebar logo.
 
 ### Upgrading from 0.1.0
