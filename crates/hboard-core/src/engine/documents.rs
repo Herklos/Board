@@ -110,13 +110,9 @@ impl Engine {
         }
         let body = super::sanitize_text(body);
         Self::limit_bytes(&body, self.config.limits.max_text_bytes, "body")?;
-        let links = clean.as_object_mut().and_then(|fields| {
-            let links = fields.get("links")?;
-            let parsed = crate::engine::pm::parse_links(&links.to_string());
-            let has_override =
-                parsed.iter().any(is_override) || links.as_array().is_some_and(Vec::is_empty);
-            has_override.then(|| fields.remove("links")).flatten()
-        });
+        let links = clean
+            .as_object_mut()
+            .and_then(|fields| fields.remove("links"));
         let evidence = if let Some(links) = links {
             serde_json::json!({ "body": body, "fields": clean, "links": links })
         } else {
@@ -389,6 +385,7 @@ impl Engine {
             &record.kind,
             &crate::engine::pm::parse_links(&links.to_string()),
         )?;
+        Self::validate_document_links(store, &record, &links)?;
         Ok(Some(Revision {
             doc_id: record.id.clone(),
             revision_id: self.uid("rev"),
@@ -658,6 +655,16 @@ impl Engine {
     }
 
     fn bind_links(store: &dyn Store, rec: &mut Record, links: &Value) -> Result<(), EngineError> {
+        Self::validate_document_links(store, rec, links)?;
+        rec.links_json = links.to_string();
+        Ok(())
+    }
+
+    fn validate_document_links(
+        store: &dyn Store,
+        rec: &Record,
+        links: &Value,
+    ) -> Result<(), EngineError> {
         let parsed = crate::engine::pm::parse_links(&links.to_string());
         let refused = |failure: crate::engine::pm::PmFailure| {
             EngineError::Tool(super::ToolError {
@@ -669,7 +676,6 @@ impl Engine {
         };
         crate::engine::pm::reject_related_shape(store, &rec.id, &parsed).map_err(refused)?;
         crate::engine::pm::validate_links(store, &rec.kind, &parsed).map_err(refused)?;
-        rec.links_json = links.to_string();
         Ok(())
     }
 
@@ -952,17 +958,28 @@ fn proposed_links(evidence: &str) -> Result<Option<Value>, EngineError> {
     else {
         return Ok(None);
     };
-    let parsed = crate::engine::pm::parse_links(&links.to_string());
-    if links
-        .as_array()
-        .is_none_or(|values| values.len() != parsed.len())
-        || !parsed.iter().all(is_override)
-    {
-        return Err(err(
-            "invalid_override",
-            "Proposal links must be typed overrides links.",
-            "Send a list of {type, target} links.",
-        ));
+    let items = links.as_array().ok_or_else(|| {
+        err(
+            "bad_fields",
+            "Document links must be an array.",
+            "Send typed links to existing records.",
+        )
+    })?;
+    for (index, item) in items.iter().enumerate() {
+        let link_type = item.get("type").and_then(Value::as_str);
+        let target = item.get("target").and_then(Value::as_str);
+        if !matches!(link_type, Some("overrides" | "related_to"))
+            || target.is_none_or(|id| id.trim().is_empty())
+            || item.get("new").is_some()
+        {
+            return Err(err(
+                "invalid_override",
+                &format!(
+                    "links[{index}] must be an overrides or related_to link to an existing record."
+                ),
+                "Send a typed link to an existing record.",
+            ));
+        }
     }
     Ok(Some(links))
 }
@@ -993,7 +1010,7 @@ fn object() -> Value {
     Value::Object(Map::new())
 }
 
-fn sanitize_value(value: &Value) -> Value {
+pub(super) fn sanitize_value(value: &Value) -> Value {
     match value {
         Value::String(text) => Value::String(super::sanitize_text(text)),
         Value::Array(items) => Value::Array(items.iter().map(sanitize_value).collect()),

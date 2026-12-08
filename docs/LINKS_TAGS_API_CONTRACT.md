@@ -67,6 +67,11 @@ and writes nothing. The result includes `created`, the new ids in link order.
 The same `Idempotency-Key` and request return that result again. Reusing the
 key with different content returns `idempotency_conflict`.
 
+An owner may send fields and links when filing a `spec_row`, including
+`related_to` and `depends_on` links to existing or newly filed records.
+Product document proposals accept `fields.links` containing typed
+`related_to` or `overrides` links to existing records.
+
 ## Tags
 
 `fields.tags` is an array of strings on every kind. On write the daemon trims,

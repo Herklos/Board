@@ -351,7 +351,7 @@ pub fn validate_links(store: &dyn Store, kind: &str, links: &[LinkItem]) -> Resu
         }
         return Ok(());
     }
-    if kind == "task" || crate::product::is_product_kind(kind) {
+    if matches!(kind, "task" | "spec_row") || crate::product::is_product_kind(kind) {
         for link in links {
             if let LinkItem::Typed { link_type, target } = link {
                 if link_type == "overrides" {

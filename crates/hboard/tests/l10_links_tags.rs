@@ -472,6 +472,24 @@ fn tags_normalize_and_a_role_token_cannot_set_them() {
     assert_eq!(code_of(denied.unwrap_err()), "tags_role_denied");
 }
 
+async fn serve(f: F) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let engine = Arc::new(f.engine);
+    let shared: hboard_core::engine::clock::SharedClock = Arc::<FakeClock>::clone(&f.clock);
+    let mut state = ApiState::single(Arc::clone(&engine), shared, "secret".into());
+    state.own_addr = addr.to_string();
+    let state = Arc::new(state);
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+    addr
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -512,20 +530,7 @@ async fn http_lists_tags_filters_and_derived_links() {
         .unwrap()
         .id;
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let engine = Arc::new(f.engine);
-    let shared: hboard_core::engine::clock::SharedClock = Arc::<FakeClock>::clone(&f.clock);
-    let mut state = ApiState::single(Arc::clone(&engine), shared, "secret".into());
-    state.own_addr = addr.to_string();
-    let state = Arc::new(state);
-    tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await;
-    });
+    let addr = serve(f).await;
     let client = reqwest::Client::new();
     let get = |path: &str| {
         let client = client.clone();
@@ -753,18 +758,7 @@ async fn board_and_roadmap_cursors_are_bound_to_their_filters() {
             })
             .unwrap();
     }
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let mut state = ApiState::single(Arc::new(f.engine), f.clock, "secret".into());
-    state.own_addr = addr.to_string();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router(Arc::new(state)).into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
+    let addr = serve(f).await;
     let client = reqwest::Client::new();
     for endpoint in ["board", "roadmap"] {
         let path = format!("http://{addr}/v1/{endpoint}");
@@ -826,18 +820,7 @@ async fn filtered_roadmap_ignores_settled_dependency() {
         })
         .unwrap();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let mut state = ApiState::single(Arc::new(f.engine), f.clock, "secret".into());
-    state.own_addr = addr.to_string();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router(Arc::new(state)).into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
+    let addr = serve(f).await;
     let response = reqwest::Client::new()
         .get(format!("http://{addr}/v1/roadmap?tag=offline"))
         .header("Cookie", "hboard_ui=secret")
@@ -893,4 +876,104 @@ fn reverse_related_link_is_rejected_after_grouped_creation() {
         });
     assert_eq!(code_of(reversed.unwrap_err()), "duplicate_link");
     assert_eq!(f.store.get_record(child).unwrap().links_json, "[]");
+}
+
+#[tokio::test]
+async fn spec_rows_and_product_documents_persist_owner_links() {
+    let f = fixture();
+    let target = task(&f, "Anchor", None);
+    let addr = serve(f).await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    let post = |path| {
+        client
+            .post(format!("{base}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+            .header("Origin", &base)
+    };
+    let get = |path| {
+        client
+            .get(format!("{base}{path}"))
+            .header("Cookie", "hboard_ui=secret")
+    };
+    let spec = post("/v1/records").json(&json!({
+        "kind":"spec_row", "title":"Specification", "criterion":"Check it",
+        "workflow":"spec-change", "fields":{"tags":["spec-tag"]},
+        "links":[{"type":"related_to","target":target},{"type":"related_to","new":{"title":"Follow up","kind":"task"}}],
+    })).send().await.unwrap();
+    let spec_status = spec.status();
+    let spec: Value = spec.json().await.unwrap();
+    assert_eq!(spec_status, 200, "{spec}");
+    assert_eq!(
+        spec.json_field("result")
+            .json_field("created")
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let spec_id = spec
+        .json_field("result")
+        .json_field("record_id")
+        .as_str()
+        .unwrap();
+    let spec_path = format!("/v1/records/{}", spec_id.replace('#', "%23"));
+    let detail: Value = get(spec_path.as_str())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        detail
+            .json_field("record")
+            .json_field("links")
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let tags: Value = get("/v1/tags").send().await.unwrap().json().await.unwrap();
+    assert_eq!(
+        tags.json_field("tags"),
+        &json!([{"name":"spec-tag","count":1}])
+    );
+
+    let vision = post("/v1/documents")
+        .json(&json!({
+            "kind":"vision", "body":"Vision", "fields": {
+                "statement":"A tagged vision", "principles":["plain"], "non_goals":["none"],
+                "links":[{"type":"related_to","target":target}],
+            },
+        }))
+        .send()
+        .await
+        .unwrap();
+    let document_status = vision.status();
+    let document: Value = vision.json().await.unwrap();
+    assert_eq!(document_status, 200, "{document}");
+    let id = document
+        .json_field("result")
+        .json_field("record_id")
+        .as_str()
+        .unwrap();
+    let detail_path = format!("/v1/records/{}", id.replace('#', "%23"));
+    let detail: Value = get(detail_path.as_str())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let links = detail
+        .json_field("record")
+        .json_field("links")
+        .as_array()
+        .unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        links.first().unwrap().json_field("target").as_str(),
+        Some(target.as_str())
+    );
 }

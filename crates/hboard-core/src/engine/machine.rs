@@ -4497,6 +4497,30 @@ impl Engine {
         cited: &[String],
         source: &str,
     ) -> Result<CallResult, EngineError> {
+        self.file_owner_work_item(file, cited, source, "task")
+    }
+
+    /// File an owner's specification row, including its fields and links.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the record or a linked record cannot be filed.
+    pub fn file_spec_row(
+        &self,
+        file: &super::pm::OwnerFile,
+        cited: &[String],
+        source: &str,
+    ) -> Result<CallResult, EngineError> {
+        self.file_owner_work_item(file, cited, source, "spec_row")
+    }
+
+    fn file_owner_work_item(
+        &self,
+        file: &super::pm::OwnerFile,
+        cited: &[String],
+        source: &str,
+        kind: &str,
+    ) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
             let request_hash = grouped_request_hash(&self.config.project, file, cited, source);
             if let Some(result) = grouped_replay(store, &file.key, request_hash.as_deref())? {
@@ -4504,20 +4528,19 @@ impl Engine {
             }
             let domains = self.record_domains(file.domains.as_ref())?;
             let workflow = if file.workflow.is_empty() {
-                self.pm_workflow(store, "task", "", source)?
+                self.pm_workflow(store, kind, "", source)?
             } else {
                 file.workflow.clone()
             };
             let team = self.team_for_workflow(&workflow);
             let (resolved, created) = self.materialize_new_links(
                 store,
-                "task",
+                kind,
                 &domains,
                 &team,
                 file.links.as_ref(),
                 request_hash.as_deref(),
             )?;
-            let (canon, deps) = split_task_links(&resolved);
             let file_key = if let Some(hash) = request_hash.as_deref() {
                 unused_group_key(store, hash, "record")?
             } else {
@@ -4525,7 +4548,7 @@ impl Engine {
             };
             let mut result = self.file_record_inner(
                 store,
-                "task",
+                kind,
                 &workflow,
                 &file.title,
                 &file.criterion,
@@ -4542,24 +4565,28 @@ impl Engine {
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| StoreError::Backend("Filed task has no record id.".into()))?
                 .to_string();
-            let mut task = store.get_record(&id)?;
-            let canon_links = canon
-                .as_array()
-                .is_some_and(|items| !items.is_empty())
-                .then_some(&canon);
-            self.apply_task_context(store, &mut task, file.fields.as_ref(), canon_links)?;
-            if let Some(extra) = deps.as_array().filter(|items| !items.is_empty()) {
-                let mut current: Vec<serde_json::Value> =
-                    serde_json::from_str(&task.links_json).map_err(StoreError::Json)?;
-                current.extend(extra.iter().cloned());
-                task.links_json = serde_json::json!(current).to_string();
+            let mut record = store.get_record(&id)?;
+            if kind == "task" {
+                let (canon, deps) = split_task_links(&resolved);
+                let canon_links = canon
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+                    .then_some(&canon);
+                self.apply_task_context(store, &mut record, file.fields.as_ref(), canon_links)?;
+                if let Some(extra) = deps.as_array().filter(|items| !items.is_empty()) {
+                    let mut current: Vec<serde_json::Value> =
+                        serde_json::from_str(&record.links_json).map_err(StoreError::Json)?;
+                    current.extend(extra.iter().cloned());
+                    record.links_json = serde_json::json!(current).to_string();
+                }
+            } else {
+                Self::apply_spec_context(&mut record, file, &resolved)?;
             }
-            let parsed = super::pm::parse_links(&task.links_json);
-            super::pm::reject_related_shape(store, &task.id, &parsed)
+            let parsed = super::pm::parse_links(&record.links_json);
+            super::pm::reject_related_shape(store, &record.id, &parsed)
                 .map_err(|failure| pm_err(&failure))?;
-            super::pm::validate_links(store, "task", &parsed)
-                .map_err(|failure| pm_err(&failure))?;
-            store.update_record(&task)?;
+            super::pm::validate_links(store, kind, &parsed).map_err(|failure| pm_err(&failure))?;
+            store.update_record(&record)?;
             Self::refuse_dependency_cycle(store, &parsed)?;
             self.align_team(store, &id, &team)?;
             if !created.is_empty() {
@@ -4579,6 +4606,37 @@ impl Engine {
             }
             Ok(result)
         })
+    }
+
+    fn apply_spec_context(
+        record: &mut Record,
+        file: &super::pm::OwnerFile,
+        links: &serde_json::Value,
+    ) -> Result<(), EngineError> {
+        let mut fields: serde_json::Value =
+            serde_json::from_str(&record.fields_json).map_err(StoreError::Json)?;
+        if let Some(given) = &file.fields {
+            let given = given.as_object().ok_or_else(|| {
+                err(
+                    "bad_fields",
+                    "Fields must be an object.",
+                    "Send the fields as an object.",
+                )
+            })?;
+            if let Some(object) = fields.as_object_mut() {
+                object.extend(
+                    given
+                        .iter()
+                        .map(|(key, value)| (key.clone(), documents::sanitize_value(value))),
+                );
+            }
+        }
+        super::pm::apply_tags(&mut fields).map_err(|failure| pm_err(&failure))?;
+        record.fields_json = fields.to_string();
+        if file.links.is_some() {
+            record.links_json = links.to_string();
+        }
+        Ok(())
     }
 
     /// N2: batch file. `items` is a JSON array of

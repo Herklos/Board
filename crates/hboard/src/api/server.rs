@@ -3258,6 +3258,8 @@ fn file_owner_record(
 ) -> Result<Value, EngineError> {
     if pm::is_pm_content_kind(&file.kind) {
         engine.file_owner_proposal(file)
+    } else if file.kind == "spec_row" {
+        engine.file_spec_row(file, cited, source)
     } else if file.kind == "task" && (file.fields.is_some() || file.links.is_some()) {
         engine.file_task_with_canon(file, cited, source)
     } else {
