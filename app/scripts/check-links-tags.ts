@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from '../.exact/node_modules/playwright-core/index.mjs';
@@ -29,6 +30,12 @@ await withWorld('links-tags', async world => {
     title: 'Incoming block', criterion: 'Points at the open task', workflow: 'coding-task', domains: ['code'],
     links: [{ type: 'depends_on', target: openId }],
   });
+  const absent = JSON.stringify([{ type: 'depends_on', target: 'default#absent' }]).replaceAll("'", "''");
+  const stored = spawnSync('sqlite3', [
+    join(world.folder, 'default/board.db'),
+    `UPDATE records SET links_json = '${absent}' WHERE id = '${settledId}'`,
+  ]);
+  assert.equal(stored.status, 0, stored.stderr.toString());
 
   const server = await chromium.launchServer({ executablePath: process.env.CHROME, headless: true });
   try {
@@ -63,6 +70,8 @@ await withWorld('links-tags', async world => {
     await page.goto(`${world.url}/app/board/${encodeURIComponent(blockedId)}?project=default`);
     await page.getByText('Depends on').waitFor();
     await page.getByText('Open dependency').waitFor();
+    await page.goto(`${world.url}/app/board/${encodeURIComponent(settledId)}?project=default`);
+    await page.getByText('Not found: default#absent').waitFor();
 
     await openBoard(1280);
     await page.screenshot({ path: join(shots, 'board-1280.png'), fullPage: true });
