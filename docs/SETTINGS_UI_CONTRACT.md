@@ -68,9 +68,15 @@ cannot be read, the block reports the running address.
 
 Send `PATCH /v1/settings/address` with `{"port":8123}`, an accepted
 `Origin` (or `Host` when `Origin` is absent) and an `Idempotency-Key`
-of 1–128 bytes. Authenticate from loopback with the UI file secret in
-the `hboard_ui` cookie. Paired-device cookies and bearer tokens cannot
-change the listener.
+of 1–128 bytes. Authenticate from loopback. The `hboard_ui` cookie may
+be the UI file secret, or the session minted by `POST /login` with that
+secret on loopback. That login session is the local owner until the
+daemon process stops, and only when the browser sends it as the
+`hboard_ui` cookie. A bearer that is a valid device token or an issued
+role token is refused with `local_owner_required`. A bearer the daemon
+does not know keeps `wrong_credential`. A paired-device cookie and a login session
+presented from somewhere other than loopback cannot change the listener.
+After a restart, sign in again on the daemon machine before saving a port.
 
 The endpoint keeps the configured host and checks the resulting address
 against the listen policy. It probes the requested port unless the
@@ -95,8 +101,8 @@ daemon continues serving its current address until explicitly restarted.
 | HTTP status | Error code | Meaning |
 | --- | --- | --- |
 | 400 | `bad_idempotency_key` | Supply a nonblank key within the length limit. |
-| 403 | `local_owner_required` | Use the UI file secret from loopback. |
-| 403 | `source_not_allowed`, `wrong_credential`, `device_expired`, `foreign_origin` | The existing owner or origin checks rejected the request. |
+| 403 | `local_owner_required` | Use the UI file secret, or the loopback login session in the `hboard_ui` cookie. A bearer that is a valid device token or an issued role token is this refusal. |
+| 403 | `source_not_allowed`, `wrong_credential`, `device_expired`, `foreign_origin` | The peer, a bearer the daemon does not know, an expired device cookie, or the origin check rejected the request. |
 | 409 | `idempotency_conflict` | The owner already used this key for a different body. |
 | 409 | `port_in_use` | Another listener occupies the requested address. |
 | 409 | `daemon_config_unavailable` | The daemon file is unavailable or cannot be edited in place. The error message identifies the file and the line to edit manually. |
