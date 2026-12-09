@@ -112,7 +112,14 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
     if !hboard::up::url_answers(&url) {
         super::exit_no_daemon(&url);
     }
-    let board = hboard_core::config::workflows::BoardConfig::load(&super::hboard_dir())?;
+    let daemon = hboard::up::home_dir().join(".hboard/daemon.yaml");
+    let library = hboard_core::config::daemon::DaemonConfig::load(&daemon)
+        .ok()
+        .and_then(|cfg| cfg.roles_library);
+    let board = hboard_core::config::workflows::BoardConfig::load_with_library(
+        &super::hboard_dir(),
+        library.as_deref(),
+    )?;
     let mut names: Vec<String> = if a.all {
         board.roles.roles.keys().cloned().collect()
     } else {

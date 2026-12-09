@@ -1796,7 +1796,7 @@ mod tests {
         for n in 0..21 {
             store
                 .create_record(&hboard_core::store::Record {
-                    id: format!("rec-{n}"),
+                    id: format!("rec-{n:02}"),
                     project: "proj".into(),
                     kind: "task".into(),
                     status: "open".into(),
@@ -1818,7 +1818,7 @@ mod tests {
         assert!(err.contains("domain_in_use"), "{err}");
         assert!(err.contains("still has open records"), "{err}");
         assert!(!err.contains("rec-20"), "{err}");
-        assert!(err.contains("rec-0"), "{err}");
+        assert!(err.contains("rec-00"), "{err}");
         assert!(project.join(".hboard/domains.yaml").is_file());
         drop(store);
         let late = root.join("late.db");
