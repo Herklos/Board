@@ -229,7 +229,19 @@ async fn local_login_saves_the_port_and_other_callers_do_not() {
         .send()
         .await
         .unwrap();
-    code(agent, 403, "wrong_credential").await;
+    code(agent, 403, "local_owner_required").await;
+    assert_eq!(std::fs::read_to_string(&daemon.config).unwrap(), original);
+
+    let unknown = client()
+        .patch(format!("{}/v1/settings/address", daemon.base))
+        .header("Origin", &daemon.base)
+        .header("Idempotency-Key", "h1b-unknown")
+        .bearer_auth("hb-builder-x")
+        .json(&json!({"port": port}))
+        .send()
+        .await
+        .unwrap();
+    code(unknown, 403, "wrong_credential").await;
     assert_eq!(std::fs::read_to_string(&daemon.config).unwrap(), original);
 
     let saved = patch(

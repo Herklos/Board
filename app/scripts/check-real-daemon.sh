@@ -17,8 +17,20 @@ port_save_pid=""
 port_save_home=""
 cleanup_port_save() {
     if [[ -n "${port_save_pid}" ]]; then
-        kill "$port_save_pid" 2>/dev/null || true
+        local pid="$port_save_pid"
         port_save_pid=""
+        kill "$pid" 2>/dev/null || true
+        local _
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if ! kill -0 "$pid" 2>/dev/null; then
+                break
+            fi
+            sleep 0.2
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+        wait "$pid" 2>/dev/null || true
     fi
     if [[ -n "${port_save_home}" ]]; then
         rm -rf "$port_save_home"
@@ -47,6 +59,7 @@ check_seed() {
 check_local_port_save() {
     local home log listen secret cookie port yaml status
     home="$(mktemp -d)"
+    port_save_home=$home
     log="$logs/port-save.log"
     mkdir -p "$home/project/.hboard" "$home/.hboard"
     cp -R examples/hboard/. "$home/project/.hboard/"
@@ -65,7 +78,6 @@ EOF
     local pid=$!
     local rc=0
     port_save_pid=$pid
-    port_save_home=$home
     trap 'cleanup_port_save; rm -rf "$logs"' EXIT
     finish() { cleanup_port_save; return "$rc"; }
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do

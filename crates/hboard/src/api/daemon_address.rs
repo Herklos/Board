@@ -29,10 +29,9 @@ fn address_writer(
     headers: &HeaderMap,
     peer: std::net::IpAddr,
 ) -> Result<(), Box<Response>> {
-    // A marked login session counts only in the hboard_ui cookie. Authorization
-    // is resolved by the shared authenticator first: a bearer it rejects keeps
-    // that refusal (wrong_credential), and a bearer it accepts as a device
-    // still cannot write.
+    // A marked login session counts only in the hboard_ui cookie. A bearer
+    // that is a device token or an issued role token cannot write. A bearer
+    // the daemon does not know keeps wrong_credential.
     let from_authorization = headers.get(axum::http::header::AUTHORIZATION).is_some();
     match owner_auth(state, headers, peer) {
         Ok(Owner::FileSecret) => Ok(()),
@@ -41,12 +40,37 @@ fn address_writer(
         {
             Ok(())
         }
-        Err(response) if response.status() == StatusCode::FORBIDDEN => Err(response),
+        Err(response)
+            if response.status() == StatusCode::FORBIDDEN
+                && !(from_authorization && issued_role_bearer(state, headers)) =>
+        {
+            Err(response)
+        }
         Ok(_) | Err(_) => Err(Box::new(error(
             StatusCode::FORBIDDEN,
             "local_owner_required",
         ))),
     }
+}
+
+fn issued_role_bearer(state: &ApiState, headers: &HeaderMap) -> bool {
+    let Some(raw) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let token = raw.strip_prefix("Bearer ").unwrap_or(raw);
+    if token.is_empty() {
+        return false;
+    }
+    let hash = crate::tokens::hash_token(token);
+    state.engines.iter().any(|engine| {
+        matches!(
+            hboard_core::store::Store::get_agent_by_token_hash(&*engine.store, &hash),
+            Ok(Some(_))
+        )
+    })
 }
 
 /// Saved listener, its URL, and the daemon config file name.

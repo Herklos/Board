@@ -2483,10 +2483,10 @@ to accept only the file secret, so the documented Settings path answered
 The daemon marks that device id in memory when the login succeeds. The
 address endpoint accepts the file-secret cookie or that marked session,
 and only when the peer is loopback and the credential is the `hboard_ui`
-cookie. The same device token in `Authorization` is `local_owner_required`
-and does not write. A bearer the shared authenticator rejects, including
-an agent token, still receives that authenticator's `wrong_credential`.
+cookie. A bearer that is a valid device token or an issued role token
+is `local_owner_required` and does not write. The role-token check reads
+the agent row by the same SHA-256 the daemon already stores. A bearer
+with no agent row and no device row keeps `wrong_credential`.
 A paired device, a missing session, and a foreign origin stay refused.
-The mark is not
-written to the device store. It disappears when the process stops, so a
+The mark is not written to the device store. It disappears when the process stops, so a
 restart requires a new loopback login before the next port save.
