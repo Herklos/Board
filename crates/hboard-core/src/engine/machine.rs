@@ -188,6 +188,37 @@ fn grouped_request_hash(
     hex::encode(Sha256::digest(request.to_string().as_bytes()))
 }
 
+/// Fingerprint written by 0.2.0 for a grouped create, before the shape tag.
+fn legacy_grouped_hash(
+    project: &str,
+    file: &super::pm::OwnerFile,
+    cited: &[String],
+    source: &str,
+) -> Option<String> {
+    let grouped = file.links.as_ref().is_some_and(|links| {
+        links
+            .as_array()
+            .is_some_and(|items| items.iter().any(|link| link.get("new").is_some()))
+    });
+    if !grouped {
+        return None;
+    }
+    let request = serde_json::json!([
+        project,
+        file.key,
+        super::pm::normalize_kind(&file.kind),
+        file.workflow,
+        file.title,
+        file.criterion,
+        file.fields,
+        file.links,
+        file.domains,
+        cited,
+        source,
+    ]);
+    Some(hex::encode(Sha256::digest(request.to_string().as_bytes())))
+}
+
 fn idempotency_conflict() -> EngineError {
     err(
         "idempotency_conflict",
@@ -200,6 +231,7 @@ fn grouped_replay(
     store: &dyn Store,
     key: &str,
     request_hash: Option<&str>,
+    legacy_hash: Option<&str>,
 ) -> Result<Option<CallResult>, EngineError> {
     validate_client_key(key)?;
     let Some(mut result) = Engine::check_idem(store, key)? else {
@@ -209,7 +241,9 @@ fn grouped_replay(
         .as_object_mut()
         .and_then(|object| object.remove("request_hash"));
     if let Some(stored_hash) = stored_hash.as_ref().and_then(serde_json::Value::as_str) {
-        if Some(stored_hash) != request_hash {
+        let current = Some(stored_hash) == request_hash;
+        let legacy = Some(stored_hash) == legacy_hash;
+        if !current && !legacy {
             return Err(idempotency_conflict());
         }
     }
@@ -1460,6 +1494,19 @@ impl Engine {
                 super::eligibility::VerifyingSelect::PassOver
                 | super::eligibility::VerifyingSelect::Held => continue,
             }
+            if self.claim_same_family(store, &step, &sess.role, &sess.model_family)? {
+                if dependency_wait.is_none() {
+                    return Err(err(
+                        "same_family",
+                        &format!(
+                            "Verifier family '{}' equals builder family; independence required.",
+                            sess.model_family
+                        ),
+                        "Wait for a verifier from a different model family.",
+                    ));
+                }
+                continue;
+            }
             // N4: same all-or-nothing acquisition for verification steps.
             let now_str = self.now();
             if !self.acquire_resources(store, &step, &now_str)? {
@@ -2187,8 +2234,8 @@ impl Engine {
         evidence: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        let cleaned = sanitize_text(evidence);
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&cleaned) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(evidence) {
+            let value = documents::sanitize_value(&value);
             super::pm::reject_role_tags(&value).map_err(|failure| pm_err(&failure))?;
         }
         if let Some(r) = Self::check_idem(store, key)? {
@@ -3853,7 +3900,13 @@ impl Engine {
         file: &super::pm::OwnerFile,
     ) -> Result<CallResult, EngineError> {
         let request_hash = grouped_request_hash(&self.config.project, file, &[], "");
-        if let Some(stored) = grouped_replay(store, &file.key, Some(&request_hash))? {
+        let legacy_hash = legacy_grouped_hash(&self.config.project, file, &[], "");
+        if let Some(stored) = grouped_replay(
+            store,
+            &file.key,
+            Some(&request_hash),
+            legacy_hash.as_deref(),
+        )? {
             return Ok(stored);
         }
         let kind = super::pm::normalize_kind(&file.kind);
@@ -4294,9 +4347,6 @@ impl Engine {
         if !super::pm::is_pm_content_kind(&rec.kind) {
             return Ok(());
         }
-        let links = super::pm::parse_links(&rec.links_json);
-        super::pm::reject_related_shape(store, &rec.id, &links)
-            .map_err(|failure| pm_err(&failure))?;
         let revision = if let Some(captured) = store.staged_proposal(approval_id)? {
             captured
         } else {
@@ -4306,6 +4356,9 @@ impl Engine {
             store.stage_content_proposal(approval_id, "sqlite", &built)?;
             built
         };
+        let links = super::pm::parse_links(&revision.links.to_string());
+        super::pm::reject_related_shape(store, &rec.id, &links)
+            .map_err(|failure| pm_err(&failure))?;
         if Self::pm_gate_next_state(store, step, &rec.kind).is_some() {
             rec.fields_json = revision.fields.to_string();
             rec.updated_at = self.now();
@@ -4562,7 +4615,13 @@ impl Engine {
     ) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
             let request_hash = grouped_request_hash(&self.config.project, file, cited, source);
-            if let Some(result) = grouped_replay(store, &file.key, Some(&request_hash))? {
+            let legacy_hash = legacy_grouped_hash(&self.config.project, file, cited, source);
+            if let Some(result) = grouped_replay(
+                store,
+                &file.key,
+                Some(&request_hash),
+                legacy_hash.as_deref(),
+            )? {
                 return Ok(result);
             }
             let domains = self.record_domains(file.domains.as_ref())?;

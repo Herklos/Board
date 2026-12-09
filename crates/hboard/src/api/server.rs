@@ -3287,7 +3287,9 @@ fn file_owner_record(
         engine.file_owner_proposal(file)
     } else if file.kind == "spec_row" {
         engine.file_spec_row(file, cited, source)
-    } else if file.kind == "task" && (file.fields.is_some() || file.links.is_some()) {
+    } else if file.kind == "task" {
+        // A plain create (no fields, no links) must carry the same fingerprint
+        // as every other task create, or a later grouped create replays it.
         engine.file_task_with_canon(file, cited, source)
     } else {
         engine.file_record_with_domains(

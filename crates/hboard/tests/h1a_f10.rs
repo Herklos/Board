@@ -11,12 +11,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use hboard::api::server::{router, ApiState};
 use hboard::JsonField;
 use hboard_core::config::workflows::{BoardConfig, FlowEntry, ResourceDef};
 use hboard_core::engine::clock::FakeClock;
 use hboard_core::engine::machine::{Engine, EngineConfig, EngineError};
 use hboard_core::engine::pm::{OwnerFile, RecordChange};
-use hboard_core::store::{Agent, RecordFilter, Store};
+use hboard_core::store::{Agent, Event, RecordFilter, Store};
 use hboard_sqlite::SqliteStore;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -43,6 +44,7 @@ fn examples() -> std::path::PathBuf {
 struct F {
     engine: Engine,
     store: Arc<SqliteStore>,
+    clock: Arc<FakeClock>,
 }
 
 fn fixture() -> F {
@@ -52,7 +54,7 @@ fn fixture() -> F {
     board.domains = hboard_core::config::domains::DomainsFile::default();
     let engine = Engine::new(
         Arc::<SqliteStore>::clone(&store),
-        clock,
+        Arc::<FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -79,7 +81,11 @@ fn fixture() -> F {
             .unwrap();
         store.set_agent_domains(id, &["default".into()]).unwrap();
     }
-    F { engine, store }
+    F {
+        engine,
+        store,
+        clock,
+    }
 }
 
 fn code_of(err: EngineError) -> String {
@@ -340,7 +346,7 @@ fn skipped_same_family_claim_keeps_no_resource_lease() {
     let board = board_with_family_resource();
     let engine = Engine::new(
         Arc::<SqliteStore>::clone(&store),
-        clock,
+        Arc::<FakeClock>::clone(&clock),
         EngineConfig {
             board,
             project: "default".into(),
@@ -366,7 +372,11 @@ fn skipped_same_family_claim_keeps_no_resource_lease() {
             .unwrap();
         store.set_agent_domains(id, &["default".into()]).unwrap();
     }
-    let f = F { engine, store };
+    let f = F {
+        engine,
+        store,
+        clock,
+    };
     let builder = join(&f, "b-tok", "claude-sonnet", "builder", "implementation");
     let mut reviewer_steps = Vec::new();
     for (title, workflow) in [("Waiting", "coding-task"), ("Family", "family-task")] {
@@ -440,7 +450,7 @@ fn role_submit_refuses_a_tag_key_after_control_characters_are_removed() {
     f.engine
         .claim_next(&builder, Some(id), &key("claim"))
         .unwrap();
-    let evidence = "{\"ta\u{0000}gs\":[\"offline\"]}";
+    let evidence = "{\"check\":\"cargo test\",\"exit_code\":0,\"ta\\u0000gs\":[\"offline\"]}";
     let refused = f
         .engine
         .submit(&builder, step, "abc123", evidence, &key("submit"))
@@ -448,9 +458,330 @@ fn role_submit_refuses_a_tag_key_after_control_characters_are_removed() {
     assert_eq!(code_of(refused), "tags_owner_only");
     let stored = f.store.get_step(step).unwrap();
     assert_eq!(stored.state, "leased");
-    assert!(!stored
-        .payload_json
-        .as_deref()
-        .unwrap_or("")
-        .contains("tags"));
+    assert!(
+        !stored
+            .payload_json
+            .as_deref()
+            .unwrap_or("")
+            .contains("tags"),
+        "a refused submit stores no evidence"
+    );
+}
+
+fn clear_links(f: &F, id: &str) {
+    let mut record = f.store.get_record(id).unwrap();
+    record.links_json = "[]".into();
+    f.store.update_record(&record).unwrap();
+}
+
+fn pending_for<'a>(
+    f: &'a F,
+    id: &str,
+    pending: &'a [hboard_core::store::Approval],
+) -> &'a hboard_core::store::Approval {
+    pending
+        .iter()
+        .find(|item| {
+            f.store
+                .get_step(&item.step_id)
+                .is_ok_and(|step| step.record_id == id)
+        })
+        .unwrap_or_else(|| panic!("no gate for {id}"))
+}
+
+#[test]
+fn approval_refuses_the_second_captured_reciprocal() {
+    let f = fixture();
+    let left = publish_epic(&f, "Left", None);
+    let right = publish_epic(&f, "Right", None);
+    f.engine
+        .propose_record_change(&RecordChange {
+            record_id: left.clone(),
+            workflow: "roadmap-change".into(),
+            title: "Left linked".into(),
+            criterion: "accept Left linked".into(),
+            fields: None,
+            links: Some(json!([{"type": "related_to", "target": right}])),
+            restore_revision: None,
+            key: key("propose-left"),
+        })
+        .unwrap();
+    accept_challenger(&f, &left);
+    clear_links(&f, &left);
+    let pending = f.store.list_pending_approvals("default").unwrap();
+    let first = pending_for(&f, &left, &pending);
+    f.engine
+        .decide_approval(&first.id, "approve", None, &key("approve-left"))
+        .unwrap();
+    f.engine
+        .propose_record_change(&RecordChange {
+            record_id: right.clone(),
+            workflow: "roadmap-change".into(),
+            title: "Right linked".into(),
+            criterion: "accept Right linked".into(),
+            fields: None,
+            links: Some(json!([])),
+            restore_revision: None,
+            key: key("propose-right"),
+        })
+        .unwrap();
+    let mut right_row = f.store.get_record(&right).unwrap();
+    right_row.links_json = json!([{"type": "related_to", "target": left}]).to_string();
+    f.store.update_record(&right_row).unwrap();
+    accept_challenger(&f, &right);
+    clear_links(&f, &right);
+    let pending = f.store.list_pending_approvals("default").unwrap();
+    let second = pending_for(&f, &right, &pending);
+    let staged = f.store.staged_proposal(&second.id).unwrap().unwrap();
+    assert!(
+        staged.links.to_string().contains(&left),
+        "the captured revision carries the reverse the live row dropped"
+    );
+    let before = f.store.current_content(&right).unwrap();
+    let refused = f
+        .engine
+        .decide_approval(&second.id, "approve", None, &key("approve-right"));
+    assert_eq!(
+        code_of(refused.unwrap_err()),
+        "duplicate_link",
+        "the captured reverse is the link being published"
+    );
+    assert_eq!(
+        f.store.current_content(&right).unwrap(),
+        before,
+        "a refused approval publishes nothing"
+    );
+    assert_eq!(
+        f.store.get_record(&right).unwrap().links_json,
+        "[]",
+        "the live row stays without the reverse"
+    );
+}
+
+fn v02_grouped_fingerprint(idem: &str, links: &Value) -> String {
+    let request = json!([
+        "default",
+        idem,
+        "task",
+        "coding-task",
+        "Replay",
+        "[test] Replay",
+        Value::Null,
+        links,
+        Value::Null,
+        [],
+        "",
+    ]);
+    hex::encode(Sha256::digest(request.to_string().as_bytes()))
+}
+
+#[test]
+fn grouped_replay_accepts_the_v020_fingerprint() {
+    let f = fixture();
+    let links = json!([{"type": "related_to", "new": {"title": "Child"}}]);
+    let idem = "legacy-fingerprint";
+    let fingerprint = v02_grouped_fingerprint(idem, &links);
+    f.store
+        .append_event(&Event {
+            seq: 0,
+            at: "2020-01-01T00:00:00Z".into(),
+            project: "default".into(),
+            record_id: None,
+            step_id: None,
+            session_id: None,
+            kind: "file".into(),
+            idempotency_key: Some(idem.into()),
+            result_json: Some(
+                json!({
+                    "record_id": "default#legacy",
+                    "created": ["default#child"],
+                    "request_hash": fingerprint,
+                })
+                .to_string(),
+            ),
+        })
+        .unwrap();
+    let replay = task_file(&f, "Replay", Some(links), idem).unwrap();
+    assert_eq!(
+        replay.json_field("record_id").as_str(),
+        Some("default#legacy"),
+        "a 0.2.0 grouped fingerprint still replays"
+    );
+    assert_eq!(record_count(&f), 0, "replay writes no record");
+}
+
+async fn serve(f: F) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let engine = Arc::new(f.engine);
+    let shared: hboard_core::engine::clock::SharedClock = Arc::<FakeClock>::clone(&f.clock);
+    let mut state = ApiState::single(Arc::clone(&engine), shared, "secret".into());
+    state.own_addr = addr.to_string();
+    let state = Arc::new(state);
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+    addr
+}
+
+fn task_body(title: &str, links: Option<Value>) -> Value {
+    let mut body = json!({
+        "kind": "task",
+        "workflow": "coding-task",
+        "title": title,
+        "criterion": format!("[test] {title}"),
+    });
+    if let Some(links) = links {
+        body.as_object_mut().unwrap().insert("links".into(), links);
+    }
+    body
+}
+
+async fn post_record(addr: &str, idem: &str, body: &Value) -> (u16, Value) {
+    let base = format!("http://{addr}");
+    let response = reqwest::Client::new()
+        .post(format!("{base}/v1/records"))
+        .header("Cookie", "hboard_ui=secret")
+        .header("Origin", &base)
+        .header("Idempotency-Key", idem)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let payload = response.json().await.unwrap();
+    (status, payload)
+}
+
+#[tokio::test]
+async fn http_idempotency_key_does_not_cross_plain_and_grouped_creates() {
+    let idem = key("http");
+    let addr = serve(fixture()).await;
+    let (status, body) = post_record(&addr.to_string(), &idem, &task_body("Plain", None)).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = post_record(
+        &addr.to_string(),
+        &idem,
+        &task_body(
+            "Grouped",
+            Some(json!([{"type": "related_to", "new": {"title": "Child"}}])),
+        ),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body.json_field("error").json_field("code"),
+        "idempotency_conflict"
+    );
+
+    let idem = key("http");
+    let addr = serve(fixture()).await;
+    let (status, body) = post_record(
+        &addr.to_string(),
+        &idem,
+        &task_body(
+            "Grouped",
+            Some(json!([{"type": "related_to", "new": {"title": "Child"}}])),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let created = body.json_field("result").json_field("created");
+    let (status, body) = post_record(&addr.to_string(), &idem, &task_body("Plain", None)).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body.json_field("error").json_field("code"),
+        "idempotency_conflict"
+    );
+    assert!(
+        created.as_array().is_some_and(|items| items.len() == 1),
+        "the grouped create had already written its child"
+    );
+}
+
+fn verifying_board() -> BoardConfig {
+    let mut board = BoardConfig::load(&examples()).unwrap();
+    board.domains = hboard_core::config::domains::DomainsFile::default();
+    board.resources.resources.insert(
+        "bench".into(),
+        ResourceDef {
+            capacity: 1,
+            lease_minutes: 30,
+        },
+    );
+    for workflow in &mut board.workflows {
+        if workflow.name != "coding-task" {
+            continue;
+        }
+        for entry in &mut workflow.flow {
+            if let FlowEntry::Step(step) = entry {
+                if step.step == "builder.implement" {
+                    step.uses = Some(json!(["bench"]));
+                }
+            }
+        }
+    }
+    board
+}
+
+#[test]
+fn verifying_same_family_claim_acquires_no_resource_lease() {
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let clock = Arc::new(FakeClock::new(NOW));
+    let engine = Engine::new(
+        Arc::<SqliteStore>::clone(&store),
+        Arc::<FakeClock>::clone(&clock),
+        EngineConfig {
+            board: verifying_board(),
+            project: "default".into(),
+            ..EngineConfig::default()
+        },
+    );
+    for (id, role, token) in [
+        ("b-lap", "builder", "b-tok"),
+        ("r-lap", "reviewer", "r-tok"),
+    ] {
+        store
+            .create_agent(&Agent {
+                id: id.into(),
+                role: role.into(),
+                machine: "laptop".into(),
+                token_hash: hash_token(token),
+                last_seen_at: None,
+                project: String::new(),
+                created_at: None,
+                revoked_at: None,
+                memberships: None,
+            })
+            .unwrap();
+        store.set_agent_domains(id, &["default".into()]).unwrap();
+    }
+    let f = F {
+        engine,
+        store,
+        clock,
+    };
+    let filed = task_file(&f, "Verifying", None, &key("task")).unwrap();
+    let id = filed.json_field("record_id").as_str().unwrap();
+    let step = filed.json_field("step_id").as_str().unwrap();
+    let builder = join(&f, "b-tok", "claude-sonnet", "builder", "implementation");
+    f.engine
+        .claim_next(&builder, Some(id), &key("claim-b"))
+        .unwrap();
+    f.engine
+        .submit(&builder, step, "abc123", EV_OK, &key("submit"))
+        .unwrap();
+    let before = f.store.list_resource_leases("bench").unwrap();
+    let reviewer = join(&f, "r-tok", "claude-opus", "reviewer", "implementation");
+    let refused = f
+        .engine
+        .claim_next(&reviewer, Some(id), &key("claim-r"))
+        .unwrap_err();
+    assert_eq!(code_of(refused), "same_family");
+    let after = f.store.list_resource_leases("bench").unwrap();
+    assert_eq!(after.len(), before.len(), "verifying claim left {after:?}");
 }
