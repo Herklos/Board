@@ -1,5 +1,5 @@
 class: executor
-description: "Implements approved work and reports test evidence."
+description: "Implements one approved task in its own worktree, proves it with the project's check, and submits the exact commit."
 skill: build
 tools: [read, write, shell]
 reads: [spec_row, task, vision, decision, persona, design, experience]

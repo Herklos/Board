@@ -68,6 +68,12 @@ first activated domain becomes the default. Otherwise the default stays.
 
 The command ends with `restart required: hboard restart`.
 
+## Code domain content
+
+The code-domain skills `plan`, `build`, and `verify` are the longer prompts under `templates/code/skills/`. They are not the short text in `examples/hboard/skills/`. Product, growth, security, and ops still match `examples/hboard/`.
+
+Owner recipes for keeping a role running without a person live in `docs/ROLE_OPERATION.md`. The code skills do not repeat them. The project README was left unchanged; it still points at `.hboard/skills/plan`, `.hboard/skills/build`, and `.hboard/skills/verify`, which activation copies from this template.
+
 ## Remove
 
 `hboard domain remove NAME` deletes that domain's catalogue entry.
