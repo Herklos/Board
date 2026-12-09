@@ -7,6 +7,7 @@
 
 use hboard_core::store::{Record, Store as _};
 use hboard_sqlite::SqliteStore;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -78,15 +79,17 @@ fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) {
 fn daemon(home: &Path, project: &Path, db: &Path, board: Option<&str>, library: Option<&Path>) {
     let mut text = String::from("listen: 127.0.0.1:9\n");
     if let Some(library) = library {
-        text.push_str(&format!("roles_library: {}\n", library.display()));
+        writeln!(text, "roles_library: {}", library.display()).unwrap();
     }
-    text.push_str(&format!(
+    write!(
+        text,
         "projects:\n  - name: named\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
         project.display(),
         db.display()
-    ));
+    )
+    .unwrap();
     if let Some(board) = board {
-        text.push_str(&format!("    config_dir: {board}\n"));
+        writeln!(text, "    config_dir: {board}").unwrap();
     }
     std::fs::create_dir_all(home.join(".hboard")).unwrap();
     std::fs::write(home.join(".hboard/daemon.yaml"), text).unwrap();
@@ -140,7 +143,13 @@ fn multi_init_restores_preexisting_tree() {
     let reply = hboard(
         &home,
         &project,
-        &["init", "--domain", "code,product", "--param", "check=cargo test"],
+        &[
+            "init",
+            "--domain",
+            "code,product",
+            "--param",
+            "check=cargo test",
+        ],
     );
     assert!(!reply.status.success(), "{}", out(&reply.stdout));
     assert_eq!(paths(&board), before, "{}", out(&reply.stderr));
@@ -176,7 +185,12 @@ fn custom_directory_and_list_see_the_activation() {
         &home,
         &home,
         &[
-            "domain", "add", "product", "--all-roles", "--project", "named",
+            "domain",
+            "add",
+            "product",
+            "--all-roles",
+            "--project",
+            "named",
         ],
     );
     assert!(added.status.success(), "{}", out(&added.stderr));
@@ -227,7 +241,10 @@ fn remove_preserves_database_bytes_and_mode() {
     assert!(!removed.status.success(), "{}", out(&removed.stdout));
     assert!(out(&removed.stderr).contains("rec-own"));
     assert_eq!(std::fs::read(&db).unwrap(), before);
-    assert_eq!(std::fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o644);
+    assert_eq!(
+        std::fs::metadata(&db).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
 }
 
 #[test]
@@ -264,7 +281,10 @@ fn workflow_name_collision_keeps_the_other_file() {
     assert!(added.status.success(), "{}", out(&added.stderr));
     assert!(stdout.contains("workflow coding-task already present"));
     assert!(stdout.contains("alternate.yaml"));
-    assert_eq!(std::fs::read(folder.join("alternate.yaml")).unwrap(), before);
+    assert_eq!(
+        std::fs::read(folder.join("alternate.yaml")).unwrap(),
+        before
+    );
     assert!(!folder.join("coding-task.yaml").exists());
 }
 
@@ -312,11 +332,7 @@ fn no_roles_still_attaches_the_team_for_existing_roles() {
     assert!(removed.status.success(), "{}", out(&removed.stderr));
     std::fs::remove_file(board.join("teams.yaml")).unwrap();
     std::fs::remove_file(board.join("workflows/product-change.yaml")).unwrap();
-    let added = hboard(
-        &home,
-        &project,
-        &["domain", "add", "product", "--no-roles"],
-    );
+    let added = hboard(&home, &project, &["domain", "add", "product", "--no-roles"]);
     assert!(added.status.success(), "{}", out(&added.stderr));
     assert!(board.join("workflows/product-change.yaml").is_file());
     assert!(board.join("teams.yaml").is_file());
@@ -340,7 +356,13 @@ fn enroll_uses_the_roles_library() {
         "roles:\n  local:\n    use: local\n",
     )
     .unwrap();
-    daemon(&home, &project, &home.join("board.db"), None, Some(&library));
+    daemon(
+        &home,
+        &project,
+        &home.join("board.db"),
+        None,
+        Some(&library),
+    );
     let validation = hboard(&home, &project, &["validate"]);
     assert!(validation.status.success(), "{}", out(&validation.stderr));
     let enrolled = hboard(
@@ -348,7 +370,11 @@ fn enroll_uses_the_roles_library() {
         &project,
         &["enroll", "local", "--machine", "test-origin"],
     );
-    assert!(!out(&enrolled.stderr).contains("E-CFG-048"), "{}", out(&enrolled.stderr));
+    assert!(
+        !out(&enrolled.stderr).contains("E-CFG-048"),
+        "{}",
+        out(&enrolled.stderr)
+    );
 }
 
 #[test]
@@ -368,7 +394,14 @@ fn first_step_independence_skips_only_that_workflow() {
     let added = hboard(
         &home,
         &project,
-        &["domain", "add", "code", "--all-roles", "--param", "check=cargo test"],
+        &[
+            "domain",
+            "add",
+            "code",
+            "--all-roles",
+            "--param",
+            "check=cargo test",
+        ],
     );
     assert!(added.status.success(), "{}", out(&added.stderr));
     assert!(out(&added.stdout).contains("workflow not added: coding-task"));
