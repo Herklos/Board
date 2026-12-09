@@ -2453,3 +2453,15 @@ Filing a new product document may still include `tags`, because that key
 selects decisions. A role token that sends `tags` while revising an existing
 record receives `tags_role_denied` and writes nothing. This lot does not add
 a grant for that field.
+
+## DN-401 — Domain template writes do not follow the last path component
+
+A domain activation or removal writes `domains.yaml`, role, team, workflow,
+and skill files by creating a temporary file in the same directory, syncing
+it, and renaming it onto the target. The last component is opened with
+`O_NOFOLLOW`. A symlink already at that path is an error and is not followed.
+Rollback of a regular file uses the same replace.
+
+This is not `openat` for every parent. A parent directory that becomes a
+symlink after its path was resolved can still redirect the write. That race
+stays a known limit for 0.3.0.

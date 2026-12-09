@@ -91,11 +91,11 @@ pub fn write_minimal(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let roles = dir.join("roles.yaml");
     if !roles.exists() {
-        std::fs::write(&roles, "roles: {}\n")?;
+        atomic_write(&roles, b"roles: {}\n")?;
     }
     let teams = dir.join("teams.yaml");
     if !teams.exists() {
-        std::fs::write(&teams, "teams: {}\n")?;
+        atomic_write(&teams, b"teams: {}\n")?;
     }
     Ok(())
 }
@@ -1376,6 +1376,20 @@ fn render_yaml(value: &serde_yaml::Value) -> Result<String, String> {
     Ok(text)
 }
 
+fn validate_board(board: &Path, library: Option<&Path>) -> Result<(), String> {
+    let cfg = BoardConfig::load_with_library(board, library)?;
+    let problems = validate(&cfg);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems
+            .iter()
+            .map(|problem| format!("{}:{}: {}", problem.file, problem.line, problem.message))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+}
+
 fn apply_writes(
     board: &Path,
     library: Option<&Path>,
@@ -1417,25 +1431,22 @@ fn apply_writes(
                 Err(error) => return Err(error.to_string()),
             };
             backups.push((path.clone(), previous));
-            atomic_write(path, bytes).map_err(|error| error.to_string())?;
+            if let Err(error) = atomic_write(path, bytes) {
+                let validation = validate_board(board, library).err();
+                let write_error = error.to_string();
+                return Err(match validation {
+                    Some(problem) => format!("{write_error}\n{problem}"),
+                    None => write_error,
+                });
+            }
         }
-        let cfg = BoardConfig::load_with_library(board, library)?;
-        let problems = validate(&cfg);
-        if problems.is_empty() {
-            Ok(())
-        } else {
-            Err(problems
-                .iter()
-                .map(|problem| format!("{}:{}: {}", problem.file, problem.line, problem.message))
-                .collect::<Vec<_>>()
-                .join("\n"))
-        }
+        validate_board(board, library)
     })();
     if result.is_err() {
         for (path, previous) in backups.iter().rev() {
             match previous {
                 Prior::Bytes(bytes) => {
-                    let _ = std::fs::write(path, bytes);
+                    let _ = atomic_write(path, bytes);
                 }
                 Prior::Link(target) => {
                     let _ = std::fs::remove_file(path);
@@ -1461,22 +1472,108 @@ fn apply_writes(
     result
 }
 
+#[cfg(test)]
+fn run_write_hook(slot: &std::sync::Mutex<Option<Box<dyn Fn() + Send>>>) {
+    let hook = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+static BEFORE_REPLACE: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+static AFTER_TEMP: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
+
+fn before_replace() {
+    #[cfg(test)]
+    run_write_hook(&BEFORE_REPLACE);
+}
+
+fn after_temp() {
+    #[cfg(test)]
+    run_write_hook(&AFTER_TEMP);
+}
+
+fn refuse_symlink(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(std::io::Error::other(format!(
+                "refusing to follow symlink {}",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    #[cfg(unix)]
+    {
+        match rustix::fs::open(
+            path,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        ) {
+            Ok(_file) => Ok(()),
+            Err(errno) if errno == rustix::io::Errno::NOENT => Ok(()),
+            Err(errno) if errno == rustix::io::Errno::LOOP => Err(std::io::Error::other(format!(
+                "refusing to follow symlink {}",
+                path.display()
+            ))),
+            Err(errno) => Err(std::io::Error::from(errno)),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(())
+    }
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(
-        ".{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("write")
-    ));
-    {
-        let mut file = std::fs::File::create(&tmp)?;
+    refuse_symlink(path)?;
+    before_replace();
+    refuse_symlink(path)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("write");
+    let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o644)
+                    .open(&tmp)?
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp)?
+            }
+        };
         file.write_all(bytes)?;
         file.sync_all()?;
+        after_temp();
+        refuse_symlink(path)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    result
 }
 
 fn unused_assets(
@@ -1824,6 +1921,109 @@ mod tests {
             .unwrap();
         assert_eq!(check, "echo {{literal}}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn symlink_writes_are_refused_and_the_temp_file_is_removed() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        let board = project.join(".hboard");
+        std::fs::create_dir_all(&board).unwrap();
+        let target = board.join("roles-target.yaml");
+        std::fs::write(&target, "roles: {}\n").unwrap();
+        std::os::unix::fs::symlink("roles-target.yaml", board.join("roles.yaml")).unwrap();
+        let err = activate(
+            &project,
+            &Activation {
+                domain: "product".into(),
+                roles: RoleSelection::All,
+                params: BTreeMap::new(),
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("refusing to follow symlink"), "{err}");
+        assert!(board
+            .join("roles.yaml")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        let planted = root.join("planted");
+        let planted_board = planted.join(".hboard");
+        std::fs::create_dir_all(&planted_board).unwrap();
+        let roles = planted_board.join("roles.yaml");
+        std::fs::write(&roles, "roles: {}\n").unwrap();
+        *BEFORE_REPLACE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new({
+            let roles = roles.clone();
+            let target = planted_board.join("elsewhere.yaml");
+            move || {
+                std::fs::write(&target, "roles: {}\n").unwrap();
+                std::fs::remove_file(&roles).unwrap();
+                std::os::unix::fs::symlink("elsewhere.yaml", &roles).unwrap();
+            }
+        }));
+        let err = activate(
+            &planted,
+            &Activation {
+                domain: "product".into(),
+                roles: RoleSelection::All,
+                params: BTreeMap::new(),
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("refusing to follow symlink"), "{err}");
+        assert!(roles.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(
+            temp_names(&planted_board).is_empty(),
+            "{:?}",
+            temp_names(&planted_board)
+        );
+
+        let timed = root.join("timed");
+        let timed_board = timed.join(".hboard");
+        std::fs::create_dir_all(&timed_board).unwrap();
+        let roles = timed_board.join("roles.yaml");
+        std::fs::write(&roles, "roles: {}\n").unwrap();
+        *AFTER_TEMP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new({
+            let roles = roles.clone();
+            let target = timed_board.join("elsewhere.yaml");
+            move || {
+                std::fs::write(&target, "roles: {}\n").unwrap();
+                std::fs::remove_file(&roles).unwrap();
+                std::os::unix::fs::symlink("elsewhere.yaml", &roles).unwrap();
+            }
+        }));
+        let err = activate(
+            &timed,
+            &Activation {
+                domain: "product".into(),
+                roles: RoleSelection::All,
+                params: BTreeMap::new(),
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("refusing to follow symlink"), "{err}");
+        assert!(
+            temp_names(&timed_board).is_empty(),
+            "{:?}",
+            temp_names(&timed_board)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn temp_names(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp"))
+            .collect()
     }
 
     fn tree_bytes(root: &Path) -> BTreeMap<String, Vec<u8>> {

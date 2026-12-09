@@ -73,4 +73,17 @@ The command ends with `restart required: hboard restart`.
 `hboard domain remove NAME` deletes that domain's catalogue entry.
 It does not delete roles, skills, or workflows. It lists the ones no remaining
 activated domain uses. It refuses while an open record belongs to the domain,
-and prints up to 20 record ids.
+and prints up to 20 record ids. The open-record read happens inside that edit,
+after the catalogue is updated in memory and before `domains.yaml` is written.
+
+## Known limits
+
+Config writes (`domains.yaml`, `roles.yaml`, `teams.yaml`, workflows, skills,
+and a rollback that restores a regular file) create a temporary file in the
+same directory, sync it, and rename it onto the target. The last path
+component is opened with `O_NOFOLLOW`. An existing symlink at the target is
+refused and is not followed.
+
+Replacing the target is not `openat` over every parent directory. A symlink
+swap of a parent directory, after the directory has been opened by name, is
+still a race. That limit is accepted for 0.3.0.
