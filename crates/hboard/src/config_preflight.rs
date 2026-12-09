@@ -23,9 +23,17 @@ pub(super) fn check(
         };
         let repo = Path::new(&project.repo_path);
         check_directory(repo, false).map_err(|e| error("repo_path", &project.repo_path, e))?;
-        if from_daemon_dir || Path::new(&project.db_path).is_absolute() {
-            check_database(Path::new(&project.db_path))
-                .map_err(|e| error("db_path", &project.db_path, e))?;
+        let database = Path::new(&project.db_path);
+        // Whether the path names a file does not depend on the directory it is opened from.
+        if database.file_name().is_none() || database.parent().is_none() {
+            return Err(error(
+                "db_path",
+                &project.db_path,
+                io::Error::other("expected a database file path"),
+            ));
+        }
+        if from_daemon_dir || database.is_absolute() {
+            check_database(database).map_err(|e| error("db_path", &project.db_path, e))?;
         }
     }
     Ok(())

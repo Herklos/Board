@@ -561,8 +561,10 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
     }
     let home = home_dir();
     let cfg = hboard::up::load_probe_config(&home)?;
-    config_preflight::check(&cfg, &daemon_projects(&cfg), true)?;
+    // A daemon that is already running opened its own relative paths from its own directory.
+    config_preflight::check(&cfg, &daemon_projects(&cfg), false)?;
     if foreground {
+        config_preflight::check(&cfg, &daemon_projects(&cfg), true)?;
         let (tx, rx) = tokio::sync::oneshot::channel::<String>();
         let task =
             tokio::spawn(
@@ -650,6 +652,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
             return Ok(3);
         }
     }
+    config_preflight::check(&cfg, &daemon_projects(&cfg), true)?;
     match start_background(&home).await? {
         Started::Failed(code) => Ok(code),
         Started::Running {
@@ -1651,7 +1654,7 @@ fn activation_matches_validate(
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
     {
         let cfg = config::DaemonConfig::load(&daemon_path)?;
-        config_preflight::check(&cfg, &daemon_projects(&cfg), true)?;
+        config_preflight::check(&cfg, &daemon_projects(&cfg), false)?;
         let text = std::fs::read_to_string(&daemon_path).unwrap_or_default();
         let routing = config::routing::validate_routing(
             &daemon_path.display().to_string(),
@@ -1681,7 +1684,9 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
     };
     let dir = hboard_dir();
     let configured = daemon.as_ref().is_ok_and(|cfg| !cfg.projects.is_empty());
-    if !dir.try_exists()? && !configured {
+    // With projects configured the caller's `.hboard` is never read, not even its existence.
+    let dir_exists = !configured && dir.try_exists()?;
+    if !dir_exists && !configured {
         if let Some(error) = daemon_err
             .as_ref()
             .filter(|error| error.contains("E-CFG-081"))
@@ -1697,11 +1702,7 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
     let dirs = validation_boards(
         // The daemon never reads the caller's `.hboard` once projects are configured, so a
         // stale one beside valid project boards is not an error.
-        if dir.try_exists()? && !configured {
-            vec![dir]
-        } else {
-            Vec::new()
-        },
+        if dir_exists { vec![dir] } else { Vec::new() },
         daemon.as_ref().ok(),
     )?;
     let mut seen = std::collections::HashSet::new();
@@ -1726,7 +1727,7 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
     );
     if project_ok && daemon_err.is_none() && routing.is_empty() {
         stdout_println(format_args!("OK"));
-        if board_has_no_domain() {
+        if !configured && board_has_no_domain() {
             eprintln!("no domain is activated; run hboard domain add");
         }
         stdout_println(format_args!(

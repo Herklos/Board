@@ -2549,7 +2549,7 @@ the check is a known limit. A new file is created mode `0666` and the kernel app
 some files are renamed leaves those files; the domains file and the teams file
 are written last. There is no on-disk journal. An implicit `default` project with no configured projects reports only the count of open records on a refused removal, not their ids. An explicit project reports at most 20 ids. The open-record read is taken under the board lock after the temporary file is synced and before rename. A commit in that few-millisecond window can still be removed with the domain; that is accepted for a local owner. A SQL prepare failure on the open-record read is an error, except a missing table, which means no records.
 
-The editor lock file `.editor.lock` is removed when the call that created it undoes its edit; ownership comes from an exclusive create, so a file a peer made is never removed, and the lock is
+The editor lock file `.editor.lock` is removed when the call that created it undoes its edit; ownership comes from an exclusive create of the lock file itself, so a lock file a peer made is never removed, even when this call also created the board directory (that directory then stays if it is not empty), and the lock is
 re-checked by inode after `flock`; a failure to open it removes the directories this call made.
 A write or removal is refused unless its path is the board plus plain components, so `..` never
 reaches outside, and a board spelled through an alias of the project root is walked from the
@@ -2559,8 +2559,12 @@ names it. A write that fails before its rename is not rolled back, so a file ano
 created meanwhile is left alone. Activation, `hboard validate` and startup choose a project's
 board with one function; a project that names `config_dir` is checked at that board only.
 Activation checks the board it edits and each configured project's board, never the caller's
-unused `.hboard`. `hboard validate` checks the caller's `.hboard` only when no project is
-configured, and skips a relative `db_path`, which it cannot resolve the way the daemon will.
+unused `.hboard`. With projects configured, `hboard validate` does not read the caller's `.hboard`, not even its
+existence, and does not print the no-domain warning from it; with none configured it validates the
+implicit default board in the caller's directory. A relative `db_path` is checked on the
+filesystem only by a command that is about to start a daemon from its own directory (`up`
+starting one, `daemon`, `daemon --check`); `validate`, activation, and `up` attaching to a running
+daemon check only that the path names a file.
 `hboard init --port` over an existing daemon.yaml is refused before anything is written.
 A relative `db_path` keeps its 0.2.1 meaning: it is opened from the working directory of
 whoever opens it. `hboard domain remove` therefore refuses a relative `db_path` and asks for an

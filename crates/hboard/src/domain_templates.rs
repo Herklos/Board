@@ -2112,9 +2112,7 @@ impl Drop for BoardLock {
         // A lock file this guard's board creation made is removed while the lock is
         // still held, then unlocked. Another process that opened the old file waits on
         // the same inode, and `lock_board` re-checks the inode after it locks.
-        if self.cleanup.get()
-            && (self.lock_file_created || self.created.iter().any(|path| path == &self.board))
-        {
+        if self.cleanup.get() && self.lock_file_created {
             let _ = std::fs::remove_file(self.board.join(".editor.lock"));
         }
         if let Some(file) = self.file.take() {

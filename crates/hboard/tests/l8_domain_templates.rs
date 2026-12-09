@@ -978,3 +978,60 @@ fn init_with_a_port_over_an_existing_daemon_changes_nothing() {
         b"listen: 127.0.0.1:9\nprojects: []\n"
     );
 }
+
+fn run_in(home: &Path, dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(args)
+        .env("HOME", home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn validate_never_touches_an_unused_cwd_board_when_a_project_is_configured() {
+    let scratch = Scratch::new("loopcwd");
+    let home = scratch.project("home");
+    let project = scratch.project("project");
+    let other = scratch.project("other");
+    let init = run_in(&home, &project, &["init"]);
+    assert!(init.status.success(), "{}", text(&init.stderr));
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:9\nprojects:\n  - name: demo\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            project.display(),
+            project.join("board.db").display()
+        ),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(".hboard", other.join(".hboard")).unwrap();
+    let validation = run_in(&home, &other, &["validate"]);
+    assert!(
+        validation.status.success(),
+        "{} {}",
+        text(&validation.stdout),
+        text(&validation.stderr)
+    );
+}
+
+#[test]
+fn validate_rejects_an_empty_db_path_from_every_directory() {
+    let scratch = Scratch::new("emptydb");
+    let home = scratch.project("home");
+    let project = scratch.project("project");
+    std::fs::create_dir_all(project.join(".hboard")).unwrap();
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:9\nprojects:\n  - name: demo\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: \"\"\n",
+            project.display()
+        ),
+    )
+    .unwrap();
+    let validation = run_in(&home, &project, &["validate"]);
+    assert!(!validation.status.success(), "{}", text(&validation.stdout));
+}
