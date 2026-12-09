@@ -44,6 +44,39 @@ const TEMPLATE_DOCS: &[(&str, &str)] = &[
     ),
 ];
 
+const ROLE_DOCS: &[(&str, &str, &str)] = &[
+    (
+        "code",
+        "reviewer",
+        include_str!("../../../../templates/code/roles/reviewer.yaml"),
+    ),
+    (
+        "growth",
+        "challenger",
+        include_str!("../../../../templates/growth/roles/challenger.yaml"),
+    ),
+    (
+        "ops",
+        "challenger",
+        include_str!("../../../../templates/ops/roles/challenger.yaml"),
+    ),
+    (
+        "product",
+        "critic",
+        include_str!("../../../../templates/product/roles/critic.yaml"),
+    ),
+    (
+        "security",
+        "challenger",
+        include_str!("../../../../templates/security/roles/challenger.yaml"),
+    ),
+    (
+        "security",
+        "reviewer",
+        include_str!("../../../../templates/security/roles/reviewer.yaml"),
+    ),
+];
+
 const WORKFLOW_DOCS: &[(&str, &str, &str)] = &[
     (
         "code",
@@ -166,9 +199,20 @@ pub(super) async fn deactivate(
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<BTreeMap<String, String>>,
-    body: Result<Json<Value>, JsonRejection>,
+    body: axum::body::Bytes,
 ) -> Response {
-    mutate(&state, peer, &headers, &query, &id, body, false)
+    let parsed = if body.is_empty() {
+        Ok(Json(Value::Object(serde_json::Map::new())))
+    } else {
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(value) => Ok(Json(value)),
+            Err(_redacted) => Err(()),
+        }
+    };
+    let Ok(parsed) = parsed else {
+        return error(StatusCode::BAD_REQUEST, "invalid_json");
+    };
+    mutate(&state, peer, &headers, &query, &id, Ok(parsed), false)
 }
 
 fn mutate(
@@ -194,11 +238,6 @@ fn mutate(
     };
     let body = match body {
         Ok(Json(body)) => body,
-        Err(rejection)
-            if !activating && rejection.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE =>
-        {
-            Value::Object(serde_json::Map::new())
-        }
         Err(rejection) => return error(rejection.status(), "invalid_json"),
     };
     let Some(dir) = state.settings_paths.data_dir() else {
@@ -218,7 +257,18 @@ fn mutate(
         if let Err(response) = precheck(state, project, id, &body, activating) {
             return *response;
         }
-        if !activating && !domain_activated(&board, id) {
+        if activating {
+            let request = match request_of(id, &body) {
+                Ok(request) => request,
+                Err(response) => return *response,
+            };
+            if let Err(failure) = activation_payload(state, project, &request) {
+                return match failure {
+                    Fail::Http(response) => *response,
+                    Fail::Store => page_store_error(),
+                };
+            }
+        } else if !domain_activated(&board, id) {
             return error(StatusCode::NOT_FOUND, "not_activated");
         }
     }
@@ -594,8 +644,26 @@ fn installed_roles(board: &Path, library: Option<&Path>) -> BTreeSet<String> {
         .map_or_default(|cfg| cfg.roles.roles.keys().cloned().collect())
 }
 
+fn suggested_check(repo: &Path) -> Option<&'static str> {
+    for (file, command) in [
+        ("Cargo.toml", "cargo test"),
+        ("package.json", "npm test"),
+        ("pyproject.toml", "pytest"),
+        ("go.mod", "go test ./..."),
+    ] {
+        let path = repo.join(file);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_file() && !meta.file_type().is_symlink() {
+            return Some(command);
+        }
+    }
+    None
+}
+
 fn parameters_of(doc: Option<&Value>, repo: &Path) -> Vec<Value> {
-    let suggested = crate::domain_templates::detect_check(repo);
+    let suggested = suggested_check(repo);
     let Some(params) = doc
         .and_then(|value| value.get("parameters"))
         .and_then(Value::as_array)
@@ -845,18 +913,7 @@ fn mapped(err: &str) -> Response {
         _ => StatusCode::UNPROCESSABLE_ENTITY,
     };
     if code == "domain_in_use" {
-        let shown = err.split(':').next_back().unwrap_or("").trim();
-        let ids: Vec<&str> = shown
-            .split(',')
-            .map(str::trim)
-            .filter(|id| !id.is_empty() && !id.contains('/') && !id.contains('\\'))
-            .take(20)
-            .collect();
-        return (
-            status,
-            Json(json!({"ok": false, "error": {"code": code, "open_records": ids, "count": ids.len()}})),
-        )
-            .into_response();
+        return (status, Json(json!({"ok": false, "error": {"code": code}}))).into_response();
     }
     error(status, code)
 }
@@ -938,7 +995,7 @@ fn kept_paths(repo: &Path, board: &Path, unused: &[String]) -> Vec<Value> {
     }
     paths
         .into_iter()
-        .map(|path| json!({"path": path, "reason": "unused by remaining domains"}))
+        .map(|path| json!({"path": path, "reason": "unused, left on disk"}))
         .collect()
 }
 
@@ -1005,8 +1062,26 @@ impl PrivateDir {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_nanos())
         ));
-        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
-        restrict(&path);
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .map_err(|error| error.to_string())?
+                .permissions()
+                .mode()
+                & 0o777;
+            if mode != 0o700 {
+                let _ = std::fs::remove_dir(&path);
+                return Err("temp directory mode".into());
+            }
+        }
         Ok(Self(path))
     }
 }
@@ -1184,14 +1259,40 @@ fn yaml_string(bytes: Option<&[u8]>, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
+fn role_dependency(template: &str, role: &str) -> Option<&'static str> {
+    let text = ROLE_DOCS
+        .iter()
+        .find(|(owner, name, _)| *owner == template && *name == role)
+        .map(|(_, _, text)| *text)?;
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("independent_of:") else {
+            continue;
+        };
+        let value = rest.trim().trim_matches('"');
+        if !value.is_empty() && value != "null" {
+            return Some(value);
+        }
+    }
+    None
+}
+
 fn absent_roles(template: &str, workflow: &str, present: &BTreeSet<String>) -> Vec<String> {
-    WORKFLOW_DOCS
+    let mut missing = Vec::new();
+    let required = WORKFLOW_DOCS
         .iter()
         .find(|(owner, id, _)| *owner == template && *id == workflow)
-        .map_or_default(|(_, _, text)| step_roles(text))
-        .into_iter()
-        .filter(|role| !present.contains(role))
-        .collect()
+        .map_or_default(|(_, _, text)| step_roles(text));
+    for role in required {
+        if !present.contains(&role) && !missing.iter().any(|known| known == &role) {
+            missing.push(role.clone());
+        }
+        if let Some(dependency) = role_dependency(template, &role) {
+            if !present.contains(dependency) && !missing.iter().any(|known| known == dependency) {
+                missing.push(dependency.to_owned());
+            }
+        }
+    }
+    missing
 }
 
 fn conflict_path(repo: &Path, board: &Path, text: &str) -> String {

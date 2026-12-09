@@ -15,6 +15,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 - Stage a domain-template edit only after its idempotency key is recorded, and keep paths in conflicts inside the project.
 - Refuse to deactivate a domain when an open record appears before the config write.
 - Require an explicit project and refuse a symlinked config tree without rewriting the tree when a request is refused.
+- Validate an activation before creating the settings database, and ignore symlinked manifests when suggesting a check command.
 - Add a favicon and Apple touch icon using the sidebar logo.
 
 ## [0.1.0] - 2026-12-07
