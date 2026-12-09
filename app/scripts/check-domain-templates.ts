@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from '../.exact/node_modules/playwright-core/index.mjs';
 import { nextTemplateKey } from '../ui/templates';
@@ -44,13 +44,13 @@ function plan(body: { roles?: string | string[] }) {
   };
 }
 
-let mode: 'ok' | 'forbidden' | 'in-use' = 'ok';
+let mode: 'ok' | 'forbidden' | 'in-use' | 'conflict' | 'role' | 'offline' = 'ok';
 const seenKeys: string[] = [];
 const previews: { roles?: string | string[] }[] = [];
 const hits: string[] = [];
 let lastStatus = 0;
 
-function installRoutes(page: { route: (pattern: string, handler: (route: { request: () => { method: () => string; url: () => string; postDataJSON: () => { roles?: string | string[] }; headers: () => Record<string, string> }; fulfill: (init: object) => Promise<void> }) => Promise<void>) => Promise<void> }) {
+function installRoutes(page: { route: (pattern: string, handler: (route: { request: () => { method: () => string; url: () => string; postDataJSON: () => { roles?: string | string[] }; headers: () => Record<string, string> }; fulfill: (init: object) => Promise<void>; abort: (errorCode?: string) => Promise<void> }) => Promise<void>) => Promise<void> }) {
   return page.route('**/v1/domain-templates**', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -71,6 +71,18 @@ function installRoutes(page: { route: (pattern: string, handler: (route: { reque
       lastStatus = mode === 'forbidden' ? 403 : 200;
       if (mode === 'forbidden') {
         await route.fulfill({ status: 403, json: { ok: false, error: { code: 'local_owner_required' } } });
+        return;
+      }
+      if (mode === 'conflict') {
+        await route.fulfill({ status: 409, json: { ok: false, error: { code: 'idempotency_conflict' } } });
+        return;
+      }
+      if (mode === 'role') {
+        await route.fulfill({ status: 422, json: { ok: false, error: { code: 'unknown_role' } } });
+        return;
+      }
+      if (mode === 'offline') {
+        await route.abort('failed');
         return;
       }
       await route.fulfill({ json: {
@@ -231,6 +243,62 @@ await withWorld('domain-templates', async world => {
     assert.match(await page.getByTestId('template-record-rec-open-1').getAttribute('href') ?? '', /\/board\/rec-open-1\?project=default$/);
     await page.getByText('1 more open records are not listed.').waitFor();
     mode = 'ok';
+    await page.route('**/v1/status', async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      if (Array.isArray(body.projects) && !body.projects.some((item: { name?: string }) => item.name === 'beta')) {
+        body.projects.push({ name: 'beta' });
+      }
+      await route.fulfill({ json: body });
+    });
+    await page.route('**/v1/domains?*', async route => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get('project') === 'beta') {
+        await route.fulfill({ json: { domains: [] } });
+        return;
+      }
+      await route.fallback();
+    });
+    await page.reload();
+    await page.getByTestId('project').locator('option[value="beta"]').waitFor({ state: 'attached' });
+    await page.getByTestId('template-open-code').press('Enter');
+    await page.getByText('In conflict: builder (.hboard/roles.yaml)').waitFor();
+    assert.equal(await page.getByTestId('template-activate-code').isEnabled(), true);
+    await page.getByTestId('template-activate-code').press('Enter');
+    await page.getByTestId('template-activated').waitFor();
+    await page.getByTestId('project').selectOption('beta');
+    await page.waitForURL('**project=beta**');
+    await page.waitForFunction(() => document.querySelector('[data-testid="project"]').value === 'beta');
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="template-activated"]').length === 0);
+    await page.getByTestId('template-card-code').waitFor();
+    assert.equal(await page.getByTestId('template-preview-code').count(), 0);
+    await page.getByTestId('template-open-code').press('Enter');
+    assert.equal(await page.getByTestId('template-activate-code').isEnabled(), false);
+    await page.getByText('In conflict: builder (.hboard/roles.yaml)').waitFor();
+    assert.equal(await page.getByTestId('template-activate-code').isEnabled(), true);
+    await page.getByTestId('project').selectOption('default');
+    await page.waitForFunction(() => document.querySelector('[data-testid="project"]').value === 'default');
+    await page.getByTestId('template-card-ops').waitFor();
+    await page.waitForTimeout(400);
+    mode = 'conflict';
+    await page.getByTestId('template-open-ops').press('Enter');
+    await page.getByTestId('template-panel-ops').waitFor();
+    await page.getByText('In conflict: builder (.hboard/roles.yaml)').waitFor();
+    await page.getByTestId('template-activate-ops').press('Enter');
+    await page.getByText('This action was already sent with a different request. Start it again.').waitFor();
+    mode = 'role';
+    await page.getByTestId('template-activate-ops').press('Enter');
+    await page.getByText('One of the selected agents is not in this template.').waitFor();
+    mode = 'offline';
+    const keysBefore = seenKeys.length;
+    await page.getByTestId('template-activate-ops').press('Enter');
+    await page.getByText('Could not reach HBoard. Check the connection and try again.').waitFor();
+    mode = 'ok';
+    await page.getByTestId('template-activate-ops').press('Enter');
+    await page.getByTestId('template-activated').waitFor();
+    const retried = seenKeys.slice(keysBefore);
+    assert.equal(retried.length, 2);
+    assert.equal(retried[0], retried[1]);
     assert.equal(dialogs, 0);
     assert(seenKeys.length > 0 && seenKeys.every(key => key.length > 0 && key.length <= 128));
 

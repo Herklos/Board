@@ -257,6 +257,7 @@ export const strings = {
   templatesMissing: 'A required parameter is missing.',
   templatesUnplayable: 'The selected agents cannot run a workflow of this template.',
   templatesUnknown: 'This template is not in the catalogue.',
+  templatesUnknownProject: 'This project is not on this daemon.',
   templatesUnknownRole: 'One of the selected agents is not in this template.',
   templatesNotYet: 'This domain is not activated on the project.',
   templatesConflictKey: 'This action was already sent with a different request. Start it again.',

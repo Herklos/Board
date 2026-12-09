@@ -72,7 +72,7 @@ test -n "$contract"
 unit="$(awk '/^[[:space:]]*[0-9]+ pass$/ { print $1 }' "$work/bun.log")"
 test -n "$unit"
 printf 'UI VERIFY OK %s tests\n' "$((contract + unit + 22))"
-printf 'UI VERIFY stages: check-layout %s worlds, check-settings %s worlds, check-domains, check-real-daemon\n' \
+printf 'UI VERIFY stages: check-layout %s worlds, check-settings %s worlds, check-domains, check-domain-templates, check-real-daemon\n' \
     "${#layout_worlds[@]}" "${#layout_worlds[@]}"
 not_run=()
 while IFS= read -r line; do

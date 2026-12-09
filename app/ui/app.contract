@@ -238,6 +238,7 @@ shape Labels
   templatesMissing: string
   templatesUnplayable: string
   templatesUnknown: string
+  templatesUnknownProject: string
   templatesUnknownRole: string
   templatesNotYet: string
   templatesConflictKey: string
@@ -3527,11 +3528,21 @@ shape TemplateResult
   status: string
   token: string
   templateId: string
+  project: string
   more: string
   lines: TemplateLine[]
   records: TemplateLine[]
 
 // L9B domain template catalogue. Inline activation and removal for the project selected in the sidebar.
+component TemplateNotice
+  props
+    code: string
+    rule: string
+    labels: Labels
+  derive message = (code == "unknown_template" ? labels.templatesUnknown : code == "unknown_role" ? labels.templatesUnknownRole : code == "missing_parameter" ? labels.templatesMissing : code == "no_playable_workflow" ? labels.templatesUnplayable : code == "not_activated" ? labels.templatesNotYet : code == "idempotency_conflict" ? labels.templatesConflictKey : code == "bad_idempotency_key" ? labels.templatesBadKey : code == "unknown_project" ? labels.templatesUnknownProject : code == "connection_failed" ? labels.templatesOffline : rule != "" ? rule : labels.templatesFailed)
+  view
+    text message role="status" color="danger" font-weight=600 overflow-wrap="anywhere"
+
 component TemplateParamField
   props
     lines: string
@@ -3575,8 +3586,8 @@ component TemplateCatalogue
   derive rolesBody = (openId == "" ? "none" : wantAll ? "all" : pickedNames.length == 0 ? "none" : pickedNames.length == roleCount ? "all" : pickedNames.join(","))
   derive missingParams = requiredNames.split(",").filter(name => name != "" and (match paramLines.split("\n").filter(line => line.startsWith(name + "=")).at(0) { case some(line) => line.slice(name.length + 1).trim() == "", case none => true }))
   derive paramsReady = openId == "" or missingParams.length == 0
-  derive token = openId + "\n" + rolesBody + "\n" + paramLines
-  derive preview = match previewed { case some(result) => (result.templateId == openId and result.token == token ? some(result) : none), case none => none }
+  derive token = project + "\n" + openId + "\n" + rolesBody + "\n" + paramLines
+  derive preview = match previewed { case some(result) => (result.project == project and result.templateId == openId and result.token == token ? some(result) : none), case none => none }
   derive previewReady = match preview { case some(result) => result.valid and not result.localOnly, case none => false }
   task syncProject when project != seenProject
     after(1, resetProject)
@@ -3667,14 +3678,14 @@ component TemplateCatalogue
     column gap=12 min-width=0 width="100%"
       match acted
         case some(result)
-          if result.ok and result.status == "activated"
+          if result.project == project and result.ok and result.status == "activated"
             column gap=6 min-width=0 aria-live="polite" testId="template-activated"
               text labels.templatesActivatedStatus role="status" font-weight=600 overflow-wrap="anywhere"
               if result.command != ""
                 text result.command font-family="ui-monospace" background-color="ground" padding=8 overflow-wrap="anywhere" user-select="all" testId="template-restart"
                 button class=Secondary press=copyCommand(result.command) align-self="start" min-height=44
                   text labels.copy
-          else if result.ok and result.status == "removed"
+          else if result.project == project and result.ok and result.status == "removed"
             column gap=6 min-width=0 aria-live="polite"
               text labels.templatesRemoved role="status" font-weight=600 overflow-wrap="anywhere"
               for line in result.lines key=line.key
@@ -3704,7 +3715,7 @@ component TemplateCatalogue
                 text labels.templatesActivate
           match acted
             case some(result)
-              if result.templateId == card.id and result.localOnly
+              if result.project == project and result.templateId == card.id and result.localOnly
                 column gap=4 min-width=0 aria-live="polite" testId=`template-local-${card.id}`
                   text labels.templatesLocalOnly role="status" font-weight=600 overflow-wrap="anywhere"
                   text `${labels.templatesCli} hboard domain add ${card.id}` overflow-wrap="anywhere"
@@ -3718,20 +3729,21 @@ component TemplateCatalogue
                   text labels.templatesConfirmRemove
                 button class=Secondary press=cancelRemove min-height=44
                   text labels.cancel
-              match acted
-                case some(result)
-                  if result.templateId == card.id and result.code == "domain_in_use"
-                    column gap=6 min-width=0 aria-live="polite" testId=`template-in-use-${card.id}`
-                      text labels.templatesInUse role="status" font-weight=600 overflow-wrap="anywhere"
-                      for record in result.records key=record.key
-                        link class=NavLink href=(path("record", record.key) + projectQuery) align-self="start" testId=`template-record-${record.key}`
-                          text record.text overflow-wrap="anywhere"
-                      if result.more != ""
-                        text `${result.more} ${labels.templatesMoreRecords}` overflow-wrap="anywhere"
-                  else if result.templateId == card.id and not result.ok and not result.localOnly
-                    text (result.code == "connection_failed" ? labels.templatesOffline : result.rule != "" ? result.rule : labels.templatesFailed) role="status" color="danger" overflow-wrap="anywhere"
-                case none
-                  box
+              column gap=6 min-width=0 min-height=44 aria-live="polite"
+                match acted
+                  case some(result)
+                    if result.project == project and result.templateId == card.id and result.code == "domain_in_use"
+                      column gap=6 min-width=0 aria-live="polite" testId=`template-in-use-${card.id}`
+                        text labels.templatesInUse role="status" font-weight=600 overflow-wrap="anywhere"
+                        for record in result.records key=record.key
+                          link class=NavLink href=(path("record", record.key) + projectQuery) align-self="start" testId=`template-record-${record.key}`
+                            text record.text overflow-wrap="anywhere"
+                        if result.more != ""
+                          text `${result.more} ${labels.templatesMoreRecords}` overflow-wrap="anywhere"
+                    else if result.project == project and result.templateId == card.id and not result.ok and not result.localOnly
+                      TemplateNotice(code=result.code, rule=result.rule, labels=labels)
+                  case none
+                    box
           if openId == card.id
             column gap=12 min-width=0 testId=`template-panel-${card.id}`
               text labels.templatesAgents role="heading" aria-level=4 font-size=16 font-weight=600
@@ -3765,13 +3777,20 @@ component TemplateCatalogue
                         text labels.templatesLocalOnly role="status" font-weight=600 overflow-wrap="anywhere"
                         text `${labels.templatesCli} hboard domain add ${card.id}` overflow-wrap="anywhere"
                       else if not result.valid
-                        text (result.code == "no_playable_workflow" ? labels.templatesUnplayable : result.code == "missing_parameter" ? labels.templatesMissing : result.code == "connection_failed" ? labels.templatesOffline : result.rule != "" ? result.rule : labels.templatesFailed) role="status" color="danger" overflow-wrap="anywhere"
+                        TemplateNotice(code=result.code, rule=result.rule, labels=labels)
                       else if result.lines.length == 0
                         text labels.templatesPreview role="status"
                       for line in result.lines key=line.key
                         text line.text overflow-wrap="anywhere" testId=`template-preview-line-${line.key}`
                     case none
                       text labels.templatesPreviewing role="status"
+              column gap=4 min-width=0 min-height=44 aria-live="polite" testId=`template-fault-${card.id}`
+                match acted
+                  case some(result)
+                    if result.project == project and result.templateId == card.id and not result.ok and not result.localOnly
+                      TemplateNotice(code=result.code, rule=result.rule, labels=labels)
+                  case none
+                    box
               button class=Primary press=activate disabled=(pending(acted) or not previewReady) align-self="start" min-height=44 testId=`template-activate-${card.id}`
                 text labels.templatesActivate
               button class=Secondary press=closeTemplate align-self="start" min-height=44

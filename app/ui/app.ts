@@ -651,13 +651,18 @@ const sources: Sources = {
   },
   domainsView: ([project, id, tab]) => presentDomains(String(project ?? ''), String(id ?? ''), String(tab ?? 'overview')),
   domainTemplates: ([project]) => loadTemplates(String(project ?? '')),
-  previewTemplate: async ([project, id, spec, lines, token]) =>
-    explainTemplate(await runTemplate(String(project ?? ''), String(id ?? ''), 'preview', String(spec ?? ''), String(lines ?? ''), String(token ?? ''), '')),
+  previewTemplate: async ([project, id, spec, lines, token]) => ({
+    ...explainTemplate(await runTemplate(String(project ?? ''), String(id ?? ''), 'preview', String(spec ?? ''), String(lines ?? ''), String(token ?? ''), '')),
+    project: String(project ?? ''),
+  }),
   commitTemplate: async ([project, id, action, spec, lines, token]) => {
     const fingerprint = [project, id, action, spec, lines].join('\u0000');
     const reuse = templateKey.fingerprint === fingerprint && templateKey.key !== '';
     templateKey = nextTemplateKey(templateKey, fingerprint, reuse);
-    const reply = explainTemplate(await runTemplate(String(project ?? ''), String(id ?? ''), action === 'remove' ? 'deactivate' : 'activate', String(spec ?? ''), String(lines ?? ''), String(token ?? ''), templateKey.key));
+    const reply = {
+      ...explainTemplate(await runTemplate(String(project ?? ''), String(id ?? ''), action === 'remove' ? 'deactivate' : 'activate', String(spec ?? ''), String(lines ?? ''), String(token ?? ''), templateKey.key)),
+      project: String(project ?? ''),
+    };
     if (reply.code !== 'connection_failed') templateKey = { fingerprint: '', key: '' };
     return reply;
   },
