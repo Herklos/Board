@@ -175,25 +175,10 @@ pub fn resolve_board_and_db(
         if path.is_absolute() {
             path.to_path_buf()
         } else {
-            // The previous release opened a relative path from the daemon's working
-            // directory; this one joins it to `base`. Never create a second database
-            // next to one that holds records: use the one that exists, and refuse when
-            // both do.
-            let joined = base.join(path);
-            let legacy = std::env::current_dir().ok().map(|cwd| cwd.join(path));
-            match legacy {
-                Some(legacy) if legacy != joined && legacy.is_file() => {
-                    if joined.is_file() {
-                        return Err(format!(
-                            "database '{db_path}' exists at both {} and {}; set an absolute db_path",
-                            joined.display(),
-                            legacy.display()
-                        ));
-                    }
-                    legacy
-                }
-                _ => joined,
-            }
+            // Relative to the daemon's base directory, the same on every command. The
+            // daemon refuses to start over a database left at its old working-directory
+            // location, so no command has to guess which one the daemon would open.
+            base.join(path)
         }
     };
     Ok(ResolvedProject { board, database })
@@ -1808,13 +1793,17 @@ fn apply_body(
                 Err(error) => return Err(error.to_string()),
             };
             let old_mode = file_mode(path);
-            let written = atomic_write(board, path, bytes, None, None);
-            // Listed before the result is looked at: a write that failed after its rename
-            // (directory sync) may have left the new bytes behind when recovery also failed.
-            // Rollback only touches a file that still holds exactly these bytes.
-            backups.push((path.clone(), previous, bytes.clone(), old_mode));
+            let renamed = std::cell::Cell::new(false);
+            let written = atomic_write_tracked(board, path, bytes, None, None, &renamed);
+            // Listed when the write succeeded or got as far as its rename: a failure after the
+            // rename (directory sync) may have left the new bytes behind when recovery also
+            // failed. A write that never reached the rename touched nothing, so a file that
+            // appeared there since the snapshot is not ours to remove.
+            if written.is_ok() || renamed.get() {
+                backups.push((path.clone(), previous, bytes.clone(), old_mode));
+            }
             if let Err(error) = written {
-                if backups.len() == 1 {
+                if backups.len() <= 1 {
                     if let Err(problem) = validate_board(board, library) {
                         return Err(format!("{error}\n{problem}"));
                     }
@@ -2037,12 +2026,21 @@ fn unlink_nofollow(path: &Path) -> std::io::Result<()> {
     })
 }
 
+/// True when `path` is `board` plus plain components: no `..`, no `.`, no root.
+fn contained(board: &Path, path: &Path) -> bool {
+    path.strip_prefix(board).is_ok_and(|relative| {
+        relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    })
+}
+
 /// Remove one regular file inside `board`, and sync its directory.
 ///
 /// # Errors
 /// Returns an error when the path is outside the board, is a symlink, or cannot be removed or synced.
 pub fn remove_regular(board: &Path, path: &Path) -> Result<(), String> {
-    if !path.starts_with(board) {
+    if !contained(board, path) {
         return Err(format!(
             "refusing to remove {} outside the board",
             path.display()
@@ -2286,7 +2284,9 @@ pub fn guard_board(project: &Path, board: &Path) -> std::io::Result<()> {
     // `/tmp` against `/private/tmp`). Find the deepest ancestor of the spelling that
     // IS the project root and check every component below it before anything is
     // canonicalized, so a link inside the board cannot be hidden by the alias.
-    for ancestor in board_spelled.ancestors() {
+    let mut spellings: Vec<&Path> = board_spelled.ancestors().collect();
+    spellings.reverse(); // shallowest first: a link below the root is then walked, not skipped
+    for ancestor in spellings {
         if ancestor
             .canonicalize()
             .is_ok_and(|canonical| canonical == project)
@@ -2357,6 +2357,7 @@ fn restore_after_sync(parent: &Path, path: &Path, bytes: &[u8], mode: u32) -> st
         .and_then(|name| name.to_str())
         .unwrap_or("write");
     let tmp = parent.join(format!(".{name}.{}.restore", std::process::id()));
+    let mut own_temp = false;
     let result = (|| {
         #[cfg(unix)]
         let mut file = {
@@ -2366,23 +2367,26 @@ fn restore_after_sync(parent: &Path, path: &Path, bytes: &[u8], mode: u32) -> st
                 .create_new(true)
                 .mode(mode & 0o777)
                 .open(&tmp)?;
+            own_temp = true;
             file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
             file
         };
         #[cfg(not(unix))]
         let mut file = {
             let _ = mode;
-            std::fs::OpenOptions::new()
+            let file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&tmp)?
+                .open(&tmp)?;
+            own_temp = true;
+            file
         };
         file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)?;
         sync_parent(path).map_err(std::io::Error::other)
     })();
-    if result.is_err() {
+    if result.is_err() && own_temp {
         let _ = std::fs::remove_file(&tmp);
     }
     result
@@ -2401,7 +2405,7 @@ fn lock_board(project: &Path, board: &Path) -> std::io::Result<BoardLock> {
             path.display()
         )));
     }
-    let file = {
+    let opened: std::io::Result<std::fs::File> = {
         #[cfg(unix)]
         {
             let mode = rustix_mode(0o600);
@@ -2412,7 +2416,8 @@ fn lock_board(project: &Path, board: &Path) -> std::io::Result<BoardLock> {
                     | rustix::fs::OFlags::NOFOLLOW,
                 mode,
             )
-            .map(std::fs::File::from)?
+            .map(std::fs::File::from)
+            .map_err(std::io::Error::from)
         }
         #[cfg(not(unix))]
         {
@@ -2421,7 +2426,14 @@ fn lock_board(project: &Path, board: &Path) -> std::io::Result<BoardLock> {
                 .truncate(false)
                 .read(true)
                 .write(true)
-                .open(&path)?
+                .open(&path)
+        }
+    };
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) => {
+            cleanup_created(&created);
+            return Err(error);
         }
     };
     #[cfg(unix)]
@@ -2548,11 +2560,31 @@ fn atomic_write(
     gate: Option<&dyn Fn() -> Result<(), String>>,
     mode_override: Option<u32>,
 ) -> std::io::Result<()> {
+    atomic_write_tracked(
+        board,
+        path,
+        bytes,
+        gate,
+        mode_override,
+        &std::cell::Cell::new(false),
+    )
+}
+
+/// `renamed` becomes true once the new bytes are in place, so a caller can tell a write
+/// that never touched the target from one that may have left its bytes behind.
+fn atomic_write_tracked(
+    board: &Path,
+    path: &Path,
+    bytes: &[u8],
+    gate: Option<&dyn Fn() -> Result<(), String>>,
+    mode_override: Option<u32>,
+    renamed: &std::cell::Cell<bool>,
+) -> std::io::Result<()> {
     #[cfg(test)]
     if take_injected_write_failure(path) {
         return Err(std::io::Error::other("injected write failure"));
     }
-    if !path.starts_with(board) {
+    if !contained(board, path) {
         return Err(std::io::Error::other(format!(
             "refusing to write {} outside the board",
             path.display()
@@ -2588,6 +2620,7 @@ fn atomic_write(
                     .create_new(true)
                     .mode(replace_mode.unwrap_or(0o600))
                     .open(&tmp)?;
+                created = true;
                 if let Some(mode) = replace_mode {
                     use std::os::unix::fs::PermissionsExt;
                     // The mode above is filtered by umask; set it exactly, on the open file.
@@ -2612,10 +2645,13 @@ fn atomic_write(
         WRITE_PHASE.with(|phase| phase.set(1));
         let previous = std::fs::read(path).ok();
         let previous_mode = file_mode(path);
+        #[cfg(test)]
+        WRITE_PHASE.with(|phase| phase.set(3));
         if let Some(gate) = gate {
             gate().map_err(std::io::Error::other)?;
         }
         std::fs::rename(&tmp, path)?;
+        renamed.set(true);
         #[cfg(test)]
         WRITE_PHASE.with(|phase| phase.set(2));
         if let Err(error) = sync_parent_injected(path) {
@@ -3724,6 +3760,66 @@ flow:
             "the board and its lock file are gone: {:?}",
             tree(&project)
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dot_dot_paths_never_leave_the_board() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-dotdot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let board = root.join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        let sibling = root.join("sibling.yaml");
+        std::fs::write(&sibling, b"keep\n").unwrap();
+        let sneaky = board.join("../sibling.yaml");
+        let err = remove_regular(&board, &sneaky).unwrap_err();
+        assert!(err.contains("outside the board"), "{err}");
+        let err = replace_regular(&board, &sneaky, b"x").unwrap_err();
+        assert!(err.contains("outside the board"), "{err}");
+        assert_eq!(std::fs::read(&sibling).unwrap(), b"keep\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn alias_spelling_plus_a_link_to_the_project_root_is_refused() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-rootlink2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real = root.join("real");
+        let project = real.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        std::os::unix::fs::symlink(&real, root.join("alias")).unwrap();
+        // proj/loop points back at proj itself: below the root, so it must be walked, not skipped.
+        std::os::unix::fs::symlink(&project, project.join("loop")).unwrap();
+        let spelled = root.join("alias/proj/loop/.hboard");
+        let err = guard_board(&project, &spelled).unwrap_err();
+        assert!(
+            err.to_string().contains("refusing to follow symlink"),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_backup_is_read_before_the_removal_gate_runs() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let board = root.join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        let path = board.join("domains.yaml");
+        std::fs::write(&path, b"old: 1\n").unwrap();
+        let seen = std::cell::Cell::new(0_u8);
+        let gate = || {
+            seen.set(WRITE_PHASE.with(std::cell::Cell::get));
+            Err("stop here".to_owned())
+        };
+        let err = atomic_write(&board, &path, b"new: 2\n", Some(&gate), None).unwrap_err();
+        assert!(err.to_string().contains("stop here"), "{err}");
+        assert_eq!(
+            seen.get(),
+            3,
+            "the gate ran before the previous bytes were read"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"old: 1\n");
         let _ = std::fs::remove_dir_all(&root);
     }
 
