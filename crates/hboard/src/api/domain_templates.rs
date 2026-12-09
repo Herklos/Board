@@ -353,14 +353,14 @@ fn prepare_mutation(
                 "unknown_template",
             )));
         }
-        let payload = removal_payload(project, id)?;
+        let payload = removal_payload(state, project, id)?;
         (
             payload.to_string(),
             Edit::Remove {
                 repo: repo_of(project),
                 board: board_of(project),
                 name: id.to_owned(),
-                db: PathBuf::from(&project.db_path),
+                db: database_of(state, project)?,
                 project: project.name.clone(),
             },
         )
@@ -580,6 +580,20 @@ fn domain_in_use(open: &[String]) -> Response {
 
 fn board_of(project: &ProjectConfig) -> PathBuf {
     crate::config_dir_of(project)
+}
+
+fn database_of(state: &ApiState, project: &ProjectConfig) -> Result<PathBuf, Fail> {
+    let Some(base) = state.settings_paths.data_dir() else {
+        return Err(Fail::Store);
+    };
+    crate::domain_templates::resolve_board_and_db(
+        Path::new(&project.repo_path),
+        project.config_dir.as_deref(),
+        &project.db_path,
+        Path::new(base),
+    )
+    .map(|resolved| resolved.database)
+    .map_err(|_redacted| Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed")))
 }
 
 fn repo_of(project: &ProjectConfig) -> PathBuf {
@@ -877,14 +891,14 @@ fn activation_payload(
     }))
 }
 
-fn removal_payload(project: &ProjectConfig, id: &str) -> Result<Value, Fail> {
+fn removal_payload(state: &ApiState, project: &ProjectConfig, id: &str) -> Result<Value, Fail> {
     let repo = repo_of(project);
     let board = board_of(project);
+    let db = database_of(state, project)?;
     let open =
-        crate::domain_templates::open_record_ids(Path::new(&project.db_path), &project.name, id)
-            .map_err(|_redacted| {
-                Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
-            })?;
+        crate::domain_templates::open_record_ids(&db, &project.name, id).map_err(|_redacted| {
+            Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
+        })?;
     if !open.is_empty() {
         return Err(Fail::Http(Box::new(domain_in_use(&open))));
     }
@@ -898,14 +912,8 @@ fn removal_payload(project: &ProjectConfig, id: &str) -> Result<Value, Fail> {
             Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
         })?;
     }
-    let unused = crate::domain_templates::remove_at(
-        &repo,
-        &scratch_dir,
-        id,
-        Path::new(&project.db_path),
-        &project.name,
-    )
-    .map_err(|err| Fail::Http(stop_mapped(&err)));
+    let unused = crate::domain_templates::remove_at(&repo, &scratch_dir, id, &db, &project.name)
+        .map_err(|err| Fail::Http(stop_mapped(&err)));
     let after = snapshot(&scratch_dir);
     let _ = std::fs::remove_dir_all(&scratch_dir);
     let unused = unused?;
@@ -1006,7 +1014,7 @@ fn deleted_rels(
 ) -> Vec<String> {
     let mut paths = Vec::new();
     for rel in before.keys() {
-        if !after.contains_key(rel) {
+        if !after.contains_key(rel) && !is_editor_lock(rel) {
             paths.push(display_rel(repo, board, rel));
         }
     }
@@ -1054,12 +1062,12 @@ fn changed_rels(
 ) -> Vec<String> {
     let mut paths = Vec::new();
     for (rel, snap) in after {
-        if before.get(rel) != Some(snap) {
+        if !is_editor_lock(rel) && before.get(rel) != Some(snap) {
             paths.push(display_rel(repo, board, rel));
         }
     }
     for rel in before.keys() {
-        if !after.contains_key(rel) {
+        if !after.contains_key(rel) && !is_editor_lock(rel) {
             paths.push(display_rel(repo, board, rel));
         }
     }
@@ -1068,8 +1076,14 @@ fn changed_rels(
     paths
 }
 
+fn is_editor_lock(rel: &str) -> bool {
+    rel == ".editor.lock" || rel.ends_with("/.editor.lock")
+}
+
 fn display_rel(repo: &Path, board: &Path, rel: &str) -> String {
-    board.join(rel).strip_prefix(repo).map_or_else(
+    let full = board.join(rel);
+    let repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    full.strip_prefix(&repo).map_or_else(
         |_| rel.replace('\\', "/"),
         |path| path.to_string_lossy().replace('\\', "/"),
     )
