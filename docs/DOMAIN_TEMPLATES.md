@@ -88,6 +88,8 @@ a symlink after that check, and a symlink that appears at the target between
 the final check and the rename, are not handled. This is not `openat` on the
 parents. Rollback is not a defense against those races.
 
-Multi-domain staging is a hidden directory inside the board. The board path is
-checked before that directory is created. A swap of the board path after the
-check stays in this known limit.
+Multi-domain staging is a hidden directory inside the board. The board path
+and its first existing ancestor are checked before that directory is created.
+A swap after the check stays in this known limit. A crash during the edit can
+leave the files already renamed; catalog files are written after the workflows
+they name. There is no on-disk journal.

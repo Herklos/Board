@@ -2465,5 +2465,9 @@ A parent that is already a symlink is refused. A parent that becomes a
 symlink after the check, and a symlink placed on the target between the final
 check and the rename, stay known limits for 0.3.0. Those cases are not solved
 with `openat`. Rollback does not make a parent swap safe. Multi-domain
-staging checks the board directory before creating its hidden directory there.
-A swap of that directory after the check is the same known limit.
+staging checks the board directory and its first existing ancestor before
+creating its hidden directory there. A swap after that check is the same known
+limit. An interruption after some files are renamed and before the rest leaves
+those files in place; `domains.yaml` and `teams.yaml` are written last so a
+reference is not left to a workflow that was never written. There is no
+on-disk journal.

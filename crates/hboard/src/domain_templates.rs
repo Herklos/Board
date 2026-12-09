@@ -44,6 +44,8 @@ pub struct ActivationReport {
     pub skipped: Vec<(String, String)>,
     /// True when at least one file changed.
     pub wrote: bool,
+    /// Paths this call wrote on the live board.
+    pub written: Vec<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,12 +307,14 @@ fn activate_inner(
         conflicts: plan.conflicts,
         skipped,
         wrote: false,
+        written: Vec::new(),
     };
     if !commit || plan.writes.is_empty() {
         return Ok(report);
     }
     apply_writes(board, library, &plan.writes)?;
     report.wrote = true;
+    report.written = plan.writes.iter().map(|(path, _)| path.clone()).collect();
     Ok(report)
 }
 
@@ -324,11 +328,8 @@ pub fn activate_all(
     library: Option<&Path>,
     requests: &[Activation],
 ) -> Result<Vec<ActivationReport>, String> {
-    if std::fs::symlink_metadata(board).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(format!("refusing to follow symlink {}", board.display()));
-    }
-    refuse_linked_parent(project, board).map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(board).map_err(|error| error.to_string())?;
+    refuse_board_chain(board).map_err(|error| error.to_string())?;
+    let _lock = lock_board(board).map_err(|error| error.to_string())?;
     sweep_stages(board);
     let stage = board.join(format!(
         ".activate-{}-{}",
@@ -337,15 +338,8 @@ pub fn activate_all(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos())
     ));
-    let _stage = StageDir(stage.clone());
     (|| {
-        std::fs::create_dir(&stage).map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o700))
-                .map_err(|error| error.to_string())?;
-        }
+        let _stage = StageDir::create(&stage)?;
         copy_tree(board, &stage)?;
         let mut reports = Vec::new();
         for request in requests {
@@ -356,12 +350,32 @@ pub fn activate_all(
             return Ok(reports);
         }
         before_apply(board);
-        apply_writes(board, library, &writes)?;
+        apply_writes_locked(board, library, &writes)?;
+        if let Some(report) = reports.first_mut() {
+            report.written = writes.iter().map(|(path, _)| path.clone()).collect();
+        }
         Ok(reports)
     })()
 }
 
 struct StageDir(PathBuf);
+
+impl StageDir {
+    fn create(path: &Path) -> Result<Self, String> {
+        std::fs::create_dir(path).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(error) =
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            {
+                let _ = std::fs::remove_dir(path);
+                return Err(error.to_string());
+            }
+        }
+        Ok(Self(path.to_path_buf()))
+    }
+}
 
 impl Drop for StageDir {
     fn drop(&mut self) {
@@ -378,19 +392,28 @@ fn sweep_stages(board: &Path) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if name.starts_with(".activate-") && !stage_pid_alive(name) {
+        let Some(pid) = exact_stage_pid(name) else {
+            continue;
+        };
+        if !stage_pid_alive(pid) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
 
-fn stage_pid_alive(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix(".activate-") else {
-        return false;
-    };
-    let Ok(pid) = rest.split('-').next().unwrap_or("").parse::<i32>() else {
-        return false;
-    };
+fn exact_stage_pid(name: &str) -> Option<i32> {
+    let rest = name.strip_prefix(".activate-")?;
+    let (pid, nanos) = rest.split_once('-')?;
+    if nanos.is_empty() || !nanos.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if pid.is_empty() || !pid.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+fn stage_pid_alive(pid: i32) -> bool {
     #[cfg(unix)]
     {
         let Some(pid) = rustix::process::Pid::from_raw(pid) else {
@@ -507,6 +530,7 @@ pub fn remove_at(
     db: &Path,
     project_name: &str,
 ) -> Result<Vec<String>, String> {
+    refuse_board_chain(board).map_err(|error| error.to_string())?;
     let _lock = lock_board(board).map_err(|error| error.to_string())?;
     let path = board.join("domains.yaml");
     let text = std::fs::read_to_string(&path).map_err(|error| {
@@ -1025,23 +1049,6 @@ fn build_plan(
         &mut conflicts,
     )?;
     let writable = writable_workflows(workflows, board, &mut conflicts)?;
-    plan_teams(
-        template,
-        roles,
-        &writable,
-        params,
-        board,
-        library,
-        &mut writes,
-    )?;
-    plan_domain(
-        template,
-        &writable,
-        params,
-        board,
-        &mut writes,
-        &mut conflicts,
-    )?;
     plan_workflows(
         catalogue,
         template,
@@ -1054,6 +1061,23 @@ fn build_plan(
     plan_skills(
         catalogue,
         template,
+        params,
+        board,
+        &mut writes,
+        &mut conflicts,
+    )?;
+    plan_teams(
+        template,
+        roles,
+        &writable,
+        params,
+        board,
+        library,
+        &mut writes,
+    )?;
+    plan_domain(
+        template,
+        &writable,
         params,
         board,
         &mut writes,
@@ -1523,7 +1547,23 @@ fn apply_writes(
     writes: &[(PathBuf, Vec<u8>)],
 ) -> Result<(), String> {
     let _lock = lock_board(board).map_err(|error| error.to_string())?;
-    let mut backups: Vec<(PathBuf, Prior, Vec<u8>)> = Vec::new();
+    apply_writes_locked(board, library, writes)
+}
+
+fn apply_writes_locked(
+    board: &Path,
+    library: Option<&Path>,
+    writes: &[(PathBuf, Vec<u8>)],
+) -> Result<(), String> {
+    let mut ordered = writes.to_vec();
+    ordered.sort_by_key(|(path, _)| {
+        matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("domains.yaml" | "teams.yaml")
+        )
+    });
+    let writes = ordered.as_slice();
+    let mut backups: Vec<(PathBuf, Prior, Vec<u8>, u32)> = Vec::new();
     let mut created_dirs: Vec<PathBuf> = Vec::new();
     let result = (|| {
         for (path, bytes) in writes {
@@ -1557,6 +1597,7 @@ fn apply_writes(
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Prior::Missing,
                 Err(error) => return Err(error.to_string()),
             };
+            let old_mode = file_mode(path);
             if let Err(error) = atomic_write(board, path, bytes, None) {
                 if backups.is_empty() {
                     if let Err(problem) = validate_board(board, library) {
@@ -1565,17 +1606,18 @@ fn apply_writes(
                 }
                 return Err(error.to_string());
             }
-            backups.push((path.clone(), previous, bytes.clone()));
+            backups.push((path.clone(), previous, bytes.clone(), old_mode));
         }
         validate_board(board, library)
     })();
     if result.is_err() {
-        for (path, previous, wrote) in backups.iter().rev() {
+        for (path, previous, wrote, old_mode) in backups.iter().rev() {
             before_rollback(path);
             match previous {
                 Prior::Bytes(bytes) => {
                     if std::fs::read(path).ok().as_ref() == Some(wrote) {
                         let _ = atomic_write(board, path, bytes, None);
+                        let _ = set_mode(path, *old_mode);
                     }
                 }
                 Prior::Link | Prior::Missing => {
@@ -1689,6 +1731,19 @@ fn refuse_symlink(path: &Path) -> std::io::Result<()> {
     }
 }
 
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+    Ok(())
+}
+
 fn file_mode(path: &Path) -> u32 {
     std::fs::symlink_metadata(path)
         .ok()
@@ -1751,9 +1806,15 @@ fn refuse_linked_parent(board: &Path, path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-struct BoardLock {
+/// Held while a board directory is edited. Drop releases the lock and keeps the file.
+pub struct BoardLock {
     file: std::fs::File,
-    path: PathBuf,
+}
+
+impl std::fmt::Debug for BoardLock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("BoardLock")
+    }
 }
 
 impl Drop for BoardLock {
@@ -1762,26 +1823,68 @@ impl Drop for BoardLock {
         {
             let _ = rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock);
         }
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 
+fn refuse_board_chain(board: &Path) -> std::io::Result<()> {
+    let mut cursor = board.to_path_buf();
+    let mut first = true;
+    loop {
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(std::io::Error::other(format!(
+                    "refusing to follow symlink {}",
+                    cursor.display()
+                )));
+            }
+            Ok(_) if !first => return Ok(()),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        first = false;
+        let Some(parent) = cursor.parent() else {
+            return Ok(());
+        };
+        if parent.as_os_str().is_empty() {
+            return Ok(());
+        }
+        cursor = parent.to_path_buf();
+    }
+}
+
+/// Lock the board for a restore in the CLI.
+///
+/// # Errors
+/// Returns an error when the board or the lock file is a symlink.
+pub fn lock_for_restore(board: &Path) -> Result<BoardLock, String> {
+    lock_board(board).map_err(|error| error.to_string())
+}
+
 fn lock_board(board: &Path) -> std::io::Result<BoardLock> {
+    refuse_board_chain(board)?;
     if std::fs::symlink_metadata(board).is_err() {
         std::fs::create_dir_all(board)?;
     }
     let path = board.join(".editor.lock");
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(std::io::Error::other(format!(
+            "refusing to follow symlink {}",
+            path.display()
+        )));
+    }
     let file = {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .mode(0o600)
-                .open(&path)?
+            let mode = rustix::fs::Mode::from_raw_mode(0o600);
+            rustix::fs::open(
+                &path,
+                rustix::fs::OFlags::RDWR
+                    | rustix::fs::OFlags::CREATE
+                    | rustix::fs::OFlags::NOFOLLOW,
+                mode,
+            )
+            .map(std::fs::File::from)?
         }
         #[cfg(not(unix))]
         {
@@ -1797,7 +1900,7 @@ fn lock_board(board: &Path) -> std::io::Result<BoardLock> {
     rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
         |error| std::io::Error::other(format!("config directory is being edited: {error}")),
     )?;
-    Ok(BoardLock { file, path })
+    Ok(BoardLock { file })
 }
 
 fn atomic_write(
@@ -1860,7 +1963,8 @@ fn atomic_write(
             gate().map_err(std::io::Error::other)?;
         }
         std::fs::rename(&tmp, path)?;
-        let _ = sync_parent(path);
+        set_mode(path, mode)?;
+        sync_parent(path).map_err(std::io::Error::other)?;
         Ok(())
     })();
     if result.is_err() && created {
@@ -1996,8 +2100,14 @@ mod tests {
             err.contains("Not a directory") || err.contains("os error 20"),
             "{err}"
         );
-        assert!(!stale.exists());
-        assert!(stage_names(&board).is_empty(), "{:?}", stage_names(&board));
+        assert!(stale.join("secrets/prompt").is_file());
+        assert!(
+            stage_names(&board)
+                .iter()
+                .all(|name| name == ".activate-stale"),
+            "{:?}",
+            stage_names(&board)
+        );
 
         let fresh = root.join("fresh");
         let fresh_board = fresh.join(".hboard");
@@ -2099,6 +2209,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let outside = root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
         let project = root.join("proj");
         std::fs::create_dir_all(&project).unwrap();
         std::os::unix::fs::symlink(&outside, project.join(".hboard")).unwrap();
@@ -2119,6 +2234,11 @@ mod tests {
             "{:?}",
             stage_names(&outside)
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2136,6 +2256,22 @@ mod tests {
         let stale = board.join(".activate-2147483646-1");
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(stale.join("old"), "stale\n").unwrap();
+        let malformed = board.join(".activate-stale");
+        std::fs::create_dir_all(&malformed).unwrap();
+        std::fs::write(malformed.join("keep"), "name\n").unwrap();
+        let collide = board.join(format!(".activate-{}-1", std::process::id()));
+        assert_eq!(collide, live);
+        let Err(err) = StageDir::create(&live) else {
+            panic!("existing stage is not replaced");
+        };
+        assert!(
+            err.contains("File exists") || err.contains("os error 17"),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(live.join("kept")).unwrap(),
+            "live\n"
+        );
         activate_all(
             &project,
             &board,
@@ -2149,6 +2285,68 @@ mod tests {
         .unwrap();
         assert!(live.join("kept").is_file());
         assert!(!stale.exists());
+        assert!(malformed.join("keep").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_refuses_a_symlinked_board_and_a_lock_symlink() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-rmlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let catalog = "default_domain: custom\ndomains:\n  custom:\n    title: Custom\n    summary: s\n    icon: box\n";
+        std::fs::write(outside.join("domains.yaml"), catalog).unwrap();
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        std::os::unix::fs::symlink(&outside, project.join(".hboard")).unwrap();
+        let err = remove_at(
+            &project.join(".hboard"),
+            "custom",
+            &root.join("none.db"),
+            "proj",
+        )
+        .unwrap_err();
+        assert!(err.contains("refusing to follow symlink"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("domains.yaml")).unwrap(),
+            catalog
+        );
+        let board = root.join("real");
+        std::fs::create_dir_all(&board).unwrap();
+        std::fs::write(board.join("domains.yaml"), catalog).unwrap();
+        let target = root.join("lock-target");
+        std::fs::write(&target, "locked\n").unwrap();
+        std::os::unix::fs::symlink(&target, board.join(".editor.lock")).unwrap();
+        let err = remove_at(&board, "custom", &root.join("none.db"), "proj").unwrap_err();
+        assert!(err.contains("refusing to follow symlink"), "{err}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "locked\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn external_board_refuses_a_symlinked_ancestor() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-anc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real = root.join("real");
+        std::fs::create_dir_all(real.join("board")).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let err = activate_all(
+            &project,
+            &link.join("board"),
+            None,
+            &[Activation {
+                domain: "product".into(),
+                roles: RoleSelection::Recommended,
+                params: BTreeMap::new(),
+            }],
+        )
+        .unwrap_err();
+        assert!(err.contains("refusing to follow symlink"), "{err}");
+        assert_eq!(stage_names(&real.join("board")), Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2267,6 +2465,9 @@ mod tests {
         .unwrap();
         let teams = std::fs::read_to_string(project.join(".hboard/teams.yaml")).unwrap();
         assert!(teams.contains("release-prepare"), "{teams}");
+        let domains = std::fs::read_to_string(project.join(".hboard/domains.yaml")).unwrap();
+        assert!(domains.contains("release-prepare"), "{domains}");
+        assert!(domains.contains("roadmap-change"), "{domains}");
         assert!(teams.contains("roadmap-change"), "{teams}");
         let missing = root.join("missing.db");
         let unused = remove_domain(&project, "ops", &missing, "proj").unwrap();

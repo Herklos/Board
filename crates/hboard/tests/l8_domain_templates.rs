@@ -450,3 +450,148 @@ fn relative_config_dir_is_under_the_project() {
         .unwrap();
     assert!(validation.status.success(), "{}", text(&validation.stderr));
 }
+
+#[test]
+fn init_domain_restores_the_tree_when_the_port_is_busy() {
+    let scratch = Scratch::new("port");
+    let home = scratch.project("home");
+    let project = scratch.project("project");
+    std::fs::create_dir_all(project.join(".hboard/keep")).unwrap();
+    std::fs::write(project.join(".hboard/roles.yaml"), "roles: {}\n").unwrap();
+    std::fs::write(project.join(".hboard/teams.yaml"), "teams: {}\n").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let before = std::fs::read(project.join(".hboard/roles.yaml")).unwrap();
+    let reply = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["init", "--domain", "product", "--port", &port.to_string()])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(!reply.status.success(), "{}", text(&reply.stdout));
+    assert!(
+        text(&reply.stderr).contains("cannot reserve"),
+        "{}",
+        text(&reply.stderr)
+    );
+    assert_eq!(
+        std::fs::read(project.join(".hboard/roles.yaml")).unwrap(),
+        before
+    );
+    assert!(project.join(".hboard/keep").is_dir());
+    assert!(!project.join(".hboard/domains.yaml").exists());
+    assert!(!home.join(".hboard/daemon.yaml").exists());
+}
+
+#[test]
+fn named_removal_uses_a_daemon_relative_database() {
+    let scratch = Scratch::new("reldb");
+    let home = scratch.project("home");
+    let project = scratch.project("project");
+    let other = scratch.project("other");
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:9\nprojects:\n  - name: named\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: data/board.db\n",
+            project.display()
+        ),
+    )
+    .unwrap();
+    let init = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["init", "--project", "named", "--domain", "product"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&other)
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", text(&init.stderr));
+    let db = home.join(".hboard/data/board.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
+    store
+        .create_record(&Record {
+            id: "rec-rel".into(),
+            project: "named".into(),
+            kind: "task".into(),
+            status: "open".into(),
+            fields_json: r#"{"title":"t"}"#.into(),
+            links_json: "[]".into(),
+            team: None,
+            workflow: None,
+            run_id: None,
+            frozen_digest: None,
+            hold_json: None,
+            version: 1,
+            created_at: "2026-12-08T00:00:00Z".into(),
+            updated_at: "2026-12-08T00:00:00Z".into(),
+            domains: vec!["product".into()],
+        })
+        .unwrap();
+    let removed = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["domain", "remove", "product", "--project", "named"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&other)
+        .output()
+        .unwrap();
+    assert!(!removed.status.success(), "{}", text(&removed.stdout));
+    assert!(
+        text(&removed.stderr).contains("rec-rel"),
+        "{}",
+        text(&removed.stderr)
+    );
+}
+
+#[test]
+fn activation_fails_when_another_configured_board_is_invalid() {
+    let scratch = Scratch::new("other-board");
+    let home = scratch.project("home");
+    let project = scratch.project("project");
+    let other = scratch.project("other");
+    std::fs::create_dir_all(other.join(".hboard/workflows")).unwrap();
+    std::fs::write(
+        other.join(".hboard/workflows/bad.yaml"),
+        "name: bad\napplies_to: task\nflow:\n  - step: missing.role\n",
+    )
+    .unwrap();
+    std::fs::write(other.join(".hboard/roles.yaml"), "roles: {}\n").unwrap();
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:9\nprojects:\n  - name: one\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n  - name: two\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            project.display(),
+            project.join("one.db").display(),
+            other.display(),
+            other.join("two.db").display()
+        ),
+    )
+    .unwrap();
+    let added = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args([
+            "domain",
+            "add",
+            "product",
+            "--all-roles",
+            "--project",
+            "one",
+        ])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(!added.status.success(), "{}", text(&added.stdout));
+    assert!(
+        text(&added.stderr).contains("E-CFG-016"),
+        "{}",
+        text(&added.stderr)
+    );
+    assert!(!project.join(".hboard/domains.yaml").exists());
+}

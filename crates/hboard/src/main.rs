@@ -1028,9 +1028,16 @@ fn cmd_init(
             .collect();
         let reports =
             hboard::domain_templates::activate_all(&root, &board, library.as_deref(), &requests)?;
-        let (created, daemon_exists) = hboard::up::init_daemon_only(port)?;
-        if let Err(error) = activation_matches_validate(&board, library.as_deref()) {
-            restore_board(&board, board_existed, &snapshot);
+        let written = written_paths(&reports);
+        let (created, daemon_exists) = match hboard::up::init_daemon_only(port) {
+            Ok(created) => created,
+            Err(error) => {
+                restore_board(&board, board_existed, &snapshot, &written);
+                return Err(error);
+            }
+        };
+        if let Err(error) = activation_matches_validate(&root, &board, library.as_deref()) {
+            restore_board(&board, board_existed, &snapshot, &written);
             if !daemon_exists {
                 let _ = std::fs::remove_file(home_dir().join(".hboard/daemon.yaml"));
             }
@@ -1111,8 +1118,8 @@ fn cmd_domain(
                     params,
                 },
             )?;
-            if let Err(error) = activation_matches_validate(&board, library.as_deref()) {
-                restore_board(&board, board_existed, &snapshot);
+            if let Err(error) = activation_matches_validate(&root, &board, library.as_deref()) {
+                restore_board(&board, board_existed, &snapshot, &report.written);
                 return Err(error.into());
             }
             print_activation(&name, &report);
@@ -1120,12 +1127,9 @@ fn cmd_domain(
         }
         DomainAction::Remove { name } => {
             let (board, _) = resolve_board(&root, project)?;
-            let (db, project_name) = project_db(&root, project)?.unwrap_or_else(|| {
-                (
-                    std::path::PathBuf::from("hboard-no-project.db"),
-                    String::new(),
-                )
-            });
+            let Some((db, project_name)) = project_db(&root, project)? else {
+                return Err("cannot read daemon.yaml".into());
+            };
             let unused = hboard::domain_templates::remove_at(&board, &name, &db, &project_name)?;
             stdout_println(format_args!("removed domain {name}"));
             if unused.is_empty() {
@@ -1228,7 +1232,7 @@ fn parse_params(
             return Err("--param must be key=value".into());
         };
         if key.is_empty() || value.is_empty() {
-            return Err(format!("--param {key} must be a non-empty key=value").into());
+            return Err("--param must be a non-empty key=value".into());
         }
         map.insert(key.to_owned(), value.to_owned());
     }
@@ -1259,43 +1263,58 @@ fn project_root(project: Option<&str>) -> Result<std::path::PathBuf, Box<dyn std
     Ok(std::path::PathBuf::from(&found.repo_path))
 }
 
+fn relative_to(project: &std::path::Path, text: &str) -> String {
+    let prefix = project.display().to_string();
+    if let Some(rest) = text.strip_prefix(&prefix) {
+        return rest.trim_start_matches('/').to_string();
+    }
+    std::path::Path::new(text).file_name().map_or_else(
+        || text.to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn daemon_db_path(db: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(db);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        home_dir().join(".hboard").join(path)
+    }
+}
+
 fn project_db(
     root: &std::path::Path,
     project: Option<&str>,
 ) -> Result<Option<(std::path::PathBuf, String)>, Box<dyn std::error::Error>> {
     let daemon = home_dir().join(".hboard/daemon.yaml");
-    if let Ok(cfg) = config::DaemonConfig::load(&daemon) {
-        if let Some(name) = project {
-            let found = cfg
-                .projects
-                .iter()
-                .find(|item| item.name == name)
-                .ok_or_else(|| format!("no project '{name}' in {}", daemon.display()))?;
-            return Ok(Some((
-                std::path::PathBuf::from(&found.db_path),
-                found.name.clone(),
-            )));
-        }
-        let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        for item in &cfg.projects {
-            let repo = std::path::PathBuf::from(&item.repo_path);
-            let repo = repo.canonicalize().unwrap_or(repo);
-            if repo == root_canon {
-                return Ok(Some((
-                    std::path::PathBuf::from(&item.db_path),
-                    item.name.clone(),
-                )));
-            }
-        }
-        if cfg.projects.is_empty() {
-            return Ok(Some((
-                home_dir().join(".hboard/default/board.db"),
-                "default".into(),
-            )));
-        }
-        return Err("this directory is not a project in daemon.yaml; pass --project".into());
+    if !daemon.is_file() {
+        return Err("cannot read daemon.yaml".into());
     }
-    Ok(None)
+    let cfg = config::DaemonConfig::load(&daemon)?;
+    if let Some(name) = project {
+        let found = cfg
+            .projects
+            .iter()
+            .find(|item| item.name == name)
+            .ok_or_else(|| format!("no project '{name}' in {}", daemon.display()))?;
+        return Ok(Some((daemon_db_path(&found.db_path), found.name.clone())));
+    }
+    let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    for item in &cfg.projects {
+        let repo = std::path::PathBuf::from(&item.repo_path);
+        let repo = repo.canonicalize().unwrap_or(repo);
+        if repo == root_canon {
+            return Ok(Some((daemon_db_path(&item.db_path), item.name.clone())));
+        }
+    }
+    if cfg.projects.is_empty() {
+        return Ok(Some((
+            home_dir().join(".hboard/default/board.db"),
+            "default".into(),
+        )));
+    }
+    Err("this directory is not a project in daemon.yaml; pass --project".into())
 }
 
 fn resolve_board(
@@ -1373,35 +1392,42 @@ fn snapshot_into(
     }
 }
 
-fn restore_board(board: &std::path::Path, existed: bool, snapshot: &[(std::path::PathBuf, Snap)]) {
-    if !existed {
+fn written_paths(
+    reports: &[hboard::domain_templates::ActivationReport],
+) -> Vec<std::path::PathBuf> {
+    reports
+        .iter()
+        .flat_map(|report| report.written.iter().cloned())
+        .collect()
+}
+
+fn restore_board(
+    board: &std::path::Path,
+    existed: bool,
+    snapshot: &[(std::path::PathBuf, Snap)],
+    wrote: &[std::path::PathBuf],
+) {
+    let _lock = hboard::domain_templates::lock_for_restore(board);
+    if !existed && board_only_ours(board, wrote) {
         let _ = std::fs::remove_dir_all(board);
         return;
     }
-    let mut keep = std::collections::HashSet::new();
-    for (path, snap) in snapshot {
+    for path in wrote {
         if !inside_board(board, path) {
             continue;
         }
-        match snap {
-            Snap::Dir => {
-                if std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_symlink())
-                    || std::fs::symlink_metadata(path).is_err()
-                {
-                    let _ = std::fs::create_dir_all(path);
+        if let Some((_, snap)) = snapshot.iter().find(|(saved, _)| saved == path) {
+            match snap {
+                Snap::Dir => {}
+                Snap::File(bytes) => {
+                    let _ = hboard::domain_templates::replace_regular(board, path, bytes);
                 }
-            }
-            Snap::File(bytes) => {
-                let _ = hboard::domain_templates::replace_regular(board, path, bytes);
-            }
-            Snap::Link(target) => {
-                if std::fs::read_link(path).ok().as_ref() != Some(target) {
-                    if std::fs::symlink_metadata(path)
-                        .is_ok_and(|meta| !meta.file_type().is_symlink())
+                Snap::Link(target) => {
+                    if std::fs::read_link(path).ok().as_ref() != Some(target)
+                        && !std::fs::symlink_metadata(path)
+                            .is_ok_and(|meta| meta.file_type().is_symlink())
                     {
                         let _ = std::fs::remove_file(path);
-                    }
-                    if std::fs::symlink_metadata(path).is_err() {
                         #[cfg(unix)]
                         {
                             let _ = std::os::unix::fs::symlink(target, path);
@@ -1409,78 +1435,75 @@ fn restore_board(board: &std::path::Path, existed: bool, snapshot: &[(std::path:
                     }
                 }
             }
-        }
-        keep.insert(path.clone());
-    }
-    let mut present = Vec::new();
-    snapshot_into(board, board, &mut present);
-    for (path, snap) in present {
-        if !keep.contains(&path)
-            && !matches!(snap, Snap::Dir)
-            && std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.file_type().is_symlink())
+        } else if std::fs::symlink_metadata(path)
+            .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
         {
             let _ = std::fs::remove_file(path);
         }
     }
-    remove_new_dirs(board, snapshot);
-}
-
-fn remove_new_dirs(board: &std::path::Path, snapshot: &[(std::path::PathBuf, Snap)]) {
-    let mut original = std::collections::HashSet::new();
-    for (path, snap) in snapshot {
-        if matches!(snap, Snap::Dir) {
-            original.insert(path.clone());
-        }
+    for path in wrote {
         let mut cursor = path.parent();
         while let Some(dir) = cursor {
-            original.insert(dir.to_path_buf());
-            if dir == board {
+            if dir == board || snapshot.iter().any(|(saved, _)| saved == dir) {
+                break;
+            }
+            if std::fs::remove_dir(dir).is_err() {
                 break;
             }
             cursor = dir.parent();
         }
     }
-    let mut dirs = Vec::new();
-    collect_dirs(board, &mut dirs);
-    dirs.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
-    for dir in dirs {
-        if dir != board && !original.contains(&dir) {
-            let _ = std::fs::remove_dir(dir);
-        }
-    }
 }
 
-fn collect_dirs(dir: &std::path::Path, dirs: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            collect_dirs(&path, dirs);
-            dirs.push(path);
-        }
-    }
+fn board_only_ours(board: &std::path::Path, wrote: &[std::path::PathBuf]) -> bool {
+    let mut present = Vec::new();
+    snapshot_into(board, board, &mut present);
+    present.iter().all(|(path, snap)| {
+        matches!(snap, Snap::Dir)
+            || wrote.iter().any(|written| written == path)
+            || path.file_name().is_some_and(|name| name == ".editor.lock")
+    })
 }
 
 fn activation_matches_validate(
+    project: &std::path::Path,
     board: &std::path::Path,
     library: Option<&std::path::Path>,
 ) -> Result<(), String> {
-    let cfg = hboard_core::config::workflows::BoardConfig::load_with_library(board, library)?;
-    let problems = hboard_core::config::validator::validate(&cfg);
-    if !problems.is_empty() {
-        return Err(problems
-            .iter()
-            .map(|problem| format!("{}:{}: {}", problem.file, problem.line, problem.message))
-            .collect::<Vec<_>>()
-            .join("\n"));
+    let mut boards = vec![board.to_path_buf()];
+    let daemon_path = home_dir().join(".hboard/daemon.yaml");
+    if let Ok(cfg) = config::DaemonConfig::load(&daemon_path) {
+        boards.extend(
+            cfg.projects
+                .iter()
+                .filter(|item| std::path::Path::new(&item.repo_path).is_dir())
+                .map(hboard::config_dir_of),
+        );
+    }
+    let mut seen = std::collections::HashSet::new();
+    for dir in boards {
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        if !dir.try_exists().unwrap_or(false) {
+            continue;
+        }
+        let cfg = hboard_core::config::workflows::BoardConfig::load_with_library(&dir, library)?;
+        let problems = hboard_core::config::validator::validate(&cfg);
+        if !problems.is_empty() {
+            return Err(problems
+                .iter()
+                .map(|problem| {
+                    format!(
+                        "{}:{}: {}",
+                        relative_to(project, &problem.file),
+                        problem.line,
+                        problem.message
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
     }
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
     if daemon_path.is_file() {

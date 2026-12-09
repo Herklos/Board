@@ -69,6 +69,9 @@ fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".editor.lock") {
+            continue;
+        }
         found.push(path.strip_prefix(root).unwrap().display().to_string());
         if path.is_dir() {
             walk(root, &path, found);
