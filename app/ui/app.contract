@@ -96,6 +96,36 @@ shape Labels
   backToBoard: string
   fields: string
   links: string
+  linksAllTags: string
+  linksTagFilter: string
+  linksBlockedWhy: string
+  linksRelatedCount: string
+  linksSection: string
+  linksDependsOn: string
+  linksBlocks: string
+  linksRelatedTo: string
+  linksPartOf: string
+  linksTargets: string
+  linksShipsIn: string
+  linksInforms: string
+  linksNotFound: string
+  linksNone: string
+  linksSearch: string
+  linksCreateNow: string
+  linksNewTitle: string
+  linksLimit: string
+  linksAddDependency: string
+  linksSaveTags: string
+  linksSaved: string
+  linksTarget: string
+  tagsLabel: string
+  tagsHelp: string
+  tagsAdd: string
+  tagsDraft: string
+  tagsOwnerOnly: string
+  tagsInvalid: string
+  tagsTooMany: string
+  tagsNone: string
   steps: string
   verdicts: string
   onHold: string
@@ -202,6 +232,14 @@ shape BoardRow
   title: string
   workflow: string
   held: bool
+  tags: string[]
+  tagsMore: string
+  blocked: string
+  related: string
+
+shape TagChoice
+  name: string
+  label: string
 
 shape BoardGroup
   status: string
@@ -216,6 +254,7 @@ shape Board
   next: string
   hasMore: bool
   groups: BoardGroup[]
+  tagOptions: TagChoice[]
 
 shape FieldRow
   id: string
@@ -240,6 +279,35 @@ shape RecordDetails
   steps: RecordLine[]
   questions: RecordQuestion[]
   verdicts: RecordLine[]
+  linkGroups: LinkGroup[]
+  tagNames: string[]
+  tagText: string
+
+shape LinkLine
+  id: string
+  title: string
+  status: string
+  missing: bool
+  target: string
+
+shape LinkGroup
+  type: string
+  label: string
+  rows: LinkLine[]
+
+shape OwnerFlag
+  owner: bool
+
+shape TagGate
+  kind: string
+  label: string
+
+shape RecordChoice
+  id: string
+  title: string
+
+shape RecordChoices
+  rows: RecordChoice[]
 
 shape Device
   id: string
@@ -277,6 +345,7 @@ shape Filed
   next: string
   unauthorized: bool
   recordId: string
+  created: string
 
 shape InboxItem
   key: string
@@ -676,6 +745,10 @@ shape Epic
   progress: string
   releaseIds: string[]
   blockers: PlanningLink[]
+  tags: string[]
+  tagsMore: string
+  blocked: string
+  related: string
 
 shape PlanningLink
   id: string
@@ -696,6 +769,10 @@ shape Milestone
   title: string
   when: string
   status: string
+  tags: string[]
+  tagsMore: string
+  blocked: string
+  related: string
 
 shape Dependency
   key: string
@@ -717,6 +794,7 @@ shape Roadmap
   dependencies: Dependency[]
   contextError: string
   releasesError: string
+  tagOptions: TagChoice[]
 
 shape Release
   id: string
@@ -953,6 +1031,7 @@ component Ui
   derive settingsTab = (current.name == "settingsDevices" ? "devices" : current.name == "settingsProjects" ? "projects" : current.name == "settingsNetwork" ? "network" : current.name == "settingsTiming" ? "timing" : current.name == "settingsAbout" ? "about" : "account")
   derive settingsNeedsData = settingsTab != "devices" and settingsTab != "account"
   derive showCreated = current.name == "board" and searchParam(current, "created") == "1"
+  derive made = (current.name == "board" ? searchParam(current, "made") : "")
   derive highlightId = (current.name == "board" ? searchParam(current, "item") : "")
   resource labels = labels() as shape Labels
   resource session = session(requestedProject) as shape Session
@@ -963,7 +1042,8 @@ component Ui
   derive allProjects = current.name == "home" and session.projects.length > 1 and searchParam(current, "inbox") == "all"
   derive domainRoute = (inboxRoute and not allProjects) or current.name == "board" or current.name == "roadmap"
   derive domain = (domainRoute ? searchParam(current, "domain") : "")
-  derive filterQuery = projectQuery + (domain == "" ? "" : `&domain=${encodeURIComponent(domain)}`)
+  derive tag = ((current.name == "board" or current.name == "roadmap") ? searchParam(current, "tag") : "")
+  derive filterQuery = projectQuery + (domain == "" ? "" : `&domain=${encodeURIComponent(domain)}`) + (tag == "" ? "" : `&tag=${encodeURIComponent(tag)}`)
   resource domainOptions = domainFilter((session.signedIn and domainRoute ? session.project : "")) as shape DomainFilter
   derive watchEvents = session.signedIn
   derive pmForm = current.name == "pmNew" or current.name == "pmEdit"
@@ -976,7 +1056,7 @@ component Ui
   derive releaseForm = proposalKind == "release" or planningDraft.kind == "release"
   derive proposalCaption = (editing ? (productForm and documentData.immutable ? "Propose a replacement" : "Propose changes") : productForm ? "Propose a document" : releaseForm ? "Propose a release" : "Propose a planning item")
   derive proposalBack = (productForm ? (editing ? path("productPage", current.params.id) : path("product")) : releaseForm ? (editing ? path("release", current.params.id) : path("releases")) : editing ? path("record", current.params.id) : path("roadmap"))
-  resource roadmapData = roadmapView((session.signedIn and current.name == "roadmap" ? session.project : ""), domain) as shape Roadmap
+  resource roadmapData = roadmapView((session.signedIn and current.name == "roadmap" ? session.project : ""), domain, tag) as shape Roadmap
   resource releasesData = releasesView((session.signedIn and current.name == "releases" ? session.project : "")) as shape Releases
   resource releaseData = releaseView((session.signedIn and current.name == "release" ? session.project : ""), current.params.id) as shape ReleaseDetail
   resource documentsData = documentsView((session.signedIn and current.name == "product" ? session.project : "")) as shape Documents
@@ -984,7 +1064,7 @@ component Ui
   resource themeData = themeView((session.signedIn and current.name == "theme" ? session.project : ""), current.params.id) as shape Theme
   resource planningDraft = pmDraft((session.signedIn and current.name == "pmEdit" ? session.project : ""), current.params.id) as shape PlanningDraft
   state boardLimit = 200
-  resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit, domain) as shape Board
+  resource boardData = board((session.signedIn and current.name == "board" ? session.project : ""), boardLimit, domain, tag) as shape Board
   resource settingsData = settingsView((session.signedIn and settingsRoute and settingsNeedsData ? "load" : "")) as shape SettingsView
   derive domainId = (current.name == "domains" ? "" : current.params.id)
   derive domainTabName = (current.name == "domainTab" ? current.params.tab : "overview")
@@ -1149,10 +1229,11 @@ component Ui
     refresh settingsData
   action retryAgents
     refresh agentsData
-  action openBoard(recordId: string)
+  action openBoard(recordId: string, made: string)
     let marker = (projectQuery == "" ? "?created=1" : "&created=1")
     let item = (recordId == "" ? "" : "&item=" + encodeURIComponent(recordId))
-    nav = replace(nav, path("board") + projectQuery + marker + item)
+    let filed = (made == "" ? "" : "&made=" + encodeURIComponent(made))
+    nav = replace(nav, path("board") + projectQuery + marker + item + filed)
   action afterAuth
     match auth
       case some(result)
@@ -1173,7 +1254,10 @@ component Ui
     nav = replace(nav, pathOnly + `?project=${encodeURIComponent(project)}`)
   action selectDomain(name: string)
     boardLimit = 200
-    nav = replace(nav, (inboxRoute ? path("home") : pathOnly) + projectQuery + (name == "" ? "" : `&domain=${encodeURIComponent(name)}`))
+    nav = replace(nav, (inboxRoute ? path("home") : pathOnly) + projectQuery + (name == "" ? "" : `&domain=${encodeURIComponent(name)}`) + (tag == "" or inboxRoute ? "" : `&tag=${encodeURIComponent(tag)}`))
+  action selectTag(name: string)
+    boardLimit = 200
+    nav = replace(nav, pathOnly + projectQuery + (domain == "" ? "" : `&domain=${encodeURIComponent(domain)}`) + (name == "" ? "" : `&tag=${encodeURIComponent(name)}`))
   action retryDomainOptions
     refresh domainOptions
   action retry
@@ -1266,7 +1350,7 @@ component Ui
               link class=NavLink href=(path("board") + projectQuery) align-self="start"
                 text labels.backToBoard
               text (recordData.ok and not recordData.missing and not pending(recordData) and recordData.title != "" ? recordData.title : `${labels.record} ${current.params.id}`) role="heading" aria-level=1 testId="page-title" class=PageTitle overflow-wrap="anywhere"
-              RecordView(data=recordData, wide=wide, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord)
+              RecordView(data=recordData, wide=wide, loading=pending(recordData), labels=labels, projectQuery=projectQuery, retry=retryRecord, project=session.project)
             else if current.name == "board"
               row align-items="center" justify-content="space-between" gap=12 flex-wrap="wrap" width="100%"
                 column gap=4 min-width=0
@@ -1275,14 +1359,14 @@ component Ui
                 link class=Primary href=(path("newItem") + projectQuery) display="flex" align-items="center" align-self="start" testId="new-item"
                   text labels.newItem
               ProjectNav(projectQuery=projectQuery, filterQuery=filterQuery, current="board")
-              BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard, limit=boardLimit, more=showMoreBoard, highlight=highlightId, created=showCreated)
+              BoardView(data=boardData, labels=labels, wide=wide, loading=pending(boardData), projectQuery=projectQuery, retry=retryBoard, limit=boardLimit, more=showMoreBoard, highlight=highlightId, created=showCreated, made=made, tag=tag, selectTag=selectTag)
             else if current.name == "newItem"
               PlanningHeading(title=labels.newItem, subtitle=labels.newItemSubtitle, href="", actionLabel="")
               NewItem(project=session.project, labels=labels, projectQuery=projectQuery, epochAtZero=time.epochAtZero, lostSession=retry, openBoard=openBoard)
             else if current.name == "roadmap"
               PlanningHeading(title="Roadmap", subtitle=labels.roadmapSubtitle, href=(path("pmNew") + projectQuery), actionLabel="Propose an item")
               ProjectNav(projectQuery=projectQuery, filterQuery=filterQuery, current="roadmap")
-              RoadmapScreen(data=roadmapData, loading=pending(roadmapData), projectQuery=projectQuery, filterQuery=filterQuery, wide=wide, retry=retryPlanning)
+              RoadmapScreen(data=roadmapData, loading=pending(roadmapData), projectQuery=projectQuery, filterQuery=filterQuery, wide=wide, retry=retryPlanning, tag=tag, selectTag=selectTag, labels=labels)
             else if current.name == "releases"
               PlanningHeading(title="Releases", subtitle=labels.releasesSubtitle, href=(path("pmNew") + projectQuery + "&kind=release"), actionLabel="Propose a release")
               ProjectNav(projectQuery=projectQuery, filterQuery=projectQuery, current="releases")
@@ -1864,6 +1948,43 @@ component QuestionsSection
                 button class=Secondary press=begin(item.id) disabled=busy align-self="start"
                   text labels.answerButton
 
+// L11 tag filter, reserved card meta, and grouped links
+component TagFilter
+  props
+    tag: string
+    options: TagChoice[]
+    selectTag: action
+    label: string
+    allLabel: string
+  derive listed = options.filter(entry => entry.name == tag).length > 0
+  view
+    column gap=4 min-width=0 max-width="20rem"
+      text label font-weight=600
+      select class=Field aria-label=label value=tag change=selectTag min-height=44 width="100%" testId="tag-filter"
+        option allLabel value=""
+        if tag != "" and not listed
+          option tag value=tag
+        for entry in options key=entry.name
+          option entry.label value=entry.name
+
+component LinkTagsMeta
+  props
+    tags: string[]
+    tagsMore: string
+    blocked: string
+    related: string
+  view
+    column gap=4 testId="link-tags-meta"
+      row height=24 gap=4 flex-wrap="wrap" overflow="hidden"
+        for tag in tags key=tag
+          text tag font-size=12 padding-left=8 padding-right=8 min-height=24 border-radius=999 background-color="ground" overflow-wrap="anywhere"
+        if tagsMore != ""
+          text tagsMore font-size=12 min-height=24
+        if tags.length == 0 and tagsMore == ""
+          box height=24
+      text (blocked == "" ? " " : blocked) height=36 font-size=13 color="amber-ink" overflow="hidden" overflow-wrap="anywhere"
+      text (related == "" ? " " : related) height=20 font-size=13 color="muted" overflow="hidden" overflow-wrap="anywhere"
+
 component BoardView
   props
     data: Board
@@ -1876,6 +1997,9 @@ component BoardView
     more: action
     highlight: string
     created: bool
+    made: string
+    tag: string
+    selectTag: action
   state status = ""
   state showDone = false
   derive shownGroups = data.groups.filter(group => status == "" or group.status == status)
@@ -1887,6 +2011,8 @@ component BoardView
   view
     column gap=16
       if data.ok
+        TagFilter(tag=tag, options=data.tagOptions, selectTag=selectTag, label=labels.linksTagFilter, allLabel=labels.linksAllTags)
+      if data.ok
         row gap=8 flex-wrap="wrap" aria-label=labels.statusFilter
           button class=Filter aria-pressed=(status == "") background-color=(status == "" ? "ink" : "surface") color=(status == "" ? "surface" : "ink") press=selectStatus("")
             text labels.allStatuses
@@ -1895,10 +2021,12 @@ component BoardView
               text group.label
       if created
         text labels.itemCreated role="status" aria-live="polite" font-weight=600 testId="created-status"
+        if made != ""
+          text made testId="created-ids" overflow-wrap="anywhere"
       if loading and data.groups.length == 0
-        column class=Card padding=16 gap=12
+        column class=Card padding=16 gap=12 testId="card-slot"
           box height=12 width="75%" background-color="border" border-radius=10
-          box height=12 width="55%" background-color="border" border-radius=10
+          LinkTagsMeta(tags=[], tagsMore="", blocked="", related="")
       else if not data.ok
         column class=Card padding=16 gap=8 background-color="amber-wash"
           text (data.rule == "" ? labels.boardFailed : data.rule) role="status" color="amber-ink" overflow-wrap="anywhere"
@@ -1921,6 +2049,7 @@ component BoardView
               for record in group.rows.slice(0, (group.status == "done" ? (showDone ? group.rows.length : 3) : max(0, limit - (status == "" ? group.offset : 0)))) key=record.id
                 link class=InboxCard href=(path("record", record.id) + projectQuery) testId=`board-record-${record.id}` background-color=(record.id == highlight and highlight != "" ? "accent-wash" : "surface")
                   text record.title font-size=15 font-weight=600 overflow-wrap="anywhere"
+                  LinkTagsMeta(tags=record.tags, tagsMore=record.tagsMore, blocked=record.blocked, related=record.related)
                   if record.held
                     text labels.waitingOwner align-self="start" background-color="amber-wash" color="amber-ink" padding=6 border-radius=999 font-size=12 overflow-wrap="anywhere"
                   if record.id == highlight and highlight != ""
@@ -1942,6 +2071,55 @@ component RecordView
     loading: bool
     projectQuery: string
     retry: action
+    project: string
+  state tagDraft = ""
+  state tagList = ""
+  state tagError = ""
+  state target = ""
+  state primed = ""
+  state editNonce = 1
+  resource access = ownerFlag(project) as shape OwnerFlag
+  resource editKey = formKey(editNonce) as shape FormKey
+  resource tagGate = tagClass(tagDraft, tagList) as shape TagGate
+  mutation saved as shape Filed then onSaved
+  derive owner = access.owner
+  action writeTag(value: string)
+    tagDraft = value
+    tagError = ""
+  action addTag
+    if tagGate.kind == "limit"
+      tagError = labels.tagsTooMany
+    else if tagGate.kind == "invalid"
+      tagError = labels.tagsInvalid
+    else if tagGate.kind == "ok"
+      tagList = (tagList == "" ? tagGate.label : tagList + "\n" + tagGate.label)
+      tagDraft = ""
+      tagError = ""
+  action writeTarget(value: string)
+    target = value
+  action saveTags
+    if not pending(saved) and editKey.key != "" and primed == data.id
+      send saved = saveRecordLinks(project, data.id, editKey.key, tagList, "", "tags")
+      editNonce = editNonce + 1
+  action addDependency
+    if not pending(saved) and editKey.key != "" and target.trim() != ""
+      send saved = saveRecordLinks(project, data.id, editKey.key, "", target.trim(), "links")
+      editNonce = editNonce + 1
+  action onSaved
+    match saved
+      case some(result)
+        if result.ok
+          target = ""
+          primed = ""
+          retry()
+      case none
+        tagDraft = ""
+  task primeTags when data.ok and data.id != primed
+    after(1, copyTags)
+  action copyTags
+    if data.ok
+      tagList = data.tagText
+      primed = data.id
   view
     column gap=12
       if loading
@@ -1964,6 +2142,48 @@ component RecordView
           row flex-direction=(wide ? "row" : "column") gap=16 align-items=(wide ? "start" : "stretch") min-width=0
             column gap=16 flex=2 min-width=0
               text ("Record ID: " + data.id) font-family="ui-monospace" color="muted" overflow-wrap="anywhere"
+              column class=Card padding=20 gap=8 min-width=0 testId="record-links"
+                text labels.linksSection role="heading" aria-level=2 font-size=16 font-weight=600
+                if data.linkGroups.length == 0
+                  text labels.linksNone color="muted"
+                for group in data.linkGroups key=group.type
+                  column gap=4
+                    text group.label font-weight=600
+                    for line in group.rows key=line.id
+                      row gap=8 flex-wrap="wrap" align-items="center" min-width=0
+                        if line.missing
+                          text line.title overflow-wrap="anywhere"
+                        else
+                          link class=NavLink href=(path("record", line.target) + projectQuery) min-width=0
+                            text line.title overflow-wrap="anywhere"
+                        if line.status != ""
+                          text line.status color="muted" overflow-wrap="anywhere"
+              column class=Card padding=20 gap=8 min-width=0 testId="record-tags"
+                text labels.tagsLabel role="heading" aria-level=2 font-size=16 font-weight=600
+                if data.tagNames.length == 0
+                  text labels.tagsNone color="muted"
+                row gap=4 flex-wrap="wrap"
+                  for tag in data.tagNames key=tag
+                    text tag font-size=12 padding-left=8 padding-right=8 min-height=24 border-radius=999 background-color="ground"
+                if owner
+                  text labels.tagsHelp color="muted" font-size=13
+                  row gap=8 flex-wrap="wrap"
+                    input class=Field aria-label=labels.tagsDraft value=tagDraft input=writeTag min-height=44 testId="record-tag-draft"
+                    button class=Secondary press=addTag min-height=44
+                      text labels.tagsAdd
+                  if tagError != ""
+                    text tagError role="status" aria-live="polite" color="danger"
+                  button class=Secondary press=saveTags disabled=pending(saved) align-self="start" min-height=44 testId="save-tags"
+                    text labels.linksSaveTags
+                  text labels.linksTarget font-weight=600
+                  input class=Field aria-label=labels.linksTarget value=target input=writeTarget min-height=44 testId="dependency-target"
+                  button class=Secondary press=addDependency disabled=pending(saved) align-self="start" min-height=44 testId="add-dependency"
+                    text labels.linksAddDependency
+                match saved
+                  case some(result)
+                    text (result.ok ? labels.linksSaved : (result.rule == "" ? labels.tagsOwnerOnly : result.rule)) role="status" aria-live="polite" overflow-wrap="anywhere" testId="links-status"
+                  case none
+                    box
               if data.fields.length > 0
                 column class=Card padding=20 gap=0 min-width=0
                   text labels.fields role="heading" aria-level=2 font-size=16 font-weight=600 padding-bottom=10
@@ -2031,7 +2251,22 @@ component NewItem
   state source = ""
   state more = false
   state incomplete = false
+  state tagDraft = ""
+  state tagList = ""
+  state tagError = ""
+  state dependsQuery = ""
+  state dependsId = ""
+  state dependsNew = ""
+  state relatedQuery = ""
+  state relatedId = ""
+  state relatedNew = ""
   resource token = formKey(instance) as shape FormKey
+  resource choices = linkChoices(project) as shape RecordChoices
+  resource access = ownerFlag(project) as shape OwnerFlag
+  derive owner = access.owner
+  resource tagGate = tagClass(tagDraft, tagList) as shape TagGate
+  derive newCount = dependsNew.split("\n").filter(line => line.trim() != "").length + relatedNew.split("\n").filter(line => line.trim() != "").length
+  derive linkCount = newCount + (dependsId == "" ? 0 : 1) + (relatedId == "" ? 0 : 1)
   mutation filed as shape Filed then onFiled
   derive created = match filed { case some(result) => result.ok, case none => false }
 
@@ -2055,20 +2290,44 @@ component NewItem
     source = value
   action toggleMore
     more = not more
+  action writeTag(value: string)
+    tagDraft = value
+    tagError = ""
+  action addTag
+    if tagGate.kind == "limit"
+      tagError = labels.tagsTooMany
+    else if tagGate.kind == "invalid"
+      tagError = labels.tagsInvalid
+    else if tagGate.kind == "ok"
+      tagList = (tagList == "" ? tagGate.label : tagList + "\n" + tagGate.label)
+      tagDraft = ""
+      tagError = ""
+  action writeDependsQuery(value: string)
+    dependsQuery = value
+  action chooseDepends(id: string)
+    dependsId = id
+  action writeDependsNew(value: string)
+    dependsNew = value
+  action writeRelatedQuery(value: string)
+    relatedQuery = value
+  action chooseRelated(id: string)
+    relatedId = id
+  action writeRelatedNew(value: string)
+    relatedNew = value
   action submit
     if not pending(filed) and token.key != ""
       if title.trim() == "" or criterion.trim() == ""
         incomplete = true
       else
         incomplete = false
-        send filed = fileRecord(project, token.key, title, criterion, kind, workflow, cited, source)
+        send filed = fileRecord(project, token.key, title, criterion, kind, workflow, cited, source, tagList, dependsId, dependsNew, relatedId, relatedNew)
   action onFiled
     match filed
       case some(result)
         if result.unauthorized
           lostSession()
         else if result.ok
-          openBoard(result.recordId)
+          openBoard(result.recordId, result.created)
       case none
         incomplete = false
   view
@@ -2097,6 +2356,38 @@ component NewItem
             input class=Field aria-label=labels.cited value=cited input=writeCited disabled=pending(filed)
             text labels.source font-weight=600
             input class=Field aria-label=labels.source value=source input=writeSource disabled=pending(filed)
+        if owner
+          column gap=6 testId="tag-editor"
+            text labels.tagsLabel font-weight=600
+            text labels.tagsHelp id="tag-help" font-size=14 color="muted"
+            row gap=4 flex-wrap="wrap"
+              for tag in tagList.split("\n").filter(line => line != "") key=tag
+                text tag font-size=12 padding-left=8 padding-right=8 min-height=24 border-radius=999 background-color="ground"
+            row gap=8 flex-wrap="wrap"
+              input class=Field aria-label=labels.tagsDraft aria-describedby="tag-help" value=tagDraft input=writeTag min-height=44 testId="tag-draft"
+              button class=Secondary press=addTag min-height=44 testId="add-tag"
+                text labels.tagsAdd
+            if tagError != ""
+              text tagError role="status" aria-live="polite" color="danger"
+        text labels.linksLimit color="muted" font-size=13
+        if newCount > 10 or linkCount > 30
+          text labels.linksLimit role="status" aria-live="polite" color="danger"
+        column gap=6
+          text labels.linksDependsOn font-weight=600
+          input class=Field aria-label=labels.linksSearch value=dependsQuery input=writeDependsQuery min-height=44 testId="depends-search"
+          for choice in choices.rows.filter(row => dependsQuery == "" or row.title.includes(dependsQuery)).slice(0, 8) key=choice.id
+            button class=Secondary press=chooseDepends(choice.id) aria-pressed=(dependsId == choice.id) min-height=44 align-self="start"
+              text choice.title overflow-wrap="anywhere"
+          text labels.linksCreateNow font-weight=600
+          textarea class=Field aria-label=labels.linksNewTitle value=dependsNew input=writeDependsNew rows=3 testId="depends-new"
+        column gap=6
+          text labels.linksRelatedTo font-weight=600
+          input class=Field aria-label=labels.linksSearch value=relatedQuery input=writeRelatedQuery min-height=44
+          for choice in choices.rows.filter(row => relatedQuery == "" or row.title.includes(relatedQuery)).slice(0, 8) key=choice.id
+            button class=Secondary press=chooseRelated(choice.id) aria-pressed=(relatedId == choice.id) min-height=44 align-self="start"
+              text choice.title overflow-wrap="anywhere"
+          text labels.linksCreateNow font-weight=600
+          textarea class=Field aria-label=labels.linksNewTitle value=relatedNew input=writeRelatedNew rows=3 testId="related-new"
         if incomplete
           text labels.formRequired role="status" color="danger"
         match filed
@@ -2875,6 +3166,9 @@ component RoadmapScreen
     filterQuery: string
     wide: bool
     retry: action
+    tag: string
+    selectTag: action
+    labels: Labels
   state selectedRelease = ""
   state releaseProject = ""
   derive releaseId = (releaseProject == filterQuery ? selectedRelease : "")
@@ -2886,6 +3180,7 @@ component RoadmapScreen
       if (loading and data.horizons.length == 0) or not data.ok
         ReadMessage(loading=loading, rule=data.rule, next=data.next, retry=retry)
       else
+        TagFilter(tag=tag, options=data.tagOptions, selectTag=selectTag, label=labels.linksTagFilter, allLabel=labels.linksAllTags)
         if data.releases.length > 0
           column gap=4 max-width="20rem"
             text "Filter by release" font-weight=600
@@ -2919,6 +3214,7 @@ component RoadmapScreen
                   text milestone.title overflow-wrap="anywhere"
                 text milestone.when overflow-wrap="anywhere"
                 text milestone.status color="ink-3" overflow-wrap="anywhere"
+                LinkTagsMeta(tags=milestone.tags, tagsMore=milestone.tagsMore, blocked=milestone.blocked, related=milestone.related)
                 link class=NavLink href=(path("pmEdit", milestone.id) + projectQuery) align-self="start"
                   text "Propose changes"
           Dependencies(links=data.dependencies, projectQuery=projectQuery)
@@ -2943,6 +3239,7 @@ component RoadmapPhase
           link class=NavLink href=(path("record", epic.id) + projectQuery) font-weight=600 padding-left=0
             text epic.goal overflow-wrap="anywhere"
           text `${epic.progress} tasks complete` overflow-wrap="anywhere" color="ink-3"
+          LinkTagsMeta(tags=epic.tags, tagsMore=epic.tagsMore, blocked=epic.blocked, related=epic.related)
           row gap=8 flex-wrap="wrap"
             text epic.status overflow-wrap="anywhere"
             if epic.size != ""

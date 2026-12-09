@@ -38,6 +38,7 @@ stops the script and names the check that could not start.
 - app/scripts/check-layout.ts for all 12 fixture worlds
 - app/scripts/check-settings.ts for those same 12 worlds
 - app/scripts/check-domains.ts
+- app/scripts/check-links-tags.ts for tags, dependency links, and the tag filter
 - `scripts/check-real-daemon.sh`: real daemon through the dev proxy and directly, a loopback `public_url` pair on the wildcard daemon, and `pair_required` from this machine's tailnet address when one exists
 
 `scripts/check-ui-order-2.sh` builds `hboard`, runs `scripts/ui-verify.sh`, then the Rust gate

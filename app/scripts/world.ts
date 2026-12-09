@@ -12,6 +12,7 @@ export const worlds = {
   'hostile-all': [6, 2, 1], 'degraded-all': [3, 1, 0],
   // No approvals or holds, so a null stuck list is the only thing that keeps the empty-inbox text away.
   unreadable: [3, 0, 0],
+  'links-tags': [0, 0, 0],
 } as const;
 export type WorldName = keyof typeof worlds;
 // [passed, open] questions per world. Passed ones are asked, then passed up to the person.
@@ -427,12 +428,14 @@ export async function withWorld<T>(name: WorldName, run: (world: World) => Promi
         assert.equal(Bun.spawnSync(['git', '-C', path, '-c', 'user.name=HBoard fixture', '-c',
           'user.email=world@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Fixture',
           '--allow-empty']).exitCode, 0);
+        if (name !== 'links-tags') {
         await writeFile(join(path, '.hboard/workflows/world-review.yaml'),
           'name: world-review\napplies_to: task\nflow:\n  - step: builder.implement\n  - step: reviewer.verify\n    on_reject: builder.implement\n    max_loops: 3\n    on_exhausted: human\n');
         await writeFile(join(path, '.hboard/workflows/world-gate.yaml'),
           'name: world-gate\napplies_to: task\nflow:\n  - step: builder.implement\n  - gate: human.approve\n    then: { status: approved }\n');
         if (name === 'solo-day') await writeFile(join(path, '.hboard/workflows/world-verified-gate.yaml'),
           'name: world-verified-gate\napplies_to: task\nflow:\n  - step: builder.implement\n  - step: reviewer.verify\n    on_reject: builder.implement\n    max_loops: 3\n    on_exhausted: human\n  - gate: human.approve\n    then: { status: approved }\n');
+        }
       }
       const roles = fixtureRoles(name);
       const coordinator = questionPlan[name] && project === 'default' ? { coordinator: coordinatorRole } : null;

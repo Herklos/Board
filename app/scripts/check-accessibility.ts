@@ -51,9 +51,9 @@ export async function checkAccessibility(browser: Browser, origin: string | URL)
   const screens = [
     ['/app/', ['/app/new', '/app/', '/app/', ...inboxControls.slice(1)], 'All 7'],
     ['/app/needs/approval%3Aa0', [...inboxControls, 'Reject', 'Approve'], 'Approve'],
-    ['/app/board', ['/app/new', '/app/board', '/app/roadmap', '/app/releases', 'All statuses', 'Open', 'In progress', 'Done', 'fixture unknown', '/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'All statuses'],
+    ['/app/board', ['/app/new', '/app/board', '/app/roadmap', '/app/releases', 'Tag', 'All statuses', 'Open', 'In progress', 'Done', 'fixture unknown', '/app/board/r0', '/app/board/r1', '/app/board/r2', '/app/board/r3'], 'All statuses'],
     ['/app/board/r1', ['/app/board'], 'Back to Board'],
-    ['/app/new', ['Title', 'Criterion', 'More options', 'Create item'], 'Create item'],
+    ['/app/new', ['Title', 'Criterion', 'More options', 'Tag', 'Add tag', 'Search by title', 'Publish the release notes', 'Check the timeout fallback', 'Approve the test plan', 'Confirm the deployment window', 'New record title', 'Search by title', 'Publish the release notes', 'Check the timeout fallback', 'Approve the test plan', 'Confirm the deployment window', 'New record title', 'Create item'], 'Create item'],
     ['/app/agents', [], 'Roles'],
     ['/app/settings/account', [...sections, 'Sign out'], 'This browser is signed in. The daemon does not say which device this is.'],
     ['/app/settings/devices', [...sections, 'Revoke', 'Pair another device'], 'Fixture device'],

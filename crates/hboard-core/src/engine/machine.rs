@@ -4713,6 +4713,95 @@ impl Engine {
         })
     }
 
+    /// Replace tags and links on a record the owner already filed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same link and tag refusals as filing, including a cycle.
+    pub fn replace_links_and_tags(
+        &self,
+        record_id: &str,
+        tags: Option<&serde_json::Value>,
+        links: Option<&serde_json::Value>,
+        key: &str,
+    ) -> Result<CallResult, EngineError> {
+        let request = serde_json::json!([record_id, tags, links]);
+        let request_hash = hex::encode(Sha256::digest(request.to_string().as_bytes()));
+        self.run_tx(|store| {
+            if let Some(stored) = grouped_replay(store, key, Some(&request_hash))? {
+                return Ok(stored);
+            }
+            let mut record = store
+                .get_record(record_id)
+                .map_err(|_error| err("no_record", "No such record.", "Check the record id."))?;
+            if record.project != self.config.project {
+                return Err(err("no_record", "No such record.", "Check the record id."));
+            }
+            if let Some(raw_tags) = tags {
+                let mut fields = serde_json::from_str::<serde_json::Value>(&record.fields_json)
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                if !fields.is_object() {
+                    fields = serde_json::json!({});
+                }
+                if let Some(object) = fields.as_object_mut() {
+                    object.insert("tags".into(), raw_tags.clone());
+                }
+                super::pm::apply_tags(&mut fields).map_err(|failure| pm_err(&failure))?;
+                record.fields_json = fields.to_string();
+            }
+            let mut created = Vec::new();
+            if let Some(raw_links) = links {
+                let team = record.team.clone().unwrap_or_default();
+                let (resolved, made) = self.materialize_new_links(
+                    store,
+                    &record.kind,
+                    &record.domains,
+                    &team,
+                    Some(raw_links),
+                    Some(&request_hash),
+                )?;
+                created = made;
+                let parsed = super::pm::parse_links(&resolved.to_string());
+                super::pm::reject_related_shape(store, &record.id, &parsed)
+                    .map_err(|failure| pm_err(&failure))?;
+                super::pm::validate_links(store, &record.kind, &parsed)
+                    .map_err(|failure| pm_err(&failure))?;
+                record.links_json = resolved.to_string();
+            }
+            record.updated_at = self.now();
+            record.version += 1;
+            store.update_record(&record)?;
+            if links.is_some() && super::pm::dependency_cycle(store)? {
+                let node = super::pm::dependency_cycle_node(store)?;
+                let who = node.unwrap_or_else(|| record_id.to_string());
+                let rule = format!("Record '{who}' closes a dependency cycle.");
+                return Err(err_key(
+                    "dependency_cycle",
+                    &rule,
+                    "Remove a depends_on link so the graph is a DAG.",
+                    Some(who.as_str()),
+                ));
+            }
+            let mut result = serde_json::json!({ "ok": true, "record_id": record_id });
+            if !created.is_empty() {
+                if let Some(map) = result.as_object_mut() {
+                    map.insert("created".into(), serde_json::json!(created));
+                }
+            }
+            self.log_event(
+                store,
+                &self.config.project,
+                Some(record_id),
+                None,
+                None,
+                "links_tags",
+                Some(key),
+                Some(&grouped_result(&result, Some(&request_hash))),
+            )?;
+            Ok(result)
+        })
+    }
+
     /// File a task with canon metadata through the normal owner file path.
     ///
     /// # Errors

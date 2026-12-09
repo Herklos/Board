@@ -63,6 +63,7 @@ for world in "${layout_worlds[@]}"; do
     run "settings-$world" timeout 300 "$bun_bin" "$app_dir/scripts/check-settings.ts" "$world"
 done
 run domains timeout 300 "$bun_bin" "$app_dir/scripts/check-domains.ts"
+run links-tags timeout 300 "$bun_bin" "$app_dir/scripts/check-links-tags.ts"
 run real-daemon bash "$app_dir/scripts/check-real-daemon.sh"
 
 contract="$(awk '/^[0-9]+ passed, 0 failed$/ { print $1 }' "$work/exact.log")"

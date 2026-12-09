@@ -4,6 +4,10 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ## Unreleased
 
+### Added
+
+- Show tags, dependency blocks, and related links on the board, roadmap, and record, and let the owner filter by tag and file those links with a new item.
+
 ## [0.2.1] - 2026-12-09
 
 ### Fixed

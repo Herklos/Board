@@ -1011,6 +1011,68 @@ pub fn dependency_cycle(store: &dyn Store) -> Result<bool, StoreError> {
     Ok(has_dependency_cycle(&edges))
 }
 
+/// One record that sits on a `depends_on` cycle, when the graph has one.
+///
+/// # Errors
+///
+/// Returns a store error when the record list cannot be read.
+pub fn dependency_cycle_node(store: &dyn Store) -> Result<Option<String>, StoreError> {
+    let records = store.list_records(&RecordFilter::default())?;
+    let mut edges = Vec::new();
+    for rec in &records {
+        for link in parse_links(&rec.links_json) {
+            if let LinkItem::Typed { link_type, target } = link {
+                if link_type == "depends_on" {
+                    edges.push((rec.id.clone(), target));
+                }
+            }
+        }
+    }
+    Ok(first_cycle_node(&edges))
+}
+
+/// A node revisited while it is still on the depth-first stack.
+#[must_use]
+pub fn first_cycle_node<S: AsRef<str>>(edges: &[(S, S)]) -> Option<String> {
+    use std::collections::{HashMap, HashSet};
+    let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut nodes = HashSet::new();
+    for (from, to) in edges {
+        let from = from.as_ref();
+        let to = to.as_ref();
+        nodes.insert(from);
+        nodes.insert(to);
+        next.entry(from).or_default().push(to);
+    }
+    let mut color: HashMap<&str, u8> = HashMap::new();
+    let mut stack: Vec<(&str, usize)> = Vec::new();
+    for start in nodes {
+        if color.get(start).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        color.insert(start, 1);
+        stack.push((start, 0));
+        while let Some((node, index)) = stack.pop() {
+            let empty = Vec::new();
+            let children = next.get(node).unwrap_or(&empty);
+            if let Some(child) = children.get(index) {
+                stack.push((node, index + 1));
+                match color.get(child).copied().unwrap_or(0) {
+                    1 => return Some((*child).to_string()),
+                    0 => {
+                        color.insert(child, 1);
+                        stack.push((child, 0));
+                    }
+                    _ => {}
+                }
+            } else {
+                color.insert(node, 2);
+            }
+        }
+    }
+    None
+}
+
 /// `dates_ordered` for the outgoing `depends_on` links of one record.
 ///
 /// # Errors
