@@ -400,9 +400,9 @@ fn remove_does_not_share_the_implicit_database() {
         .current_dir(&second)
         .output()
         .unwrap();
-    assert!(removed.status.success(), "{}", text(&removed.stderr));
-    assert!(!text(&removed.stdout).contains("rec-from-first"));
-    assert!(!second.join(".hboard/domains.yaml").exists());
+    assert!(!removed.status.success(), "{}", text(&removed.stdout));
+    assert!(text(&removed.stderr).contains("rec-from-first"));
+    assert!(second.join(".hboard/domains.yaml").is_file());
 }
 
 #[test]
@@ -440,4 +440,13 @@ fn relative_config_dir_is_under_the_project() {
     assert!(added.status.success(), "{}", text(&added.stderr));
     assert!(project.join("nested/roles.yaml").is_file());
     assert!(!home.join("nested").exists());
+    let validation = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["validate"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(validation.status.success(), "{}", text(&validation.stderr));
 }

@@ -2454,14 +2454,14 @@ selects decisions. A role token that sends `tags` while revising an existing
 record receives `tags_role_denied` and writes nothing. This lot does not add
 a grant for that field.
 
-## DN-401 — Domain template writes do not follow the last path component
+## DN-401 — Domain template writes harden only the last path component
 
-A domain activation or removal writes `domains.yaml`, role, team, workflow,
-and skill files by creating a temporary file in the same directory, syncing
-it, and renaming it onto the target. The last component is opened with
-`O_NOFOLLOW`. A symlink already at that path is an error and is not followed.
-Rollback of a regular file uses the same replace.
+A domain activation or removal writes the target by creating a temporary file
+in the same directory, syncing it, and renaming it onto the last component.
+That component is opened with `O_NOFOLLOW`. A symlink that is already there
+is an error.
 
-This is not `openat` for every parent. A parent directory that becomes a
-symlink after its path was resolved can still redirect the write. That race
-stays a known limit for 0.3.0.
+A parent that is already a symlink is refused. A parent that becomes a
+symlink after the check, and a symlink placed on the target between the final
+check and the rename, stay known limits for 0.3.0. Those cases are not solved
+with `openat`. Rollback does not make a parent swap safe.

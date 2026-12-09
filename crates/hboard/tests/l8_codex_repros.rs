@@ -153,6 +153,11 @@ fn multi_init_restores_preexisting_tree() {
     );
     assert!(!reply.status.success(), "{}", out(&reply.stdout));
     assert_eq!(paths(&board), before, "{}", out(&reply.stderr));
+    assert!(
+        !home.join(".hboard/daemon.yaml").exists(),
+        "{}",
+        out(&reply.stderr)
+    );
 }
 
 #[test]
@@ -199,6 +204,8 @@ fn custom_directory_and_list_see_the_activation() {
     let listed = hboard(&home, &home, &["domain", "list", "--project", "named"]);
     assert!(listed.status.success(), "{}", out(&listed.stderr));
     assert!(out(&listed.stdout).contains("product\tactivated"));
+    let validation = hboard(&home, &project, &["validate"]);
+    assert!(validation.status.success(), "{}", out(&validation.stderr));
 }
 
 #[test]
@@ -370,11 +377,9 @@ fn enroll_uses_the_roles_library() {
         &project,
         &["enroll", "local", "--machine", "test-origin"],
     );
-    assert!(
-        !out(&enrolled.stderr).contains("E-CFG-048"),
-        "{}",
-        out(&enrolled.stderr)
-    );
+    let stderr = out(&enrolled.stderr);
+    assert!(stderr.contains("no daemon answers"), "{stderr}");
+    assert!(!stderr.contains("E-CFG-048"), "{stderr}");
 }
 
 #[test]

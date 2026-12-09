@@ -83,6 +83,14 @@ struct Catalogue {
     families: String,
 }
 
+/// Replace one regular file inside `board` without following a final symlink.
+///
+/// # Errors
+/// Returns an error when the path is a symlink or cannot be replaced.
+pub fn replace_regular(board: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_write(board, path, bytes, None).map_err(|error| error.to_string())
+}
+
 /// Write `roles.yaml` and `teams.yaml` when those files are absent.
 ///
 /// # Errors
@@ -91,11 +99,11 @@ pub fn write_minimal(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let roles = dir.join("roles.yaml");
     if !roles.exists() {
-        atomic_write(&roles, b"roles: {}\n")?;
+        atomic_write(dir, &roles, b"roles: {}\n", None)?;
     }
     let teams = dir.join("teams.yaml");
     if !teams.exists() {
-        atomic_write(&teams, b"teams: {}\n")?;
+        atomic_write(dir, &teams, b"teams: {}\n", None)?;
     }
     Ok(())
 }
@@ -252,10 +260,22 @@ fn activate_inner(
             names.iter().cloned().collect()
         }
     };
+    let add_roles_for_params: BTreeSet<String> = selected
+        .iter()
+        .filter(|name| role_is_safe(template, &catalogue, name, &selected, &existing, &local))
+        .cloned()
+        .collect();
+    let params = resolve_params(
+        template,
+        &catalogue,
+        &add_roles_for_params,
+        &request.params,
+        project,
+    )?;
     let (playable, skipped) =
-        classify_workflows(template, &catalogue, &selected, &existing, &local);
+        classify_workflows(template, &catalogue, &selected, &existing, &local, &params)?;
     if request.roles != RoleSelection::None
-        && !template_workflows(template).is_empty()
+        && !raw_workflows(template).is_empty()
         && playable.is_empty()
     {
         let why = if skipped.is_empty() {
@@ -272,13 +292,15 @@ fn activate_inner(
             template.name
         ));
     }
-    let add_roles: BTreeSet<String> = selected
-        .iter()
-        .filter(|name| role_is_safe(template, &catalogue, name, &selected, &existing, &local))
-        .cloned()
-        .collect();
-    let params = resolve_params(template, &catalogue, &add_roles, &request.params, project)?;
-    let plan = build_plan(&catalogue, template, &add_roles, &playable, &params, board)?;
+    let plan = build_plan(
+        &catalogue,
+        template,
+        &add_roles_for_params,
+        &playable,
+        &params,
+        board,
+        library,
+    )?;
     let mut report = ActivationReport {
         conflicts: plan.conflicts,
         skipped,
@@ -320,19 +342,20 @@ pub fn activate_all(
         }
         Ok(())
     })();
-    if let Err(error) = staged {
-        let _ = std::fs::remove_dir_all(&stage);
-        return Err(error);
-    }
-    let writes = changed_files(board, &stage)?;
-    let applied = if writes.is_empty() {
-        Ok(())
+    let outcome = if let Err(error) = staged {
+        Err(error)
     } else {
-        apply_writes(board, library, &writes)
+        match changed_files(board, &stage) {
+            Err(error) => Err(error),
+            Ok(writes) if writes.is_empty() => Ok(reports),
+            Ok(writes) => {
+                before_apply(board);
+                apply_writes(board, library, &writes).map(|()| reports)
+            }
+        }
     };
     let _ = std::fs::remove_dir_all(&stage);
-    applied?;
-    Ok(reports)
+    outcome
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
@@ -399,7 +422,7 @@ fn collect_changes(
 enum Prior {
     Missing,
     Bytes(Vec<u8>),
-    Link(PathBuf),
+    Link,
 }
 
 /// Remove one domain entry. Roles, skills, and workflows stay on disk.
@@ -427,6 +450,7 @@ pub fn remove_at(
     db: &Path,
     project_name: &str,
 ) -> Result<Vec<String>, String> {
+    let _lock = lock_board(board).map_err(|error| error.to_string())?;
     let path = board.join("domains.yaml");
     let text = std::fs::read_to_string(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -460,17 +484,11 @@ pub fn remove_at(
         .map(str::to_owned)
         .collect();
     let unused = unused_assets(board, domain, &remaining, domains)?;
-    before_open_records();
-    let open_ids = open_record_ids(db, project_name, domain)?;
-    if !open_ids.is_empty() {
-        let shown: Vec<&str> = open_ids.iter().take(20).map(String::as_str).collect();
-        return Err(format!(
-            "domain_in_use: domain '{domain}' still has open records: {}",
-            shown.join(", ")
-        ));
-    }
+    let gate = || refuse_open_records(db, project_name, domain);
     if remaining.is_empty() {
-        std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+        sync_parent(&path)?;
+        gate()?;
+        unlink_nofollow(&path).map_err(|error| error.to_string())?;
         return Ok(unused);
     }
     let default_key = serde_yaml::Value::String("default_domain".into());
@@ -484,8 +502,22 @@ pub fn remove_at(
         }
     }
     let rendered = render_yaml(&value)?;
-    atomic_write(&path, rendered.as_bytes()).map_err(|error| error.to_string())?;
+    atomic_write(board, &path, rendered.as_bytes(), Some(&gate))
+        .map_err(|error| error.to_string())?;
     Ok(unused)
+}
+
+fn refuse_open_records(db: &Path, project_name: &str, domain: &str) -> Result<(), String> {
+    before_open_records();
+    let open_ids = open_record_ids(db, project_name, domain)?;
+    if open_ids.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<&str> = open_ids.iter().take(20).map(String::as_str).collect();
+    Err(format!(
+        "domain_in_use: domain '{domain}' still has open records: {}",
+        shown.join(", ")
+    ))
 }
 
 #[cfg(test)]
@@ -654,7 +686,7 @@ fn local_dependencies(board: &Path, library: Option<&Path>) -> BTreeMap<String, 
     })
 }
 
-fn template_workflows(template: &TemplateDoc) -> Vec<String> {
+fn raw_workflows(template: &TemplateDoc) -> Vec<String> {
     template
         .domain
         .get("workflows")
@@ -708,17 +740,30 @@ fn independent_of(catalogue: &Catalogue, template: &str, role: &str) -> Option<S
     None
 }
 
+type Classified = (BTreeSet<String>, Vec<(String, String)>);
+
+fn rendered_workflows(
+    template: &TemplateDoc,
+    params: &BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
+    raw_workflows(template)
+        .into_iter()
+        .map(|name| substitute(&name, params))
+        .collect()
+}
+
 fn classify_workflows(
     template: &TemplateDoc,
     catalogue: &Catalogue,
     selected: &BTreeSet<String>,
     existing: &BTreeSet<String>,
     local: &BTreeMap<String, Option<String>>,
-) -> (BTreeSet<String>, Vec<(String, String)>) {
+    params: &BTreeMap<String, String>,
+) -> Result<Classified, String> {
     let mut playable = BTreeSet::new();
     let mut skipped = Vec::new();
     let available: BTreeSet<String> = selected.union(existing).cloned().collect();
-    for workflow in template_workflows(template) {
+    for workflow in rendered_workflows(template, params)? {
         let rel = format!("{}/workflows/{workflow}.yaml", template.name);
         let Ok(text) = file_text(catalogue, &rel) else {
             skipped.push((workflow, "template file missing".into()));
@@ -757,7 +802,7 @@ fn classify_workflows(
             }
         }
     }
-    (playable, skipped)
+    Ok((playable, skipped))
 }
 
 fn playable_workflows(
@@ -766,10 +811,18 @@ fn playable_workflows(
     present: &BTreeSet<String>,
     local: &BTreeMap<String, Option<String>>,
 ) -> Vec<String> {
-    classify_workflows(template, catalogue, present, &BTreeSet::new(), local)
-        .0
-        .into_iter()
-        .collect()
+    classify_workflows(
+        template,
+        catalogue,
+        present,
+        &BTreeSet::new(),
+        local,
+        &BTreeMap::new(),
+    )
+    .unwrap_or_default()
+    .0
+    .into_iter()
+    .collect()
 }
 
 fn role_dependency(
@@ -810,7 +863,8 @@ fn resolve_params(
         let Some(rest) = rel.strip_prefix(&prefix) else {
             continue;
         };
-        let include = rest.starts_with("workflows/")
+        let include = rest == "template.yaml"
+            || rest.starts_with("workflows/")
             || rest.starts_with("skills/")
             || roles
                 .iter()
@@ -900,6 +954,7 @@ fn build_plan(
     workflows: &BTreeSet<String>,
     params: &BTreeMap<String, String>,
     board: &Path,
+    library: Option<&Path>,
 ) -> Result<Plan, String> {
     let mut writes = Vec::new();
     let mut conflicts = Vec::new();
@@ -913,7 +968,15 @@ fn build_plan(
         &mut conflicts,
     )?;
     let writable = writable_workflows(workflows, board, &mut conflicts)?;
-    plan_teams(template, roles, &writable, params, board, &mut writes)?;
+    plan_teams(
+        template,
+        roles,
+        &writable,
+        params,
+        board,
+        library,
+        &mut writes,
+    )?;
     plan_domain(
         template,
         &writable,
@@ -1043,6 +1106,7 @@ fn plan_teams(
     workflows: &BTreeSet<String>,
     params: &BTreeMap<String, String>,
     board: &Path,
+    library: Option<&Path>,
     writes: &mut Vec<(PathBuf, Vec<u8>)>,
 ) -> Result<(), String> {
     let path = board.join("teams.yaml");
@@ -1062,7 +1126,7 @@ fn plan_teams(
             );
         }
     }
-    let installed = role_names(board, None);
+    let installed = role_names(board, library);
     let mut changed = false;
     for (name, team) in &template.teams {
         let team_roles: Vec<String> = team
@@ -1208,7 +1272,13 @@ fn plan_domain(
         return Err(format!("{} has no domains mapping", path.display()));
     };
     let key = serde_yaml::Value::String(template.name.clone());
-    if domains.contains_key(&key) {
+    if let Some(existing) = domains.get_mut(&key) {
+        union_strings(
+            existing,
+            "workflows",
+            &workflows.iter().cloned().collect::<Vec<_>>(),
+        );
+        writes.push((path.clone(), render_yaml(&value)?.into_bytes()));
         conflicts.push(format!(
             "domain {} already present ({})",
             template.name,
@@ -1395,15 +1465,17 @@ fn apply_writes(
     library: Option<&Path>,
     writes: &[(PathBuf, Vec<u8>)],
 ) -> Result<(), String> {
-    let mut backups: Vec<(PathBuf, Prior)> = Vec::new();
+    let _lock = lock_board(board).map_err(|error| error.to_string())?;
+    let mut backups: Vec<(PathBuf, Prior, Vec<u8>)> = Vec::new();
     let mut created_dirs: Vec<PathBuf> = Vec::new();
     let result = (|| {
         for (path, bytes) in writes {
+            refuse_linked_parent(board, path).map_err(|error| error.to_string())?;
             if let Some(parent) = path.parent() {
                 let mut cursor = parent.to_path_buf();
                 let mut missing = Vec::new();
                 loop {
-                    if cursor.exists() {
+                    if cursor.symlink_metadata().is_ok() {
                         break;
                     }
                     missing.push(cursor.clone());
@@ -1413,7 +1485,7 @@ fn apply_writes(
                     let Some(next) = cursor.parent() else { break };
                     cursor = next.to_path_buf();
                 }
-                if !parent.exists() {
+                if parent.symlink_metadata().is_err() {
                     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
                 }
                 for dir in missing {
@@ -1423,44 +1495,39 @@ fn apply_writes(
                 }
             }
             let previous = match std::fs::symlink_metadata(path) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    Prior::Link(std::fs::read_link(path).map_err(|error| error.to_string())?)
-                }
+                Ok(meta) if meta.file_type().is_symlink() => Prior::Link,
                 Ok(_) => Prior::Bytes(std::fs::read(path).map_err(|error| error.to_string())?),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Prior::Missing,
                 Err(error) => return Err(error.to_string()),
             };
-            backups.push((path.clone(), previous));
-            if let Err(error) = atomic_write(path, bytes) {
-                let validation = validate_board(board, library).err();
-                let write_error = error.to_string();
-                return Err(match validation {
-                    Some(problem) => format!("{write_error}\n{problem}"),
-                    None => write_error,
-                });
+            if let Err(error) = atomic_write(board, path, bytes, None) {
+                if backups.is_empty() {
+                    if let Err(problem) = validate_board(board, library) {
+                        return Err(format!("{error}\n{problem}"));
+                    }
+                }
+                return Err(error.to_string());
             }
+            backups.push((path.clone(), previous, bytes.clone()));
         }
         validate_board(board, library)
     })();
     if result.is_err() {
-        for (path, previous) in backups.iter().rev() {
+        for (path, previous, wrote) in backups.iter().rev() {
+            before_rollback(path);
             match previous {
                 Prior::Bytes(bytes) => {
-                    let _ = atomic_write(path, bytes);
-                }
-                Prior::Link(target) => {
-                    let _ = std::fs::remove_file(path);
-                    #[cfg(unix)]
-                    {
-                        let _ = std::os::unix::fs::symlink(target, path);
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        let _ = std::fs::write(path, []);
+                    if std::fs::read(path).ok().as_ref() == Some(wrote) {
+                        let _ = atomic_write(board, path, bytes, None);
                     }
                 }
-                Prior::Missing => {
-                    let _ = std::fs::remove_file(path);
+                Prior::Link | Prior::Missing => {
+                    let meta = std::fs::symlink_metadata(path);
+                    let still_ours = meta.is_ok_and(|meta| !meta.file_type().is_symlink())
+                        && std::fs::read(path).ok().as_ref() == Some(wrote);
+                    if still_ours {
+                        let _ = unlink_nofollow(path);
+                    }
                 }
             }
         }
@@ -1473,30 +1540,60 @@ fn apply_writes(
 }
 
 #[cfg(test)]
-fn run_write_hook(slot: &std::sync::Mutex<Option<Box<dyn Fn() + Send>>>) {
-    let hook = slot
+struct ArmedHook {
+    path: PathBuf,
+    hook: Box<dyn Fn() + Send>,
+}
+
+#[cfg(test)]
+fn fire_hook(slot: &std::sync::Mutex<Option<ArmedHook>>, path: &Path) {
+    let mut guard = slot
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    if let Some(hook) = hook {
-        hook();
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let armed = guard.as_ref().is_some_and(|armed| path == armed.path);
+    if armed {
+        if let Some(armed) = guard.take() {
+            drop(guard);
+            (armed.hook)();
+        }
     }
 }
 
 #[cfg(test)]
-static BEFORE_REPLACE: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
-
+static BEFORE_REPLACE: std::sync::Mutex<Option<ArmedHook>> = std::sync::Mutex::new(None);
 #[cfg(test)]
-static AFTER_TEMP: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
+static AFTER_TEMP: std::sync::Mutex<Option<ArmedHook>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+static BEFORE_ROLLBACK: std::sync::Mutex<Option<ArmedHook>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+static BEFORE_APPLY: std::sync::Mutex<Option<ArmedHook>> = std::sync::Mutex::new(None);
 
-fn before_replace() {
+fn before_replace(path: &Path) {
     #[cfg(test)]
-    run_write_hook(&BEFORE_REPLACE);
+    fire_hook(&BEFORE_REPLACE, path);
+    #[cfg(not(test))]
+    let _ = path;
 }
 
-fn after_temp() {
+fn after_temp(path: &Path) {
     #[cfg(test)]
-    run_write_hook(&AFTER_TEMP);
+    fire_hook(&AFTER_TEMP, path);
+    #[cfg(not(test))]
+    let _ = path;
+}
+
+fn before_rollback(path: &Path) {
+    #[cfg(test)]
+    fire_hook(&BEFORE_ROLLBACK, path);
+    #[cfg(not(test))]
+    let _ = path;
+}
+
+fn before_apply(board: &Path) {
+    #[cfg(test)]
+    fire_hook(&BEFORE_APPLY, board);
+    #[cfg(not(test))]
+    let _ = board;
 }
 
 fn refuse_symlink(path: &Path) -> std::io::Result<()> {
@@ -1533,17 +1630,138 @@ fn refuse_symlink(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
+fn file_mode(path: &Path) -> u32 {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| !meta.file_type().is_symlink())
+        .map_or(0o644, |meta| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o777
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = meta;
+                0o644
+            }
+        })
+}
+
+fn sync_parent(path: &Path) -> Result<(), String> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    let dir = std::fs::File::open(parent).map_err(|error| error.to_string())?;
+    dir.sync_all().map_err(|error| error.to_string())
+}
+
+fn unlink_nofollow(path: &Path) -> std::io::Result<()> {
     refuse_symlink(path)?;
-    before_replace();
+    if std::fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    std::fs::remove_file(path)?;
+    let _ = sync_parent(path);
+    Ok(())
+}
+
+fn refuse_linked_parent(board: &Path, path: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(board).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(std::io::Error::other(format!(
+            "refusing to follow symlink {}",
+            board.display()
+        )));
+    }
+    let mut cursor = path.parent().map(Path::to_path_buf);
+    while let Some(dir) = cursor {
+        if dir == board {
+            break;
+        }
+        if std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(std::io::Error::other(format!(
+                "refusing to follow symlink {}",
+                dir.display()
+            )));
+        }
+        if !dir.starts_with(board) {
+            break;
+        }
+        cursor = dir.parent().map(Path::to_path_buf);
+    }
+    Ok(())
+}
+
+struct BoardLock {
+    file: std::fs::File,
+    path: PathBuf,
+}
+
+impl Drop for BoardLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let _ = rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock);
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn lock_board(board: &Path) -> std::io::Result<BoardLock> {
+    if std::fs::symlink_metadata(board).is_err() {
+        std::fs::create_dir_all(board)?;
+    }
+    let path = board.join(".editor.lock");
+    let file = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)?
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)?
+        }
+    };
+    #[cfg(unix)]
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
+        |error| std::io::Error::other(format!("config directory is being edited: {error}")),
+    )?;
+    Ok(BoardLock { file, path })
+}
+
+fn atomic_write(
+    board: &Path,
+    path: &Path,
+    bytes: &[u8],
+    gate: Option<&dyn Fn() -> Result<(), String>>,
+) -> std::io::Result<()> {
+    refuse_linked_parent(board, path)?;
+    let parent = path.parent().unwrap_or(board);
+    if parent.symlink_metadata().is_err() {
+        std::fs::create_dir_all(parent)?;
+    }
     refuse_symlink(path)?;
+    before_replace(path);
+    refuse_symlink(path)?;
+    let mode = file_mode(path);
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("write");
     let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut created = false;
     let result = (|| {
         let mut file = {
             #[cfg(unix)]
@@ -1552,25 +1770,31 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
                 std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .mode(0o644)
+                    .mode(mode)
                     .open(&tmp)?
             }
             #[cfg(not(unix))]
             {
+                let _ = mode;
                 std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(&tmp)?
             }
         };
+        created = true;
         file.write_all(bytes)?;
         file.sync_all()?;
-        after_temp();
+        after_temp(path);
         refuse_symlink(path)?;
+        if let Some(gate) = gate {
+            gate().map_err(std::io::Error::other)?;
+        }
         std::fs::rename(&tmp, path)?;
+        let _ = sync_parent(path);
         Ok(())
     })();
-    if result.is_err() {
+    if result.is_err() && created {
         let _ = std::fs::remove_file(&tmp);
     }
     result
@@ -1607,7 +1831,7 @@ fn unused_assets(
             for role in &template.roles {
                 still.insert(format!("role {role}", role = role.name));
             }
-            for workflow in template_workflows(template) {
+            for workflow in raw_workflows(template) {
                 still.insert(format!("workflow {workflow}"));
             }
             let prefix = format!("{name}/skills/");
@@ -1628,7 +1852,7 @@ fn unused_assets(
             unused.push(label);
         }
     }
-    for workflow in template_workflows(removed_template) {
+    for workflow in raw_workflows(removed_template) {
         let label = format!("workflow {workflow}");
         let present = workflow_names(board)?.contains_key(&workflow);
         if present && !still.contains(&label) {
@@ -1692,10 +1916,13 @@ mod tests {
         std::fs::create_dir_all(board.join("keep")).unwrap();
         let workflow = "name: coding-task\napplies_to: task\nflow:\n  - step: missing.role\n";
         std::fs::write(board.join("workflows/coding-task.yaml"), workflow).unwrap();
-        let link = board.join("roles.yaml");
-        let target = board.join("roles-target.yaml");
-        std::fs::write(&target, "roles: {}\n").unwrap();
-        std::os::unix::fs::symlink("roles-target.yaml", &link).unwrap();
+        let roles = board.join("roles.yaml");
+        std::fs::write(&roles, "roles: {}\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&roles, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let before = tree_bytes(&board);
         let mut params = BTreeMap::new();
         params.insert("check".into(), "echo \"quoted\"".into());
@@ -1709,11 +1936,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("E-CFG-016"), "{err}");
-        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
-        assert_eq!(
-            std::fs::read_link(&link).unwrap(),
-            Path::new("roles-target.yaml")
-        );
+        assert_eq!(std::fs::read(&roles).unwrap(), b"roles: {}\n");
         assert_eq!(tree_bytes(&board), before);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1897,6 +2120,10 @@ mod tests {
         let target = board.join("roles-target.yaml");
         std::fs::write(&target, "roles: {}\n").unwrap();
         std::os::unix::fs::symlink("roles-target.yaml", board.join("roles.yaml")).unwrap();
+        let inode = {
+            use std::os::unix::fs::MetadataExt;
+            board.join("roles.yaml").symlink_metadata().unwrap().ino()
+        };
         let err = activate(
             &project,
             &Activation {
@@ -1907,12 +2134,13 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("refusing to follow symlink"), "{err}");
-        assert!(board
-            .join("roles.yaml")
-            .symlink_metadata()
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert_eq!(
+            {
+                use std::os::unix::fs::MetadataExt;
+                board.join("roles.yaml").symlink_metadata().unwrap().ino()
+            },
+            inode
+        );
 
         let planted = root.join("planted");
         let planted_board = planted.join(".hboard");
@@ -1921,15 +2149,18 @@ mod tests {
         std::fs::write(&roles, "roles: {}\n").unwrap();
         *BEFORE_REPLACE
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new({
-            let roles = roles.clone();
-            let target = planted_board.join("elsewhere.yaml");
-            move || {
-                std::fs::write(&target, "roles: {}\n").unwrap();
-                std::fs::remove_file(&roles).unwrap();
-                std::os::unix::fs::symlink("elsewhere.yaml", &roles).unwrap();
-            }
-        }));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ArmedHook {
+            path: roles.clone(),
+            hook: Box::new({
+                let roles = roles.clone();
+                let target = planted_board.join("elsewhere.yaml");
+                move || {
+                    std::fs::write(&target, "roles: {}\n").unwrap();
+                    std::fs::remove_file(&roles).unwrap();
+                    std::os::unix::fs::symlink("elsewhere.yaml", &roles).unwrap();
+                }
+            }),
+        });
         let err = activate(
             &planted,
             &Activation {
@@ -1954,14 +2185,17 @@ mod tests {
         std::fs::write(&roles, "roles: {}\n").unwrap();
         *AFTER_TEMP
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new({
-            let target = timed_board.join("elsewhere.yaml");
-            move || {
-                std::fs::write(&target, "roles: {}\n").unwrap();
-                std::fs::remove_file(&roles).unwrap();
-                std::os::unix::fs::symlink("elsewhere.yaml", &roles).unwrap();
-            }
-        }));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ArmedHook {
+            path: roles.clone(),
+            hook: Box::new({
+                let target = timed_board.join("elsewhere.yaml");
+                move || {
+                    std::fs::write(&target, "roles: {}\n").unwrap();
+                    std::fs::remove_file(&roles).unwrap();
+                    std::os::unix::fs::symlink("elsewhere.yaml", &roles).unwrap();
+                }
+            }),
+        });
         let err = activate(
             &timed,
             &Activation {
@@ -2023,19 +2257,39 @@ mod tests {
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            if path.file_name().is_some_and(|name| name == ".editor.lock") {
+                continue;
+            }
             let rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
                 .display()
                 .to_string();
             let meta = std::fs::symlink_metadata(&path).unwrap();
+            let mode = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.permissions().mode() & 0o777
+                }
+                #[cfg(not(unix))]
+                {
+                    0
+                }
+            };
             if meta.file_type().is_symlink() {
                 let target = std::fs::read_link(&path).unwrap();
-                out.insert(rel, format!("link:{}", target.display()).into_bytes());
+                out.insert(
+                    rel,
+                    format!("link:{mode:o}:{}", target.display()).into_bytes(),
+                );
             } else if meta.is_dir() {
+                out.insert(rel, format!("dir:{mode:o}").into_bytes());
                 walk_tree(root, &path, out);
             } else {
-                out.insert(rel, std::fs::read(&path).unwrap());
+                let mut body = format!("file:{mode:o}\n").into_bytes();
+                body.extend(std::fs::read(&path).unwrap());
+                out.insert(rel, body);
             }
         }
     }
