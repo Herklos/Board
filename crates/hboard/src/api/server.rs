@@ -3290,7 +3290,8 @@ fn file_owner_record(
     } else if file.kind == "task" && (file.fields.is_some() || file.links.is_some()) {
         engine.file_task_with_canon(file, cited, source)
     } else {
-        engine.file_record_with_domains(
+        let observed = serde_json::json!([file.fields, file.links]);
+        engine.file_record_observing(
             &file.kind,
             &file.workflow,
             &file.title,
@@ -3300,6 +3301,7 @@ fn file_owner_record(
             &[],
             &file.key,
             file.domains.as_ref(),
+            Some(&observed),
         )
     }
 }

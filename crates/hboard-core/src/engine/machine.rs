@@ -165,9 +165,42 @@ fn grouped_request_hash(
     file: &super::pm::OwnerFile,
     cited: &[String],
     source: &str,
+) -> String {
+    let grouped = file.links.as_ref().is_some_and(|links| {
+        links
+            .as_array()
+            .is_some_and(|items| items.iter().any(|link| link.get("new").is_some()))
+    });
+    let request = serde_json::json!([
+        if grouped { "grouped" } else { "single" },
+        project,
+        file.key,
+        super::pm::normalize_kind(&file.kind),
+        file.workflow,
+        file.title,
+        file.criterion,
+        file.fields,
+        file.links,
+        file.domains,
+        cited,
+        source,
+    ]);
+    hex::encode(Sha256::digest(request.to_string().as_bytes()))
+}
+
+/// Fingerprint written by 0.2.0 for a grouped create, before the shape tag.
+fn legacy_grouped_hash(
+    project: &str,
+    file: &super::pm::OwnerFile,
+    cited: &[String],
+    source: &str,
 ) -> Option<String> {
-    let links = file.links.as_ref()?.as_array()?;
-    if links.iter().all(|link| link.get("new").is_none()) {
+    let grouped = file.links.as_ref().is_some_and(|links| {
+        links
+            .as_array()
+            .is_some_and(|items| items.iter().any(|link| link.get("new").is_some()))
+    });
+    if !grouped {
         return None;
     }
     let request = serde_json::json!([
@@ -186,6 +219,10 @@ fn grouped_request_hash(
     Some(hex::encode(Sha256::digest(request.to_string().as_bytes())))
 }
 
+fn sha256_json(value: &serde_json::Value) -> String {
+    hex::encode(Sha256::digest(value.to_string().as_bytes()))
+}
+
 fn idempotency_conflict() -> EngineError {
     err(
         "idempotency_conflict",
@@ -198,6 +235,7 @@ fn grouped_replay(
     store: &dyn Store,
     key: &str,
     request_hash: Option<&str>,
+    legacy_hash: Option<&str>,
 ) -> Result<Option<CallResult>, EngineError> {
     validate_client_key(key)?;
     let Some(mut result) = Engine::check_idem(store, key)? else {
@@ -207,7 +245,9 @@ fn grouped_replay(
         .as_object_mut()
         .and_then(|object| object.remove("request_hash"));
     if let Some(stored_hash) = stored_hash.as_ref().and_then(serde_json::Value::as_str) {
-        if Some(stored_hash) != request_hash {
+        let current = Some(stored_hash) == request_hash;
+        let legacy = Some(stored_hash) == legacy_hash;
+        if !current && !legacy {
             return Err(idempotency_conflict());
         }
     }
@@ -1399,6 +1439,7 @@ impl Engine {
             // Independence: verifier must not be same family as the actual
             // submitter (D5; checked at claim for reviewer steps).
             if self.claim_same_family(store, &step, &sess.role, &sess.model_family)? {
+                store.delete_resource_leases_for_step(&step.id)?;
                 if dependency_wait.is_none() {
                     return Err(err(
                         "same_family",
@@ -2184,7 +2225,9 @@ impl Engine {
         evidence: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(evidence) {
+        let cleaned = sanitize_text(evidence);
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&cleaned) {
+            let value = documents::sanitize_value(&value);
             super::pm::reject_role_tags(&value).map_err(|failure| pm_err(&failure))?;
         }
         if let Some(r) = Self::check_idem(store, key)? {
@@ -3804,6 +3847,7 @@ impl Engine {
             None,
             &[],
             Some(&domains),
+            None,
         )?;
         let id = result
             .get("record_id")
@@ -3849,7 +3893,13 @@ impl Engine {
         file: &super::pm::OwnerFile,
     ) -> Result<CallResult, EngineError> {
         let request_hash = grouped_request_hash(&self.config.project, file, &[], "");
-        if let Some(stored) = grouped_replay(store, &file.key, request_hash.as_deref())? {
+        let legacy_hash = legacy_grouped_hash(&self.config.project, file, &[], "");
+        if let Some(stored) = grouped_replay(
+            store,
+            &file.key,
+            Some(&request_hash),
+            legacy_hash.as_deref(),
+        )? {
             return Ok(stored);
         }
         let kind = super::pm::normalize_kind(&file.kind);
@@ -3889,7 +3939,7 @@ impl Engine {
             &domains,
             &team,
             file.links.as_ref(),
-            request_hash.as_deref(),
+            Some(&request_hash),
         )?;
         let links_json = links_value.to_string();
         let links = super::pm::parse_links(&links_json);
@@ -3917,11 +3967,7 @@ impl Engine {
         };
         store.create_record(&rec)?;
         Self::refuse_dependency_cycle(store, &links)?;
-        let start_key = if let Some(hash) = request_hash.as_deref() {
-            unused_group_key(store, hash, "start")?
-        } else {
-            format!("{}:start", file.key)
-        };
+        let start_key = unused_group_key(store, &request_hash, "start")?;
         let started = self.start_run_inner(store, &id, &workflow, &start_key)?;
         let mut result = self.enter_after_draft(store, &id, &started)?;
         if !created.is_empty() {
@@ -3937,7 +3983,7 @@ impl Engine {
             None,
             "file",
             Some(&file.key),
-            Some(&grouped_result(&result, request_hash.as_deref())),
+            Some(&grouped_result(&result, Some(&request_hash))),
         )?;
         Ok(result)
     }
@@ -4303,6 +4349,9 @@ impl Engine {
             store.stage_content_proposal(approval_id, "sqlite", &built)?;
             built
         };
+        let links = super::pm::parse_links(&revision.links.to_string());
+        super::pm::reject_related_shape(store, &rec.id, &links)
+            .map_err(|failure| pm_err(&failure))?;
         if Self::pm_gate_next_state(store, step, &rec.kind).is_some() {
             rec.fields_json = revision.fields.to_string();
             rec.updated_at = self.now();
@@ -4365,6 +4414,7 @@ impl Engine {
                 None,
                 &[],
                 item.get("domains"),
+                None,
             )?;
             let Some(task_id) = filed.get("record_id").and_then(serde_json::Value::as_str) else {
                 continue;
@@ -4518,6 +4568,52 @@ impl Engine {
                 None,
                 &[],
                 domains,
+                None,
+            )
+        })
+    }
+
+    /// File a record and bind the idempotency key to inputs this path does not apply.
+    ///
+    /// `observed` is request data the caller accepted and this path does not
+    /// write, such as `[fields, links]`. A later call with different observed
+    /// data is `idempotency_conflict`.
+    ///
+    /// # Errors
+    /// Returns an error when the requested domains or record are invalid.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "extends file_record_with_domains with the ignored request inputs"
+    )]
+    pub fn file_record_observing(
+        &self,
+        kind: &str,
+        into: &str,
+        title: &str,
+        criterion: &str,
+        cited: &[String],
+        source_record: &str,
+        after: &[String],
+        key: &str,
+        domains: Option<&serde_json::Value>,
+        observed: Option<&serde_json::Value>,
+    ) -> Result<CallResult, EngineError> {
+        validate_client_key(key)?;
+        self.run_tx(|store| {
+            self.file_record_inner(
+                store,
+                kind,
+                into,
+                title,
+                criterion,
+                cited,
+                source_record,
+                after,
+                key,
+                None,
+                &[],
+                domains,
+                observed,
             )
         })
     }
@@ -4559,7 +4655,13 @@ impl Engine {
     ) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
             let request_hash = grouped_request_hash(&self.config.project, file, cited, source);
-            if let Some(result) = grouped_replay(store, &file.key, request_hash.as_deref())? {
+            let legacy_hash = legacy_grouped_hash(&self.config.project, file, cited, source);
+            if let Some(result) = grouped_replay(
+                store,
+                &file.key,
+                Some(&request_hash),
+                legacy_hash.as_deref(),
+            )? {
                 return Ok(result);
             }
             let domains = self.record_domains(file.domains.as_ref())?;
@@ -4575,13 +4677,9 @@ impl Engine {
                 &domains,
                 &team,
                 file.links.as_ref(),
-                request_hash.as_deref(),
+                Some(&request_hash),
             )?;
-            let file_key = if let Some(hash) = request_hash.as_deref() {
-                unused_group_key(store, hash, "record")?
-            } else {
-                file.key.clone()
-            };
+            let file_key = unused_group_key(store, &request_hash, "record")?;
             let mut result = self.file_record_inner(
                 store,
                 kind,
@@ -4595,6 +4693,7 @@ impl Engine {
                 None,
                 &[],
                 file.domains.as_ref(),
+                None,
             )?;
             let id = result
                 .get("record_id")
@@ -4628,17 +4727,17 @@ impl Engine {
                 if let Some(map) = result.as_object_mut() {
                     map.insert("created".into(), serde_json::json!(created));
                 }
-                self.log_event(
-                    store,
-                    &self.config.project,
-                    Some(&id),
-                    None,
-                    None,
-                    "file",
-                    Some(&file.key),
-                    Some(&grouped_result(&result, request_hash.as_deref())),
-                )?;
             }
+            self.log_event(
+                store,
+                &self.config.project,
+                Some(&id),
+                None,
+                None,
+                "file",
+                Some(&file.key),
+                Some(&grouped_result(&result, Some(&request_hash))),
+            )?;
             Ok(result)
         })
     }
@@ -4790,6 +4889,7 @@ impl Engine {
                     Some(pre_id.clone()),
                     &batch,
                     item.get("domains"),
+                    None,
                 )?;
                 filed.push(
                     r.get("record_id")
@@ -4918,6 +5018,10 @@ impl Engine {
         clippy::too_many_arguments,
         reason = "the parameter list is the call contract"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "filing one record is one transaction, including the plain-create fingerprint"
+    )]
     fn file_record_inner(
         &self,
         store: &dyn Store,
@@ -4932,12 +5036,15 @@ impl Engine {
         pre_id: Option<String>,
         batch: &[(String, Vec<String>)],
         domains: Option<&serde_json::Value>,
+        observed: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = Self::check_idem(store, key)? {
-            if r.get("created").is_some() && r.get("record_id").is_some() {
-                return Err(idempotency_conflict());
+        if key.starts_with(GROUPED_KEY_PREFIX) {
+            if let Some(r) = Self::check_idem(store, key)? {
+                if r.get("created").is_some() && r.get("record_id").is_some() {
+                    return Err(idempotency_conflict());
+                }
+                return Ok(r);
             }
-            return Ok(r);
         }
         // H2: title and criterion limits; sanitize before storing.
         self.limit_title(title)?;
@@ -4948,6 +5055,25 @@ impl Engine {
         )?;
         let title = sanitize_text(title);
         let criterion = sanitize_text(criterion);
+        if !key.starts_with(GROUPED_KEY_PREFIX) {
+            let hash = sha256_json(&serde_json::json!([
+                "single",
+                self.config.project,
+                key,
+                kind,
+                into,
+                title,
+                criterion,
+                domains,
+                cited,
+                source_record,
+                after,
+                observed,
+            ]));
+            if let Some(stored) = grouped_replay(store, key, Some(&hash), None)? {
+                return Ok(stored);
+            }
+        }
         let now = self.now();
         let id = pre_id.unwrap_or_else(|| format!("{}#{}", self.config.project, self.uid("rec")));
         // N2: validate after (unknown ids, cycles) before writing anything.
@@ -5014,7 +5140,38 @@ impl Engine {
             into.to_string()
         };
         // All runs go through start_run (pinned snapshot + first step).
-        let result = self.start_run_inner(store, &id, &workflow_name, key)?;
+        // A client key stores a plain-create fingerprint. An internal grouped
+        // key keeps the historical log shape.
+        if key.starts_with(GROUPED_KEY_PREFIX) {
+            let result = self.start_run_inner(store, &id, &workflow_name, key)?;
+            self.log_event(
+                store,
+                &self.config.project,
+                Some(&id),
+                None,
+                None,
+                "file",
+                Some(&format!("file:{key}")),
+                Some(&result.to_string()),
+            )?;
+            return Ok(result);
+        }
+        let hash = sha256_json(&serde_json::json!([
+            "single",
+            self.config.project,
+            key,
+            kind,
+            into,
+            title,
+            criterion,
+            domains,
+            cited,
+            source_record,
+            after,
+            observed,
+        ]));
+        let run_key = unused_group_key(store, &hash, "file")?;
+        let result = self.start_run_inner(store, &id, &workflow_name, &run_key)?;
         self.log_event(
             store,
             &self.config.project,
@@ -5022,8 +5179,8 @@ impl Engine {
             None,
             None,
             "file",
-            Some(&format!("file:{key}")),
-            Some(&result.to_string()),
+            Some(key),
+            Some(&grouped_result(&result, Some(&hash))),
         )?;
         Ok(result)
     }

@@ -1,3 +1,39 @@
+## DN-405 — A role submit normalizes evidence keys before the tag check
+
+`submit` removes control characters from the evidence text, parses the
+result as JSON, then strips control characters from object keys and
+refuses a `tags` field. That check runs before a stored result is
+returned, so a retry that adds `tags` is refused. A literal byte between
+`ta` and `gs`, or a JSON escape such as `\u0000`, cannot spell `tags`.
+Evidence that is not JSON after that pass is unchanged. The workflow
+guards still see the sanitized evidence text.
+
+## DN-404 — A skipped claim does not keep a resource lease
+
+`claim_next` may acquire a step's resources before it discovers that the
+candidate is the same model family as the builder. That candidate is not
+leased. The resource rows acquired for it are deleted before the call
+returns `same_family` or moves on to another candidate.
+
+## DN-403 — An idempotency key is bound to one create shape
+
+A stored create result is replayed only for the same shape and the same
+content. Shape is a single record, or a create that uses `links[].new`.
+The fingerprint is stored on the result, including a plain create of a
+non-task record. It covers the predecessor list and any fields or links
+the request carried even when that path does not apply them. A result
+written without a fingerprint, including a database written by 0.1.0 or
+0.2.0, still replays. Any other reuse of the key is
+`idempotency_conflict`, and no further record is written.
+
+## DN-402 — A related link is one edge, published or pending
+
+`related_to` is stored in one direction. Proposing the other direction is
+`duplicate_link` when either record already has the edge in its published
+revision, its stored links, or a proposal that is still open. Approval
+checks the same set. A pending proposal that removes the published edge
+does not hide it.
+
 ## DN-358 — Publish the OpenCode owner guide with qualification limits (PL-95)
 
 Use the [OpenCode owner guide](OPENCODE_GETTING_STARTED.md) for a first
