@@ -924,3 +924,86 @@ fn activation_preflight_runs_without_daemon_yaml() {
     );
     assert!(!project.join(".hboard/domains.yaml").exists());
 }
+
+#[test]
+fn validate_accepts_a_valid_override_beside_an_unused_invalid_default_board() {
+    // The project's own board is `nested`; its default `.hboard` is not what the daemon loads,
+    // so a broken one there must not fail validation of the board that is.
+    let scratch = Scratch::new("validate-override");
+    let home = scratch.project("home");
+    let project = scratch.project("repo");
+    let elsewhere = scratch.project("elsewhere");
+    std::fs::create_dir_all(project.join(".hboard/workflows")).unwrap();
+    std::fs::write(
+        project.join(".hboard/workflows/bad.yaml"),
+        "name: bad\napplies_to: task\nflow:\n  - step: missing.role\n",
+    )
+    .unwrap();
+    std::fs::write(project.join(".hboard/roles.yaml"), "roles: {}\n").unwrap();
+    std::fs::create_dir_all(project.join("nested")).unwrap();
+    std::fs::write(project.join("nested/roles.yaml"), "roles: {}\n").unwrap();
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:9\nprojects:\n  - name: demo\n    repo_path: {}\n    config_dir: nested\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            project.display(),
+            project.join("board.db").display()
+        ),
+    )
+    .unwrap();
+    let validation = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["validate"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&elsewhere)
+        .output()
+        .unwrap();
+    assert!(
+        validation.status.success(),
+        "{}{}",
+        text(&validation.stdout),
+        text(&validation.stderr)
+    );
+}
+
+#[test]
+fn init_with_a_port_over_an_existing_daemon_changes_nothing() {
+    let scratch = Scratch::new("port-refused");
+    let home = scratch.project("home");
+    let project = scratch.project("repo");
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    let daemon = home.join(".hboard/daemon.yaml");
+    std::fs::write(&daemon, "listen: 127.0.0.1:9\nprojects: []\n").unwrap();
+    let reply = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args([
+            "init",
+            "--domain",
+            "code",
+            "--param",
+            "check=cargo test",
+            "--port",
+            "8123",
+        ])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(!reply.status.success(), "{}", text(&reply.stdout));
+    assert!(
+        text(&reply.stderr).contains("--port 8123 was not applied"),
+        "{}",
+        text(&reply.stderr)
+    );
+    assert!(
+        !project.join(".hboard").exists(),
+        "no domain was activated behind the refusal"
+    );
+    assert_eq!(
+        std::fs::read(&daemon).unwrap(),
+        b"listen: 127.0.0.1:9\nprojects: []\n"
+    );
+}

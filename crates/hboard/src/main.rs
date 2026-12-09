@@ -984,6 +984,20 @@ fn tail_file(path: &std::path::Path, n: usize) -> String {
     lines.get(from..).unwrap_or(&[]).join("\n")
 }
 
+/// Refused before anything is written: a `--port` that cannot apply must not leave an
+/// activation committed behind an error.
+fn refuse_port_over_daemon(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(port) = port {
+        if home_dir().join(".hboard/daemon.yaml").exists() {
+            return Err(format!(
+                "daemon.yaml already exists, so --port {port} was not applied. To change the port, edit the listen line in ~/.hboard/daemon.yaml, then run hboard restart."
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 fn cmd_init(
     port: Option<u16>,
     domains: &[String],
@@ -999,9 +1013,10 @@ fn cmd_init(
     } else {
         parse_params(params)?
     };
+    refuse_port_over_daemon(port)?;
     let root = project_root(project)?;
     let (board, library) = resolve_board(&root, project)?;
-    let (created, daemon_exists) = if !domains.is_empty() {
+    let (created, _) = if !domains.is_empty() {
         let lock = hboard::domain_templates::lock_for_restore(&root, &board)?;
         let board = lock.board().to_path_buf();
         let outcome = (|| {
@@ -1060,7 +1075,7 @@ fn cmd_init(
             lock.disarm();
         }
         outcome?
-    } else if project.is_some() {
+    } else if project.is_some() || board != root.join(".hboard") {
         let created_board = !board.join("roles.yaml").is_file();
         hboard::domain_templates::write_minimal_at(&root, &board)?;
         if created_board {
@@ -1528,10 +1543,14 @@ fn restore_board(
                     if !std::fs::symlink_metadata(path)
                         .is_ok_and(|meta| meta.file_type().is_symlink())
                     {
-                        let _ = std::fs::remove_file(path);
+                        if let Err(error) = std::fs::remove_file(path) {
+                            if error.kind() != std::io::ErrorKind::NotFound {
+                                problems.push(format!("{}: {error}", diagnostic_path(path)));
+                            }
+                        }
                         #[cfg(unix)]
-                        {
-                            let _ = std::os::unix::fs::symlink(target, path);
+                        if let Err(error) = std::os::unix::fs::symlink(target, path) {
+                            problems.push(format!("{}: {error}", diagnostic_path(path)));
                         }
                     }
                 }
@@ -1580,16 +1599,16 @@ fn diagnostic_path(path: &std::path::Path) -> String {
     )
 }
 
-/// The boards `hboard validate` and activation both check: the board being edited (or
-/// the current directory's) and each configured project's own board. One function, so
-/// the two cannot disagree. A project's default `.hboard` is never added when it
-/// names another board with `config_dir`, and a board that cannot be resolved is an
-/// error, never skipped.
+/// The boards `hboard validate` and activation both check: the boards the command itself
+/// names (the one being edited, the current directory's) and each configured project's own
+/// board. One function, so the two cannot disagree. A project that names another board with
+/// `config_dir` is checked at that board only: its default `.hboard` is not what the daemon
+/// loads. A board that cannot be resolved is an error, never skipped.
 fn validation_boards(
-    current: Option<std::path::PathBuf>,
+    named: Vec<std::path::PathBuf>,
     cfg: Option<&config::DaemonConfig>,
 ) -> Result<Vec<std::path::PathBuf>, String> {
-    let mut boards: Vec<std::path::PathBuf> = current.into_iter().collect();
+    let mut boards = named;
     if let Some(cfg) = cfg {
         for item in cfg
             .projects
@@ -1604,18 +1623,6 @@ fn validation_boards(
             )
             .map_err(|error| format!("project '{}': {error}", item.name))?;
             boards.push(resolved.board);
-            if item.config_dir.is_some() {
-                // The repo's own `.hboard` is still what `hboard validate` finds from the
-                // project directory, so activation checks it too.
-                let default = hboard::domain_templates::resolve_board_and_db(
-                    std::path::Path::new(&item.repo_path),
-                    None,
-                    &item.db_path,
-                    &home_dir().join(".hboard"),
-                )
-                .map_err(|error| format!("project '{}': {error}", item.name))?;
-                boards.push(default.board);
-            }
         }
     }
     Ok(boards)
@@ -1628,9 +1635,11 @@ fn activation_matches_validate(
 ) -> Result<(), String> {
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
     let cfg = config::DaemonConfig::load(&daemon_path)?;
-    let boards = validation_boards(Some(board.to_path_buf()), Some(&cfg))?;
+    // What `hboard validate` checks from this directory, plus the board being edited.
+    let boards = validation_boards(vec![board.to_path_buf(), hboard_dir()], Some(&cfg))?;
     let mut seen = std::collections::HashSet::new();
     for dir in boards {
+        let dir = dir.canonicalize().unwrap_or(dir);
         if !seen.insert(dir.clone()) {
             continue;
         }
@@ -1700,7 +1709,14 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .ok()
         .and_then(|cfg| cfg.roles_library.as_deref());
-    let dirs = validation_boards(dir.try_exists()?.then_some(dir), daemon.as_ref().ok())?;
+    let dirs = validation_boards(
+        if dir.try_exists()? {
+            vec![dir]
+        } else {
+            Vec::new()
+        },
+        daemon.as_ref().ok(),
+    )?;
     let mut seen = std::collections::HashSet::new();
     let mut project_ok = true;
     for dir in dirs {
@@ -3155,6 +3171,25 @@ async fn run_daemon(
             &home_dir().join(".hboard"),
         )?
         .database;
+        // A relative `db_path` used to be opened from the daemon's working directory; it is
+        // now relative to ~/.hboard. Never start over a different, empty database next to
+        // the one that holds the records.
+        let relative = std::path::Path::new(&project_cfg.db_path);
+        if !relative.is_absolute() {
+            if let Ok(cwd) = std::env::current_dir() {
+                let legacy = cwd.join(relative);
+                if legacy != db_path && legacy.is_file() {
+                    return Err(format!(
+                        "project '{}': db_path '{}' is now relative to ~/.hboard ({}), but a database exists at {}. Move it there or set an absolute db_path.",
+                        project_cfg.name,
+                        project_cfg.db_path,
+                        db_path.display(),
+                        legacy.display()
+                    )
+                    .into());
+                }
+            }
+        }
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 hboard::report::path_failure(

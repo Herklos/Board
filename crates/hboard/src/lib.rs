@@ -102,6 +102,16 @@ impl std::error::Error for ConfigError {}
 /// <`repo_path>/.hboard`/.
 #[must_use]
 pub fn config_dir_of(project: &ProjectConfig) -> PathBuf {
+    // The same resolution as activation, validation and removal use, so a project's board
+    // has one spelling everywhere. A root that cannot be resolved keeps the plain join.
+    if let Ok(resolved) = crate::domain_templates::resolve_board_and_db(
+        std::path::Path::new(&project.repo_path),
+        project.config_dir.as_deref(),
+        &project.db_path,
+        std::path::Path::new(""),
+    ) {
+        return resolved.board;
+    }
     match &project.config_dir {
         Some(d) if std::path::Path::new(d).is_absolute() => PathBuf::from(d),
         Some(d) => PathBuf::from(&project.repo_path).join(d),
