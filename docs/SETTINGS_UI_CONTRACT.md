@@ -68,9 +68,13 @@ cannot be read, the block reports the running address.
 
 Send `PATCH /v1/settings/address` with `{"port":8123}`, an accepted
 `Origin` (or `Host` when `Origin` is absent) and an `Idempotency-Key`
-of 1–128 bytes. Authenticate from loopback with the UI file secret in
-the `hboard_ui` cookie. Paired-device cookies and bearer tokens cannot
-change the listener.
+of 1–128 bytes. Authenticate from loopback. The `hboard_ui` cookie may
+be the UI file secret, or the session minted by `POST /login` with that
+secret on loopback. That login session is the local owner until the
+daemon process stops. A paired-device cookie, a bearer token, and a
+login session presented from somewhere other than loopback cannot
+change the listener. After a restart, sign in again on the daemon
+machine before saving a port.
 
 The endpoint keeps the configured host and checks the resulting address
 against the listen policy. It probes the requested port unless the
@@ -95,7 +99,7 @@ daemon continues serving its current address until explicitly restarted.
 | HTTP status | Error code | Meaning |
 | --- | --- | --- |
 | 400 | `bad_idempotency_key` | Supply a nonblank key within the length limit. |
-| 403 | `local_owner_required` | Use the UI file secret from loopback. |
+| 403 | `local_owner_required` | Use the UI file secret, or a session from loopback login, on loopback. |
 | 403 | `source_not_allowed`, `wrong_credential`, `device_expired`, `foreign_origin` | The existing owner or origin checks rejected the request. |
 | 409 | `idempotency_conflict` | The owner already used this key for a different body. |
 | 409 | `port_in_use` | Another listener occupies the requested address. |

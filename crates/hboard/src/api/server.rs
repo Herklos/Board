@@ -1036,6 +1036,28 @@ fn create_device_session(
     Ok((dev, token))
 }
 
+/// Process-local mark for a device session minted by loopback `/login`.
+/// The key is not a token hash, so device lookup never treats it as a session.
+fn local_owner_key(device_id: &str) -> String {
+    format!("local-owner:{device_id}")
+}
+
+fn mark_local_owner(state: &ApiState, device_id: &str) {
+    if let Ok(mut map) = state.active_devices.lock() {
+        map.insert(
+            local_owner_key(device_id),
+            (device_id.to_string(), state.clock.now_epoch()),
+        );
+    }
+}
+
+pub(super) fn local_login_session(state: &ApiState, device_id: &str) -> bool {
+    state
+        .active_devices
+        .lock()
+        .is_ok_and(|map| map.contains_key(&local_owner_key(device_id)))
+}
+
 /// S5: the Set-Cookie value for a device session cookie.
 fn device_cookie(state: &ApiState, token: &str) -> String {
     let secure = if state.secure_cookie() {
@@ -4866,10 +4888,13 @@ async fn login_submit(
     }
     // S5: a successful login mints a device session; the cookie carries the
     // device token, never the file secret.
-    let (_dev, token) = match create_device_session(&state, "this browser") {
+    let (dev, token) = match create_device_session(&state, "this browser") {
         Ok(x) => x,
         Err(r) => return *r,
     };
+    // The cookie is a device token (DN-25). Remember that this one was minted
+    // by the file secret on loopback so the address endpoint can accept it.
+    mark_local_owner(&state, &dev.id);
     let cookie = device_cookie(&state, &token);
     if body.is_form {
         signed_in_redirect(cookie)
@@ -5220,6 +5245,7 @@ async fn owner_revoke_device(
         Ok(true) => {
             if let (Some(h), Ok(mut map)) = (hash, state.active_devices.lock()) {
                 map.remove(&h);
+                map.remove(&local_owner_key(&id));
             }
             hlog!(Info, "device_revoked", json!({ "device_id": id }));
             (

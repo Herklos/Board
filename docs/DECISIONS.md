@@ -2472,3 +2472,17 @@ are refused with `tags_owner_only` (HTTP 403) when creating records, proposing
 documents, submitting evidence, or filing records through a workflow. Approval
 of a role-authored product revision copies tags from the previous approved
 revision.
+
+## DN-401 — A loopback login session may save the daemon port
+
+`POST /login` with the UI file secret on loopback stores a device token in
+the cookie, not the file secret (DN-25). `PATCH /v1/settings/address` used
+to accept only the file secret, so the documented Settings path answered
+`local_owner_required`.
+
+The daemon marks that device id in memory when the login succeeds. The
+address endpoint accepts the file-secret cookie or that marked session,
+and only when the peer is loopback. A paired device, an agent token, a
+missing session, and a foreign origin stay refused. The mark is not
+written to the device store. It disappears when the process stops, so a
+restart requires a new loopback login before the next port save.

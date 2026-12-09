@@ -19,9 +19,26 @@ use hboard_sqlite::settings::PreparedAddressChange;
 use serde_json::{json, Value};
 
 use super::{
-    check_listen, foreign_origin, origin_ok, owner_auth, page_store_error, peer_allowed,
-    settings_request_key, source_not_allowed, ApiState, Owner,
+    check_listen, foreign_origin, local_login_session, origin_ok, owner_auth, page_store_error,
+    peer_allowed, settings_request_key, source_not_allowed, ApiState, Owner,
 };
+
+/// File-secret cookie, or a device session minted by loopback `/login`.
+fn address_writer(
+    state: &ApiState,
+    headers: &HeaderMap,
+    peer: std::net::IpAddr,
+) -> Result<(), Box<Response>> {
+    match owner_auth(state, headers, peer) {
+        Ok(Owner::FileSecret) => Ok(()),
+        Ok(Owner::Device(id)) if peer.is_loopback() && local_login_session(state, &id) => Ok(()),
+        Err(response) if response.status() == StatusCode::FORBIDDEN => Err(response),
+        _ => Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            "local_owner_required",
+        ))),
+    }
+}
 
 /// Saved listener, its URL, and the daemon config file name.
 #[must_use]
@@ -55,10 +72,8 @@ pub(super) async fn patch(
     if !peer_allowed(peer.ip()) {
         return source_not_allowed();
     }
-    match owner_auth(&state, &headers, peer.ip()) {
-        Ok(Owner::FileSecret) => {}
-        Err(response) if response.status() == StatusCode::FORBIDDEN => return *response,
-        _ => return error(StatusCode::FORBIDDEN, "local_owner_required"),
+    if let Err(response) = address_writer(&state, &headers, peer.ip()) {
+        return *response;
     }
     if !origin_ok(&state, &headers) {
         return foreign_origin();

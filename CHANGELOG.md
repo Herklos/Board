@@ -4,6 +4,10 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ## Unreleased
 
+### Fixed
+
+- Saving a daemon port from Settings works after the local login. The session created by that login on the daemon machine is accepted by `PATCH /v1/settings/address`. A paired device, an agent token, and a foreign origin are still refused. Sign in again after a restart before saving another port.
+
 ## [0.2.0] - 2026-12-08
 
 ### Fixed
