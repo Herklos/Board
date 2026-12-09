@@ -161,6 +161,76 @@ fn multi_init_restores_preexisting_tree() {
 }
 
 #[test]
+fn multi_init_restores_after_the_real_write() {
+    let scratch = Scratch::new("real-write");
+    let home = scratch.dir("home");
+    let project = scratch.dir("project");
+    let board = project.join(".hboard");
+    std::fs::create_dir_all(board.join("keep")).unwrap();
+    std::fs::write(board.join("roles.yaml"), "roles: {}\n").unwrap();
+    std::fs::write(board.join("teams.yaml"), "teams: {}\n").unwrap();
+    daemon(&home, &project, &project, None, None);
+    let daemon_bytes = std::fs::read(home.join(".hboard/daemon.yaml")).unwrap();
+    let before = tree(&board);
+    let reply = hboard(
+        &home,
+        &project,
+        &[
+            "init",
+            "--domain",
+            "code,product",
+            "--param",
+            "check=cargo test",
+        ],
+    );
+    assert!(!reply.status.success(), "{}", out(&reply.stdout));
+    assert!(
+        out(&reply.stderr).contains("E-CFG-081"),
+        "{}",
+        out(&reply.stderr)
+    );
+    assert_eq!(tree(&board), before, "{}", out(&reply.stderr));
+    assert_eq!(
+        std::fs::read(home.join(".hboard/daemon.yaml")).unwrap(),
+        daemon_bytes
+    );
+}
+
+fn tree(root: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    walk_tree(root, root, &mut found);
+    found.sort();
+    found
+}
+
+fn walk_tree(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".editor.lock") {
+            continue;
+        }
+        let rel = path.strip_prefix(root).unwrap().display().to_string();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        let mode = meta.permissions().mode() & 0o777;
+        if meta.file_type().is_symlink() {
+            found.push((rel, format!("link:{mode:o}")));
+        } else if meta.is_dir() {
+            found.push((rel, format!("dir:{mode:o}")));
+            walk_tree(root, &path, found);
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            found.push((
+                rel,
+                format!("file:{mode:o}:{}", String::from_utf8_lossy(&bytes)),
+            ));
+        }
+    }
+}
+
+#[test]
 fn custom_directory_and_list_see_the_activation() {
     let scratch = Scratch::new("custom");
     let home = scratch.dir("home");

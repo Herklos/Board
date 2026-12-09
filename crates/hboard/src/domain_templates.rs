@@ -324,38 +324,53 @@ pub fn activate_all(
     library: Option<&Path>,
     requests: &[Activation],
 ) -> Result<Vec<ActivationReport>, String> {
-    let stage = std::env::temp_dir().join(format!(
-        "hboard-activate-{}-{}",
+    std::fs::create_dir_all(board).map_err(|error| error.to_string())?;
+    sweep_stages(board);
+    let stage = board.join(format!(
+        ".activate-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos())
     ));
-    let _ = std::fs::remove_dir_all(&stage);
-    if board.is_dir() {
+    let outcome = (|| {
+        std::fs::create_dir(&stage).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o700))
+                .map_err(|error| error.to_string())?;
+        }
         copy_tree(board, &stage)?;
-    }
-    let mut reports = Vec::new();
-    let staged = (|| {
+        let mut reports = Vec::new();
         for request in requests {
             reports.push(activate_with(project, &stage, library, request)?);
         }
-        Ok(())
-    })();
-    let outcome = if let Err(error) = staged {
-        Err(error)
-    } else {
-        match changed_files(board, &stage) {
-            Err(error) => Err(error),
-            Ok(writes) if writes.is_empty() => Ok(reports),
-            Ok(writes) => {
-                before_apply(board);
-                apply_writes(board, library, &writes).map(|()| reports)
-            }
+        let writes = changed_files(board, &stage)?;
+        if writes.is_empty() {
+            return Ok(reports);
         }
-    };
+        before_apply(board);
+        apply_writes(board, library, &writes)?;
+        Ok(reports)
+    })();
     let _ = std::fs::remove_dir_all(&stage);
     outcome
+}
+
+fn sweep_stages(board: &Path) {
+    let Ok(entries) = std::fs::read_dir(board) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(".activate-") {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
@@ -363,8 +378,15 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     let entries = std::fs::read_dir(from).map_err(|error| error.to_string())?;
     for entry in entries {
         let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with(".activate-"))
+        {
+            continue;
+        }
         let path = entry.path();
-        let dest = to.join(entry.file_name());
+        let dest = to.join(name);
         let meta = std::fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
         if meta.file_type().is_symlink() {
             let target = std::fs::read_link(&path).map_err(|error| error.to_string())?;
@@ -1567,6 +1589,8 @@ static AFTER_TEMP: std::sync::Mutex<Option<ArmedHook>> = std::sync::Mutex::new(N
 static BEFORE_ROLLBACK: std::sync::Mutex<Option<ArmedHook>> = std::sync::Mutex::new(None);
 #[cfg(test)]
 static BEFORE_APPLY: std::sync::Mutex<Option<ArmedHook>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+static FAIL_WRITE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
 fn before_replace(path: &Path) {
     #[cfg(test)]
@@ -1747,6 +1771,16 @@ fn atomic_write(
     bytes: &[u8],
     gate: Option<&dyn Fn() -> Result<(), String>>,
 ) -> std::io::Result<()> {
+    #[cfg(test)]
+    {
+        let mut armed = FAIL_WRITE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if armed.as_ref().is_some_and(|wanted| wanted == path) {
+            *armed = None;
+            return Err(std::io::Error::other("injected write failure"));
+        }
+    }
     refuse_linked_parent(board, path)?;
     let parent = path.parent().unwrap_or(board);
     if parent.symlink_metadata().is_err() {
@@ -1891,6 +1925,147 @@ fn join_or_dash(items: &[&str]) -> String {
 mod tests {
     use super::*;
     use hboard_core::store::Store as _;
+
+    #[test]
+    fn staging_is_inside_the_board_and_removed_on_every_path() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-stage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        let board = project.join(".hboard");
+        std::fs::create_dir_all(&board).unwrap();
+        let stale = board.join(".activate-stale");
+        std::fs::create_dir_all(stale.join("secrets")).unwrap();
+        std::fs::write(stale.join("secrets/prompt"), "role prompt\n").unwrap();
+        std::fs::write(board.join("skills"), "not a directory\n").unwrap();
+        std::fs::write(board.join("roles.yaml"), "roles: {}\n").unwrap();
+        std::fs::write(board.join("teams.yaml"), "teams: {}\n").unwrap();
+        let err = activate_all(
+            &project,
+            &board,
+            None,
+            &[
+                Activation {
+                    domain: "code".into(),
+                    roles: RoleSelection::Recommended,
+                    params: BTreeMap::from([("check".into(), "cargo test".into())]),
+                },
+                Activation {
+                    domain: "product".into(),
+                    roles: RoleSelection::Recommended,
+                    params: BTreeMap::new(),
+                },
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("Not a directory") || err.contains("os error 20"),
+            "{err}"
+        );
+        assert!(!stale.exists());
+        assert!(stage_names(&board).is_empty(), "{:?}", stage_names(&board));
+
+        let fresh = root.join("fresh");
+        let fresh_board = fresh.join(".hboard");
+        let mode = std::sync::Arc::new(std::sync::Mutex::new(0u32));
+        let recorded = std::sync::Arc::clone(&mode);
+        let watch = fresh_board.clone();
+        *BEFORE_APPLY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ArmedHook {
+            path: fresh_board.clone(),
+            hook: Box::new(move || {
+                let mut found = 0u32;
+                if let Ok(entries) = std::fs::read_dir(&watch) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        if name
+                            .to_str()
+                            .is_some_and(|name| name.starts_with(".activate-"))
+                        {
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::fs::PermissionsExt;
+                                found = entry.metadata().unwrap().permissions().mode() & 0o777;
+                            }
+                        }
+                    }
+                }
+                *recorded
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = found;
+            }),
+        });
+        activate_all(
+            &fresh,
+            &fresh_board,
+            None,
+            &[Activation {
+                domain: "product".into(),
+                roles: RoleSelection::Recommended,
+                params: BTreeMap::new(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            *mode
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            0o700
+        );
+        assert!(
+            stage_names(&fresh_board).is_empty(),
+            "{:?}",
+            stage_names(&fresh_board)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn second_domain_fails_during_the_real_write() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        let board = project.join(".hboard");
+        std::fs::create_dir_all(&board).unwrap();
+        std::fs::write(board.join("roles.yaml"), "roles: {}\n").unwrap();
+        std::fs::write(board.join("teams.yaml"), "teams: {}\n").unwrap();
+        let before = tree_bytes(&board);
+        *FAIL_WRITE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(board.join("workflows/product-change.yaml"));
+        let err = activate_all(
+            &project,
+            &board,
+            None,
+            &[
+                Activation {
+                    domain: "code".into(),
+                    roles: RoleSelection::Recommended,
+                    params: BTreeMap::from([("check".into(), "cargo test".into())]),
+                },
+                Activation {
+                    domain: "product".into(),
+                    roles: RoleSelection::Recommended,
+                    params: BTreeMap::new(),
+                },
+            ],
+        )
+        .unwrap_err();
+        assert!(err.contains("injected write failure"), "{err}");
+        assert_eq!(tree_bytes(&board), before);
+        assert!(stage_names(&board).is_empty(), "{:?}", stage_names(&board));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn stage_names(board: &Path) -> Vec<String> {
+        std::fs::read_dir(board)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".activate-"))
+            .collect()
+    }
 
     #[test]
     fn missing_parameter_is_an_error_and_a_failed_validate_rolls_back() {
