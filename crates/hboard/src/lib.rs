@@ -102,16 +102,6 @@ impl std::error::Error for ConfigError {}
 /// <`repo_path>/.hboard`/.
 #[must_use]
 pub fn config_dir_of(project: &ProjectConfig) -> PathBuf {
-    // The same resolution as activation, validation and removal use, so a project's board
-    // has one spelling everywhere. A root that cannot be resolved keeps the plain join.
-    if let Ok(resolved) = crate::domain_templates::resolve_board_and_db(
-        std::path::Path::new(&project.repo_path),
-        project.config_dir.as_deref(),
-        &project.db_path,
-        std::path::Path::new(""),
-    ) {
-        return resolved.board;
-    }
     match &project.config_dir {
         Some(d) if std::path::Path::new(d).is_absolute() => PathBuf::from(d),
         Some(d) => PathBuf::from(&project.repo_path).join(d),
@@ -140,7 +130,21 @@ pub fn build_engine_config_with_library(
     project: &ProjectConfig,
     library: Option<&std::path::Path>,
 ) -> Result<EngineConfig, ConfigError> {
-    let dir = config_dir_of(project);
+    // The board the daemon loads is chosen by the same function activation, `validate` and
+    // removal use, so a project's board has one spelling at startup too.
+    let dir = crate::domain_templates::resolve_board_and_db(
+        std::path::Path::new(&project.repo_path),
+        project.config_dir.as_deref(),
+        &project.db_path,
+    )
+    .map_err(|message| {
+        ConfigError(vec![Problem {
+            file: project.repo_path.clone(),
+            line: 0,
+            message,
+        }])
+    })?
+    .board;
     let board = BoardConfig::load_with_library(&dir, library).map_err(|e| {
         ConfigError(vec![Problem {
             file: dir.display().to_string(),

@@ -482,9 +482,7 @@ fn init_domain_restores_the_tree_when_the_port_is_busy() {
         "{}",
         text(&reply.stderr)
     );
-    let mut after = tree(&project);
-    assert!(after.iter().any(|(path, _)| path == ".hboard/.editor.lock"));
-    after.retain(|(path, _)| path != ".hboard/.editor.lock");
+    let after = tree(&project);
     assert_eq!(after, before);
     assert!(before
         .iter()
@@ -526,7 +524,7 @@ fn walk_tree(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
 }
 
 #[test]
-fn named_removal_uses_a_daemon_relative_database() {
+fn named_removal_refuses_a_relative_db_path() {
     let scratch = Scratch::new("reldb");
     let home = scratch.project("home");
     let project = scratch.project("project");
@@ -549,28 +547,6 @@ fn named_removal_uses_a_daemon_relative_database() {
         .output()
         .unwrap();
     assert!(init.status.success(), "{}", text(&init.stderr));
-    let db = home.join(".hboard/data/board.db");
-    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-    let store = SqliteStore::open(db.to_str().unwrap()).unwrap();
-    store
-        .create_record(&Record {
-            id: "rec-rel".into(),
-            project: "named".into(),
-            kind: "task".into(),
-            status: "open".into(),
-            fields_json: r#"{"title":"t"}"#.into(),
-            links_json: "[]".into(),
-            team: None,
-            workflow: None,
-            run_id: None,
-            frozen_digest: None,
-            hold_json: None,
-            version: 1,
-            created_at: "2026-12-08T00:00:00Z".into(),
-            updated_at: "2026-12-08T00:00:00Z".into(),
-            domains: vec!["product".into()],
-        })
-        .unwrap();
     let removed = Command::new(env!("CARGO_BIN_EXE_hboard"))
         .args(["domain", "remove", "product", "--project", "named"])
         .env("HOME", &home)
@@ -581,7 +557,7 @@ fn named_removal_uses_a_daemon_relative_database() {
         .unwrap();
     assert!(!removed.status.success(), "{}", text(&removed.stdout));
     assert!(
-        text(&removed.stderr).contains("rec-rel"),
+        text(&removed.stderr).contains("is relative"),
         "{}",
         text(&removed.stderr)
     );
@@ -676,11 +652,7 @@ fn refused_edits_leave_the_fresh_tree_unchanged() {
             .output()
             .unwrap();
         assert!(!reply.status.success(), "{name}: {}", text(&reply.stdout));
-        let mut after = tree(&project);
-        if before.iter().any(|(path, _)| path == ".hboard") {
-            assert!(after.iter().any(|(path, _)| path == ".hboard/.editor.lock"));
-            after.retain(|(path, _)| path != ".hboard/.editor.lock");
-        }
+        let after = tree(&project);
         assert_eq!(after, before, "{name}: {}", text(&reply.stderr));
         assert!(
             before
@@ -693,7 +665,7 @@ fn refused_edits_leave_the_fresh_tree_unchanged() {
 }
 
 #[test]
-fn activation_rejects_an_invalid_repo_board_when_config_dir_is_valid() {
+fn activation_ignores_an_unused_invalid_cwd_board_when_config_dir_is_set() {
     let scratch = Scratch::new("cfgdir");
     let home = scratch.project("home");
     let project = scratch.project("repo");
@@ -739,19 +711,19 @@ fn activation_rejects_an_invalid_repo_board_when_config_dir_is_valid() {
         .current_dir(&project)
         .output()
         .unwrap();
-    assert!(!added.status.success(), "{}", text(&added.stdout));
+    // `validate` checks the directory it runs in; activation checks the board it edits and the
+    // configured projects' boards, so the unused default board is not part of this edit.
     assert!(!validation.status.success(), "{}", text(&validation.stdout));
-    assert!(
-        text(&added.stderr).contains("E-CFG-016"),
-        "{}",
-        text(&added.stderr)
-    );
     assert!(
         text(&validation.stderr).contains("E-CFG-016"),
         "{}",
         text(&validation.stderr)
     );
-    assert!(!project.join("nested/domains.yaml").exists());
+    assert!(
+        !text(&added.stderr).contains("E-CFG-016"),
+        "{}",
+        text(&added.stderr)
+    );
 }
 
 #[test]
