@@ -351,6 +351,21 @@ fn refusals_idempotency_and_errors() {
         .unwrap();
     assert_eq!(role.status(), 403);
     assert_eq!(code(&role.json().unwrap()), "wrong_credential");
+    for path in [
+        "/v1/domain-templates/code/preview?project=alpha",
+        "/v1/domain-templates/code/deactivate?project=alpha",
+    ] {
+        let refused = client()
+            .post(format!("{}{path}", daemon.base))
+            .header("Authorization", "Bearer enrolled-role-token")
+            .header("Origin", &daemon.base)
+            .header("Idempotency-Key", path)
+            .json(&body)
+            .send()
+            .unwrap();
+        assert_eq!(refused.status(), 403, "{path}");
+        assert_eq!(code(&refused.json().unwrap()), "wrong_credential");
+    }
 
     let codes = owner(&daemon, reqwest::Method::POST, "/v1/owner/pair-codes")
         .json(&json!({"label": "phone"}))
@@ -377,6 +392,34 @@ fn refusals_idempotency_and_errors() {
         .unwrap();
     assert_eq!(device.status(), 403);
     assert_eq!(code(&device.json().unwrap()), "local_owner_required");
+    for path in [
+        "/v1/domain-templates/code/preview?project=alpha",
+        "/v1/domain-templates/code/deactivate?project=alpha",
+    ] {
+        let refused = client()
+            .post(format!("{}{path}", daemon.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Origin", &daemon.base)
+            .header("Idempotency-Key", path)
+            .json(&body)
+            .send()
+            .unwrap();
+        assert_eq!(refused.status(), 403, "{path}");
+        assert_eq!(code(&refused.json().unwrap()), "local_owner_required");
+    }
+    let garbage = client()
+        .post(format!(
+            "{}/v1/domain-templates/code/deactivate?project=alpha",
+            daemon.base
+        ))
+        .header("Cookie", format!("hboard_ui={}", daemon.secret))
+        .header("Origin", &daemon.base)
+        .header("Idempotency-Key", "not-json")
+        .body("not-json")
+        .send()
+        .unwrap();
+    assert_eq!(garbage.status(), 400);
+    assert_eq!(code(&garbage.json().unwrap()), "invalid_json");
 
     let foreign = client()
         .post(format!(
@@ -962,8 +1005,9 @@ fn same_key_after_commit_crash_replays_the_stored_response() {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "the race window, the filed record, and the refusal stay in one test"
+    reason = "the pause, the filed record, and the refusal stay in one test"
 )]
+/// Pauses before `open_record_ids` in the write step. It does not cover a record committed after that read.
 fn deactivate_sees_a_record_filed_before_the_write() {
     let root = scratch("race-record");
     let repo = root.join("repo");
@@ -1164,7 +1208,8 @@ fn preview_plan_matches_activate_and_a_symlink_parent_is_refused() {
 }
 
 #[test]
-fn validation_failure_after_a_write_restores_the_tree() {
+/// The bad workflow is rejected by planning, before the live config write and before `settings.db` exists.
+fn activation_refused_before_any_live_write() {
     let root = scratch("rollback");
     let repo = root.join("repo");
     fs::create_dir_all(&repo).unwrap();
@@ -1199,6 +1244,10 @@ fn validation_failure_after_a_write_restores_the_tree() {
         "missing_parameter"
     );
     assert_eq!(tree(&repo), before);
+    assert!(
+        !daemon.root.join(".hboard/settings.db").exists(),
+        "a refusal during planning must not create settings.db"
+    );
 }
 
 #[test]
