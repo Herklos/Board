@@ -209,6 +209,41 @@ shape Labels
   askedBy: string
   pmDiffHeading: string
   pmDiffNote: string
+  templatesHeading: string
+  templatesOffer: string
+  templatesLoading: string
+  templatesActivated: string
+  templatesNotActivated: string
+  templatesActivate: string
+  templatesRemove: string
+  templatesAll: string
+  templatesNone: string
+  templatesAgents: string
+  templatesParameters: string
+  templatesPreview: string
+  templatesPreviewing: string
+  templatesRequired: string
+  templatesNeedParams: string
+  templatesActivatedStatus: string
+  templatesLocalOnly: string
+  templatesCli: string
+  templatesRemoved: string
+  templatesRemoveAsk: string
+  templatesConfirmRemove: string
+  templatesInUse: string
+  templatesMoreRecords: string
+  templatesUnavailable: string
+  templatesOffline: string
+  templatesFailed: string
+  templatesMissing: string
+  templatesUnplayable: string
+  templatesUnknown: string
+  templatesUnknownRole: string
+  templatesNotYet: string
+  templatesConflictKey: string
+  templatesBadKey: string
+  templatesRoles: string
+  templatesWorkflows: string
 
 shape Session
   state: string
@@ -1069,6 +1104,7 @@ component Ui
   derive domainId = (current.name == "domains" ? "" : current.params.id)
   derive domainTabName = (current.name == "domainTab" ? current.params.tab : "overview")
   resource domainsData = domainsView((session.signedIn and domainsRoute and not validatorRoute ? session.project : ""), domainId, domainTabName) as shape DomainsView
+  resource templateData = domainTemplates((session.signedIn and current.name == "domains" ? session.project : "")) as shape TemplatesView
   resource validatorData = validatorUsage((session.signedIn and validatorRoute ? session.project : ""), current.params.id, searchParam(current, "period")) as shape ValidatorUsage
   resource agentsData = agentsView((session.signedIn and agentsRoute ? session.project : "")) as shape AgentsView
   resource recordData = record((session.signedIn and current.name == "record" ? session.project : ""), current.params.id) as shape RecordDetails
@@ -1192,6 +1228,9 @@ component Ui
       refresh documentData
   action retryDomains
     refresh domainsData
+    refresh templateData
+  action retryTemplates
+    refresh templateData
   action retryBoard
     refresh boardData
   action retryRecord
@@ -1401,7 +1440,7 @@ component Ui
               if validatorRoute
                 ValidatorUsageScreen(data=validatorData, projectQuery=projectQuery, id=current.params.id)
               else
-                DomainsScreen(data=domainsData, loading=pending(domainsData), projectQuery=projectQuery, id=domainId, tab=domainTabName, retry=retryDomains)
+                DomainsScreen(data=domainsData, loading=pending(domainsData), projectQuery=projectQuery, id=domainId, tab=domainTabName, retry=retryDomains, templates=templateData, templateLoading=pending(templateData), labels=labels, project=session.project, retryTemplates=retryTemplates)
             else if agentsRoute
               if current.name != "agents"
                 link class=NavLink href=(path("agents") + projectQuery) align-self="start"
@@ -3439,6 +3478,305 @@ component ValidatorUsageScreen
             text metric.value testId=`validator-${metric.key}`
             text metric.help color="ink-3" overflow-wrap="anywhere"
 
+shape TemplateRole
+  id: string
+  description: string
+  recommended: bool
+  installed: bool
+
+shape TemplateParam
+  name: string
+  description: string
+  required: bool
+  suggested: string
+
+shape TemplateWorkflow
+  id: string
+  playableWith: string
+
+shape TemplateCard
+  id: string
+  title: string
+  summary: string
+  activated: bool
+  roleCount: string
+  workflowCount: string
+  workflowNames: string
+  roles: TemplateRole[]
+  parameters: TemplateParam[]
+  workflows: TemplateWorkflow[]
+
+shape TemplatesView
+  ok: bool
+  rule: string
+  next: string
+  templates: TemplateCard[]
+
+shape TemplateLine
+  key: string
+  text: string
+
+shape TemplateResult
+  ok: bool
+  valid: bool
+  localOnly: bool
+  code: string
+  rule: string
+  next: string
+  command: string
+  status: string
+  token: string
+  templateId: string
+  more: string
+  lines: TemplateLine[]
+  records: TemplateLine[]
+
+// L9B domain template catalogue. Inline activation and removal for the project selected in the sidebar.
+component TemplateParamField
+  props
+    lines: string
+    param: TemplateParam
+    labels: Labels
+    write: action
+  derive stored = match lines.split("\n").filter(line => line.startsWith(param.name + "=")).at(0) { case some(line) => line.slice(param.name.length + 1), case none => param.suggested }
+  view
+    column gap=4 min-width=0
+      text param.name font-size=14 font-weight=600
+      if param.description != ""
+        text param.description color="ink-3" font-size=14 overflow-wrap="anywhere"
+      input class=Field aria-label=param.name value=stored input=write(param.name) autocomplete="off" testId=`template-param-${param.name}`
+      if param.required and stored.trim() == ""
+        text labels.templatesRequired role="status" color="danger" font-size=14 overflow-wrap="anywhere"
+
+component TemplateCatalogue
+  props
+    templates: TemplateCard[]
+    labels: Labels
+    project: string
+    projectQuery: string
+    retry: action
+    loading: bool
+    ready: bool
+    problem: string
+    problemNext: string
+  state openId = ""
+  state confirmId = ""
+  state selected = ""
+  state paramLines = ""
+  state requested = ""
+  state seenProject = ""
+  state roleIds = ""
+  state requiredNames = ""
+  state wantAll = false
+  mutation previewed as shape TemplateResult then ignorePreview
+  mutation acted as shape TemplateResult then onActed
+  derive pickedNames = selected.split(",").filter(item => item != "")
+  derive roleCount = roleIds.split(",").filter(item => item != "").length
+  derive rolesBody = (openId == "" ? "none" : wantAll ? "all" : pickedNames.length == 0 ? "none" : pickedNames.length == roleCount ? "all" : pickedNames.join(","))
+  derive missingParams = requiredNames.split(",").filter(name => name != "" and (match paramLines.split("\n").filter(line => line.startsWith(name + "=")).at(0) { case some(line) => line.slice(name.length + 1).trim() == "", case none => true }))
+  derive paramsReady = openId == "" or missingParams.length == 0
+  derive token = openId + "\n" + rolesBody + "\n" + paramLines
+  derive preview = match previewed { case some(result) => (result.templateId == openId and result.token == token ? some(result) : none), case none => none }
+  derive previewReady = match preview { case some(result) => result.valid and not result.localOnly, case none => false }
+  task syncProject when project != seenProject
+    after(1, resetProject)
+  task autoPreview when openId != "" and paramsReady and token != requested and not pending(previewed)
+    after(1, requestPreview)
+  action ignorePreview
+    requested = requested
+  action resetProject
+    seenProject = project
+    openId = ""
+    confirmId = ""
+    selected = ""
+    paramLines = ""
+    requested = ""
+    roleIds = ""
+    requiredNames = ""
+    wantAll = false
+  action openTemplate(id: string, packed: string, params: string)
+    let parts = packed.split("\n")
+    openId = id
+    confirmId = ""
+    selected = match parts.at(0) { case some(value) => value, case none => "" }
+    roleIds = match parts.at(1) { case some(value) => value, case none => "" }
+    requiredNames = match parts.at(2) { case some(value) => value, case none => "" }
+    paramLines = params
+    wantAll = false
+    requested = ""
+  action closeTemplate
+    openId = ""
+    requested = ""
+  action toggleRole(id: string)
+    if wantAll
+      wantAll = false
+      selected = roleIds.split(",").filter(item => item != "" and item != id).join(",")
+    else
+      let items = selected.split(",").filter(item => item != "")
+      if items.includes(id)
+        selected = items.filter(item => item != id).join(",")
+      else if selected == ""
+        selected = id
+      else
+        selected = selected + "," + id
+    requested = ""
+  action selectAll
+    wantAll = true
+    requested = ""
+  action selectNone
+    wantAll = false
+    selected = ""
+    requested = ""
+  action writeParam(name: string, value: string)
+    let kept = paramLines.split("\n").filter(line => line != "" and not line.startsWith(name + "="))
+    if kept.length == 0
+      paramLines = name + "=" + value
+    else
+      paramLines = kept.join("\n") + "\n" + name + "=" + value
+    requested = ""
+  action requestPreview
+    if openId != "" and paramsReady and not pending(previewed)
+      requested = token
+      send previewed = previewTemplate(project, openId, rolesBody, paramLines, token)
+  action activate
+    if openId != "" and previewReady and not pending(acted)
+      send acted = commitTemplate(project, openId, "add", rolesBody, paramLines, token)
+  action askRemove(id: string)
+    confirmId = id
+    openId = ""
+  action cancelRemove
+    confirmId = ""
+  action confirmRemove
+    if confirmId != "" and not pending(acted)
+      send acted = commitTemplate(project, confirmId, "remove", "none", "", confirmId)
+  action copyCommand(command: string)
+    copyText(command)
+  action onActed
+    match acted
+      case some(result)
+        if result.ok
+          openId = ""
+          confirmId = ""
+          requested = ""
+          retry()
+        else if result.localOnly
+          confirmId = ""
+      case none
+        confirmId = confirmId
+  view
+    column gap=12 min-width=0 width="100%"
+      match acted
+        case some(result)
+          if result.ok and result.status == "activated"
+            column gap=6 min-width=0 aria-live="polite" testId="template-activated"
+              text labels.templatesActivatedStatus role="status" font-weight=600 overflow-wrap="anywhere"
+              if result.command != ""
+                text result.command font-family="ui-monospace" background-color="ground" padding=8 overflow-wrap="anywhere" user-select="all" testId="template-restart"
+                button class=Secondary press=copyCommand(result.command) align-self="start" min-height=44
+                  text labels.copy
+          else if result.ok and result.status == "removed"
+            column gap=6 min-width=0 aria-live="polite"
+              text labels.templatesRemoved role="status" font-weight=600 overflow-wrap="anywhere"
+              for line in result.lines key=line.key
+                text line.text overflow-wrap="anywhere"
+        case none
+          box
+      if loading and templates.length == 0
+        text labels.templatesLoading role="status" min-height=200
+      else if not ready
+        ReadMessage(loading=false, rule=problem, next=problemNext, retry=retry)
+      else if templates.length == 0
+        text labels.templatesOffer role="status" overflow-wrap="anywhere"
+      for card in templates key=card.id
+        column class=Card padding=16 gap=12 min-width=0 width="100%" box-sizing="border-box" testId=`template-card-${card.id}`
+          column gap=4 min-width=0
+            text card.title role="heading" aria-level=3 font-size=18 font-weight=600 overflow-wrap="anywhere"
+            text card.summary color="ink-3" font-size=14 overflow-wrap="anywhere"
+            text `${card.roleCount} ${labels.templatesRoles}` overflow-wrap="anywhere"
+            text `${card.workflowCount} ${labels.templatesWorkflows}${card.workflowNames == "" ? "" : ": " + card.workflowNames}` overflow-wrap="anywhere"
+            text (card.activated ? labels.templatesActivated : labels.templatesNotActivated) font-weight=600 testId=`template-state-${card.id}`
+          row gap=8 flex-wrap="wrap"
+            if card.activated
+              button class=Secondary press=askRemove(card.id) min-height=44 testId=`template-remove-${card.id}`
+                text labels.templatesRemove
+            else
+              button class=Primary press=openTemplate(card.id, card.roles.filter(role => role.recommended).map(role => role.id).join(",") + "\n" + card.roles.map(role => role.id).join(",") + "\n" + card.parameters.filter(param => param.required).map(param => param.name).join(","), card.parameters.map(param => param.name + "=" + param.suggested).join("\n")) min-height=44 testId=`template-open-${card.id}`
+                text labels.templatesActivate
+          match acted
+            case some(result)
+              if result.templateId == card.id and result.localOnly
+                column gap=4 min-width=0 aria-live="polite" testId=`template-local-${card.id}`
+                  text labels.templatesLocalOnly role="status" font-weight=600 overflow-wrap="anywhere"
+                  text `${labels.templatesCli} hboard domain add ${card.id}` overflow-wrap="anywhere"
+            case none
+              box
+          if confirmId == card.id
+            column gap=8 min-width=0 testId=`template-confirm-${card.id}`
+              text labels.templatesRemoveAsk overflow-wrap="anywhere"
+              row gap=8 flex-wrap="wrap"
+                button class=Primary press=confirmRemove disabled=pending(acted) min-height=44 testId=`template-confirm-remove-${card.id}`
+                  text labels.templatesConfirmRemove
+                button class=Secondary press=cancelRemove min-height=44
+                  text labels.cancel
+              match acted
+                case some(result)
+                  if result.templateId == card.id and result.code == "domain_in_use"
+                    column gap=6 min-width=0 aria-live="polite" testId=`template-in-use-${card.id}`
+                      text labels.templatesInUse role="status" font-weight=600 overflow-wrap="anywhere"
+                      for record in result.records key=record.key
+                        link class=NavLink href=(path("record", record.key) + projectQuery) align-self="start" testId=`template-record-${record.key}`
+                          text record.text overflow-wrap="anywhere"
+                      if result.more != ""
+                        text `${result.more} ${labels.templatesMoreRecords}` overflow-wrap="anywhere"
+                  else if result.templateId == card.id and not result.ok and not result.localOnly
+                    text (result.code == "connection_failed" ? labels.templatesOffline : result.rule != "" ? result.rule : labels.templatesFailed) role="status" color="danger" overflow-wrap="anywhere"
+                case none
+                  box
+          if openId == card.id
+            column gap=12 min-width=0 testId=`template-panel-${card.id}`
+              text labels.templatesAgents role="heading" aria-level=4 font-size=16 font-weight=600
+              row gap=8 flex-wrap="wrap"
+                button class=Secondary press=selectAll min-height=44 testId=`template-all-${card.id}`
+                  text labels.templatesAll
+                button class=Secondary press=selectNone min-height=44 testId=`template-none-${card.id}`
+                  text labels.templatesNone
+              for role in card.roles key=role.id
+                column gap=2 min-width=0
+                  button role="checkbox" aria-checked=(wantAll or selected.split(",").filter(item => item != "").includes(role.id)) press=toggleRole(role.id) min-height=44 align-self="start" testId=`template-role-${card.id}-${role.id}`
+                    text role.id
+                  if role.description != ""
+                    text role.description color="ink-3" font-size=14 overflow-wrap="anywhere"
+                  if role.installed
+                    text labels.templatesActivated color="ink-3" font-size=13
+              if card.parameters.length > 0
+                text labels.templatesParameters role="heading" aria-level=4 font-size=16 font-weight=600
+                for param in card.parameters key=param.name
+                  TemplateParamField(lines=paramLines, param=param, labels=labels, write=writeParam)
+              text labels.templatesPreview role="heading" aria-level=4 font-size=16 font-weight=600
+              column gap=4 min-width=0 min-height=44 aria-live="polite" testId=`template-preview-${card.id}`
+                if not paramsReady
+                  text labels.templatesNeedParams role="status" overflow-wrap="anywhere"
+                else if pending(previewed) or requested != token
+                  text labels.templatesPreviewing role="status"
+                else
+                  match preview
+                    case some(result)
+                      if result.localOnly
+                        text labels.templatesLocalOnly role="status" font-weight=600 overflow-wrap="anywhere"
+                        text `${labels.templatesCli} hboard domain add ${card.id}` overflow-wrap="anywhere"
+                      else if not result.valid
+                        text (result.code == "no_playable_workflow" ? labels.templatesUnplayable : result.code == "missing_parameter" ? labels.templatesMissing : result.code == "connection_failed" ? labels.templatesOffline : result.rule != "" ? result.rule : labels.templatesFailed) role="status" color="danger" overflow-wrap="anywhere"
+                      else if result.lines.length == 0
+                        text labels.templatesPreview role="status"
+                      for line in result.lines key=line.key
+                        text line.text overflow-wrap="anywhere" testId=`template-preview-line-${line.key}`
+                    case none
+                      text labels.templatesPreviewing role="status"
+              button class=Primary press=activate disabled=(pending(acted) or not previewReady) align-self="start" min-height=44 testId=`template-activate-${card.id}`
+                text labels.templatesActivate
+              button class=Secondary press=closeTemplate align-self="start" min-height=44
+                text labels.cancel
+
 component DomainsScreen
   props
     data: DomainsView
@@ -3447,6 +3785,11 @@ component DomainsScreen
     id: string
     tab: string
     retry: action
+    templates: TemplatesView
+    templateLoading: bool
+    labels: Labels
+    project: string
+    retryTemplates: action
   view
     column gap=16 min-width=0 width="100%" testId="domains-screen"
       if loading or not data.ok
@@ -3454,10 +3797,14 @@ component DomainsScreen
       else if id == ""
         PlanningHeading(title="Domains", subtitle="Areas of the project, each with its own work, memory, goals and rules.", href="", actionLabel="")
         if data.cards.length == 0
+          text labels.templatesOffer role="status" overflow-wrap="anywhere"
           text "No domains are available in this project." role="status"
         row gap=16 flex-wrap="wrap" min-width=0
           for card in data.cards key=card.id
             DomainCardView(card=card, projectQuery=projectQuery)
+        column gap=12 min-width=0 width="100%" min-height=320 testId="template-catalogue"
+          text labels.templatesHeading role="heading" aria-level=2 font-size=18 font-weight=600
+          TemplateCatalogue(templates=templates.templates, labels=labels, project=project, projectQuery=projectQuery, retry=retryTemplates, loading=templateLoading, ready=templates.ok, problem=(templates.rule == "" ? labels.templatesUnavailable : templates.rule), problemNext=templates.next)
       else
         match data.details.filter(item => item.id == id).at(0)
           case some(detail)

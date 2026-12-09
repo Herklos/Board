@@ -13,6 +13,8 @@ export const worlds = {
   // No approvals or holds, so a null stuck list is the only thing that keeps the empty-inbox text away.
   unreadable: [3, 0, 0],
   'links-tags': [0, 0, 0],
+  // Catalogue screen only. Layout and settings do not iterate this world.
+  'domain-templates': [0, 0, 0],
 } as const;
 export type WorldName = keyof typeof worlds;
 // [passed, open] questions per world. Passed ones are asked, then passed up to the person.

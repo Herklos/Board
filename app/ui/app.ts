@@ -1,6 +1,7 @@
 import type { Answer, Sources } from './app.contract.d.ts';
 import { presentAgents, roleRefusal } from './agents';
 import { presentDomains } from './domains';
+import { loadTemplates, nextTemplateKey, runTemplate, type TemplateKey, type TemplateResult } from './templates';
 import { validatorUsage } from './validator-usage';
 import { collectPages, createApi, requiresSignIn, type ApiError, type ApiResult, type BoardEvent, type BoardRecord } from './api';
 import { presentBoard, presentRecord } from './board';
@@ -35,6 +36,7 @@ const errorMessage = (error: ApiError) => {
 const polls = new Map<string, PollState>();
 let saving = { fingerprint: '', label: '' };
 let addressSaving = { fingerprint: '', label: '' };
+let templateKey: TemplateKey = { fingerprint: '', key: '' };
 let aggregateUnavailable = false;
 const emptyInbox = {
   aggregate: false, fallback: false, groups: [], totalsText: '', totalCount: 0, loadedAt: 0,
@@ -211,6 +213,12 @@ function readJson(value: string): unknown {
 
 function invalidProposal(rule: string) {
   return { ok: false, rule, next: '', unauthorized: false, recordId: '' };
+}
+
+function explainTemplate(result: TemplateResult): TemplateResult {
+  if (result.ok || result.localOnly || result.rule !== '') return result;
+  const copy = ownerErrorCopy({ status: 0, code: result.code, rule: '', next: '' });
+  return copy ? { ...result, rule: copy.rule, next: copy.next } : result;
 }
 
 const sources: Sources = {
@@ -642,6 +650,17 @@ const sources: Sources = {
       unauthorized: requiresSignIn(reply.error) };
   },
   domainsView: ([project, id, tab]) => presentDomains(String(project ?? ''), String(id ?? ''), String(tab ?? 'overview')),
+  domainTemplates: ([project]) => loadTemplates(String(project ?? '')),
+  previewTemplate: async ([project, id, spec, lines, token]) =>
+    explainTemplate(await runTemplate(String(project ?? ''), String(id ?? ''), 'preview', String(spec ?? ''), String(lines ?? ''), String(token ?? ''), '')),
+  commitTemplate: async ([project, id, action, spec, lines, token]) => {
+    const fingerprint = [project, id, action, spec, lines].join('\u0000');
+    const reuse = templateKey.fingerprint === fingerprint && templateKey.key !== '';
+    templateKey = nextTemplateKey(templateKey, fingerprint, reuse);
+    const reply = explainTemplate(await runTemplate(String(project ?? ''), String(id ?? ''), action === 'remove' ? 'deactivate' : 'activate', String(spec ?? ''), String(lines ?? ''), String(token ?? ''), templateKey.key));
+    if (reply.code !== 'connection_failed') templateKey = { fingerprint: '', key: '' };
+    return reply;
+  },
   validatorUsage: ([project, domain, period]) => validatorUsage(String(project ?? ''), String(domain ?? ''), String(period ?? '')),
   agentsView: async ([project]) => {
     if (!project) return { ok: true, unavailable: false, unauthorized: false, rule: '', next: '',

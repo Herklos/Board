@@ -7,6 +7,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 ### Added
 
 - Show tags, dependency blocks, and related links on the board, roadmap, and record, and let the owner filter by tag and file those links with a new item.
+- Let a project activate or remove domain templates from the Domains screen, including which agents to add. Activation tells the owner to restart hboard and does not restart it.
 
 ### Fixed
 
