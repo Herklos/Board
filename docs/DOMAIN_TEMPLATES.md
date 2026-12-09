@@ -89,10 +89,13 @@ the final check and the rename, are not handled. This is not `openat` on the
 parents. Rollback is not a defense against those races.
 
 Inside the project, every component from the project directory through the
-board is checked for a symlink and refused. A board configured outside the
-project is trusted up to its deepest existing ancestor: a link at the board
-itself, or a link below that ancestor, is refused. A swap after that check
-stays in this known limit. New files take `0666` masked by the process umask,
-set on the temporary file before rename. A crash during the edit can leave
-the files already renamed; catalog files are written after the workflows they
-name. There is no on-disk journal.
+board is checked for a symlink and refused. A relative board path is resolved
+against that project root. A board configured outside the project is trusted
+up to its deepest existing ancestor: a link at the board itself, or a link
+below that ancestor, is refused. A swap after that check stays in this known
+limit. A new file is created with mode `0666` so the kernel applies the
+process umask; a replaced file keeps its previous mode, set with `fchmod`
+before the file is synced and renamed. A crash during the edit can leave the
+files already renamed; catalog files are written after the workflows they
+name. There is no on-disk journal. Removing the implicit `default` project
+reports how many open records remain, not their ids.

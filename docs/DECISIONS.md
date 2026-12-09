@@ -2465,10 +2465,9 @@ A parent that is already a symlink is refused. A parent that becomes a
 symlink after the check, and a symlink placed on the target between the final
 check and the rename, stay known limits for 0.3.0. Those cases are not solved
 with `openat`. Rollback does not make a parent swap safe. Inside a project, every path component from the project directory through the
-board is checked with `symlink_metadata`. A board configured outside the
+board is checked with `symlink_metadata`, after a relative board path is joined to that project root. A board configured outside the
 project is trusted as written up to its deepest existing ancestor: only a
 link at the board, or a link below that ancestor, is refused. A swap after
-the check is a known limit. New files are mode `0666` masked by umask, applied
-with `fchmod` on the temporary descriptor before rename. An interruption after
+the check is a known limit. A new file is created mode `0666` and the kernel applies umask; a replacement uses `fchmod` to the previous mode before the descriptor is synced. An interruption after
 some files are renamed leaves those files; `domains.yaml` and `teams.yaml`
-are written last. There is no on-disk journal.
+are written last. There is no on-disk journal. An implicit `default` project with no configured projects reports only the count of open records on a refused removal, not their ids.

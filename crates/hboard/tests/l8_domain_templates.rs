@@ -402,7 +402,12 @@ fn remove_does_not_share_the_implicit_database() {
         .output()
         .unwrap();
     assert!(!removed.status.success(), "{}", text(&removed.stdout));
-    assert!(text(&removed.stderr).contains("rec-from-first"));
+    assert!(
+        text(&removed.stderr).contains("still has 1 open records"),
+        "{}",
+        text(&removed.stderr)
+    );
+    assert!(!text(&removed.stderr).contains("rec-from-first"));
     assert!(second.join(".hboard/domains.yaml").is_file());
 }
 
@@ -775,6 +780,137 @@ fn activation_rejects_a_directory_daemon_yaml_like_validate() {
     );
     assert!(
         text(&validation.stderr).contains("E-CFG-001"),
+        "{}",
+        text(&validation.stderr)
+    );
+    assert!(!project.join(".hboard/domains.yaml").exists());
+}
+
+#[test]
+fn relative_configured_board_with_a_symlink_ancestor_is_refused() {
+    let scratch = Scratch::new("relguard");
+    let home = scratch.project("home");
+    let project = scratch.project("proj");
+    let outside = scratch.project("outside");
+    std::os::unix::fs::symlink(&outside, project.join("a")).unwrap();
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:9\nprojects:\n  - name: demo\n    repo_path: {}\n    config_dir: a/board\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            project.display(),
+            project.join("board.db").display()
+        ),
+    )
+    .unwrap();
+    for args in [
+        vec![
+            "domain",
+            "add",
+            "product",
+            "--all-roles",
+            "--project",
+            "demo",
+        ],
+        vec!["domain", "remove", "product", "--project", "demo"],
+        vec!["init", "--domain", "product", "--project", "demo"],
+    ] {
+        let reply = Command::new(env!("CARGO_BIN_EXE_hboard"))
+            .args(&args)
+            .env("HOME", &home)
+            .env("HBOARD_URL", "http://127.0.0.1:1")
+            .env_remove("HBOARD_TOKEN")
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        let command = args.first().copied().unwrap_or("command");
+        assert!(
+            !reply.status.success(),
+            "{command}: {}",
+            text(&reply.stdout)
+        );
+        assert!(
+            text(&reply.stderr).contains("refusing to follow symlink"),
+            "{command}: {}",
+            text(&reply.stderr)
+        );
+    }
+    assert!(!outside.join("board").exists());
+}
+
+#[test]
+fn refused_init_removes_nested_ancestors_and_a_bad_daemon() {
+    let scratch = Scratch::new("nested-refuse");
+    let home = scratch.project("home");
+    let project = scratch.project("proj");
+    std::fs::create_dir_all(project.join("keep")).unwrap();
+    std::fs::write(project.join("keep/file"), "stay\n").unwrap();
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(home.join(".hboard/daemon.yaml"), "listen: [\n").unwrap();
+    let before = tree(&project);
+    let reply = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["init", "--domain", "nosuch"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(!reply.status.success(), "{}", text(&reply.stdout));
+    assert_eq!(tree(&project), before, "{}", text(&reply.stderr));
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:9\nprojects:\n  - name: demo\n    repo_path: {}\n    config_dir: nest/deep\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            project.display(),
+            project.join("board.db").display()
+        ),
+    )
+    .unwrap();
+    let reply = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["init", "--domain", "nosuch", "--project", "demo"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(!reply.status.success(), "{}", text(&reply.stdout));
+    assert!(!project.join("nest").exists(), "{}", text(&reply.stderr));
+    assert!(project.join("keep/file").is_file());
+}
+
+#[test]
+fn activation_preflight_runs_without_daemon_yaml() {
+    let scratch = Scratch::new("nodeamon");
+    let home = scratch.project("home");
+    let project = scratch.project("proj");
+    let implicit = home.join(".hboard/default/board.db");
+    std::fs::create_dir_all(&implicit).unwrap();
+    let added = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["domain", "add", "product", "--all-roles"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    let validation = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["validate"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(!added.status.success(), "{}", text(&added.stdout));
+    assert!(
+        text(&added.stderr).contains("E-CFG-081"),
+        "{}",
+        text(&added.stderr)
+    );
+    assert!(
+        text(&validation.stderr).contains("E-CFG-081"),
         "{}",
         text(&validation.stderr)
     );
