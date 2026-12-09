@@ -87,3 +87,7 @@ A parent directory that is already a symlink is refused. A parent that becomes
 a symlink after that check, and a symlink that appears at the target between
 the final check and the rename, are not handled. This is not `openat` on the
 parents. Rollback is not a defense against those races.
+
+Multi-domain staging is a hidden directory inside the board. The board path is
+checked before that directory is created. A swap of the board path after the
+check stays in this known limit.

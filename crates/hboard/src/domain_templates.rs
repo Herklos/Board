@@ -324,6 +324,10 @@ pub fn activate_all(
     library: Option<&Path>,
     requests: &[Activation],
 ) -> Result<Vec<ActivationReport>, String> {
+    if std::fs::symlink_metadata(board).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(format!("refusing to follow symlink {}", board.display()));
+    }
+    refuse_linked_parent(project, board).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(board).map_err(|error| error.to_string())?;
     sweep_stages(board);
     let stage = board.join(format!(
@@ -333,7 +337,8 @@ pub fn activate_all(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos())
     ));
-    let outcome = (|| {
+    let _stage = StageDir(stage.clone());
+    (|| {
         std::fs::create_dir(&stage).map_err(|error| error.to_string())?;
         #[cfg(unix)]
         {
@@ -353,9 +358,15 @@ pub fn activate_all(
         before_apply(board);
         apply_writes(board, library, &writes)?;
         Ok(reports)
-    })();
-    let _ = std::fs::remove_dir_all(&stage);
-    outcome
+    })()
+}
+
+struct StageDir(PathBuf);
+
+impl Drop for StageDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn sweep_stages(board: &Path) {
@@ -367,9 +378,33 @@ fn sweep_stages(board: &Path) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if name.starts_with(".activate-") {
+        if name.starts_with(".activate-") && !stage_pid_alive(name) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
+    }
+}
+
+fn stage_pid_alive(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(".activate-") else {
+        return false;
+    };
+    let Ok(pid) = rest.split('-').next().unwrap_or("").parse::<i32>() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        let Some(pid) = rustix::process::Pid::from_raw(pid) else {
+            return false;
+        };
+        match rustix::process::test_kill_process(pid) {
+            Err(errno) if errno == rustix::io::Errno::SRCH => false,
+            Ok(()) | Err(_) => true,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
     }
 }
 
@@ -2055,6 +2090,65 @@ mod tests {
         assert!(err.contains("injected write failure"), "{err}");
         assert_eq!(tree_bytes(&board), before);
         assert!(stage_names(&board).is_empty(), "{:?}", stage_names(&board));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn symlink_board_is_refused_before_staging() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-linkboard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        std::os::unix::fs::symlink(&outside, project.join(".hboard")).unwrap();
+        let err = activate_all(
+            &project,
+            &project.join(".hboard"),
+            None,
+            &[Activation {
+                domain: "product".into(),
+                roles: RoleSelection::Recommended,
+                params: BTreeMap::new(),
+            }],
+        )
+        .unwrap_err();
+        assert!(err.contains("refusing to follow symlink"), "{err}");
+        assert!(
+            stage_names(&outside).is_empty(),
+            "{:?}",
+            stage_names(&outside)
+        );
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sweep_keeps_a_live_stage_and_drops_a_dead_one() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        let board = project.join(".hboard");
+        std::fs::create_dir_all(&board).unwrap();
+        let live = board.join(format!(".activate-{}-1", std::process::id()));
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("kept"), "live\n").unwrap();
+        let stale = board.join(".activate-2147483646-1");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("old"), "stale\n").unwrap();
+        activate_all(
+            &project,
+            &board,
+            None,
+            &[Activation {
+                domain: "product".into(),
+                roles: RoleSelection::Recommended,
+                params: BTreeMap::new(),
+            }],
+        )
+        .unwrap();
+        assert!(live.join("kept").is_file());
+        assert!(!stale.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
