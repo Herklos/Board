@@ -1504,6 +1504,7 @@ fn restore_board(
     snapshot: &[(std::path::PathBuf, Snap)],
     wrote: &[(std::path::PathBuf, Vec<u8>)],
 ) -> Result<(), String> {
+    let mut problems: Vec<String> = Vec::new();
     for (path, ours) in wrote {
         if !inside_board(board, path) {
             continue;
@@ -1516,7 +1517,11 @@ fn restore_board(
             match snap {
                 Snap::Dir => {}
                 Snap::File(bytes) => {
-                    hboard::domain_templates::replace_regular(board, path, bytes)?;
+                    if let Err(error) =
+                        hboard::domain_templates::replace_regular(board, path, bytes)
+                    {
+                        problems.push(format!("{}: {error}", diagnostic_path(path)));
+                    }
                 }
                 Snap::Link(target) => {
                     if !std::fs::symlink_metadata(path)
@@ -1533,7 +1538,9 @@ fn restore_board(
         } else if std::fs::symlink_metadata(path)
             .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
         {
-            let _ = std::fs::remove_file(path);
+            if let Err(error) = hboard::domain_templates::remove_regular(board, path) {
+                problems.push(format!("{}: {error}", diagnostic_path(path)));
+            }
         }
     }
     for (path, _) in wrote {
@@ -1542,13 +1549,22 @@ fn restore_board(
             if dir == board || snapshot.iter().any(|(saved, _)| saved == dir) {
                 break;
             }
-            if std::fs::remove_dir(dir).is_err() {
-                break;
+            match std::fs::remove_dir(dir) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => break, // not empty: something else is in it
             }
             cursor = dir.parent();
         }
     }
-    Ok(())
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "rollback incomplete; check these files by hand: {}",
+            problems.join("; ")
+        ))
+    }
 }
 
 fn diagnostic_path(path: &std::path::Path) -> String {
@@ -1563,36 +1579,55 @@ fn diagnostic_path(path: &std::path::Path) -> String {
     )
 }
 
+/// The boards `hboard validate` and activation both check: the board being edited (or
+/// the current directory's) and each configured project's own board. One function, so
+/// the two cannot disagree. A project's default `.hboard` is never added when it
+/// names another board with `config_dir`, and a board that cannot be resolved is an
+/// error, never skipped.
+fn validation_boards(
+    current: Option<std::path::PathBuf>,
+    cfg: Option<&config::DaemonConfig>,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut boards: Vec<std::path::PathBuf> = current.into_iter().collect();
+    if let Some(cfg) = cfg {
+        for item in cfg
+            .projects
+            .iter()
+            .filter(|item| std::path::Path::new(&item.repo_path).is_dir())
+        {
+            let resolved = hboard::domain_templates::resolve_board_and_db(
+                std::path::Path::new(&item.repo_path),
+                item.config_dir.as_deref(),
+                &item.db_path,
+                &home_dir().join(".hboard"),
+            )
+            .map_err(|error| format!("project '{}': {error}", item.name))?;
+            boards.push(resolved.board);
+            if item.config_dir.is_some() {
+                // The repo's own `.hboard` is still what `hboard validate` finds from the
+                // project directory, so activation checks it too.
+                let default = hboard::domain_templates::resolve_board_and_db(
+                    std::path::Path::new(&item.repo_path),
+                    None,
+                    &item.db_path,
+                    &home_dir().join(".hboard"),
+                )
+                .map_err(|error| format!("project '{}': {error}", item.name))?;
+                boards.push(default.board);
+            }
+        }
+    }
+    Ok(boards)
+}
+
 fn activation_matches_validate(
     project: &std::path::Path,
     board: &std::path::Path,
     library: Option<&std::path::Path>,
 ) -> Result<(), String> {
-    let mut boards = vec![board.to_path_buf()];
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
     let cfg = config::DaemonConfig::load(&daemon_path)?;
-    for item in cfg
-        .projects
-        .iter()
-        .filter(|item| std::path::Path::new(&item.repo_path).is_dir())
-    {
-        let resolved = hboard::domain_templates::resolve_board_and_db(
-            std::path::Path::new(&item.repo_path),
-            item.config_dir.as_deref(),
-            &item.db_path,
-            &home_dir().join(".hboard"),
-        )?;
-        boards.push(resolved.board);
-        if item.config_dir.is_some() {
-            let default = hboard::domain_templates::resolve_board_and_db(
-                std::path::Path::new(&item.repo_path),
-                None,
-                &item.db_path,
-                &home_dir().join(".hboard"),
-            )?;
-            boards.push(default.board);
-        }
-    }
+    let boards = validation_boards(Some(board.to_path_buf()), Some(&cfg))?;
     let mut seen = std::collections::HashSet::new();
     for dir in boards {
         if !seen.insert(dir.clone()) {
@@ -1664,25 +1699,7 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .ok()
         .and_then(|cfg| cfg.roles_library.as_deref());
-    let mut dirs = Vec::new();
-    if dir.try_exists()? {
-        dirs.push(dir);
-    }
-    if let Ok(cfg) = &daemon {
-        dirs.extend(cfg.projects.iter().filter_map(|project| {
-            if !std::path::Path::new(&project.repo_path).is_dir() {
-                return None;
-            }
-            hboard::domain_templates::resolve_board_and_db(
-                std::path::Path::new(&project.repo_path),
-                project.config_dir.as_deref(),
-                &project.db_path,
-                &home_dir().join(".hboard"),
-            )
-            .ok()
-            .map(|resolved| resolved.board)
-        }));
-    }
+    let dirs = validation_boards(dir.try_exists()?.then_some(dir), daemon.as_ref().ok())?;
     let mut seen = std::collections::HashSet::new();
     let mut project_ok = true;
     for dir in dirs {

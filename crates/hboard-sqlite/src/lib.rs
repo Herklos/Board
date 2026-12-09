@@ -432,8 +432,13 @@ pub fn read_open_domain_records(
         WHERE r.project = ?1 AND d.domain = ?2
         AND r.status NOT IN ('done','failed','withdrawn','approved','rejected','released','landed','superseded')
         ORDER BY r.id";
-    let Ok(mut stmt) = conn.prepare(sql) else {
-        return Ok(Vec::new());
+    // A database that was never migrated has no tables, so it holds no records. Any other
+    // failure to prepare the query is an error: answering "no open records" would let a
+    // removal proceed while records may exist.
+    let mut stmt = match conn.prepare(sql) {
+        Ok(stmt) => stmt,
+        Err(error) if error.to_string().contains("no such table") => return Ok(Vec::new()),
+        Err(error) => return Err(sql_err(error)),
     };
     let rows = stmt
         .query_map(params![project, domain], |row| row.get::<_, String>(0))

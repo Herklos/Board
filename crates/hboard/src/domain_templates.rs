@@ -113,16 +113,32 @@ pub fn write_minimal_at(project: &Path, dir: &Path) -> std::io::Result<()> {
     guard_board(project, dir)?;
     let project = canonical_root(project)?;
     let board = anchor_board(&project, dir)?;
-    let _ = create_missing(&board)?;
     let roles = board.join("roles.yaml");
-    if !roles.exists() {
-        atomic_write(&board, &roles, b"roles: {}\n", None, None)?;
-    }
     let teams = board.join("teams.yaml");
-    if !teams.exists() {
-        atomic_write(&board, &teams, b"teams: {}\n", None, None)?;
+    // Check both targets before anything is created, so a dangling link on the second
+    // cannot refuse the command after the first was written.
+    refuse_symlink(&roles)?;
+    refuse_symlink(&teams)?;
+    let created = create_missing(&board)?;
+    let mut wrote: Vec<PathBuf> = Vec::new();
+    let result = (|| {
+        if !roles.exists() {
+            atomic_write(&board, &roles, b"roles: {}\n", None, None)?;
+            wrote.push(roles.clone());
+        }
+        if !teams.exists() {
+            atomic_write(&board, &teams, b"teams: {}\n", None, None)?;
+            wrote.push(teams.clone());
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for path in wrote.iter().rev() {
+            let _ = unlink_nofollow(path);
+        }
+        cleanup_created(&created);
     }
-    Ok(())
+    result
 }
 
 /// Board directory and database for one project, both resolved from the same base.
@@ -159,7 +175,25 @@ pub fn resolve_board_and_db(
         if path.is_absolute() {
             path.to_path_buf()
         } else {
-            base.join(path)
+            // The previous release opened a relative path from the daemon's working
+            // directory; this one joins it to `base`. Never create a second database
+            // next to one that holds records: use the one that exists, and refuse when
+            // both do.
+            let joined = base.join(path);
+            let legacy = std::env::current_dir().ok().map(|cwd| cwd.join(path));
+            match legacy {
+                Some(legacy) if legacy != joined && legacy.is_file() => {
+                    if joined.is_file() {
+                        return Err(format!(
+                            "database '{db_path}' exists at both {} and {}; set an absolute db_path",
+                            joined.display(),
+                            legacy.display()
+                        ));
+                    }
+                    legacy
+                }
+                _ => joined,
+            }
         }
     };
     Ok(ResolvedProject { board, database })
@@ -1715,6 +1749,36 @@ fn apply_writes_locked(
     apply_body(lock.board(), library, writes)
 }
 
+/// Create the missing parent directories of `path` inside `board` and record the ones this
+/// call created, so a rollback removes exactly those.
+fn ensure_parent(board: &Path, path: &Path, created: &mut Vec<PathBuf>) -> Result<(), String> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    let mut cursor = parent.to_path_buf();
+    let mut missing = Vec::new();
+    loop {
+        if cursor.symlink_metadata().is_ok() {
+            break;
+        }
+        missing.push(cursor.clone());
+        if cursor == board {
+            break;
+        }
+        let Some(next) = cursor.parent() else { break };
+        cursor = next.to_path_buf();
+    }
+    if parent.symlink_metadata().is_err() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    for dir in missing {
+        if !created.contains(&dir) {
+            created.push(dir);
+        }
+    }
+    Ok(())
+}
+
 fn apply_body(
     board: &Path,
     library: Option<&Path>,
@@ -1736,29 +1800,7 @@ fn apply_body(
     let result = (|| {
         for (path, bytes) in writes {
             refuse_linked_parent(board, path).map_err(|error| error.to_string())?;
-            if let Some(parent) = path.parent() {
-                let mut cursor = parent.to_path_buf();
-                let mut missing = Vec::new();
-                loop {
-                    if cursor.symlink_metadata().is_ok() {
-                        break;
-                    }
-                    missing.push(cursor.clone());
-                    if cursor == board {
-                        break;
-                    }
-                    let Some(next) = cursor.parent() else { break };
-                    cursor = next.to_path_buf();
-                }
-                if parent.symlink_metadata().is_err() {
-                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-                }
-                for dir in missing {
-                    if !created_dirs.contains(&dir) {
-                        created_dirs.push(dir);
-                    }
-                }
-            }
+            ensure_parent(board, path, &mut created_dirs)?;
             let previous = match std::fs::symlink_metadata(path) {
                 Ok(meta) if meta.file_type().is_symlink() => Prior::Link,
                 Ok(_) => Prior::Bytes(std::fs::read(path).map_err(|error| error.to_string())?),
@@ -1766,25 +1808,33 @@ fn apply_body(
                 Err(error) => return Err(error.to_string()),
             };
             let old_mode = file_mode(path);
-            if let Err(error) = atomic_write(board, path, bytes, None, None) {
-                if backups.is_empty() {
+            let written = atomic_write(board, path, bytes, None, None);
+            // Listed before the result is looked at: a write that failed after its rename
+            // (directory sync) may have left the new bytes behind when recovery also failed.
+            // Rollback only touches a file that still holds exactly these bytes.
+            backups.push((path.clone(), previous, bytes.clone(), old_mode));
+            if let Err(error) = written {
+                if backups.len() == 1 {
                     if let Err(problem) = validate_board(board, library) {
                         return Err(format!("{error}\n{problem}"));
                     }
                 }
                 return Err(error.to_string());
             }
-            backups.push((path.clone(), previous, bytes.clone(), old_mode));
         }
         validate_board(board, library)
     })();
-    if result.is_err() {
+    if let Err(first) = result {
+        let mut problems: Vec<String> = Vec::new();
         for (path, previous, wrote, old_mode) in backups.iter().rev() {
             before_rollback(path);
             match previous {
                 Prior::Bytes(bytes) => {
                     if std::fs::read(path).ok().as_ref() == Some(wrote) {
-                        let _ = atomic_write(board, path, bytes, None, Some(*old_mode));
+                        if let Err(error) = atomic_write(board, path, bytes, None, Some(*old_mode))
+                        {
+                            problems.push(format!("{}: {error}", path.display()));
+                        }
                     }
                 }
                 Prior::Link | Prior::Missing => {
@@ -1792,15 +1842,28 @@ fn apply_body(
                     let still_ours = meta.is_ok_and(|meta| !meta.file_type().is_symlink())
                         && std::fs::read(path).ok().as_ref() == Some(wrote);
                     if still_ours {
-                        let _ = unlink_nofollow(path);
+                        if let Err(error) = unlink_nofollow(path) {
+                            problems.push(format!("{}: {error}", path.display()));
+                        }
                     }
                 }
             }
         }
         created_dirs.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
         for dir in created_dirs {
-            let _ = std::fs::remove_dir(dir);
+            if let Err(error) = std::fs::remove_dir(&dir) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    problems.push(format!("{}: {error}", dir.display()));
+                }
+            }
         }
+        if problems.is_empty() {
+            return Err(first);
+        }
+        return Err(format!(
+            "{first}\nrollback incomplete; check these files by hand: {}",
+            problems.join("; ")
+        ));
     }
     result
 }
@@ -1924,6 +1987,34 @@ fn file_mode(path: &Path) -> u32 {
         })
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_SYNC_AFTER_RENAME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The directory sync right after a rename. Tests can make it fail once for one path.
+fn sync_parent_injected(path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        let injected = FAIL_SYNC_AFTER_RENAME.with(|slot| {
+            let mut armed = slot.borrow_mut();
+            if armed
+                .as_ref()
+                .is_some_and(|wanted| same_spelling(wanted, path))
+            {
+                *armed = None;
+                true
+            } else {
+                false
+            }
+        });
+        if injected {
+            return Err("injected directory sync failure".to_owned());
+        }
+    }
+    sync_parent(path)
+}
+
 fn sync_parent(path: &Path) -> Result<(), String> {
     let Some(parent) = path.parent() else {
         return Ok(());
@@ -1938,13 +2029,27 @@ fn unlink_nofollow(path: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     std::fs::remove_file(path)?;
-    if let Err(error) = sync_parent(path) {
-        eprintln!(
-            "warning: directory sync after unlink {}: {error}",
+    sync_parent(path).map_err(|error| {
+        std::io::Error::other(format!(
+            "directory sync after removing {}: {error}",
             path.display()
-        );
+        ))
+    })
+}
+
+/// Remove one regular file inside `board`, and sync its directory.
+///
+/// # Errors
+/// Returns an error when the path is outside the board, is a symlink, or cannot be removed or synced.
+pub fn remove_regular(board: &Path, path: &Path) -> Result<(), String> {
+    if !path.starts_with(board) {
+        return Err(format!(
+            "refusing to remove {} outside the board",
+            path.display()
+        ));
     }
-    Ok(())
+    refuse_linked_parent(board, path).map_err(|error| error.to_string())?;
+    unlink_nofollow(path).map_err(|error| error.to_string())
 }
 
 fn refuse_linked_parent(board: &Path, path: &Path) -> std::io::Result<()> {
@@ -2015,16 +2120,20 @@ impl std::fmt::Debug for BoardLock {
 
 impl Drop for BoardLock {
     fn drop(&mut self) {
+        // A lock file this guard's board creation made is removed while the lock is
+        // still held, then unlocked. Another process that opened the old file waits on
+        // the same inode, and `lock_board` re-checks the inode after it locks.
+        if self.cleanup.get() && self.created.iter().any(|path| path == &self.board) {
+            let _ = std::fs::remove_file(self.board.join(".editor.lock"));
+        }
         if let Some(file) = self.file.take() {
             #[cfg(unix)]
             {
                 let _ = rustix::fs::flock(&file, rustix::fs::FlockOperation::Unlock);
             }
+            drop(file);
         }
         if self.cleanup.get() {
-            if self.created.iter().any(|path| path == &self.board) {
-                let _ = std::fs::remove_file(self.board.join(".editor.lock"));
-            }
             for path in self.created.iter().rev() {
                 let _ = std::fs::remove_dir(path);
             }
@@ -2173,6 +2282,27 @@ pub fn guard_board(project: &Path, board: &Path) -> std::io::Result<()> {
         }
     }
     let project = canonical_root(project)?;
+    // The board may be spelled through an alias of the project root (for example
+    // `/tmp` against `/private/tmp`). Find the deepest ancestor of the spelling that
+    // IS the project root and check every component below it before anything is
+    // canonicalized, so a link inside the board cannot be hidden by the alias.
+    for ancestor in board_spelled.ancestors() {
+        if ancestor
+            .canonicalize()
+            .is_ok_and(|canonical| canonical == project)
+        {
+            if let Ok(relative) = board_spelled.strip_prefix(ancestor) {
+                let mut cursor = ancestor.to_path_buf();
+                for component in relative.components() {
+                    cursor.push(component);
+                    if is_link(&cursor) {
+                        return Err(symlink_error(&cursor));
+                    }
+                }
+            }
+            break;
+        }
+    }
     let board = anchor_board(&project, board)?;
     if is_link(&board) {
         return Err(symlink_error(&board));
@@ -2221,37 +2351,41 @@ pub fn lock_for_restore(project: &Path, board: &Path) -> Result<BoardLock, Strin
     lock_board(project, board).map_err(|error| error.to_string())
 }
 
-fn restore_after_sync(parent: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn restore_after_sync(parent: &Path, path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("write");
     let tmp = parent.join(format!(".{name}.{}.restore", std::process::id()));
-    {
+    let result = (|| {
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = std::fs::OpenOptions::new()
+        let mut file = {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
+                .mode(mode & 0o777)
                 .open(&tmp)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-        }
+            file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
+            file
+        };
         #[cfg(not(unix))]
-        {
-            let mut file = std::fs::OpenOptions::new()
+        let mut file = {
+            let _ = mode;
+            std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&tmp)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-        }
+                .open(&tmp)?
+        };
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        sync_parent(path).map_err(std::io::Error::other)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path)?;
-    let _ = sync_parent(path);
-    Ok(())
+    result
 }
 
 fn lock_board(project: &Path, board: &Path) -> std::io::Result<BoardLock> {
@@ -2261,6 +2395,7 @@ fn lock_board(project: &Path, board: &Path) -> std::io::Result<BoardLock> {
     let created = create_missing(&board)?;
     let path = board.join(".editor.lock");
     if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        cleanup_created(&created);
         return Err(std::io::Error::other(format!(
             "refusing to follow symlink {}",
             path.display()
@@ -2290,9 +2425,28 @@ fn lock_board(project: &Path, board: &Path) -> std::io::Result<BoardLock> {
         }
     };
     #[cfg(unix)]
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
-        |error| std::io::Error::other(format!("config directory is being edited: {error}")),
-    )?;
+    if let Err(error) =
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+    {
+        cleanup_created(&created);
+        return Err(std::io::Error::other(format!(
+            "config directory is being edited: {error}"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let same = match (file.metadata(), std::fs::symlink_metadata(&path)) {
+            (Ok(held), Ok(current)) => held.dev() == current.dev() && held.ino() == current.ino(),
+            _ => false,
+        };
+        if !same {
+            cleanup_created(&created);
+            return Err(std::io::Error::other(
+                "config directory is being edited: the lock file was replaced, try again",
+            ));
+        }
+    }
     Ok(BoardLock {
         file: Some(file),
         project,
@@ -2303,12 +2457,31 @@ fn lock_board(project: &Path, board: &Path) -> std::io::Result<BoardLock> {
     })
 }
 
+fn cleanup_created(created: &[PathBuf]) {
+    for path in created.iter().rev() {
+        let _ = std::fs::remove_dir(path);
+    }
+}
+
 fn rustix_mode(mode: u32) -> rustix::fs::Mode {
-    #[expect(
-        clippy::as_conversions,
-        reason = "rustix RawMode is u16 on macOS and u32 on Linux"
-    )]
-    rustix::fs::Mode::from_bits_truncate((mode & 0o777) as _)
+    // Built from named bits: the raw mode type is u16 on macOS and u32 on Linux, so no cast fits both.
+    let mut bits = rustix::fs::Mode::empty();
+    for (flag, mask) in [
+        (rustix::fs::Mode::RUSR, 0o400),
+        (rustix::fs::Mode::WUSR, 0o200),
+        (rustix::fs::Mode::XUSR, 0o100),
+        (rustix::fs::Mode::RGRP, 0o040),
+        (rustix::fs::Mode::WGRP, 0o020),
+        (rustix::fs::Mode::XGRP, 0o010),
+        (rustix::fs::Mode::ROTH, 0o004),
+        (rustix::fs::Mode::WOTH, 0o002),
+        (rustix::fs::Mode::XOTH, 0o001),
+    ] {
+        if mode & mask != 0 {
+            bits |= flag;
+        }
+    }
+    bits
 }
 
 fn create_missing(board: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -2332,16 +2505,40 @@ fn create_missing(board: &Path) -> std::io::Result<Vec<PathBuf>> {
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     for component in relative.components() {
         cursor.push(component);
-        if is_link(&cursor) {
-            return Err(symlink_error(&cursor));
-        }
-        match std::fs::create_dir(&cursor) {
-            Ok(()) => created.push(cursor.clone()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+        let step = if is_link(&cursor) {
+            Err(symlink_error(&cursor))
+        } else {
+            match std::fs::create_dir(&cursor) {
+                Ok(()) => {
+                    created.push(cursor.clone());
+                    Ok(())
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(error) => Err(error),
+            }
+        };
+        if let Err(error) = step {
+            cleanup_created(&created);
+            return Err(error);
         }
     }
     Ok(created)
+}
+
+#[cfg(test)]
+fn take_injected_write_failure(path: &Path) -> bool {
+    FAIL_WRITE.with(|slot| {
+        let mut armed = slot.borrow_mut();
+        if armed
+            .as_ref()
+            .is_some_and(|wanted| same_spelling(wanted, path))
+        {
+            *armed = None;
+            true
+        } else {
+            false
+        }
+    })
 }
 
 fn atomic_write(
@@ -2352,22 +2549,14 @@ fn atomic_write(
     mode_override: Option<u32>,
 ) -> std::io::Result<()> {
     #[cfg(test)]
-    {
-        let injected = FAIL_WRITE.with(|slot| {
-            let mut armed = slot.borrow_mut();
-            if armed
-                .as_ref()
-                .is_some_and(|wanted| same_spelling(wanted, path))
-            {
-                *armed = None;
-                true
-            } else {
-                false
-            }
-        });
-        if injected {
-            return Err(std::io::Error::other("injected write failure"));
-        }
+    if take_injected_write_failure(path) {
+        return Err(std::io::Error::other("injected write failure"));
+    }
+    if !path.starts_with(board) {
+        return Err(std::io::Error::other(format!(
+            "refusing to write {} outside the board",
+            path.display()
+        )));
     }
     refuse_linked_parent(board, path)?;
     let parent = path.parent().unwrap_or(board);
@@ -2394,11 +2583,17 @@ fn atomic_write(
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
-                std::fs::OpenOptions::new()
+                let file = std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .mode(replace_mode.unwrap_or(0o600))
-                    .open(&tmp)?
+                    .open(&tmp)?;
+                if let Some(mode) = replace_mode {
+                    use std::os::unix::fs::PermissionsExt;
+                    // The mode above is filtered by umask; set it exactly, on the open file.
+                    file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
+                }
+                file
             }
             #[cfg(not(unix))]
             {
@@ -2415,21 +2610,28 @@ fn atomic_write(
         file.sync_all()?;
         #[cfg(test)]
         WRITE_PHASE.with(|phase| phase.set(1));
+        let previous = std::fs::read(path).ok();
+        let previous_mode = file_mode(path);
         if let Some(gate) = gate {
             gate().map_err(std::io::Error::other)?;
         }
-        let previous = std::fs::read(path).ok();
         std::fs::rename(&tmp, path)?;
         #[cfg(test)]
         WRITE_PHASE.with(|phase| phase.set(2));
-        if let Err(error) = sync_parent(path) {
-            if let Some(bytes) = previous {
-                let _ = restore_after_sync(parent, path, &bytes);
+        if let Err(error) = sync_parent_injected(path) {
+            let recovered = if let Some(bytes) = previous {
+                restore_after_sync(parent, path, &bytes, previous_mode)
             } else {
-                let _ = std::fs::remove_file(path);
-                let _ = sync_parent(path);
-            }
-            return Err(std::io::Error::other(error));
+                std::fs::remove_file(path)
+                    .and_then(|()| sync_parent(path).map_err(std::io::Error::other))
+            };
+            return Err(std::io::Error::other(match recovered {
+                Ok(()) => error,
+                Err(problem) => format!(
+                    "{error}; the previous contents of {} could not be restored: {problem}",
+                    path.display()
+                ),
+            }));
         }
         Ok(())
     })();
@@ -3370,6 +3572,12 @@ flow:
         out
     }
 
+    fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        walk_tree(root, root, &mut out);
+        out
+    }
+
     fn walk_tree(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -3408,6 +3616,115 @@ flow:
                 out.insert(rel, body);
             }
         }
+    }
+
+    #[test]
+    fn alias_spelled_board_with_a_symlink_inside_is_refused() {
+        // The same project reached through an alias of its root (like /tmp and /private/tmp):
+        // a link inside the board must still be found, not hidden by canonicalizing the alias.
+        let root = std::env::temp_dir().join(format!("hboard-l8-alias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real = root.join("real");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(real.join("proj")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&real, root.join("alias")).unwrap();
+        std::os::unix::fs::symlink(&outside, real.join("proj/.hboard")).unwrap();
+        let project = real.join("proj");
+        let spelled = root.join("alias/proj/.hboard");
+        let err = guard_board(&project, &spelled).unwrap_err();
+        assert!(
+            err.to_string().contains("refusing to follow symlink"),
+            "{err}"
+        );
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replace_regular_refuses_a_destination_outside_the_board() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let board = root.join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        let elsewhere = root.join("elsewhere.yaml");
+        let err = replace_regular(&board, &elsewhere, b"x").unwrap_err();
+        assert!(err.contains("outside the board"), "{err}");
+        assert!(!elsewhere.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn minimal_init_with_a_dangling_teams_link_creates_nothing() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-minimal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        let board = project.join(".hboard");
+        std::fs::create_dir_all(&board).unwrap();
+        std::os::unix::fs::symlink(root.join("missing"), board.join("teams.yaml")).unwrap();
+        let before = tree(&project);
+        let err = write_minimal_at(&project, &board).unwrap_err();
+        assert!(
+            err.to_string().contains("refusing to follow symlink"),
+            "{err}"
+        );
+        assert_eq!(tree(&project), before, "roles.yaml must not be left behind");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_directory_sync_after_rename_restores_bytes_and_mode_and_leaves_no_temp() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let board = root.join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        let path = board.join("domains.yaml");
+        std::fs::write(&path, b"old: 1\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        FAIL_SYNC_AFTER_RENAME.with(|slot| *slot.borrow_mut() = Some(path.clone()));
+        let err = atomic_write(&board, &path, b"new: 2\n", None, None).unwrap_err();
+        assert!(
+            err.to_string().contains("injected directory sync failure"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"old: 1\n");
+        assert_eq!(file_mode(&path), 0o640, "the original mode comes back");
+        let names: Vec<String> = std::fs::read_dir(&board)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["domains.yaml".to_owned()],
+            "no .tmp or .restore left: {names:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_edit_that_created_its_board_leaves_no_lock_file_behind() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-lockgone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let board = project.join(".hboard");
+        {
+            let lock = lock_board(&project, &board).unwrap();
+            assert!(lock.created_board());
+            // a second writer while the first holds the lock is refused
+            let busy = lock_board(&project, &board).unwrap_err();
+            assert!(busy.to_string().contains("being edited"), "{busy}");
+            assert!(board.join(".editor.lock").exists());
+        }
+        assert!(
+            !board.exists(),
+            "the board and its lock file are gone: {:?}",
+            tree(&project)
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3452,22 +3769,51 @@ flow:
             source.replace("product-change", "local-extra"),
         )
         .unwrap();
-        let text = std::fs::read_to_string(&path)
-            .unwrap()
-            .replace("workflows:", "workflows:\n    - local-extra");
-        std::fs::write(&path, text).unwrap();
-        activate(
-            &project,
-            &Activation {
-                domain: "product".into(),
-                roles: RoleSelection::Recommended,
-                params: BTreeMap::new(),
-            },
-        )
-        .unwrap();
-        let catalog = std::fs::read_to_string(&path).unwrap();
-        assert!(catalog.contains("local-extra"), "{catalog}");
-        assert!(catalog.contains("product-change"), "{catalog}");
+        // The person's list names only their own workflow. `product-change.yaml` is still on
+        // disk, so reactivation must not take it over and add it back: an existing file is a
+        // conflict, never newly installable.
+        let list = |path: &Path| -> BTreeSet<String> {
+            let value: serde_yaml::Value =
+                serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            value
+                .get("domains")
+                .and_then(|domains| domains.get("product"))
+                .and_then(|product| product.get("workflows"))
+                .and_then(serde_yaml::Value::as_sequence)
+                .unwrap()
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        };
+        let reactivate = || {
+            activate(
+                &project,
+                &Activation {
+                    domain: "product".into(),
+                    roles: RoleSelection::Recommended,
+                    params: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        };
+        let mut value: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        *value
+            .get_mut("domains")
+            .and_then(|domains| domains.get_mut("product"))
+            .and_then(|product| product.get_mut("workflows"))
+            .unwrap() = serde_yaml::from_str("[local-extra]").unwrap();
+        std::fs::write(&path, serde_yaml::to_string(&value).unwrap()).unwrap();
+        reactivate();
+        assert_eq!(list(&path), BTreeSet::from(["local-extra".to_owned()]));
+        // Once the file is really gone the workflow is installable again and is listed with the
+        // person's own entry, which stays.
+        std::fs::remove_file(project.join(".hboard/workflows/product-change.yaml")).unwrap();
+        reactivate();
+        assert_eq!(
+            list(&path),
+            BTreeSet::from(["local-extra".to_owned(), "product-change".to_owned()])
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
