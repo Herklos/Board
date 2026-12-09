@@ -26,9 +26,11 @@ Reading the catalogue accepts any owner session. Preview, activate, and deactiva
 
 `action` is `create`, `merge`, or `keep`. The project tree is unchanged.
 
+A workflow whose roles are already installed, and whose file is already on the board, stays in `workflows_playable`. The file is kept. It is not listed in `workflows_not_playable` with an empty `missing` array. `GET /v1/domain-templates` does not return `workflows_not_playable`. Each not-playable entry is `{ "id", "missing" }`. `missing` names roles that are absent. An optional `reason` of `independence_same_family` or `independence_unassigned` names a family-independence cause and does not replace `id` or `missing`. This API does not emit `reason`: family independence is judged when a session claims a step, not when a template is previewed.
+
 ## Activate
 
-`POST /v1/domain-templates/{id}/activate?project=<id>` uses the same body and requires `Idempotency-Key` of 1 to 128 bytes. The same key and body return the same response. The same key with a different body returns `409 idempotency_conflict`. A missing or oversized key returns `400 bad_idempotency_key`.
+`POST /v1/domain-templates/{id}/activate?project=<id>` uses the same body and requires `Idempotency-Key` of 1 to 128 bytes. Preview does not store a key. A stored activate or deactivate result is replayed only for the same key, the same route, the same template, the same project, and the same body. Any other reuse is `409 idempotency_conflict` and writes nothing. That includes activate then deactivate, two templates, two projects, and two `roles` values. A `422` does not store the key, so the same key can still carry a corrected body. A missing, blank, or longer-than-128-byte key returns `400 bad_idempotency_key`. A key of 128 bytes is accepted.
 
 Success is `200`:
 

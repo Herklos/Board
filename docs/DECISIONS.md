@@ -1,3 +1,22 @@
+## DN-409 — A template idempotency key does not cross requests
+
+An activate or deactivate result is replayed only for the same key, route,
+template, project, and body. Preview stores nothing. A different route,
+template, project, or body is `idempotency_conflict` and writes nothing.
+A response that fails validation, including `422`, is not stored, so the
+same key can still submit a corrected body. A key of 128 bytes is accepted.
+A missing, blank, or longer key is `bad_idempotency_key`.
+
+## DN-408 — A playable workflow already on disk stays playable
+
+Activating a template keeps an existing workflow file and still names that
+workflow on the domain when the role set can play it. The preview then
+lists it in `workflows_playable`. It is not reported in
+`workflows_not_playable` with an empty `missing` list. Family independence
+is not decided at preview time. `reason` may be `independence_same_family`
+or `independence_unassigned` on a not-playable entry; this API does not
+emit it.
+
 ## DN-406 — Domain templates are activated through the local owner API
 
 `GET /v1/domain-templates` is readable by any owner session. Preview, activate, and deactivate use the same local-owner gate as `PATCH /v1/settings/address`. Activation and deactivation answer `restart_required` because the running daemon keeps the configuration it loaded. The template module remains the only writer of a project's config directory.

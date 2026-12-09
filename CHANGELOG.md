@@ -4,6 +4,13 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ## Unreleased
 
+### Fixed
+
+- A domain template preview lists a workflow as playable when its roles are already installed and its file is already on the board, instead of reporting it with no missing role.
+- Document that an activate or deactivate idempotency key is replayed only for the same route, template, project, and body, and that a rejected body does not keep the key.
+- The Domains screen invites the owner to activate a template only when the catalogue has none activated for the current project.
+- Copying the daemon in the first-run test syncs the file before executing it, and retries only when the executable is still busy.
+
 ### Added
 
 - Show tags, dependency blocks, and related links on the board, roadmap, and record, and let the owner filter by tag and file those links with a new item.

@@ -317,6 +317,62 @@ await withWorld('domain-templates', async world => {
     assert(seenKeys.length > 0 && seenKeys.every(key => key.length > 0 && key.length <= 128));
 
     await page.unroute('**/v1/domain-templates**');
+    let offer: 'none' | 'one' = 'none';
+    let liveCards = true;
+    await page.route('**/v1/domains?*', async route => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get('project') !== 'default' || url.pathname !== '/v1/domains') {
+        await route.fallback();
+        return;
+      }
+      const domains = liveCards ? [{
+        name: 'live', title: 'Live domain', summary: 'Still on the board', icon: 'code',
+        ready: 'Ready', done: 'Done', items_open: 1, items_total: 2, waiting_approvals: 0,
+        sessions_live: 0, papercuts_open: 0, skills: {}, workflows: [], mcp: [], credentials: [],
+        grants: { tools: [], reads: [], writes: [] },
+      }] : [];
+      await route.fulfill({ json: { domains } });
+    });
+    await page.route('**/v1/domain-templates**', async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (request.method() === 'GET') {
+        const rows = catalogue.map(item => ({ ...item, activated: offer === 'one' && item.id === 'product' }));
+        await route.fulfill({ json: { templates: rows } });
+        return;
+      }
+      if (url.pathname.endsWith('/preview')) {
+        await route.fulfill({ json: { ok: true, plan: {
+          writes: [], roles_added: [], roles_kept: ['builder', 'reviewer'], workflows_playable: [],
+          workflows_not_playable: [
+            { id: 'coding-task', missing: [], reason: 'independence_same_family' },
+            { id: 'spec-change', missing: [], reason: 'independence_unassigned' },
+            { id: 'note', missing: [] },
+          ],
+          conflicts: [], default_domain_becomes: null,
+        } } });
+        return;
+      }
+      await route.fallback();
+    });
+    await page.reload();
+    await page.getByTestId('template-offer').waitFor();
+    await page.getByText('Live domain', { exact: true }).waitFor();
+    assert.match(await page.getByTestId('template-offer').innerText(), /Activate a domain template/);
+    await page.getByTestId('template-open-code').press('Enter');
+    await page.getByText('coding-task: reviewer is in the same model family as the builder').waitFor();
+    await page.getByText('spec-change: a model family is not assigned, so independence cannot be checked').waitFor();
+    const previewText = await page.getByTestId('template-preview-code').innerText();
+    assert.doesNotMatch(previewText, /note is not playable/);
+    assert.doesNotMatch(previewText, /selected agents/);
+    offer = 'one';
+    liveCards = false;
+    await page.reload();
+    await page.getByTestId('template-card-product').waitFor();
+    await page.getByText('No domains are available in this project.').waitFor();
+    assert.equal(await page.getByTestId('template-offer').count(), 0);
+    await page.unroute('**/v1/domain-templates**');
+    await page.unroute('**/v1/domains?*');
     const listed = await world.owner('/v1/domain-templates?project=default');
     assert.equal(listed.templates.length, 5);
     const preview = await fetch(new URL('/v1/domain-templates/growth/preview?project=default', world.url), {

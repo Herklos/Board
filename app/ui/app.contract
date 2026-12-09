@@ -3700,7 +3700,7 @@ component TemplateCatalogue
       else if not ready
         ReadMessage(loading=false, rule=problem, next=problemNext, retry=retry)
       else if templates.length == 0
-        text labels.templatesOffer role="status" overflow-wrap="anywhere"
+        box
       for card in templates key=card.id
         column class=Card padding=16 gap=12 min-width=0 width="100%" box-sizing="border-box" testId=`template-card-${card.id}`
           column gap=4 min-width=0
@@ -3819,8 +3819,9 @@ component DomainsScreen
       else if id == ""
         PlanningHeading(title="Domains", subtitle="Areas of the project, each with its own work, memory, goals and rules.", href="", actionLabel="")
         if data.cards.length == 0
-          text labels.templatesOffer role="status" overflow-wrap="anywhere"
           text "No domains are available in this project." role="status"
+        if templates.ok and not templateLoading and templates.templates.filter(card => card.activated).length == 0
+          text labels.templatesOffer role="status" overflow-wrap="anywhere" testId="template-offer"
         row gap=16 flex-wrap="wrap" min-width=0
           for card in data.cards key=card.id
             DomainCardView(card=card, projectQuery=projectQuery)

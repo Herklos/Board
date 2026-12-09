@@ -90,11 +90,14 @@ function paramsBody(lines: string) {
   return params;
 }
 
-function unplayable(id: string, missing: string[]) {
-  const names = missing.map(name => sanitizeText(name)).filter(Boolean);
-  if (names.includes('reviewer')) return `${sanitizeText(id)}: reviewer needed so builder can work independently`;
-  if (names.length === 0) return `${sanitizeText(id)} is not playable with the selected agents.`;
-  return `${sanitizeText(id)}: ${names.join(', ')} needed so the selected agents can work independently`;
+function unplayable(id: string, missing: string[], reason: string) {
+  const name = sanitizeText(id);
+  if (reason === 'independence_same_family') return `${name}: reviewer is in the same model family as the builder`;
+  if (reason === 'independence_unassigned') return `${name}: a model family is not assigned, so independence cannot be checked`;
+  const names = missing.map(item => sanitizeText(item)).filter(Boolean);
+  if (names.includes('reviewer')) return `${name}: reviewer needed so builder can work independently`;
+  if (names.length === 0) return '';
+  return `${name}: ${names.join(', ')} needed so the selected agents can work independently`;
 }
 
 function planLines(plan: Record<string, unknown>): TemplateLine[] {
@@ -123,7 +126,8 @@ function planLines(plan: Record<string, unknown>): TemplateLine[] {
   blocked.forEach((row, index) => {
     if (!row || typeof row !== 'object') return;
     const entry = row as Record<string, unknown>;
-    lines.push({ key: `blocked-${index}`, text: unplayable(text(entry.id), stringList(entry.missing)) });
+    const line = unplayable(text(entry.id), stringList(entry.missing), text(entry.reason));
+    if (line) lines.push({ key: `blocked-${index}`, text: line });
   });
   const playable = stringList(plan.workflows_playable);
   if (playable.length) lines.push({ key: 'playable', text: `Playable: ${playable.map(id => sanitizeText(id)).join(', ')}` });

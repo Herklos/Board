@@ -304,20 +304,56 @@ fn stale_daemon_is_reported_on_up_status_and_doctor() {
     assert!(stub.accepts(), "up must not signal the stub");
 }
 
+fn run_synced_copy(copy: &Path, layout: &Layout) -> Output {
+    {
+        use std::io::Write as _;
+        let bytes = std::fs::read(bin()).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(copy)
+            .unwrap();
+        file.write_all(&bytes).unwrap();
+        file.sync_all().unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(copy).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(copy, perms).unwrap();
+    }
+    let mut busy = None;
+    for attempt in 0..8 {
+        match Command::new(copy)
+            .args(["up", "--json"])
+            .env("HOME", &layout.home)
+            .env_remove("HBOARD_URL")
+            .env("SHELL", "/bin/bash")
+            .current_dir(&layout.project)
+            .output()
+        {
+            Ok(output) => return output,
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                busy = Some(error);
+                if attempt + 1 == 8 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => panic!("copy up failed: {error}"),
+        }
+    }
+    panic!("copy up stayed busy: {}", busy.unwrap());
+}
+
 #[test]
 fn restart_unsupervised_is_unchanged() {
     let layout = Layout::with_board("restart");
     layout.project_yaml("listen: 127.0.0.1:0\npublic_url: http://100.64.0.1:9\n");
     let copy = layout.root.join("hboard-copy");
-    std::fs::copy(bin(), &copy).unwrap();
-    let started = Command::new(&copy)
-        .args(["up", "--json"])
-        .env("HOME", &layout.home)
-        .env_remove("HBOARD_URL")
-        .env("SHELL", "/bin/bash")
-        .current_dir(&layout.project)
-        .output()
-        .unwrap();
+    let started = run_synced_copy(&copy, &layout);
     assert_ok(&started, "copy up");
     let first: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
     assert_eq!(first.json_field("stale"), false, "{first}");

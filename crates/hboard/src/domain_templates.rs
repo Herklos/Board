@@ -1215,7 +1215,10 @@ fn build_plan(
         &mut writes,
         &mut conflicts,
     )?;
-    let writable = writable_workflows(workflows, board, &mut conflicts)?;
+    // An existing workflow file is kept, but a playable workflow is still
+    // named on the domain and its team. Omitting it made the preview list
+    // the workflow as not playable with no missing role.
+    let _kept = writable_workflows(workflows, board, &mut conflicts)?;
     plan_workflows(
         catalogue,
         template,
@@ -1236,7 +1239,7 @@ fn build_plan(
     plan_teams(
         template,
         roles,
-        &writable,
+        workflows,
         params,
         board,
         library,
@@ -1244,7 +1247,7 @@ fn build_plan(
     )?;
     plan_domain(
         template,
-        &writable,
+        workflows,
         params,
         board,
         &mut writes,
