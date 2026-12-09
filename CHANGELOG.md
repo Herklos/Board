@@ -10,7 +10,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ### Fixed
 
-- If a specific address still cannot be bound and refuses connections, `E-RUN-038` reports once that the port is unavailable, likely reserved or blocked, and suggests setting another listen port. If the OS cannot allocate a port for `listen` with port `0`, `E-RUN-039` reports that no free port is available.
+- If a specific address still cannot be bound and refuses connections, `E-RUN-038` reports once that the port is unavailable, likely reserved or blocked, and suggests setting another listen port. If the OS cannot allocate a port for `listen` with port `0`, `E-RUN-039` reports that no free port is available. « sous macOS un port réservé dont le connect expire retombe sur l'E-RUN-038 simple ; les tests réels de ce chemin ne tournent que sous Linux »
 - `hboard up` and `hboard restart` read startup output from a per-spawn file, with new log output as a fallback for printing startup failures.
 - `hboard init` prefers ports 20000 to 32000, below the usual ephemeral ranges, and falls back to an OS-assigned port after 64 attempts.
 - Background `hboard up` reports a held database lock at once only when the recorded holder PID is not running. When the holder is running or its PID record is still empty or unreadable, it waits up to 10 s to attach to that daemon. Only that attach path may use the shared log and `daemon.addr` in place of a start file, as before. There is no drain retry: the daemon does not wait for an old daemon to finish shutting down. `hboard up` right after `hboard stop` may need a rerun.

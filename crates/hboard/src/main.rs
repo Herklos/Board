@@ -3205,12 +3205,24 @@ where
         Ok(listener) => return Ok(listener),
         Err(error) => error,
     };
-    if error.kind() == AddrInUse
-        && probe_listener(listen, Duration::from_millis(500)).await == Some(false)
-    {
-        return Err(hboard::report::listen_unavailable(listen).into());
+    let probe = if error.kind() == AddrInUse {
+        probe_listener(listen, Duration::from_millis(500)).await
+    } else {
+        None
+    };
+    Err(in_use_error(listen, &error, probe))
+}
+
+fn in_use_error(
+    listen: &str,
+    error: &std::io::Error,
+    probe: Option<bool>,
+) -> Box<dyn std::error::Error> {
+    if error.kind() == std::io::ErrorKind::AddrInUse && probe == Some(false) {
+        hboard::report::listen_unavailable(listen).into()
+    } else {
+        hboard::report::listen_failure(listen, error).into()
     }
-    Err(hboard::report::listen_failure(listen, &error).into())
 }
 
 fn probe_target(listen: &str) -> Option<std::net::SocketAddr> {
@@ -3218,13 +3230,22 @@ fn probe_target(listen: &str) -> Option<std::net::SocketAddr> {
     (!addr.ip().to_canonical().is_unspecified()).then_some(addr)
 }
 
-async fn probe_listener(listen: &str, limit: Duration) -> Option<bool> {
-    let addr = probe_target(listen)?;
-    match tokio::time::timeout(limit, tokio::net::TcpStream::connect(addr)).await {
-        Ok(Ok(_)) => Some(true),
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => Some(false),
+fn probe_outcome(result: Option<std::io::Result<()>>) -> Option<bool> {
+    match result {
+        Some(Ok(())) => Some(true),
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => Some(false),
         _ => None,
     }
+}
+
+async fn probe_listener(listen: &str, limit: Duration) -> Option<bool> {
+    let addr = probe_target(listen)?;
+    probe_outcome(
+        tokio::time::timeout(limit, tokio::net::TcpStream::connect(addr))
+            .await
+            .ok()
+            .map(|r| r.map(drop)),
+    )
 }
 
 #[expect(
@@ -3756,6 +3777,31 @@ mod readiness_tests {
         let text = bind_script("127.0.0.1:1", vec![Err(in_use), Err(denied)]).unwrap_err();
         assert!(text.contains("E-RUN-039"), "{text}");
         assert!(!text.contains("already in use"), "{text}");
+    }
+
+    #[test]
+    fn second_bind_uses_the_injected_probe() {
+        let addr_in_use = Error::from(ErrorKind::AddrInUse);
+        let listen = "127.0.0.1:55555";
+        let refused = super::in_use_error(
+            listen,
+            &addr_in_use,
+            super::probe_outcome(Some(Err(Error::from(ErrorKind::ConnectionRefused)))),
+        )
+        .to_string();
+        assert!(refused.contains("refuses connections"), "{refused}");
+        assert!(refused.contains("127.0.0.1:55555"), "{refused}");
+        let timed_out =
+            super::in_use_error(listen, &addr_in_use, super::probe_outcome(None)).to_string();
+        assert!(timed_out.contains("E-RUN-038"), "{timed_out}");
+        assert!(timed_out.contains("already in use"), "{timed_out}");
+        assert!(!timed_out.contains("refuses connections"), "{timed_out}");
+        let answered =
+            super::in_use_error(listen, &addr_in_use, super::probe_outcome(Some(Ok(()))))
+                .to_string();
+        assert!(answered.contains("E-RUN-038"), "{answered}");
+        assert!(answered.contains("already in use"), "{answered}");
+        assert!(!answered.contains("refuses connections"), "{answered}");
     }
 
     #[test]

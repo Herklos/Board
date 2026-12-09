@@ -8,7 +8,9 @@
 //! be reserved or blocked.
 
 use std::io::Write;
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::TcpListener;
+#[cfg(target_os = "linux")]
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -120,6 +122,7 @@ fn accepting_holder() -> (TcpListener, u16) {
 
 /// A TCP socket that is bound but never listens: `connect` is refused and
 /// `bind` on the same port fails, as for an OS-reserved port.
+#[cfg(target_os = "linux")]
 fn bound_not_listening() -> (rustix::fd::OwnedFd, u16) {
     use rustix::net::{AddressFamily, SocketAddrV4 as Addr, SocketType};
     let fd = rustix::net::socket(AddressFamily::INET, SocketType::STREAM, None).unwrap();
@@ -128,6 +131,8 @@ fn bound_not_listening() -> (rustix::fd::OwnedFd, u16) {
     (fd, bound.port())
 }
 
+// On macOS a connect to a bound, non-listening socket times out instead of being refused.
+#[cfg(target_os = "linux")]
 #[test]
 fn up_names_a_port_nobody_listens_on_once() {
     let (_held, port) = bound_not_listening();
@@ -150,6 +155,8 @@ fn up_names_a_port_nobody_listens_on_once() {
     );
 }
 
+// On macOS a connect to a bound, non-listening socket times out instead of being refused.
+#[cfg(target_os = "linux")]
 #[test]
 fn up_foreground_names_a_port_nobody_listens_on() {
     let (_held, port) = bound_not_listening();
@@ -163,6 +170,8 @@ fn up_foreground_names_a_port_nobody_listens_on() {
     assert!(stderr.contains("daemon.yaml"), "{stderr}");
 }
 
+// On macOS a connect to a bound, non-listening socket times out instead of being refused.
+#[cfg(target_os = "linux")]
 #[test]
 fn wildcard_listen_is_not_called_unlistened() {
     let (_held, port) = bound_not_listening();
@@ -421,6 +430,8 @@ fn up_reports_a_held_database_lock_at_once() {
     assert!(!stderr.contains("stale line"), "{stderr}");
 }
 
+// On macOS a connect to a bound, non-listening socket times out instead of being refused.
+#[cfg(target_os = "linux")]
 #[test]
 fn up_names_an_unavailable_ipv6_loopback_port() {
     use rustix::net::{AddressFamily, SocketAddrV6 as Addr, SocketType};

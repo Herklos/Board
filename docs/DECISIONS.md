@@ -2253,6 +2253,7 @@ The message keeps the sentence the command already produced. A listen
 address that is already in use is `E-RUN-038` and names that address; the
 daemon binds before it creates schedules or starts the sweeper. A filesystem
 error is `E-CLI-004` and names the path. Codes live in `docs/CONFIG_ERRORS.md`.
+« sous macOS un port réservé dont le connect expire retombe sur l'E-RUN-038 simple ; les tests réels de ce chemin ne tournent que sous Linux »
 
 ## DN-374 — Runner stop, diagnostics, and submit permissions
 
