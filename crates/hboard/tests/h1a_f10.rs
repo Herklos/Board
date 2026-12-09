@@ -468,6 +468,33 @@ fn role_submit_refuses_a_tag_key_after_control_characters_are_removed() {
     );
 }
 
+#[test]
+fn role_submit_refuses_a_literal_control_character_in_a_tag_key() {
+    let f = fixture();
+    let filed = task_file(&f, "Tagged", None, &key("task")).unwrap();
+    let id = filed.json_field("record_id").as_str().unwrap();
+    let step = filed.json_field("step_id").as_str().unwrap();
+    let builder = join(&f, "b-tok", "claude-sonnet", "builder", "implementation");
+    f.engine
+        .claim_next(&builder, Some(id), &key("claim"))
+        .unwrap();
+    let evidence = "{\"check\":\"cargo test\",\"exit_code\":0,\"ta\u{0000}gs\":[\"offline\"]}";
+    let refused = f
+        .engine
+        .submit(&builder, step, "abc123", evidence, &key("submit"))
+        .unwrap_err();
+    assert_eq!(
+        code_of(refused),
+        "tags_owner_only",
+        "a literal control byte must not become an accepted tags key"
+    );
+    assert_eq!(
+        f.store.get_step(step).unwrap().state,
+        "leased",
+        "the refused submit leaves the step leased"
+    );
+}
+
 fn clear_links(f: &F, id: &str) {
     let mut record = f.store.get_record(id).unwrap();
     record.links_json = "[]".into();
@@ -700,5 +727,52 @@ async fn http_idempotency_key_does_not_cross_plain_and_grouped_creates() {
     assert!(
         created.as_array().is_some_and(|items| items.len() == 1),
         "the grouped create had already written its child"
+    );
+}
+
+#[tokio::test]
+async fn http_idempotency_key_does_not_cross_plain_vision_and_grouped_task() {
+    let idem = key("vision");
+    let addr = serve(fixture()).await;
+    let plain = json!({
+        "kind": "vision",
+        "workflow": "product-change",
+        "title": "Plain vision",
+        "criterion": "A statement",
+    });
+    let (status, body) = post_record(&addr.to_string(), &idem, &plain).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = post_record(
+        &addr.to_string(),
+        &idem,
+        &task_body(
+            "Grouped",
+            Some(json!([{"type": "related_to", "new": {"title": "Child"}}])),
+        ),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body.json_field("error").json_field("code"),
+        "idempotency_conflict"
+    );
+
+    let idem = key("vision");
+    let addr = serve(fixture()).await;
+    let (status, body) = post_record(
+        &addr.to_string(),
+        &idem,
+        &task_body(
+            "Grouped",
+            Some(json!([{"type": "related_to", "new": {"title": "Child"}}])),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = post_record(&addr.to_string(), &idem, &plain).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body.json_field("error").json_field("code"),
+        "idempotency_conflict"
     );
 }

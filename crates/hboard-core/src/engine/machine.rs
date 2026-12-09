@@ -219,6 +219,10 @@ fn legacy_grouped_hash(
     Some(hex::encode(Sha256::digest(request.to_string().as_bytes())))
 }
 
+fn sha256_json(value: &serde_json::Value) -> String {
+    hex::encode(Sha256::digest(value.to_string().as_bytes()))
+}
+
 fn idempotency_conflict() -> EngineError {
     err(
         "idempotency_conflict",
@@ -2221,16 +2225,16 @@ impl Engine {
         evidence: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(evidence) {
-            let value = documents::sanitize_value(&value);
-            super::pm::reject_role_tags(&value).map_err(|failure| pm_err(&failure))?;
-        }
         if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         // H2: evidence size limit; sanitize before storing.
         Self::limit_bytes(evidence, self.config.limits.max_text_bytes, "evidence")?;
         let evidence = sanitize_text(evidence);
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&evidence) {
+            let value = documents::sanitize_value(&value);
+            super::pm::reject_role_tags(&value).map_err(|failure| pm_err(&failure))?;
+        }
         let sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let mut step = store
@@ -4963,6 +4967,10 @@ impl Engine {
         clippy::too_many_arguments,
         reason = "the parameter list is the call contract"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "filing one record is one transaction, including the plain-create fingerprint"
+    )]
     fn file_record_inner(
         &self,
         store: &dyn Store,
@@ -4978,11 +4986,13 @@ impl Engine {
         batch: &[(String, Vec<String>)],
         domains: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
-        if let Some(r) = Self::check_idem(store, key)? {
-            if r.get("created").is_some() && r.get("record_id").is_some() {
-                return Err(idempotency_conflict());
+        if key.starts_with(GROUPED_KEY_PREFIX) {
+            if let Some(r) = Self::check_idem(store, key)? {
+                if r.get("created").is_some() && r.get("record_id").is_some() {
+                    return Err(idempotency_conflict());
+                }
+                return Ok(r);
             }
-            return Ok(r);
         }
         // H2: title and criterion limits; sanitize before storing.
         self.limit_title(title)?;
@@ -4993,6 +5003,23 @@ impl Engine {
         )?;
         let title = sanitize_text(title);
         let criterion = sanitize_text(criterion);
+        if !key.starts_with(GROUPED_KEY_PREFIX) {
+            let hash = sha256_json(&serde_json::json!([
+                "single",
+                self.config.project,
+                key,
+                kind,
+                into,
+                title,
+                criterion,
+                domains,
+                cited,
+                source_record,
+            ]));
+            if let Some(stored) = grouped_replay(store, key, Some(&hash), None)? {
+                return Ok(stored);
+            }
+        }
         let now = self.now();
         let id = pre_id.unwrap_or_else(|| format!("{}#{}", self.config.project, self.uid("rec")));
         // N2: validate after (unknown ids, cycles) before writing anything.
@@ -5059,7 +5086,36 @@ impl Engine {
             into.to_string()
         };
         // All runs go through start_run (pinned snapshot + first step).
-        let result = self.start_run_inner(store, &id, &workflow_name, key)?;
+        // A client key stores a plain-create fingerprint. An internal grouped
+        // key keeps the historical log shape.
+        if key.starts_with(GROUPED_KEY_PREFIX) {
+            let result = self.start_run_inner(store, &id, &workflow_name, key)?;
+            self.log_event(
+                store,
+                &self.config.project,
+                Some(&id),
+                None,
+                None,
+                "file",
+                Some(&format!("file:{key}")),
+                Some(&result.to_string()),
+            )?;
+            return Ok(result);
+        }
+        let hash = sha256_json(&serde_json::json!([
+            "single",
+            self.config.project,
+            key,
+            kind,
+            into,
+            title,
+            criterion,
+            domains,
+            cited,
+            source_record,
+        ]));
+        let run_key = unused_group_key(store, &hash, "file")?;
+        let result = self.start_run_inner(store, &id, &workflow_name, &run_key)?;
         self.log_event(
             store,
             &self.config.project,
@@ -5067,8 +5123,8 @@ impl Engine {
             None,
             None,
             "file",
-            Some(&format!("file:{key}")),
-            Some(&result.to_string()),
+            Some(key),
+            Some(&grouped_result(&result, Some(&hash))),
         )?;
         Ok(result)
     }

@@ -1,10 +1,11 @@
 ## DN-405 — A role submit normalizes evidence keys before the tag check
 
-`submit` parses evidence as JSON, then strips control characters from
-object keys, then refuses a `tags` field. A key written as a JSON escape
-such as `\u0000` is decoded before that strip, so it cannot spell `tags`
-by hiding a control character. Evidence that is not JSON is unchanged.
-The workflow guards still see the original evidence text.
+`submit` removes control characters from the evidence text, parses the
+result as JSON, then strips control characters from object keys and
+refuses a `tags` field. A literal byte between `ta` and `gs`, or a JSON
+escape such as `\u0000`, cannot spell `tags`. Evidence that is not JSON
+after that pass is unchanged. The workflow guards still see the
+sanitized evidence text.
 
 ## DN-404 — A skipped claim does not keep a resource lease
 
@@ -17,9 +18,10 @@ returns `same_family` or moves on to another candidate.
 
 A stored create result is replayed only for the same shape and the same
 content. Shape is a single record, or a create that uses `links[].new`.
-The fingerprint is stored on the result. A result written without one,
-including a database written by 0.1.0, still replays. Any other reuse of
-the key is `idempotency_conflict`, and no further record is written.
+The fingerprint is stored on the result, including a plain create of a
+non-task record. A result written without one, including a database
+written by 0.1.0 or 0.2.0, still replays. Any other reuse of the key is
+`idempotency_conflict`, and no further record is written.
 
 ## DN-402 — A related link is one edge, published or pending
 

@@ -7,9 +7,9 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 ### Fixed
 
 - Refuse a reverse `related_to` when the forward link is still published or still proposed, including while a pending edit has cleared it from the live record.
-- Return `idempotency_conflict` when one key is reused across a single create and a grouped `links[].new` create. A result stored without a request fingerprint still replays.
+- Return `idempotency_conflict` when one key is reused across a single create and a grouped `links[].new` create, including a plain create that is not a task. A result stored without a request fingerprint still replays.
 - Drop a resource lease when `claim_next` skips a candidate for `same_family`.
-- Reject role tag fields on submit after control characters are removed from object keys, including a key written with a JSON escape.
+- Reject role tag fields on submit after control characters are removed from the evidence text and from object keys, including a literal control byte and a JSON escape.
 - Refuse approval of a planning revision whose captured links reverse a published or pending `related_to`.
 - Give a plain task create the same idempotency fingerprint as any other task create, and still replay a grouped result stored with the 0.2.0 fingerprint.
 
