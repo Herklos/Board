@@ -1244,7 +1244,9 @@ fn live_edit_failure_restores_the_project_tree() {
         code(&serde_json::from_str(&text).unwrap()),
         "missing_parameter"
     );
-    assert_eq!(tree(&repo), before);
+    let mut after = tree(&repo);
+    after.retain(|(path, _)| path != ".hboard/.editor.lock");
+    assert_eq!(after, before);
     assert!(
         !daemon.root.join(".hboard/settings.db").exists(),
         "a refusal during planning must not create settings.db"

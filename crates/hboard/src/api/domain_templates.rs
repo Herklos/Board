@@ -312,14 +312,22 @@ impl From<hboard_core::store::StoreError> for Fail {
     }
 }
 
+#[expect(
+    clippy::type_complexity,
+    reason = "the settings helper returns the commit callback inline"
+)]
 fn prepare_mutation(
     state: &ApiState,
     project: &ProjectConfig,
     id: &str,
     body: &Value,
     activating: bool,
-) -> Result<hboard_sqlite::settings::PreparedAddressChange<impl FnOnce() -> Result<(), Fail>>, Fail>
-{
+) -> Result<
+    hboard_sqlite::settings::PreparedAddressChange<
+        impl FnOnce(&dyn Fn() -> Result<(), Fail>) -> Result<(), Fail>,
+    >,
+    Fail,
+> {
     if config_is_linked(&board_of(project)) {
         return Err(Fail::Http(stop(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -349,6 +357,7 @@ fn prepare_mutation(
         (
             payload.to_string(),
             Edit::Remove {
+                repo: repo_of(project),
                 board: board_of(project),
                 name: id.to_owned(),
                 db: PathBuf::from(&project.db_path),
@@ -356,7 +365,18 @@ fn prepare_mutation(
             },
         )
     };
-    Ok((text, None, move || job.apply()))
+    let port = listener_port(&state.own_addr);
+    Ok((
+        text,
+        (port, port),
+        move |commit: &dyn Fn() -> Result<(), Fail>| job.apply(commit),
+    ))
+}
+
+fn listener_port(addr: &str) -> u16 {
+    addr.rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+        .unwrap_or(0)
 }
 
 enum Edit {
@@ -367,6 +387,7 @@ enum Edit {
         request: crate::domain_templates::Activation,
     },
     Remove {
+        repo: PathBuf,
         board: PathBuf,
         name: String,
         db: PathBuf,
@@ -375,7 +396,7 @@ enum Edit {
 }
 
 impl Edit {
-    fn apply(self) -> Result<(), Fail> {
+    fn apply(self, commit: &dyn Fn() -> Result<(), Fail>) -> Result<(), Fail> {
         match self {
             Self::Activate {
                 repo,
@@ -385,9 +406,11 @@ impl Edit {
             } => {
                 crate::domain_templates::activate_with(&repo, &board, library.as_deref(), &request)
                     .map(|_| ())
-                    .map_err(|err| Fail::Http(stop_mapped(&err)))
+                    .map_err(|err| Fail::Http(stop_mapped(&err)))?;
+                commit()
             }
             Self::Remove {
+                repo,
                 board,
                 name,
                 db,
@@ -403,9 +426,10 @@ impl Edit {
                 if !open.is_empty() {
                     return Err(Fail::Http(Box::new(domain_in_use(&open))));
                 }
-                crate::domain_templates::remove_at(&board, &name, &open)
+                crate::domain_templates::remove_at(&repo, &board, &name, &db, &project)
                     .map(|_| ())
-                    .map_err(|err| Fail::Http(stop_mapped(&err)))
+                    .map_err(|err| Fail::Http(stop_mapped(&err)))?;
+                commit()
             }
         }
     }
@@ -874,8 +898,14 @@ fn removal_payload(project: &ProjectConfig, id: &str) -> Result<Value, Fail> {
             Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
         })?;
     }
-    let unused = crate::domain_templates::remove_at(&scratch_dir, id, &[])
-        .map_err(|err| Fail::Http(stop_mapped(&err)));
+    let unused = crate::domain_templates::remove_at(
+        &repo,
+        &scratch_dir,
+        id,
+        Path::new(&project.db_path),
+        &project.name,
+    )
+    .map_err(|err| Fail::Http(stop_mapped(&err)));
     let after = snapshot(&scratch_dir);
     let _ = std::fs::remove_dir_all(&scratch_dir);
     let unused = unused?;
