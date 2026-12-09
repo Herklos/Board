@@ -9,13 +9,14 @@ A missing, blank, or longer key is `bad_idempotency_key`.
 
 ## DN-408 — A playable workflow already on disk stays playable
 
-Activating a template keeps an existing workflow file and still names that
-workflow on the domain when the role set can play it. The preview then
-lists it in `workflows_playable`. It is not reported in
-`workflows_not_playable` with an empty `missing` list. Family independence
-is not decided at preview time. `reason` may be `independence_same_family`
-or `independence_unassigned` on a not-playable entry; this API does not
-emit it.
+A new domain names a playable workflow whose file is already on the board
+when that file's `name` is the workflow id. The file is kept. The preview
+lists it in `workflows_playable`, not in `workflows_not_playable` with an
+empty `missing` list. A file that defines a different name is not adopted.
+An existing domain workflow list is not extended with a file already on
+disk. Family independence is not decided at preview time. `reason` may be
+`independence_same_family` or `independence_unassigned` on a not-playable
+entry; this API does not emit it.
 
 ## DN-406 — Domain templates are activated through the local owner API
 

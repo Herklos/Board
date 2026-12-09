@@ -26,7 +26,7 @@ Reading the catalogue accepts any owner session. Preview, activate, and deactiva
 
 `action` is `create`, `merge`, or `keep`. The project tree is unchanged.
 
-A workflow whose roles are already installed, and whose file is already on the board, stays in `workflows_playable`. The file is kept. It is not listed in `workflows_not_playable` with an empty `missing` array. `GET /v1/domain-templates` does not return `workflows_not_playable`. Each not-playable entry is `{ "id", "missing" }`. `missing` names roles that are absent. An optional `reason` of `independence_same_family` or `independence_unassigned` names a family-independence cause and does not replace `id` or `missing`. This API does not emit `reason`: family independence is judged when a session claims a step, not when a template is previewed.
+A new domain lists a playable workflow in `workflows_playable` when its file is already on the board and that file's `name` is the workflow id. The file is kept. It is not listed in `workflows_not_playable` with an empty `missing` array. A file that defines another name is not adopted, and an existing domain workflow list is left unchanged when the file is already present. `GET /v1/domain-templates` does not return `workflows_not_playable`. Each not-playable entry is `{ "id", "missing" }`. `missing` names roles that are absent. An optional `reason` of `independence_same_family` or `independence_unassigned` names a family-independence cause and does not replace `id` or `missing`. This API does not emit `reason`: family independence is judged when a session claims a step, not when a template is previewed.
 
 ## Activate
 

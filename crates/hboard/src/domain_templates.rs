@@ -1215,10 +1215,7 @@ fn build_plan(
         &mut writes,
         &mut conflicts,
     )?;
-    // An existing workflow file is kept, but a playable workflow is still
-    // named on the domain and its team. Omitting it made the preview list
-    // the workflow as not playable with no missing role.
-    let _kept = writable_workflows(workflows, board, &mut conflicts)?;
+    let writable = writable_workflows(workflows, board, &mut conflicts)?;
     plan_workflows(
         catalogue,
         template,
@@ -1239,7 +1236,7 @@ fn build_plan(
     plan_teams(
         template,
         roles,
-        workflows,
+        &writable,
         params,
         board,
         library,
@@ -1247,6 +1244,7 @@ fn build_plan(
     )?;
     plan_domain(
         template,
+        &writable,
         workflows,
         params,
         board,
@@ -1467,7 +1465,8 @@ fn union_strings(entry: &mut serde_yaml::Value, key: &str, extra: &[String]) {
 
 fn plan_domain(
     template: &TemplateDoc,
-    workflows: &BTreeSet<String>,
+    writable: &BTreeSet<String>,
+    playable: &BTreeSet<String>,
     params: &BTreeMap<String, String>,
     board: &Path,
     writes: &mut Vec<(PathBuf, Vec<u8>)>,
@@ -1476,14 +1475,22 @@ fn plan_domain(
     let path = board.join("domains.yaml");
     let mut domain = template.domain.clone();
     substitute_value(&mut domain, params)?;
+    let on_disk = workflow_names(board)?;
+    let mut fresh: Vec<String> = writable.iter().cloned().collect();
+    for name in playable {
+        if !fresh.contains(name) && on_disk.contains_key(name) {
+            fresh.push(name.clone());
+        }
+    }
+    fresh.sort();
     if let Some(map) = domain.as_mapping_mut() {
-        let names: Vec<serde_yaml::Value> = workflows
+        let listed: Vec<serde_yaml::Value> = fresh
             .iter()
             .map(|name| serde_yaml::Value::String(name.clone()))
             .collect();
         map.insert(
             serde_yaml::Value::String("workflows".into()),
-            serde_yaml::Value::Sequence(names),
+            serde_yaml::Value::Sequence(listed),
         );
     }
     if !path.exists() {
@@ -1527,7 +1534,7 @@ fn plan_domain(
         union_strings(
             existing,
             "workflows",
-            &workflows.iter().cloned().collect::<Vec<_>>(),
+            &writable.iter().cloned().collect::<Vec<_>>(),
         );
         writes.push((path.clone(), render_yaml(&value)?.into_bytes()));
         conflicts.push(format!(
