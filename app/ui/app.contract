@@ -243,8 +243,11 @@ shape Labels
   templatesNotYet: string
   templatesConflictKey: string
   templatesBadKey: string
+  templatesRole: string
   templatesRoles: string
+  templatesWorkflow: string
   templatesWorkflows: string
+  templatesInstalled: string
 
 shape Session
   state: string
@@ -3703,8 +3706,8 @@ component TemplateCatalogue
           column gap=4 min-width=0
             text card.title role="heading" aria-level=3 font-size=18 font-weight=600 overflow-wrap="anywhere"
             text card.summary color="ink-3" font-size=14 overflow-wrap="anywhere"
-            text `${card.roleCount} ${labels.templatesRoles}` overflow-wrap="anywhere"
-            text `${card.workflowCount} ${labels.templatesWorkflows}${card.workflowNames == "" ? "" : ": " + card.workflowNames}` overflow-wrap="anywhere"
+            text `${card.roleCount} ${card.roleCount == "1" ? labels.templatesRole : labels.templatesRoles}` overflow-wrap="anywhere"
+            text `${card.workflowCount} ${card.workflowCount == "1" ? labels.templatesWorkflow : labels.templatesWorkflows}${card.workflowNames == "" ? "" : ": " + card.workflowNames}` overflow-wrap="anywhere"
             text (card.activated ? labels.templatesActivated : labels.templatesNotActivated) font-weight=600 testId=`template-state-${card.id}`
           row gap=8 flex-wrap="wrap"
             if card.activated
@@ -3759,7 +3762,7 @@ component TemplateCatalogue
                   if role.description != ""
                     text role.description color="ink-3" font-size=14 overflow-wrap="anywhere"
                   if role.installed
-                    text labels.templatesActivated color="ink-3" font-size=13
+                    text labels.templatesInstalled color="ink-3" font-size=13
               if card.parameters.length > 0
                 text labels.templatesParameters role="heading" aria-level=4 font-size=16 font-weight=600
                 for param in card.parameters key=param.name

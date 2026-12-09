@@ -262,8 +262,11 @@ export const strings = {
   templatesNotYet: 'This domain is not activated on the project.',
   templatesConflictKey: 'This action was already sent with a different request. Start it again.',
   templatesBadKey: 'The request could not be identified. Try again.',
+  templatesRole: 'role',
   templatesRoles: 'roles',
+  templatesWorkflow: 'workflow',
   templatesWorkflows: 'workflows',
+  templatesInstalled: 'Already installed',
 };
 
 // Copy used only by the question code, not by the contract's Labels shape.

@@ -14,16 +14,20 @@ const catalogue = ['code', 'product', 'growth', 'ops', 'security'].map(id => ({
   summary: `${id} template summary`,
   icon: 'code',
   activated: id === 'product',
-  roles: [
-    { id: 'builder', description: 'Builds the change.', recommended: true, installed: false },
-    { id: 'reviewer', description: 'Reviews the change.', recommended: true, installed: false },
-    { id: 'scribe', description: 'Writes the note.', recommended: false, installed: false },
-  ],
+  roles: id === 'security'
+    ? [{ id: 'reviewer', description: 'Reviews the change.', recommended: true, installed: true }]
+    : [
+      { id: 'builder', description: 'Builds the change.', recommended: true, installed: false },
+      { id: 'reviewer', description: 'Reviews the change.', recommended: true, installed: false },
+      { id: 'scribe', description: 'Writes the note.', recommended: false, installed: false },
+    ],
   parameters: [{ name: 'check', description: 'Command that must pass.', required: true, suggested: 'cargo test' }],
-  workflows: [
-    { id: 'coding-task', playable_with: ['builder', 'reviewer'] },
-    { id: 'note', playable_with: ['scribe'] },
-  ],
+  workflows: id === 'security'
+    ? [{ id: 'audit', playable_with: ['reviewer'] }]
+    : [
+      { id: 'coding-task', playable_with: ['builder', 'reviewer'] },
+      { id: 'note', playable_with: ['scribe'] },
+    ],
 }));
 
 function plan(body: { roles?: string | string[] }) {
@@ -163,6 +167,16 @@ await withWorld('domain-templates', async world => {
       await page.reload();
       await page.getByTestId('template-card-code').waitFor();
       assert.equal(await page.getByTestId(/^template-card-/).count(), 5);
+      assert.match(await page.getByTestId('template-card-code').innerText(), /3 roles/);
+      assert.match(await page.getByTestId('template-card-code').innerText(), /2 workflows/);
+      const security = await page.getByTestId('template-card-security').innerText();
+      assert.match(security, /1 role\b/);
+      assert.match(security, /1 workflow\b/);
+      assert.doesNotMatch(security, /1 roles|1 workflows/);
+      await page.getByTestId('template-open-security').press('Enter');
+      await page.getByTestId('template-panel-security').getByText('Already installed', { exact: true }).waitFor();
+      assert.equal(await page.getByTestId('template-panel-security').getByText('Activated', { exact: true }).count(), 0);
+      await page.getByTestId('template-panel-security').getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
       await noOverflow();
       await shot(`catalogue-${width}`);
 
