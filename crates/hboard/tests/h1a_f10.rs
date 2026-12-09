@@ -939,3 +939,149 @@ async fn http_vision_key_conflicts_when_links_change() {
         "idempotency_conflict"
     );
 }
+
+fn tasks_of(f: &F) -> Vec<String> {
+    f.store
+        .list_records(&RecordFilter::default())
+        .unwrap()
+        .into_iter()
+        .filter(|record| record.kind == "task")
+        .map(|record| record.id)
+        .collect()
+}
+
+#[test]
+fn edited_epic_brief_reuses_the_decomposed_task() {
+    let f = fixture();
+    let brief = |title: &str| {
+        json!({
+            "brief": {"tasks": [{"title": title, "criterion": "[test] same"}]}
+        })
+    };
+    let filed = f
+        .engine
+        .file_owner_proposal(&OwnerFile {
+            kind: "epic".into(),
+            workflow: "roadmap-change".into(),
+            title: "Decompose".into(),
+            criterion: "accept Decompose".into(),
+            fields: Some(brief("First task")),
+            links: None,
+            domains: None,
+            key: key("epic"),
+        })
+        .unwrap();
+    let epic_id = filed.json_field("record_id").as_str().unwrap().to_string();
+    accept_challenger(&f, &epic_id);
+    approve_one(&f, &epic_id);
+    let first_tasks = tasks_of(&f);
+    assert_eq!(first_tasks.len(), 1, "the first approval files one task");
+    f.engine
+        .propose_record_change(&RecordChange {
+            record_id: epic_id.clone(),
+            workflow: "roadmap-change".into(),
+            title: "Decompose".into(),
+            criterion: "accept Decompose".into(),
+            fields: Some(brief("Renamed task")),
+            links: Some(json!([])),
+            restore_revision: None,
+            key: key("edit"),
+        })
+        .unwrap();
+    accept_challenger(&f, &epic_id);
+    let pending = f.store.list_pending_approvals("default").unwrap();
+    let approval = pending_for(&f, &epic_id, &pending);
+    f.engine
+        .decide_approval(&approval.id, "approve", None, &key("approve-edit"))
+        .unwrap();
+    assert_eq!(
+        tasks_of(&f),
+        first_tasks,
+        "the same index reuses the filed task"
+    );
+}
+
+#[test]
+fn plain_create_replays_before_a_tighter_title_limit() {
+    let mut f = fixture();
+    f.store
+        .append_event(&Event {
+            seq: 0,
+            at: "2020-01-01T00:00:00Z".into(),
+            project: "default".into(),
+            record_id: None,
+            step_id: None,
+            session_id: None,
+            kind: "run_started".into(),
+            idempotency_key: Some("legacy-plain".into()),
+            result_json: Some(
+                r#"{"record_id":"default#kept","workflow":"coding-task","run_id":"run-x","step_id":"step-x"}"#
+                    .into(),
+            ),
+        })
+        .unwrap();
+    f.engine.config.limits.max_title_chars = 4;
+    let replay = f
+        .engine
+        .file_record(
+            "task",
+            "coding-task",
+            "Longer than the new limit",
+            "[test] replay",
+            &[],
+            "",
+            "legacy-plain",
+        )
+        .unwrap();
+    assert_eq!(
+        replay.json_field("record_id").as_str(),
+        Some("default#kept"),
+        "a hashless plain create replays before the current title limit"
+    );
+    assert_eq!(record_count(&f), 0, "the replay writes nothing");
+}
+
+#[test]
+fn plain_create_key_conflicts_when_a_control_byte_changes_the_title() {
+    let f = fixture();
+    let idem = key("nul-title");
+    f.engine
+        .file_record("task", "coding-task", "AB", "[test] AB", &[], "", &idem)
+        .unwrap();
+    let before = record_count(&f);
+    let changed = f.engine.file_record(
+        "task",
+        "coding-task",
+        "A\u{0000}B",
+        "[test] AB",
+        &[],
+        "",
+        &idem,
+    );
+    assert_eq!(code_of(changed.unwrap_err()), "idempotency_conflict");
+    assert_eq!(record_count(&f), before, "the control byte writes nothing");
+}
+
+#[test]
+fn role_submit_refuses_keys_that_normalize_to_the_same_name() {
+    let f = fixture();
+    let filed = task_file(&f, "Collide", None, &key("task")).unwrap();
+    let id = filed.json_field("record_id").as_str().unwrap();
+    let step = filed.json_field("step_id").as_str().unwrap();
+    let builder = join(&f, "b-tok", "claude-sonnet", "builder", "implementation");
+    f.engine
+        .claim_next(&builder, Some(id), &key("claim"))
+        .unwrap();
+    let evidence =
+        "{\"check\":\"cargo test\",\"exit_code\":0,\"fields\":{\"tags\":[\"x\"]},\"fields\u{0000}\":{}}";
+    let refused = f
+        .engine
+        .submit(&builder, step, "abc123", evidence, &key("submit"))
+        .unwrap_err();
+    assert_eq!(code_of(refused), "tags_owner_only");
+    assert_eq!(
+        f.store.get_step(step).unwrap().state,
+        "leased",
+        "the refused submit leaves the step leased"
+    );
+}

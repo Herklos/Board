@@ -223,6 +223,94 @@ fn sha256_json(value: &serde_json::Value) -> String {
     hex::encode(Sha256::digest(value.to_string().as_bytes()))
 }
 
+/// Keys minted by the engine. A fingerprint conflict is only for a client key.
+fn internal_file_key(key: &str) -> bool {
+    key.starts_with(GROUPED_KEY_PREFIX) || key.starts_with("decompose:") || key.starts_with("file:")
+}
+
+/// Object keys after control bytes are stripped. A parser keeps one of a pair.
+fn duplicate_object_keys(text: &str) -> bool {
+    #[derive(Default)]
+    struct Frame {
+        object: bool,
+        want_key: bool,
+        keys: std::collections::BTreeSet<String>,
+    }
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut stack = Vec::new();
+    while i < bytes.len() {
+        let Some(&byte) = bytes.get(i) else {
+            break;
+        };
+        match byte {
+            b'{' => {
+                stack.push(Frame {
+                    object: true,
+                    want_key: true,
+                    ..Frame::default()
+                });
+                i += 1;
+            }
+            b'[' => {
+                stack.push(Frame::default());
+                i += 1;
+            }
+            b'}' | b']' => {
+                stack.pop();
+                i += 1;
+            }
+            b',' => {
+                if let Some(frame) = stack.last_mut() {
+                    frame.want_key = frame.object;
+                }
+                i += 1;
+            }
+            b'"' => {
+                let Some((value, next)) = json_string_at(bytes, i) else {
+                    return false;
+                };
+                if let Some(frame) = stack.last_mut() {
+                    if frame.object && frame.want_key && !frame.keys.insert(value) {
+                        return true;
+                    }
+                    frame.want_key = false;
+                }
+                i = next;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+fn json_string_at(bytes: &[u8], start: usize) -> Option<(String, usize)> {
+    let mut i = start.checked_add(1)?;
+    let mut out = Vec::new();
+    while i < bytes.len() {
+        let Some(&byte) = bytes.get(i) else {
+            break;
+        };
+        match byte {
+            b'"' => {
+                let text = String::from_utf8(out).ok()?;
+                return Some((text, i + 1));
+            }
+            b'\\' => {
+                i += 1;
+                let escaped = *bytes.get(i)?;
+                out.push(escaped);
+                i += 1;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
 fn idempotency_conflict() -> EngineError {
     err(
         "idempotency_conflict",
@@ -2226,6 +2314,13 @@ impl Engine {
         key: &str,
     ) -> Result<CallResult, EngineError> {
         let cleaned = sanitize_text(evidence);
+        if duplicate_object_keys(&cleaned) {
+            return Err(err(
+                "tags_owner_only",
+                "Only the owner can write tags.",
+                "Leave tags unset so the owner can manage them.",
+            ));
+        }
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&cleaned) {
             let value = documents::sanitize_value(&value);
             super::pm::reject_role_tags(&value).map_err(|failure| pm_err(&failure))?;
@@ -5038,25 +5133,12 @@ impl Engine {
         domains: Option<&serde_json::Value>,
         observed: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
-        if key.starts_with(GROUPED_KEY_PREFIX) {
-            if let Some(r) = Self::check_idem(store, key)? {
-                if r.get("created").is_some() && r.get("record_id").is_some() {
-                    return Err(idempotency_conflict());
-                }
-                return Ok(r);
-            }
-        }
-        // H2: title and criterion limits; sanitize before storing.
-        self.limit_title(title)?;
-        Self::limit_bytes(
-            criterion,
-            self.config.limits.max_criterion_bytes,
-            "criterion",
-        )?;
-        let title = sanitize_text(title);
-        let criterion = sanitize_text(criterion);
-        if !key.starts_with(GROUPED_KEY_PREFIX) {
-            let hash = sha256_json(&serde_json::json!([
+        // Replay before the current limits. The fingerprint uses the text as
+        // received. Internal keys reuse the stored row and are not compared.
+        let client_hash = if internal_file_key(key) {
+            None
+        } else {
+            Some(sha256_json(&serde_json::json!([
                 "single",
                 self.config.project,
                 key,
@@ -5069,11 +5151,27 @@ impl Engine {
                 source_record,
                 after,
                 observed,
-            ]));
-            if let Some(stored) = grouped_replay(store, key, Some(&hash), None)? {
+            ])))
+        };
+        if let Some(hash) = &client_hash {
+            if let Some(stored) = grouped_replay(store, key, Some(hash), None)? {
                 return Ok(stored);
             }
+        } else if let Some(stored) = Self::check_idem(store, key)? {
+            if stored.get("created").is_some() && stored.get("record_id").is_some() {
+                return Err(idempotency_conflict());
+            }
+            return Ok(stored);
         }
+        // H2: title and criterion limits; sanitize before storing.
+        self.limit_title(title)?;
+        Self::limit_bytes(
+            criterion,
+            self.config.limits.max_criterion_bytes,
+            "criterion",
+        )?;
+        let title = sanitize_text(title);
+        let criterion = sanitize_text(criterion);
         let now = self.now();
         let id = pre_id.unwrap_or_else(|| format!("{}#{}", self.config.project, self.uid("rec")));
         // N2: validate after (unknown ids, cycles) before writing anything.
@@ -5142,7 +5240,7 @@ impl Engine {
         // All runs go through start_run (pinned snapshot + first step).
         // A client key stores a plain-create fingerprint. An internal grouped
         // key keeps the historical log shape.
-        if key.starts_with(GROUPED_KEY_PREFIX) {
+        let Some(hash) = client_hash else {
             let result = self.start_run_inner(store, &id, &workflow_name, key)?;
             self.log_event(
                 store,
@@ -5155,21 +5253,7 @@ impl Engine {
                 Some(&result.to_string()),
             )?;
             return Ok(result);
-        }
-        let hash = sha256_json(&serde_json::json!([
-            "single",
-            self.config.project,
-            key,
-            kind,
-            into,
-            title,
-            criterion,
-            domains,
-            cited,
-            source_record,
-            after,
-            observed,
-        ]));
+        };
         let run_key = unused_group_key(store, &hash, "file")?;
         let result = self.start_run_inner(store, &id, &workflow_name, &run_key)?;
         self.log_event(
