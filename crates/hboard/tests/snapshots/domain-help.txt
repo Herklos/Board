@@ -1,0 +1,13 @@
+Activate or inspect domain templates for one project
+
+Usage: domain [OPTIONS] <COMMAND>
+
+Commands:
+  list    List templates and whether this project has activated them
+  add     Activate a template in this project
+  remove  Remove a domain entry from this project
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --project <PROJECT>  Project name from daemon.yaml. Defaults to the current directory
+  -h, --help               Print help

@@ -1,0 +1,13 @@
+Activate a template in this project
+
+Usage: add [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Template name
+
+Options:
+      --roles <ROLES>      Role names to add, comma-separated
+      --all-roles          Add every role in the template
+      --no-roles           Add the domain without roles
+      --param <KEY=VALUE>  Template parameter, as key=value
+  -h, --help               Print help

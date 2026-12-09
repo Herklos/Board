@@ -1,0 +1,9 @@
+Remove a domain entry from this project
+
+Usage: remove <NAME>
+
+Arguments:
+  <NAME>  Domain name
+
+Options:
+  -h, --help  Print help
