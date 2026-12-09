@@ -353,14 +353,14 @@ fn prepare_mutation(
                 "unknown_template",
             )));
         }
-        let payload = removal_payload(state, project, id)?;
+        let payload = removal_payload(project, id)?;
         (
             payload.to_string(),
             Edit::Remove {
                 repo: repo_of(project),
                 board: board_of(project),
                 name: id.to_owned(),
-                db: database_of(state, project)?,
+                db: PathBuf::from(&project.db_path),
                 project: project.name.clone(),
             },
         )
@@ -580,20 +580,6 @@ fn domain_in_use(open: &[String]) -> Response {
 
 fn board_of(project: &ProjectConfig) -> PathBuf {
     crate::config_dir_of(project)
-}
-
-fn database_of(state: &ApiState, project: &ProjectConfig) -> Result<PathBuf, Fail> {
-    let Some(base) = state.settings_paths.data_dir() else {
-        return Err(Fail::Store);
-    };
-    crate::domain_templates::resolve_board_and_db(
-        Path::new(&project.repo_path),
-        project.config_dir.as_deref(),
-        &project.db_path,
-        Path::new(base),
-    )
-    .map(|resolved| resolved.database)
-    .map_err(|_redacted| Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed")))
 }
 
 fn repo_of(project: &ProjectConfig) -> PathBuf {
@@ -891,10 +877,10 @@ fn activation_payload(
     }))
 }
 
-fn removal_payload(state: &ApiState, project: &ProjectConfig, id: &str) -> Result<Value, Fail> {
+fn removal_payload(project: &ProjectConfig, id: &str) -> Result<Value, Fail> {
     let repo = repo_of(project);
     let board = board_of(project);
-    let db = database_of(state, project)?;
+    let db = PathBuf::from(&project.db_path);
     let open =
         crate::domain_templates::open_record_ids(&db, &project.name, id).map_err(|_redacted| {
             Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
@@ -1081,9 +1067,7 @@ fn is_editor_lock(rel: &str) -> bool {
 }
 
 fn display_rel(repo: &Path, board: &Path, rel: &str) -> String {
-    let full = board.join(rel);
-    let repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
-    full.strip_prefix(&repo).map_or_else(
+    board.join(rel).strip_prefix(repo).map_or_else(
         |_| rel.replace('\\', "/"),
         |path| path.to_string_lossy().replace('\\', "/"),
     )
