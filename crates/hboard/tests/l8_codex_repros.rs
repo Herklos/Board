@@ -282,6 +282,60 @@ fn custom_directory_and_list_see_the_activation() {
 }
 
 #[test]
+fn library_step_role_joins_the_team() {
+    let scratch = Scratch::new("lib-step");
+    let home = scratch.dir("home");
+    let project = scratch.dir("project");
+    let board = project.join(".hboard");
+    let library = home.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(
+        library.join("roles.yaml"),
+        "\
+roles:
+  strategist:
+    class: manager
+    title: Strategist
+    description: Drafts the product change
+    skill: strategize
+  critic:
+    class: validator
+    title: Critic
+    description: Reviews the draft
+    skill: critique
+    independent_of: strategist
+",
+    )
+    .unwrap();
+    std::fs::create_dir_all(&board).unwrap();
+    std::fs::write(
+        board.join("roles.yaml"),
+        "\
+roles:
+  strategist:
+    use: strategist
+  critic:
+    use: critic
+",
+    )
+    .unwrap();
+    daemon(
+        &home,
+        &project,
+        &home.join("board.db"),
+        None,
+        Some(&library),
+    );
+    let added = hboard(&home, &project, &["domain", "add", "product", "--no-roles"]);
+    assert!(added.status.success(), "{}", out(&added.stderr));
+    let teams = std::fs::read_to_string(board.join("teams.yaml")).unwrap();
+    assert!(
+        teams.contains("strategist") && teams.contains("product-change"),
+        "{teams}"
+    );
+}
+
+#[test]
 fn domain_add_fails_when_validate_rejects_the_daemon() {
     let scratch = Scratch::new("daemon");
     let home = scratch.dir("home");

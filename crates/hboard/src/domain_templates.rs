@@ -2350,6 +2350,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn template_only_parameter_names_the_workflow() {
+        let template_yaml = "\
+name: demo
+domain:
+  title: Demo
+  summary: A fixture
+  icon: box
+  workflows: [\"{{flow}}\"]
+teams:
+  work:
+    roles: [builder]
+    workflows: [\"{{flow}}\"]
+roles:
+  - name: builder
+    description: Builds the named workflow
+    recommended: true
+parameters:
+  - name: flow
+    description: Workflow name
+";
+        let workflow = "\
+name: ship
+applies_to: task
+flow:
+  - step: builder.do
+  - gate: human.approve
+    then: { status: approved }
+";
+        let role = "class: executor\ndescription: Builds the named workflow\nskill: build\n";
+        let catalogue = Catalogue {
+            templates: BTreeMap::new(),
+            files: BTreeMap::from([
+                ("demo/template.yaml".into(), template_yaml.as_bytes()),
+                ("demo/workflows/ship.yaml".into(), workflow.as_bytes()),
+                ("demo/roles/builder.yaml".into(), role.as_bytes()),
+            ]),
+            families: "families: []\n".into(),
+        };
+        let template: TemplateDoc = serde_yaml::from_str(template_yaml).unwrap();
+        let root = std::env::temp_dir().join(format!("hboard-l8-flow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let selected = BTreeSet::from([String::from("builder")]);
+        let err = resolve_params(&template, &catalogue, &selected, &BTreeMap::new(), &project)
+            .unwrap_err();
+        assert!(err.contains("missing parameter 'flow'"), "{err}");
+        assert!(std::fs::read_dir(&project).unwrap().next().is_none());
+        let params = BTreeMap::from([("flow".into(), "ship".into())]);
+        let resolved = resolve_params(&template, &catalogue, &selected, &params, &project).unwrap();
+        let (playable, skipped) = classify_workflows(
+            &template,
+            &catalogue,
+            &selected,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &resolved,
+        )
+        .unwrap();
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert!(playable.contains("ship"), "{playable:?}");
+        let board = project.join(".hboard");
+        let plan = build_plan(
+            &catalogue, &template, &selected, &playable, &resolved, &board, None,
+        )
+        .unwrap();
+        apply_writes(&board, None, &plan.writes).unwrap();
+        let workflow_path = board.join("workflows/ship.yaml");
+        let written = std::fs::read_to_string(&workflow_path).unwrap();
+        assert!(written.contains("name: ship"), "{written}");
+        assert!(!board.join("workflows/{{flow}}.yaml").exists());
+        let domains = std::fs::read_to_string(board.join("domains.yaml")).unwrap();
+        assert!(domains.contains("ship"), "{domains}");
+        assert!(!domains.contains("{{flow}}"), "{domains}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn stage_names(board: &Path) -> Vec<String> {
         std::fs::read_dir(board)
             .unwrap()
