@@ -984,15 +984,18 @@ fn tail_file(path: &std::path::Path, n: usize) -> String {
     lines.get(from..).unwrap_or(&[]).join("\n")
 }
 
+fn port_not_applied(port: u16) -> String {
+    format!(
+        "daemon.yaml already exists, so --port {port} was not applied. To change the port, edit the listen line in ~/.hboard/daemon.yaml, then run hboard restart."
+    )
+}
+
 /// Refused before anything is written: a `--port` that cannot apply must not leave an
 /// activation committed behind an error.
 fn refuse_port_over_daemon(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(port) = port {
         if home_dir().join(".hboard/daemon.yaml").exists() {
-            return Err(format!(
-                "daemon.yaml already exists, so --port {port} was not applied. To change the port, edit the listen line in ~/.hboard/daemon.yaml, then run hboard restart."
-            )
-            .into());
+            return Err(port_not_applied(port).into());
         }
     }
     Ok(())
@@ -1055,6 +1058,12 @@ fn cmd_init(
                     return Err(error);
                 }
             };
+            if let (Some(port), true) = (port, daemon_exists) {
+                // Another init created daemon.yaml between the early check and now: this
+                // edit must not stay committed behind a port that was not applied.
+                restore_board(&board, &snapshot, &written)?;
+                return Err(port_not_applied(port).into());
+            }
             if let Err(error) = activation_matches_validate(&root, &board, library.as_deref()) {
                 restore_board(&board, &snapshot, &written)?;
                 if !daemon_exists {
@@ -1313,16 +1322,24 @@ fn relative_to(project: &std::path::Path, text: &str) -> String {
     )
 }
 
-pub(crate) fn daemon_db_path(db: &str) -> std::path::PathBuf {
-    let path = std::path::Path::new(db);
-    if path.is_absolute() {
-        path.to_path_buf()
+type ProjectDatabase = (std::path::PathBuf, String, bool);
+
+/// A relative `db_path` is opened from the daemon's own working directory, which this command
+/// cannot know. Removing a domain must see the records of the database the daemon opens, so a
+/// relative path is refused rather than guessed.
+fn absolute_database(
+    database: std::path::PathBuf,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    if database.is_absolute() {
+        Ok(database)
     } else {
-        home_dir().join(".hboard").join(path)
+        Err(format!(
+            "db_path '{}' is relative; set an absolute db_path in daemon.yaml to remove a domain, because the daemon opens a relative path from its own working directory",
+            database.display()
+        )
+        .into())
     }
 }
-
-type ProjectDatabase = (std::path::PathBuf, String, bool);
 
 fn project_db(
     root: &std::path::Path,
@@ -1341,13 +1358,14 @@ fn project_db(
             .ok_or_else(|| format!("no project '{name}' in {}", daemon.display()))?;
         let count_only = cfg.projects.is_empty();
         return Ok(Some((
-            hboard::domain_templates::resolve_board_and_db(
-                std::path::Path::new(&found.repo_path),
-                found.config_dir.as_deref(),
-                &found.db_path,
-                &home_dir().join(".hboard"),
-            )?
-            .database,
+            absolute_database(
+                hboard::domain_templates::resolve_board_and_db(
+                    std::path::Path::new(&found.repo_path),
+                    found.config_dir.as_deref(),
+                    &found.db_path,
+                )?
+                .database,
+            )?,
             found.name.clone(),
             count_only,
         )));
@@ -1359,13 +1377,14 @@ fn project_db(
         let repo = repo.canonicalize().unwrap_or(repo);
         if repo == root_canon {
             return Ok(Some((
-                hboard::domain_templates::resolve_board_and_db(
-                    std::path::Path::new(&item.repo_path),
-                    item.config_dir.as_deref(),
-                    &item.db_path,
-                    &home_dir().join(".hboard"),
-                )?
-                .database,
+                absolute_database(
+                    hboard::domain_templates::resolve_board_and_db(
+                        std::path::Path::new(&item.repo_path),
+                        item.config_dir.as_deref(),
+                        &item.db_path,
+                    )?
+                    .database,
+                )?,
                 item.name.clone(),
                 count_only,
             )));
@@ -1373,38 +1392,12 @@ fn project_db(
     }
     if cfg.projects.is_empty() {
         return Ok(Some((
-            opened_database(&format!(
-                "{}/.hboard/default/board.db",
-                home_dir().display()
-            ))?,
+            std::path::PathBuf::from(format!("{}/.hboard/default/board.db", home_dir().display())),
             "default".into(),
             true,
         )));
     }
     Err("this directory is not a project in daemon.yaml; pass --project".into())
-}
-
-fn opened_database(db: &str) -> Result<std::path::PathBuf, String> {
-    let path = std::path::Path::new(db);
-    if path.is_absolute() {
-        return Ok(path.to_path_buf());
-    }
-    let resolved = daemon_db_path(db);
-    if let Ok(cwd) = std::env::current_dir() {
-        let local = cwd.join(path);
-        if local.is_file() && resolved.is_file() {
-            if std::fs::read(&local).ok() != std::fs::read(&resolved).ok() {
-                return Err(format!("database path '{db}' is ambiguous"));
-            }
-        } else if local.is_file() {
-            return Err(format!(
-                "database not found: {} (another file is at {})",
-                resolved.display(),
-                local.display()
-            ));
-        }
-    }
-    Ok(resolved)
 }
 
 fn resolve_board(
@@ -1424,7 +1417,6 @@ fn resolve_board(
                 std::path::Path::new(&found.repo_path),
                 found.config_dir.as_deref(),
                 &found.db_path,
-                &home_dir().join(".hboard"),
             )?
             .board,
             library,
@@ -1441,7 +1433,6 @@ fn resolve_board(
                         std::path::Path::new(&item.repo_path),
                         item.config_dir.as_deref(),
                         &item.db_path,
-                        &home_dir().join(".hboard"),
                     )?
                     .board,
                     library,
@@ -1613,7 +1604,6 @@ fn validation_boards(
                 std::path::Path::new(&item.repo_path),
                 item.config_dir.as_deref(),
                 &item.db_path,
-                &home_dir().join(".hboard"),
             )
             .map_err(|error| format!("project '{}': {error}", item.name))?;
             boards.push(resolved.board);
@@ -1629,8 +1619,9 @@ fn activation_matches_validate(
 ) -> Result<(), String> {
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
     let cfg = config::DaemonConfig::load(&daemon_path)?;
-    // What `hboard validate` checks from this directory, plus the board being edited.
-    let boards = validation_boards(vec![board.to_path_buf(), hboard_dir()], Some(&cfg))?;
+    // The board being edited and each configured project's own board. The caller's own
+    // `.hboard`, when it is none of those, is not part of this edit.
+    let boards = validation_boards(vec![board.to_path_buf()], Some(&cfg))?;
     let mut seen = std::collections::HashSet::new();
     for dir in boards {
         let dir = dir.canonicalize().unwrap_or(dir);
@@ -3162,28 +3153,8 @@ async fn run_daemon(
             std::path::Path::new(&project_cfg.repo_path),
             project_cfg.config_dir.as_deref(),
             &project_cfg.db_path,
-            &home_dir().join(".hboard"),
         )?
         .database;
-        // A relative `db_path` used to be opened from the daemon's working directory; it is
-        // now relative to ~/.hboard. Never start over a different, empty database next to
-        // the one that holds the records.
-        let relative = std::path::Path::new(&project_cfg.db_path);
-        if !relative.is_absolute() {
-            if let Ok(cwd) = std::env::current_dir() {
-                let legacy = cwd.join(relative);
-                if legacy != db_path && legacy.is_file() {
-                    return Err(format!(
-                        "project '{}': db_path '{}' is now relative to ~/.hboard ({}), but a database exists at {}. Move it there or set an absolute db_path.",
-                        project_cfg.name,
-                        project_cfg.db_path,
-                        db_path.display(),
-                        legacy.display()
-                    )
-                    .into());
-                }
-            }
-        }
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 hboard::report::path_failure(

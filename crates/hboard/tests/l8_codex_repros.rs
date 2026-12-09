@@ -152,9 +152,7 @@ fn multi_init_restores_preexisting_tree() {
         ],
     );
     assert!(!reply.status.success(), "{}", out(&reply.stdout));
-    let mut after = paths(&board);
-    assert!(after.iter().any(|path| path == ".editor.lock"));
-    after.retain(|path| path != ".editor.lock");
+    let after = paths(&board);
     assert_eq!(after, before, "{}", out(&reply.stderr));
     assert!(
         !home.join(".hboard/daemon.yaml").exists(),
@@ -192,9 +190,7 @@ fn multi_init_restores_after_the_real_write() {
         "{}",
         out(&reply.stderr)
     );
-    let mut after = tree(&board);
-    assert!(after.iter().any(|(path, _)| path == ".editor.lock"));
-    after.retain(|(path, _)| path != ".editor.lock");
+    let after = tree(&board);
     assert_eq!(after, before, "{}", out(&reply.stderr));
     assert_eq!(
         std::fs::read(home.join(".hboard/daemon.yaml")).unwrap(),

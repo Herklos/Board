@@ -152,9 +152,8 @@ pub struct ResolvedProject {
 
 /// Resolve this project's board and database.
 ///
-/// `config_dir` is this project's override, never another project's. A relative
-/// database path is joined to `base`. The project root is canonicalized once;
-/// a symlink root is refused.
+/// `config_dir` is this project's override, never another project's. The database path is
+/// returned as written. The project root is canonicalized once; a symlink root is refused.
 ///
 /// # Errors
 /// Returns an error when the project root is a symlink or cannot be resolved.
@@ -162,7 +161,6 @@ pub fn resolve_board_and_db(
     repo: &Path,
     config_dir: Option<&str>,
     db_path: &str,
-    base: &Path,
 ) -> Result<ResolvedProject, String> {
     let repo = canonical_root(repo).map_err(|error| error.to_string())?;
     let board = match config_dir {
@@ -170,17 +168,9 @@ pub fn resolve_board_and_db(
         Some(dir) => repo.join(dir),
         None => repo.join(".hboard"),
     };
-    let database = {
-        let path = Path::new(db_path);
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            // Relative to the daemon's base directory, the same on every command. The
-            // daemon refuses to start over a database left at its old working-directory
-            // location, so no command has to guess which one the daemon would open.
-            base.join(path)
-        }
-    };
+    // A relative path stays as written: every command and the daemon open it from their own
+    // working directory, as before this lot.
+    let database = PathBuf::from(db_path);
     Ok(ResolvedProject { board, database })
 }
 
@@ -2083,6 +2073,7 @@ pub struct BoardLock {
     project: PathBuf,
     board: PathBuf,
     created: Vec<PathBuf>,
+    lock_file_created: bool,
     cleanup: std::cell::Cell<bool>,
     _nosend: std::marker::PhantomData<*const ()>,
 }
@@ -2121,7 +2112,9 @@ impl Drop for BoardLock {
         // A lock file this guard's board creation made is removed while the lock is
         // still held, then unlocked. Another process that opened the old file waits on
         // the same inode, and `lock_board` re-checks the inode after it locks.
-        if self.cleanup.get() && self.created.iter().any(|path| path == &self.board) {
+        if self.cleanup.get()
+            && (self.lock_file_created || self.created.iter().any(|path| path == &self.board))
+        {
             let _ = std::fs::remove_file(self.board.join(".editor.lock"));
         }
         if let Some(file) = self.file.take() {
@@ -2405,6 +2398,7 @@ fn lock_board(project: &Path, board: &Path) -> std::io::Result<BoardLock> {
             path.display()
         )));
     }
+    let lock_file_created = std::fs::symlink_metadata(&path).is_err();
     let opened: std::io::Result<std::fs::File> = {
         #[cfg(unix)]
         {
@@ -2464,6 +2458,7 @@ fn lock_board(project: &Path, board: &Path) -> std::io::Result<BoardLock> {
         project,
         board,
         created,
+        lock_file_created,
         cleanup: std::cell::Cell::new(true),
         _nosend: std::marker::PhantomData,
     })
@@ -2901,10 +2896,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("injected write failure"), "{err}");
-        assert!(board.join(".editor.lock").is_file());
-        let mut after = tree_bytes(&board);
-        after.remove(".editor.lock");
-        assert_eq!(after, before);
+        assert!(!board.join(".editor.lock").exists());
+        assert_eq!(tree_bytes(&board), before);
         assert!(stage_names(&board).is_empty(), "{:?}", stage_names(&board));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3251,10 +3244,8 @@ flow:
         .unwrap_err();
         assert!(err.contains("E-CFG-016"), "{err}");
         assert_eq!(std::fs::read(&roles).unwrap(), b"roles: {}\n");
-        assert!(board.join(".editor.lock").is_file());
-        let mut after = tree_bytes(&board);
-        after.remove(".editor.lock");
-        assert_eq!(after, before);
+        assert!(!board.join(".editor.lock").exists());
+        assert_eq!(tree_bytes(&board), before);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3921,12 +3912,11 @@ flow:
         let two = root.join("two");
         std::fs::create_dir_all(&one).unwrap();
         std::fs::create_dir_all(&two).unwrap();
-        let base = root.join("base");
-        let first = resolve_board_and_db(&one, None, "data/board.db", &base).unwrap();
-        let second = resolve_board_and_db(&two, Some("nested"), "data/board.db", &base).unwrap();
+        let first = resolve_board_and_db(&one, None, "data/board.db").unwrap();
+        let second = resolve_board_and_db(&two, Some("nested"), "data/board.db").unwrap();
         assert_eq!(first.board, one.canonicalize().unwrap().join(".hboard"));
         assert_eq!(second.board, two.canonicalize().unwrap().join("nested"));
-        assert_eq!(first.database, base.join("data/board.db"));
+        assert_eq!(first.database, PathBuf::from("data/board.db"));
         assert_eq!(second.database, first.database);
         let _ = std::fs::remove_dir_all(&root);
     }
