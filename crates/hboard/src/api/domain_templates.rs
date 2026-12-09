@@ -263,6 +263,15 @@ fn mutate(
                 Err(response) => return *response,
             };
             if let Err(failure) = activation_payload(state, project, &request) {
+                // The copy failed the same way the live edit will. Run L8 on the
+                // project tree so its own rollback runs there, before the settings
+                // store is opened.
+                let _ = crate::domain_templates::activate_with(
+                    &repo_of(project),
+                    &board,
+                    library(state),
+                    &request,
+                );
                 return match failure {
                     Fail::Http(response) => *response,
                     Fail::Store => page_store_error(),
@@ -278,9 +287,6 @@ fn mutate(
         (&request_hash, &fingerprint),
         || prepare_mutation(state, project, id, &body, activating),
     );
-    // The replay row is committed inside `apply_address_change` after the
-    // filesystem callback returns. A crash here is after that commit and
-    // before the response is written.
     if result.is_ok() {
         hboard_core::failpoint!("domain_template_replay_committed");
     }

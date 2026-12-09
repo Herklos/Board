@@ -1208,8 +1208,9 @@ fn preview_plan_matches_activate_and_a_symlink_parent_is_refused() {
 }
 
 #[test]
-/// The bad workflow is rejected by planning, before the live config write and before `settings.db` exists.
-fn activation_refused_before_any_live_write() {
+/// L8 writes the live tree, validation fails, and `apply_writes` restores it.
+/// A broken restore leaves the new files in place and this test fails.
+fn live_edit_failure_restores_the_project_tree() {
     let root = scratch("rollback");
     let repo = root.join("repo");
     fs::create_dir_all(&repo).unwrap();
