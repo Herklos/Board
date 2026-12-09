@@ -58,6 +58,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 - Refuse to deactivate a domain when an open record appears before the config write.
 - Require an explicit project and refuse a symlinked config tree without rewriting the tree when a request is refused.
 - Validate an activation before creating the settings database, and ignore symlinked manifests when suggesting a check command.
+- Exercise L8's live-tree restore through the activation route when validation fails after the edit starts.
 - Add a favicon and Apple touch icon using the sidebar logo.
 
 ### Upgrading from 0.1.0
