@@ -36,7 +36,7 @@ Success is `200`:
 {"ok":true,"restart_required":true,"restart_command":"hboard restart","result":{"writes":[],"roles_added":[],"roles_kept":[],"workflows_playable":[],"workflows_not_playable":[],"conflicts":[],"default_domain_becomes":null,"written":[]}}
 ```
 
-`result` has the preview plan plus `written`. A failed activation leaves the config directory unchanged, including when `roles.yaml` is a symlink and when `config_dir` is relative to the repository.
+`result` has the preview plan plus `written`. A failed activation leaves the config directory unchanged, including when `.hboard/roles.yaml` is a symlink and when `config_dir` is relative to the repository.
 
 ## Deactivate
 
