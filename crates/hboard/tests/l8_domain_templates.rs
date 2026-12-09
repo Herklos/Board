@@ -665,7 +665,7 @@ fn refused_edits_leave_the_fresh_tree_unchanged() {
 }
 
 #[test]
-fn activation_ignores_an_unused_invalid_cwd_board_when_config_dir_is_set() {
+fn validate_and_activation_ignore_an_unused_invalid_cwd_board_when_projects_are_configured() {
     let scratch = Scratch::new("cfgdir");
     let home = scratch.project("home");
     let project = scratch.project("repo");
@@ -711,11 +711,10 @@ fn activation_ignores_an_unused_invalid_cwd_board_when_config_dir_is_set() {
         .current_dir(&project)
         .output()
         .unwrap();
-    // `validate` checks the directory it runs in; activation checks the board it edits and the
-    // configured projects' boards, so the unused default board is not part of this edit.
-    assert!(!validation.status.success(), "{}", text(&validation.stdout));
+    // With projects configured, neither `validate` nor activation reads the caller's `.hboard`
+    // when it is none of the configured boards.
     assert!(
-        text(&validation.stderr).contains("E-CFG-016"),
+        !text(&validation.stderr).contains("E-CFG-016"),
         "{}",
         text(&validation.stderr)
     );

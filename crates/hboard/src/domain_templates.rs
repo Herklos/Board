@@ -2385,6 +2385,28 @@ fn restore_after_sync(parent: &Path, path: &Path, bytes: &[u8], mode: u32) -> st
     result
 }
 
+fn open_lock_file(path: &Path, exclusive: bool) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        let mut flags = rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOFOLLOW;
+        if exclusive {
+            flags |= rustix::fs::OFlags::CREATE | rustix::fs::OFlags::EXCL;
+        }
+        rustix::fs::open(path, flags, rustix_mode(0o600))
+            .map(std::fs::File::from)
+            .map_err(std::io::Error::from)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true);
+        if exclusive {
+            options.create_new(true);
+        }
+        options.open(path)
+    }
+}
+
 fn lock_board(project: &Path, board: &Path) -> std::io::Result<BoardLock> {
     guard_board(project, board)?;
     let project = canonical_root(project)?;
@@ -2398,29 +2420,28 @@ fn lock_board(project: &Path, board: &Path) -> std::io::Result<BoardLock> {
             path.display()
         )));
     }
-    let lock_file_created = std::fs::symlink_metadata(&path).is_err();
+    // Ownership comes from an exclusive create: only the call whose `O_EXCL` open succeeded made
+    // the file, so only it may remove it on rollback. A lost race opens the peer's file instead.
+    let mut lock_file_created = false;
     let opened: std::io::Result<std::fs::File> = {
-        #[cfg(unix)]
-        {
-            let mode = rustix_mode(0o600);
-            rustix::fs::open(
-                &path,
-                rustix::fs::OFlags::RDWR
-                    | rustix::fs::OFlags::CREATE
-                    | rustix::fs::OFlags::NOFOLLOW,
-                mode,
-            )
-            .map(std::fs::File::from)
-            .map_err(std::io::Error::from)
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(&path)
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let exclusive = open_lock_file(&path, true);
+            match exclusive {
+                Ok(file) => {
+                    lock_file_created = true;
+                    break Ok(file);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    match open_lock_file(&path, false) {
+                        Err(gone) if gone.kind() == std::io::ErrorKind::NotFound && attempt < 5 => {
+                        }
+                        other => break other,
+                    }
+                }
+                Err(error) => break Err(error),
+            }
         }
     };
     let file = match opened {
@@ -3728,6 +3749,23 @@ flow:
             vec!["domains.yaml".to_owned()],
             "no .tmp or .restore left: {names:?}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_lock_file_made_by_a_peer_is_never_removed_by_this_call() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-peerlock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let board = root.join(".hboard");
+        std::fs::create_dir_all(&board).unwrap();
+        // The peer created the lock file after the board existed; this call only opens it.
+        std::fs::write(board.join(".editor.lock"), b"").unwrap();
+        let lock = lock_board(&root, &board).unwrap();
+        lock.cleanup.set(true);
+        drop(lock);
+        assert!(board.join(".editor.lock").exists());
+        let lock = lock_board(&root, &board).unwrap();
+        drop(lock);
         let _ = std::fs::remove_dir_all(&root);
     }
 

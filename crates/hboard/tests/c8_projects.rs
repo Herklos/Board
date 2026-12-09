@@ -449,7 +449,13 @@ int main(int argc, char **argv) {{
                 ),
             )
             .unwrap();
+            // The runner tests change SDKROOT and friends for the whole process; the fixture
+            // compiler must not inherit them.
             let compile = std::process::Command::new("cc")
+                .env_remove("SDKROOT")
+                .env_remove("CPATH")
+                .env_remove("LIBRARY_PATH")
+                .env_remove("MANPATH")
                 .arg(&source)
                 .arg("-o")
                 .arg(&script)

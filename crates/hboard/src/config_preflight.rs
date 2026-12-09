@@ -4,7 +4,14 @@ use hboard_core::config::daemon::{DaemonConfig, ProjectConfig};
 use std::io;
 use std::path::Path;
 
-pub(super) fn check(cfg: &DaemonConfig, projects: &[ProjectConfig]) -> Result<(), String> {
+/// `from_daemon_dir` says the caller opens a relative `db_path` the way the daemon will, from the
+/// same working directory. `hboard validate` can run anywhere, so it passes `false` and skips the
+/// relative database paths rather than judge an unrelated file of the same name.
+pub(super) fn check(
+    cfg: &DaemonConfig,
+    projects: &[ProjectConfig],
+    from_daemon_dir: bool,
+) -> Result<(), String> {
     hboard_core::config::validator::validate_daemon(cfg)?;
     hboard::api::server::check_listen(&cfg.listen, cfg.listen_all_interfaces)?;
     for project in projects {
@@ -16,8 +23,10 @@ pub(super) fn check(cfg: &DaemonConfig, projects: &[ProjectConfig]) -> Result<()
         };
         let repo = Path::new(&project.repo_path);
         check_directory(repo, false).map_err(|e| error("repo_path", &project.repo_path, e))?;
-        check_database(Path::new(&project.db_path))
-            .map_err(|e| error("db_path", &project.db_path, e))?;
+        if from_daemon_dir || Path::new(&project.db_path).is_absolute() {
+            check_database(Path::new(&project.db_path))
+                .map_err(|e| error("db_path", &project.db_path, e))?;
+        }
     }
     Ok(())
 }

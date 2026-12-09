@@ -561,7 +561,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
     }
     let home = home_dir();
     let cfg = hboard::up::load_probe_config(&home)?;
-    config_preflight::check(&cfg, &daemon_projects(&cfg))?;
+    config_preflight::check(&cfg, &daemon_projects(&cfg), true)?;
     if foreground {
         let (tx, rx) = tokio::sync::oneshot::channel::<String>();
         let task =
@@ -1651,7 +1651,7 @@ fn activation_matches_validate(
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
     {
         let cfg = config::DaemonConfig::load(&daemon_path)?;
-        config_preflight::check(&cfg, &daemon_projects(&cfg))?;
+        config_preflight::check(&cfg, &daemon_projects(&cfg), true)?;
         let text = std::fs::read_to_string(&daemon_path).unwrap_or_default();
         let routing = config::routing::validate_routing(
             &daemon_path.display().to_string(),
@@ -1675,7 +1675,7 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
     let daemon = config::DaemonConfig::load(&daemon_path);
     let daemon_err = match daemon.as_ref() {
         Err(error) => Some(error.clone()),
-        Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg))
+        Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg), false)
             .err()
             .map(|error| format!("{}: {error}", daemon_path.display())),
     };
@@ -1695,7 +1695,9 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .and_then(|cfg| cfg.roles_library.as_deref());
     let dirs = validation_boards(
-        if dir.try_exists()? {
+        // The daemon never reads the caller's `.hboard` once projects are configured, so a
+        // stale one beside valid project boards is not an error.
+        if dir.try_exists()? && !configured {
             vec![dir]
         } else {
             Vec::new()
@@ -3085,7 +3087,7 @@ async fn run_daemon(
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
     let cfg = config::DaemonConfig::load(&daemon_path)?;
     let projects = daemon_projects(&cfg);
-    if let Err(e) = config_preflight::check(&cfg, &projects) {
+    if let Err(e) = config_preflight::check(&cfg, &projects, true) {
         eprintln!("{}: {e}", daemon_path.display());
         std::process::exit(2);
     }
