@@ -591,8 +591,12 @@ pub fn remove_at(
     let gate = || refuse_open_records(db, project_name, domain);
     if remaining.is_empty() {
         sync_parent(&path)?;
+        #[cfg(test)]
+        WRITE_PHASE.with(|phase| phase.set(1));
         gate()?;
         unlink_nofollow(&path).map_err(|error| error.to_string())?;
+        #[cfg(test)]
+        WRITE_PHASE.with(|phase| phase.set(2));
         return Ok(unused);
     }
     let default_key = serde_yaml::Value::String("default_domain".into());
@@ -637,6 +641,19 @@ fn before_open_records() {
 
 #[cfg(not(test))]
 fn before_open_records() {}
+
+#[cfg(test)]
+thread_local! {
+    static WRITE_PHASE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns whether `path` still holds the bytes this command wrote.
+/// A test hook may change the file first; those bytes are left in place.
+#[must_use]
+pub fn still_ours(path: &Path, ours: &[u8]) -> bool {
+    before_rollback(path);
+    std::fs::read(path).ok().as_deref() == Some(ours)
+}
 
 #[cfg(test)]
 static BEFORE_OPEN_RECORDS: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> =
@@ -1685,29 +1702,30 @@ struct ArmedHook {
 }
 
 #[cfg(test)]
-fn fire_hook(slot: &std::sync::Mutex<Option<ArmedHook>>, path: &Path) {
-    let mut guard = slot
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let armed = guard.as_ref().is_some_and(|armed| path == armed.path);
+fn fire_hook(
+    slot: &'static std::thread::LocalKey<std::cell::RefCell<Option<ArmedHook>>>,
+    path: &Path,
+) {
+    let armed = slot.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|armed| path == armed.path)
+    });
     if armed {
-        if let Some(armed) = guard.take() {
-            drop(guard);
+        if let Some(armed) = slot.with(|slot| slot.borrow_mut().take()) {
             (armed.hook)();
         }
     }
 }
 
 #[cfg(test)]
-static BEFORE_REPLACE: std::sync::Mutex<Option<ArmedHook>> = std::sync::Mutex::new(None);
-#[cfg(test)]
-static AFTER_TEMP: std::sync::Mutex<Option<ArmedHook>> = std::sync::Mutex::new(None);
-#[cfg(test)]
-static BEFORE_ROLLBACK: std::sync::Mutex<Option<ArmedHook>> = std::sync::Mutex::new(None);
-#[cfg(test)]
-static BEFORE_APPLY: std::sync::Mutex<Option<ArmedHook>> = std::sync::Mutex::new(None);
-#[cfg(test)]
-static FAIL_WRITE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+thread_local! {
+    static BEFORE_REPLACE: std::cell::RefCell<Option<ArmedHook>> = const { std::cell::RefCell::new(None) };
+    static AFTER_TEMP: std::cell::RefCell<Option<ArmedHook>> = const { std::cell::RefCell::new(None) };
+    static BEFORE_ROLLBACK: std::cell::RefCell<Option<ArmedHook>> = const { std::cell::RefCell::new(None) };
+    static BEFORE_APPLY: std::cell::RefCell<Option<ArmedHook>> = const { std::cell::RefCell::new(None) };
+    static FAIL_WRITE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
 
 fn before_replace(path: &Path) {
     #[cfg(test)]
@@ -1848,7 +1866,7 @@ fn refuse_linked_parent(board: &Path, path: &Path) -> std::io::Result<()> {
 
 /// Held while a board directory is edited. Drop releases the lock and keeps the file.
 pub struct BoardLock {
-    file: std::fs::File,
+    release: bool,
 }
 
 impl std::fmt::Debug for BoardLock {
@@ -1859,9 +1877,18 @@ impl std::fmt::Debug for BoardLock {
 
 impl Drop for BoardLock {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            let _ = rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock);
+        let depth = DEPTH.with(std::cell::Cell::get);
+        if depth == 0 {
+            return;
+        }
+        DEPTH.with(|depth| depth.set(depth.get() - 1));
+        if self.release {
+            if let Some(file) = HELD.with(|held| held.borrow_mut().take()) {
+                #[cfg(unix)]
+                {
+                    let _ = rustix::fs::flock(&file, rustix::fs::FlockOperation::Unlock);
+                }
+            }
         }
     }
 }
@@ -1955,6 +1982,10 @@ fn plan_config_file(rel: &Path) -> bool {
 }
 
 fn lock_board(board: &Path) -> std::io::Result<BoardLock> {
+    if DEPTH.with(std::cell::Cell::get) > 0 {
+        DEPTH.with(|depth| depth.set(depth.get() + 1));
+        return Ok(BoardLock { release: false });
+    }
     if std::fs::symlink_metadata(board).is_err() {
         std::fs::create_dir_all(board)?;
     }
@@ -1992,7 +2023,14 @@ fn lock_board(board: &Path) -> std::io::Result<BoardLock> {
     rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
         |error| std::io::Error::other(format!("config directory is being edited: {error}")),
     )?;
-    Ok(BoardLock { file })
+    HELD.with(|held| *held.borrow_mut() = Some(file));
+    DEPTH.with(|depth| depth.set(1));
+    Ok(BoardLock { release: true })
+}
+
+thread_local! {
+    static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static HELD: std::cell::RefCell<Option<std::fs::File>> = const { std::cell::RefCell::new(None) };
 }
 
 fn atomic_write(
@@ -2004,11 +2042,16 @@ fn atomic_write(
 ) -> std::io::Result<()> {
     #[cfg(test)]
     {
-        let mut armed = FAIL_WRITE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if armed.as_ref().is_some_and(|wanted| wanted == path) {
-            *armed = None;
+        let injected = FAIL_WRITE.with(|slot| {
+            let mut armed = slot.borrow_mut();
+            if armed.as_ref().is_some_and(|wanted| wanted == path) {
+                *armed = None;
+                true
+            } else {
+                false
+            }
+        });
+        if injected {
             return Err(std::io::Error::other("injected write failure"));
         }
     }
@@ -2058,6 +2101,8 @@ fn atomic_write(
         file.sync_all()?;
         after_temp(path);
         refuse_symlink(path)?;
+        #[cfg(test)]
+        WRITE_PHASE.with(|phase| phase.set(1));
         if let Some(gate) = gate {
             gate().map_err(std::io::Error::other)?;
         }
@@ -2065,6 +2110,8 @@ fn atomic_write(
         let raw = u16::try_from(mode & 0o777).unwrap_or(0o644);
         rustix::fs::fchmod(&file, rustix::fs::Mode::from_raw_mode(raw))?;
         std::fs::rename(&tmp, path)?;
+        #[cfg(test)]
+        WRITE_PHASE.with(|phase| phase.set(2));
         Ok(())
     })();
     if result.is_err() && created {
@@ -2214,31 +2261,31 @@ mod tests {
         let mode = std::sync::Arc::new(std::sync::Mutex::new(0u32));
         let recorded = std::sync::Arc::clone(&mode);
         let watch = fresh_board.clone();
-        *BEFORE_APPLY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ArmedHook {
-            path: fresh_board.clone(),
-            hook: Box::new(move || {
-                let mut found = 0u32;
-                if let Ok(entries) = std::fs::read_dir(&watch) {
-                    for entry in entries.flatten() {
-                        let name = entry.file_name();
-                        if name
-                            .to_str()
-                            .is_some_and(|name| name.starts_with(".activate-"))
-                        {
-                            #[cfg(unix)]
+        BEFORE_APPLY.with(|slot| {
+            *slot.borrow_mut() = Some(ArmedHook {
+                path: fresh_board.clone(),
+                hook: Box::new(move || {
+                    let mut found = 0u32;
+                    if let Ok(entries) = std::fs::read_dir(&watch) {
+                        for entry in entries.flatten() {
+                            let name = entry.file_name();
+                            if name
+                                .to_str()
+                                .is_some_and(|name| name.starts_with(".activate-"))
                             {
-                                use std::os::unix::fs::PermissionsExt;
-                                found = entry.metadata().unwrap().permissions().mode() & 0o777;
+                                #[cfg(unix)]
+                                {
+                                    use std::os::unix::fs::PermissionsExt;
+                                    found = entry.metadata().unwrap().permissions().mode() & 0o777;
+                                }
                             }
                         }
                     }
-                }
-                *recorded
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = found;
-            }),
+                    *recorded
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = found;
+                }),
+            });
         });
         activate_all(
             &fresh,
@@ -2275,10 +2322,9 @@ mod tests {
         std::fs::write(board.join("roles.yaml"), "roles: {}\n").unwrap();
         std::fs::write(board.join("teams.yaml"), "teams: {}\n").unwrap();
         let before = tree_bytes(&board);
-        *FAIL_WRITE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(board.join("workflows/product-change.yaml"));
+        FAIL_WRITE.with(|slot| {
+            *slot.borrow_mut() = Some(board.join("workflows/product-change.yaml"));
+        });
         let err = activate_all(
             &project,
             &board,
@@ -2564,16 +2610,16 @@ flow:
         let board = project.join(".hboard");
         std::fs::create_dir_all(&board).unwrap();
         std::fs::write(board.join("board.db"), b"old").unwrap();
-        *BEFORE_APPLY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ArmedHook {
-            path: board.clone(),
-            hook: Box::new({
-                let db = board.join("board.db");
-                move || {
-                    std::fs::write(&db, b"new").unwrap();
-                }
-            }),
+        BEFORE_APPLY.with(|slot| {
+            *slot.borrow_mut() = Some(ArmedHook {
+                path: board.clone(),
+                hook: Box::new({
+                    let db = board.join("board.db");
+                    move || {
+                        std::fs::write(&db, b"new").unwrap();
+                    }
+                }),
+            });
         });
         activate_all(
             &project,
@@ -2741,15 +2787,46 @@ flow:
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new({
             let late = late.clone();
+            let catalog_path = project.join(".hboard/domains.yaml");
             move || {
+                assert_eq!(
+                    WRITE_PHASE.with(std::cell::Cell::get),
+                    1,
+                    "hook must run after the last read and before rename"
+                );
+                let catalog = std::fs::read_to_string(&catalog_path).unwrap();
+                assert!(catalog.contains("growth"), "{catalog}");
                 let store = hboard_sqlite::SqliteStore::open(late.to_str().unwrap()).unwrap();
                 insert_open(&store, "rec-late");
             }
         }));
         let err = remove_domain(&project, "growth", &late, "proj").unwrap_err();
+        assert_eq!(WRITE_PHASE.with(std::cell::Cell::get), 1);
         assert!(err.contains("rec-late"), "{err}");
         assert!(err.contains("domain_in_use"), "{err}");
         assert!(project.join(".hboard/domains.yaml").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn peer_edit_between_snapshot_and_rollback_keeps_peer_bytes() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-peer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("roles.yaml");
+        std::fs::write(&path, b"ours").unwrap();
+        let hooked = path.clone();
+        BEFORE_ROLLBACK.with(|slot| {
+            *slot.borrow_mut() = Some(ArmedHook {
+                path: path.clone(),
+                hook: Box::new(move || {
+                    let _ = std::fs::write(&hooked, b"peer");
+                }),
+            });
+        });
+        let owned = still_ours(&path, b"ours");
+        assert!(!owned);
+        assert_eq!(std::fs::read(&path).unwrap(), b"peer");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2857,19 +2934,19 @@ flow:
         std::fs::create_dir_all(&planted_board).unwrap();
         let roles = planted_board.join("roles.yaml");
         std::fs::write(&roles, "roles: {}\n").unwrap();
-        *BEFORE_REPLACE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ArmedHook {
-            path: roles.clone(),
-            hook: Box::new({
-                let roles = roles.clone();
-                let target = planted_board.join("elsewhere.yaml");
-                move || {
-                    std::fs::write(&target, "roles: {}\n").unwrap();
-                    std::fs::remove_file(&roles).unwrap();
-                    std::os::unix::fs::symlink("elsewhere.yaml", &roles).unwrap();
-                }
-            }),
+        BEFORE_REPLACE.with(|slot| {
+            *slot.borrow_mut() = Some(ArmedHook {
+                path: roles.clone(),
+                hook: Box::new({
+                    let roles = roles.clone();
+                    let target = planted_board.join("elsewhere.yaml");
+                    move || {
+                        std::fs::write(&target, "roles: {}\n").unwrap();
+                        std::fs::remove_file(&roles).unwrap();
+                        std::os::unix::fs::symlink("elsewhere.yaml", &roles).unwrap();
+                    }
+                }),
+            });
         });
         let err = activate(
             &planted,
@@ -2893,18 +2970,18 @@ flow:
         std::fs::create_dir_all(&timed_board).unwrap();
         let roles = timed_board.join("roles.yaml");
         std::fs::write(&roles, "roles: {}\n").unwrap();
-        *AFTER_TEMP
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ArmedHook {
-            path: roles.clone(),
-            hook: Box::new({
-                let target = timed_board.join("elsewhere.yaml");
-                move || {
-                    std::fs::write(&target, "roles: {}\n").unwrap();
-                    std::fs::remove_file(&roles).unwrap();
-                    std::os::unix::fs::symlink("elsewhere.yaml", &roles).unwrap();
-                }
-            }),
+        AFTER_TEMP.with(|slot| {
+            *slot.borrow_mut() = Some(ArmedHook {
+                path: roles.clone(),
+                hook: Box::new({
+                    let target = timed_board.join("elsewhere.yaml");
+                    move || {
+                        std::fs::write(&target, "roles: {}\n").unwrap();
+                        std::fs::remove_file(&roles).unwrap();
+                        std::os::unix::fs::symlink("elsewhere.yaml", &roles).unwrap();
+                    }
+                }),
+            });
         });
         let err = activate(
             &timed,

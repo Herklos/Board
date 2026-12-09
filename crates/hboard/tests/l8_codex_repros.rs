@@ -69,9 +69,6 @@ fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.file_name().is_some_and(|name| name == ".editor.lock") {
-            continue;
-        }
         found.push(path.strip_prefix(root).unwrap().display().to_string());
         if path.is_dir() {
             walk(root, &path, found);
@@ -212,14 +209,12 @@ fn walk_tree(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.file_name().is_some_and(|name| name == ".editor.lock") {
-            continue;
-        }
         let rel = path.strip_prefix(root).unwrap().display().to_string();
         let meta = std::fs::symlink_metadata(&path).unwrap();
         let mode = meta.permissions().mode() & 0o777;
         if meta.file_type().is_symlink() {
-            found.push((rel, format!("link:{mode:o}")));
+            let target = std::fs::read_link(&path).unwrap();
+            found.push((rel, format!("link:{mode:o}:{}", target.display())));
         } else if meta.is_dir() {
             found.push((rel, format!("dir:{mode:o}")));
             walk_tree(root, &path, found);

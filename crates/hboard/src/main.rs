@@ -1001,56 +1001,67 @@ fn cmd_init(
     };
     let root = project_root(project)?;
     let (board, library) = resolve_board(&root, project)?;
-    if !domains.is_empty() {
-        for domain in domains {
-            hboard::domain_templates::preflight(
-                &root,
-                &board,
-                library.as_deref(),
-                &hboard::domain_templates::Activation {
+    let (created, daemon_exists) = if !domains.is_empty() {
+        hboard::domain_templates::guard_board(&root, &board)?;
+        let board_existed = std::fs::symlink_metadata(&board).is_ok();
+        let lock_existed = board.join(".editor.lock").symlink_metadata().is_ok();
+        let _lock = hboard::domain_templates::lock_for_restore(&board)?;
+        let outcome = (|| {
+            for domain in domains {
+                hboard::domain_templates::preflight(
+                    &root,
+                    &board,
+                    library.as_deref(),
+                    &hboard::domain_templates::Activation {
+                        domain: domain.clone(),
+                        roles: hboard::domain_templates::RoleSelection::Recommended,
+                        params: parsed.clone(),
+                    },
+                )?;
+            }
+            let snapshot = snapshot_board(&board);
+            let requests: Vec<_> = domains
+                .iter()
+                .map(|domain| hboard::domain_templates::Activation {
                     domain: domain.clone(),
                     roles: hboard::domain_templates::RoleSelection::Recommended,
                     params: parsed.clone(),
-                },
+                })
+                .collect();
+            let reports = hboard::domain_templates::activate_all(
+                &root,
+                &board,
+                library.as_deref(),
+                &requests,
             )?;
-        }
-    }
-    let (created, daemon_exists) = if !domains.is_empty() {
-        let board_existed = board.exists();
-        let snapshot = snapshot_board(&board);
-        let requests: Vec<_> = domains
-            .iter()
-            .map(|domain| hboard::domain_templates::Activation {
-                domain: domain.clone(),
-                roles: hboard::domain_templates::RoleSelection::Recommended,
-                params: parsed.clone(),
-            })
-            .collect();
-        let reports =
-            hboard::domain_templates::activate_all(&root, &board, library.as_deref(), &requests)?;
-        let written = written_paths(&reports);
-        let (created, daemon_exists) = match hboard::up::init_daemon_only(port) {
-            Ok(created) => created,
-            Err(error) => {
+            let written = written_paths(&reports);
+            let (created, daemon_exists) = match hboard::up::init_daemon_only(port) {
+                Ok(created) => created,
+                Err(error) => {
+                    restore_board(&board, board_existed, &snapshot, &written)?;
+                    return Err(error);
+                }
+            };
+            if let Err(error) = activation_matches_validate(&root, &board, library.as_deref()) {
                 restore_board(&board, board_existed, &snapshot, &written)?;
-                return Err(error);
+                if !daemon_exists {
+                    let _ = std::fs::remove_file(home_dir().join(".hboard/daemon.yaml"));
+                }
+                return Err(error.into());
             }
-        };
-        if let Err(error) = activation_matches_validate(&root, &board, library.as_deref()) {
-            restore_board(&board, board_existed, &snapshot, &written)?;
-            if !daemon_exists {
-                let _ = std::fs::remove_file(home_dir().join(".hboard/daemon.yaml"));
+            if !board_existed {
+                stdout_println(format_args!("Created {}", board.display()));
             }
-            return Err(error.into());
+            for (domain, report) in domains.iter().zip(reports.iter()) {
+                print_activation(domain, report);
+            }
+            stdout_println(format_args!("restart required: hboard restart"));
+            Ok((created, daemon_exists))
+        })();
+        if outcome.is_err() {
+            forget_failed_edit(&board, board_existed, lock_existed);
         }
-        if !board_existed {
-            stdout_println(format_args!("Created {}", board.display()));
-        }
-        for (domain, report) in domains.iter().zip(reports.iter()) {
-            print_activation(domain, report);
-        }
-        stdout_println(format_args!("restart required: hboard restart"));
-        (created, daemon_exists)
+        outcome?
     } else if project.is_some() {
         let created_board = !board.join("roles.yaml").is_file();
         hboard::domain_templates::write_minimal_at(&root, &board)?;
@@ -1102,13 +1113,32 @@ fn cmd_domain(
             no_roles,
             param,
         } => {
-            let selection = domain_role_selection(&name, roles, all_roles, no_roles)?;
-            let mut params = parse_params(&param)?;
-            fill_missing_params(&root, &name, &mut params)?;
             let (board, library) = resolve_board(&root, project)?;
-            let board_existed = board.exists();
+            hboard::domain_templates::guard_board(&root, &board)?;
+            let board_existed = std::fs::symlink_metadata(&board).is_ok();
+            let lock_existed = board.join(".editor.lock").symlink_metadata().is_ok();
+            let _lock = hboard::domain_templates::lock_for_restore(&board)?;
+            let selection = domain_role_selection(&name, roles, all_roles, no_roles);
+            let params = parse_params(&param);
+            let planned = match (selection, params) {
+                (Ok(selection), Ok(mut params)) => {
+                    if let Err(error) = fill_missing_params(&root, &name, &mut params) {
+                        Err(error)
+                    } else {
+                        Ok((selection, params))
+                    }
+                }
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            };
+            let (selection, params) = match planned {
+                Ok(planned) => planned,
+                Err(error) => {
+                    forget_failed_edit(&board, board_existed, lock_existed);
+                    return Err(error);
+                }
+            };
             let snapshot = snapshot_board(&board);
-            let report = hboard::domain_templates::activate_with(
+            let report = match hboard::domain_templates::activate_with(
                 &root,
                 &board,
                 library.as_deref(),
@@ -1117,9 +1147,16 @@ fn cmd_domain(
                     roles: selection,
                     params,
                 },
-            )?;
+            ) {
+                Ok(report) => report,
+                Err(error) => {
+                    forget_failed_edit(&board, board_existed, lock_existed);
+                    return Err(error.into());
+                }
+            };
             if let Err(error) = activation_matches_validate(&root, &board, library.as_deref()) {
                 restore_board(&board, board_existed, &snapshot, &report.written)?;
+                forget_failed_edit(&board, board_existed, lock_existed);
                 return Err(error.into());
             }
             print_activation(&name, &report);
@@ -1127,10 +1164,22 @@ fn cmd_domain(
         }
         DomainAction::Remove { name } => {
             let (board, _) = resolve_board(&root, project)?;
+            hboard::domain_templates::guard_board(&root, &board)?;
+            let board_existed = std::fs::symlink_metadata(&board).is_ok();
+            let lock_existed = board.join(".editor.lock").symlink_metadata().is_ok();
+            let _lock = hboard::domain_templates::lock_for_restore(&board)?;
             let Some((db, project_name)) = project_db(&root, project)? else {
+                forget_failed_edit(&board, board_existed, lock_existed);
                 return Err("cannot read daemon.yaml".into());
             };
-            let unused = hboard::domain_templates::remove_at(&board, &name, &db, &project_name)?;
+            let unused =
+                match hboard::domain_templates::remove_at(&board, &name, &db, &project_name) {
+                    Ok(unused) => unused,
+                    Err(error) => {
+                        forget_failed_edit(&board, board_existed, lock_existed);
+                        return Err(error.into());
+                    }
+                };
             stdout_println(format_args!("removed domain {name}"));
             if unused.is_empty() {
                 stdout_println(format_args!("no unused roles, skills, or workflows"));
@@ -1416,7 +1465,7 @@ fn restore_board(
         if !inside_board(board, path) {
             continue;
         }
-        if std::fs::read(path).ok().as_ref() != Some(ours) {
+        if !hboard::domain_templates::still_ours(path, ours) {
             eprintln!("left peer bytes at {}", path.display());
             continue;
         }
@@ -1459,6 +1508,14 @@ fn restore_board(
     Ok(())
 }
 
+fn forget_failed_edit(board: &std::path::Path, board_existed: bool, lock_existed: bool) {
+    if !board_existed {
+        let _ = std::fs::remove_dir_all(board);
+    } else if !lock_existed {
+        let _ = std::fs::remove_file(board.join(".editor.lock"));
+    }
+}
+
 fn board_only_ours(board: &std::path::Path, wrote: &[(std::path::PathBuf, Vec<u8>)]) -> bool {
     let mut present = Vec::new();
     snapshot_into(board, board, &mut present);
@@ -1476,19 +1533,15 @@ fn activation_matches_validate(
 ) -> Result<(), String> {
     let mut boards = vec![board.to_path_buf()];
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
-    if let Ok(cfg) = config::DaemonConfig::load(&daemon_path) {
-        for item in cfg
-            .projects
-            .iter()
-            .filter(|item| std::path::Path::new(&item.repo_path).is_dir())
-        {
-            boards.push(hboard::config_dir_of(item));
-            if item.config_dir.is_some() {
-                boards.push(std::path::PathBuf::from(&item.repo_path).join(".hboard"));
-            }
-        }
-        if daemon_path.is_dir() {
-            return Err(format!("{} is a directory", daemon_path.display()));
+    let cfg = config::DaemonConfig::load(&daemon_path)?;
+    for item in cfg
+        .projects
+        .iter()
+        .filter(|item| std::path::Path::new(&item.repo_path).is_dir())
+    {
+        boards.push(hboard::config_dir_of(item));
+        if item.config_dir.is_some() {
+            boards.push(std::path::PathBuf::from(&item.repo_path).join(".hboard"));
         }
     }
     let mut seen = std::collections::HashSet::new();

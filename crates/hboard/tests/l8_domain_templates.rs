@@ -7,6 +7,7 @@
 
 use hboard_core::store::{Record, Store as _};
 use hboard_sqlite::SqliteStore;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -461,7 +462,7 @@ fn init_domain_restores_the_tree_when_the_port_is_busy() {
     std::fs::write(project.join(".hboard/teams.yaml"), "teams: {}\n").unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let before = std::fs::read(project.join(".hboard/roles.yaml")).unwrap();
+    let before = tree(&project);
     let reply = Command::new(env!("CARGO_BIN_EXE_hboard"))
         .args(["init", "--domain", "product", "--port", &port.to_string()])
         .env("HOME", &home)
@@ -476,13 +477,44 @@ fn init_domain_restores_the_tree_when_the_port_is_busy() {
         "{}",
         text(&reply.stderr)
     );
-    assert_eq!(
-        std::fs::read(project.join(".hboard/roles.yaml")).unwrap(),
-        before
-    );
-    assert!(project.join(".hboard/keep").is_dir());
+    assert_eq!(tree(&project), before);
+    assert!(before
+        .iter()
+        .all(|(path, _)| !path.ends_with(".editor.lock")));
     assert!(!project.join(".hboard/domains.yaml").exists());
     assert!(!home.join(".hboard/daemon.yaml").exists());
+}
+
+fn tree(root: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    walk_tree(root, root, &mut found);
+    found.sort();
+    found
+}
+
+fn walk_tree(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let rel = path.strip_prefix(root).unwrap().display().to_string();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        let mode = meta.permissions().mode() & 0o777;
+        if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&path).unwrap();
+            found.push((rel, format!("link:{mode:o}:{}", target.display())));
+        } else if meta.is_dir() {
+            found.push((rel, format!("dir:{mode:o}")));
+            walk_tree(root, &path, found);
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            found.push((
+                rel,
+                format!("file:{mode:o}:{}", String::from_utf8_lossy(&bytes)),
+            ));
+        }
+    }
 }
 
 #[test]
@@ -592,6 +624,159 @@ fn activation_fails_when_another_configured_board_is_invalid() {
         text(&added.stderr).contains("E-CFG-016"),
         "{}",
         text(&added.stderr)
+    );
+    assert!(!project.join(".hboard/domains.yaml").exists());
+}
+
+#[test]
+fn refused_edits_leave_the_fresh_tree_unchanged() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let cases: &[(&str, &[&str])] = &[
+        ("unknown", &["init", "--domain", "nosuch"]),
+        ("param", &["init", "--domain", "code"]),
+        ("remove", &["domain", "remove", "product"]),
+        ("stage", &["init", "--domain", "product"]),
+        ("port", &["init", "--domain", "product", "--port"]),
+    ];
+    for (name, args) in cases {
+        let scratch = Scratch::new(name);
+        let home = scratch.project("home");
+        let project = scratch.project("project");
+        std::fs::write(project.join(".marker"), "keep\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("target", project.join(".link")).unwrap();
+        let mut args = args.to_vec();
+        if *name == "port" {
+            args.push(port.as_str());
+        }
+        if *name == "stage" {
+            std::fs::create_dir_all(project.join(".hboard")).unwrap();
+            std::fs::write(project.join(".hboard/skills"), "not a directory\n").unwrap();
+        }
+        if *name == "remove" {
+            std::fs::create_dir_all(home.join(".hboard")).unwrap();
+            std::fs::write(home.join(".hboard/daemon.yaml"), "listen: 127.0.0.1:9\n").unwrap();
+        }
+        let before = tree(&project);
+        let reply = Command::new(env!("CARGO_BIN_EXE_hboard"))
+            .args(&args)
+            .env("HOME", &home)
+            .env("HBOARD_URL", "http://127.0.0.1:1")
+            .env_remove("HBOARD_TOKEN")
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(!reply.status.success(), "{name}: {}", text(&reply.stdout));
+        assert_eq!(tree(&project), before, "{name}: {}", text(&reply.stderr));
+        assert!(
+            before
+                .iter()
+                .all(|(path, _)| !path.ends_with(".editor.lock")),
+            "{name}"
+        );
+        assert!(!home.join(".hboard/daemon.yaml").is_dir());
+    }
+}
+
+#[test]
+fn activation_rejects_an_invalid_repo_board_when_config_dir_is_valid() {
+    let scratch = Scratch::new("cfgdir");
+    let home = scratch.project("home");
+    let project = scratch.project("repo");
+    std::fs::create_dir_all(project.join(".hboard/workflows")).unwrap();
+    std::fs::write(
+        project.join(".hboard/workflows/bad.yaml"),
+        "name: bad\napplies_to: task\nflow:\n  - step: missing.role\n",
+    )
+    .unwrap();
+    std::fs::write(project.join(".hboard/roles.yaml"), "roles: {}\n").unwrap();
+    std::fs::create_dir_all(home.join(".hboard")).unwrap();
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:9\nprojects:\n  - name: demo\n    repo_path: {}\n    config_dir: nested\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            project.display(),
+            project.join("board.db").display()
+        ),
+    )
+    .unwrap();
+    let added = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args([
+            "domain",
+            "add",
+            "code",
+            "--all-roles",
+            "--param",
+            "check=cargo test",
+            "--project",
+            "demo",
+        ])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    let validation = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["validate"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(!added.status.success(), "{}", text(&added.stdout));
+    assert!(!validation.status.success(), "{}", text(&validation.stdout));
+    assert!(
+        text(&added.stderr).contains("E-CFG-016"),
+        "{}",
+        text(&added.stderr)
+    );
+    assert!(
+        text(&validation.stderr).contains("E-CFG-016"),
+        "{}",
+        text(&validation.stderr)
+    );
+    assert!(!project.join("nested/domains.yaml").exists());
+}
+
+#[test]
+fn activation_rejects_a_directory_daemon_yaml_like_validate() {
+    let scratch = Scratch::new("daemondir");
+    let home = scratch.project("home");
+    let project = scratch.project("project");
+    std::fs::create_dir_all(project.join(".hboard")).unwrap();
+    std::fs::write(project.join(".hboard/roles.yaml"), "roles: {}\n").unwrap();
+    std::fs::write(project.join(".hboard/teams.yaml"), "teams: {}\n").unwrap();
+    std::fs::create_dir_all(home.join(".hboard/daemon.yaml")).unwrap();
+    let added = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["domain", "add", "product", "--all-roles"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    let validation = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["validate"])
+        .env("HOME", &home)
+        .env("HBOARD_URL", "http://127.0.0.1:1")
+        .env_remove("HBOARD_TOKEN")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(!added.status.success(), "{}", text(&added.stdout));
+    assert!(!validation.status.success(), "{}", text(&validation.stdout));
+    assert!(
+        text(&added.stderr).contains("E-CFG-001"),
+        "{}",
+        text(&added.stderr)
+    );
+    assert!(
+        text(&validation.stderr).contains("E-CFG-001"),
+        "{}",
+        text(&validation.stderr)
     );
     assert!(!project.join(".hboard/domains.yaml").exists());
 }
