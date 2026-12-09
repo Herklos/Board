@@ -1098,12 +1098,6 @@ fn cmd_init(
     let url = hboard::up::resolve_url(None)?;
     stdout_println(format_args!("Open: {url}/app/"));
     stdout_println(format_args!("hboard enroll"));
-    if let (Some(port), true) = (port, daemon_exists) {
-        return Err(format!(
-            "daemon.yaml already exists, so --port {port} was not applied. To change the port, edit the listen line in ~/.hboard/daemon.yaml, then run hboard restart."
-        )
-        .into());
-    }
     Ok(())
 }
 
