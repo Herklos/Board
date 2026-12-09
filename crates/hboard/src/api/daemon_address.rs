@@ -29,6 +29,15 @@ fn address_writer(
     headers: &HeaderMap,
     peer: std::net::IpAddr,
 ) -> Result<(), Box<Response>> {
+    // Authorization is never a local owner on this route. A marked login
+    // session counts only in the hboard_ui cookie. An agent bearer is the
+    // same refusal, so this route does not answer wrong_credential.
+    if headers.get(axum::http::header::AUTHORIZATION).is_some() {
+        return Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            "local_owner_required",
+        )));
+    }
     match owner_auth(state, headers, peer) {
         Ok(Owner::FileSecret) => Ok(()),
         Ok(Owner::Device(id)) if peer.is_loopback() && local_login_session(state, &id) => Ok(()),

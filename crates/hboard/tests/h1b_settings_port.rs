@@ -184,16 +184,52 @@ async fn local_login_saves_the_port_and_other_callers_do_not() {
     let missing = patch(&daemon, None, &daemon.base, &json!({"port": port})).await;
     code(missing, 403, "local_owner_required").await;
 
-    let agent = client()
+    let session_token = session.strip_prefix("hboard_ui=").unwrap();
+    let as_bearer = client()
         .patch(format!("{}/v1/settings/address", daemon.base))
         .header("Origin", &daemon.base)
-        .header("Idempotency-Key", "h1b-agent")
-        .bearer_auth("not-a-device")
+        .header("Idempotency-Key", "h1b-login-bearer")
+        .bearer_auth(session_token)
         .json(&json!({"port": port}))
         .send()
         .await
         .unwrap();
-    code(agent, 403, "wrong_credential").await;
+    code(as_bearer, 403, "local_owner_required").await;
+    assert_eq!(std::fs::read_to_string(&daemon.config).unwrap(), original);
+
+    let created = std::process::Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args([
+            "token",
+            "create",
+            "--role",
+            "builder",
+            "--machine",
+            "m1",
+            "--project",
+            "default",
+        ])
+        .env("HOME", &root.0)
+        .env("HBOARD_URL", &daemon.base)
+        .env("RUST_LOG", "off")
+        .current_dir(root.0.join("project"))
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "token create failed");
+    let agent_token = String::from_utf8_lossy(&created.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("token: "))
+        .unwrap()
+        .to_owned();
+    let agent = client()
+        .patch(format!("{}/v1/settings/address", daemon.base))
+        .header("Origin", &daemon.base)
+        .header("Idempotency-Key", "h1b-agent")
+        .bearer_auth(agent_token)
+        .json(&json!({"port": port}))
+        .send()
+        .await
+        .unwrap();
+    code(agent, 403, "local_owner_required").await;
     assert_eq!(std::fs::read_to_string(&daemon.config).unwrap(), original);
 
     let saved = patch(
@@ -244,4 +280,25 @@ async fn paired_device_cannot_save_the_port() {
     code(response, 403, "local_owner_required").await;
     assert_eq!(std::fs::read_to_string(&daemon.config).unwrap(), original);
     let _ = daemon.child;
+}
+
+#[test]
+fn readme_does_not_backtick_a_bare_check_script() {
+    let readme =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/README.md"))
+            .unwrap();
+    for (index, part) in readme.split('`').enumerate() {
+        if index % 2 == 1 {
+            let path = Path::new(part);
+            let bare = path.components().count() == 1
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("ts"))
+                && path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(|stem| stem.starts_with("check-"));
+            assert!(!bare, "bare script name inside backticks: {part}");
+        }
+    }
 }
