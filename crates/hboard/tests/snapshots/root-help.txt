@@ -13,7 +13,8 @@ Commands:
   demo               Manage an isolated demo daemon
   mcp                Run the stdio MCP shim (started by a harness)
   hook               Answer a harness Stop or `SessionStart` hook on stdout
-  init               Create .hboard/ in the current repo with examples
+  domain             Activate or inspect domain templates for one project
+  init               Create a minimal .hboard/ and, with --domain, activate templates
   validate           Validate .hboard/ configuration
   token              Manage role tokens. When a daemon answers, these call its owner routes; otherwise they use the database directly (S3)
   enroll             one-command agent setup — create (or rotate) a role token through the running daemon, write the harness files and the grants file, and print the launch command for one shell

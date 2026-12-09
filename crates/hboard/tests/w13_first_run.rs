@@ -563,6 +563,13 @@ fn empty_roles_names_the_file() {
     assert_ok(&layout.run(&["init"]), "init");
     let roles = layout.project.join(".hboard/roles.yaml");
     std::fs::write(&roles, "roles: {}\n").unwrap();
+    let workflows = layout.project.join(".hboard/workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    std::fs::write(
+        workflows.join("coding-task.yaml"),
+        "name: coding-task\napplies_to: task\nflow:\n  - step: builder.implement\n",
+    )
+    .unwrap();
     let out = layout.run(&["validate"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     let stderr = text(&out.stderr);

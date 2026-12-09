@@ -1,0 +1,9 @@
+class: executor
+description: "Implements approved work and reports test evidence."
+skill: build
+tools: [read, write, shell]
+reads: [spec_row, task, vision, decision, persona, design, experience]
+writes: [task]
+worktree: true
+worktree_glob: ".hboard/worktrees/builder/**"
+check: "{{check}}"

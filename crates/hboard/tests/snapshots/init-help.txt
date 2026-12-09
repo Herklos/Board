@@ -1,7 +1,10 @@
-Create .hboard/ in the current repo with examples
+Create a minimal .hboard/ and, with --domain, activate templates
 
 Usage: init [OPTIONS]
 
 Options:
-      --port <PORT>  TCP port to save in daemon.yaml
-  -h, --help         Print help
+      --port <PORT>        TCP port to save in daemon.yaml
+      --domain <DOMAIN>    Template names to activate, comma-separated or repeated
+      --param <KEY=VALUE>  Template parameter, as key=value. Repeat for each parameter
+      --project <PROJECT>  Project name from daemon.yaml. Defaults to the current directory
+  -h, --help               Print help

@@ -1,0 +1,12 @@
+name: roadmap-change
+applies_to: roadmap_phase,epic,milestone,risk,idea
+flow:
+  - step: roadmapper.draft
+  - step: roadmapper.check
+    requires: [links_resolve, no_dependency_cycle, dates_ordered, epic_has_acceptance]
+  - step: challenger.review
+    on_reject: roadmapper.check
+    max_loops: 3
+    on_exhausted: human
+  - gate: human.approve
+    then: { status: approved }

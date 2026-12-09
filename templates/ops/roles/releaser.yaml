@@ -1,0 +1,8 @@
+class: manager
+title: Releaser
+description: "Assembles a release from finished work and runs the checklist."
+skill: plan
+tools: [read, spec]
+reads: [roadmap_phase, epic, release, milestone, task, decision]
+writes: [release]
+check: "hboard validate"

@@ -52,6 +52,16 @@ pub fn init_missing() -> Result<Vec<String>, Box<dyn std::error::Error>> {
     init_with_port(None).map(|(created, _)| created)
 }
 
+/// Initialize daemon.yaml without creating a project tree in the current directory.
+///
+/// # Errors
+/// Returns an error when the requested port is invalid or unavailable.
+pub fn init_daemon_only(
+    port: Option<u16>,
+) -> Result<(Vec<String>, bool), Box<dyn std::error::Error>> {
+    init_with_port_inner(port, false)
+}
+
 /// Initialize missing files with an optional fixed daemon port.
 /// Returns the files created and whether `daemon.yaml` already existed.
 ///
@@ -60,6 +70,13 @@ pub fn init_missing() -> Result<Vec<String>, Box<dyn std::error::Error>> {
 /// initialization fails.
 pub fn init_with_port(
     port: Option<u16>,
+) -> Result<(Vec<String>, bool), Box<dyn std::error::Error>> {
+    init_with_port_inner(port, true)
+}
+
+fn init_with_port_inner(
+    port: Option<u16>,
+    write_project: bool,
 ) -> Result<(Vec<String>, bool), Box<dyn std::error::Error>> {
     if port.is_some_and(|port| port < 1024) {
         return Err("daemon port must be in 1024..=65535".into());
@@ -73,8 +90,8 @@ pub fn init_with_port(
     };
     let mut created = vec![];
     let dir = hboard_dir();
-    if !dir.exists() {
-        write_examples(&dir)?;
+    if write_project && !dir.exists() {
+        crate::domain_templates::write_minimal(&dir)?;
         created.push(".hboard/".to_string());
     }
     if let Some(listener) = listener {

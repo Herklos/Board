@@ -1,0 +1,8 @@
+class: validator
+title: "Critic"
+description: "Checks product drafts independently of the strategist."
+skill: critique
+tools: [read, test]
+reads: [vision, decision, persona, design, experience]
+writes: []
+independent_of: strategist

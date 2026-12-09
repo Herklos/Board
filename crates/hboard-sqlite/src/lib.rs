@@ -417,6 +417,43 @@ fn run_migrations(
     Ok(backup)
 }
 
+/// Open record ids for one project and domain, without migrating or creating the file.
+///
+/// # Errors
+/// Returns a backend error when the file exists but cannot be read.
+pub fn read_open_domain_records(
+    path: &std::path::Path,
+    project: &str,
+    domain: &str,
+) -> Result<Vec<String>, StoreError> {
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(sql_err)?;
+    let sql = "SELECT r.id FROM records r
+        INNER JOIN record_domains d ON d.project = r.project AND d.record_id = r.id
+        WHERE r.project = ?1 AND d.domain = ?2
+        AND r.status NOT IN ('done','failed','withdrawn','approved','rejected','released','landed','superseded')
+        ORDER BY r.id";
+    // A database that was never migrated has no tables, so it holds no records. Any other
+    // failure to prepare the query is an error: answering "no open records" would let a
+    // removal proceed while records may exist.
+    let mut stmt = match conn.prepare(sql) {
+        Ok(stmt) => stmt,
+        Err(error) if error.to_string().contains("no such table") => return Ok(Vec::new()),
+        Err(error) => return Err(sql_err(error)),
+    };
+    let rows = stmt
+        .query_map(params![project, domain], |row| row.get::<_, String>(0))
+        .map_err(sql_err)?;
+    let mut ids = Vec::new();
+    for row in rows {
+        ids.push(row.map_err(sql_err)?);
+    }
+    Ok(ids)
+}
+
 impl SqliteStore {
     /// Open (and create if needed) a SQLite database at `path`.
     ///

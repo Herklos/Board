@@ -1,0 +1,11 @@
+name: product-change
+applies_to: product
+flow:
+  - step: strategist.draft
+    requires: [schema_valid, references_resolve, tokens_valid, contrast_ok, no_orphan_tokens]
+  - step: critic.review
+    on_reject: strategist.draft
+    max_loops: 3
+    on_exhausted: human
+  - gate: human.approve
+    then: { status: approved }

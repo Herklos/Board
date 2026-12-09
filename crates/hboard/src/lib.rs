@@ -5,6 +5,7 @@ pub mod app;
 pub mod cli;
 pub mod design_tokens;
 pub mod doctor;
+pub mod domain_templates;
 pub mod explain;
 pub mod export;
 pub mod first_run;
@@ -102,7 +103,8 @@ impl std::error::Error for ConfigError {}
 #[must_use]
 pub fn config_dir_of(project: &ProjectConfig) -> PathBuf {
     match &project.config_dir {
-        Some(d) => PathBuf::from(d),
+        Some(d) if std::path::Path::new(d).is_absolute() => PathBuf::from(d),
+        Some(d) => PathBuf::from(&project.repo_path).join(d),
         None => PathBuf::from(&project.repo_path).join(".hboard"),
     }
 }

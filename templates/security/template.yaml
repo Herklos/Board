@@ -1,0 +1,34 @@
+name: security
+domain:
+    title: Security
+    summary: Track risks and verify safeguards.
+    icon: shield
+    workflows: [coding-task, roadmap-change]
+    ready: The risk and the scope of the safeguard are recorded.
+    done: The safeguard has reproducible verification evidence.
+    skills: {manager: plan, executor: build, validator: verify}
+    grants: {tools: [read, write, test], reads: [risk, spec_row, task], writes: [roadmap_phase, epic, milestone, risk, idea, task]}
+    mcp: [hboard]
+teams:
+  implementation:
+    roles: [builder, reviewer]
+    workflows: [coding-task]
+  planning:
+    roles: [roadmapper, challenger]
+    workflows: [roadmap-change]
+roles:
+  - name: builder
+    description: "Implements approved work and reports test evidence."
+    recommended: true
+  - name: reviewer
+    description: "Independently checks the implementation and reproduces its evidence."
+    recommended: true
+  - name: roadmapper
+    description: "Drafts and revises phases, epics, milestones, risks and ideas."
+    recommended: true
+  - name: challenger
+    description: "Reviews project-management revisions against the frozen bar."
+    recommended: true
+parameters:
+  - name: check
+    description: Command the builder and reviewer run.

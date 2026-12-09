@@ -1,0 +1,6 @@
+List templates and whether this project has activated them
+
+Usage: list
+
+Options:
+  -h, --help  Print help

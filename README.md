@@ -28,7 +28,7 @@
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Herklos/Board/main/install.sh | bash
 cd your-repo
-hboard init
+hboard init --domain code --param check="cargo test"
 hboard up
 ```
 
@@ -89,10 +89,12 @@ hboard --version
 
 ```sh
 cd your-repo
-hboard init
+hboard init --domain code --param check="cargo test"
 hboard validate
 hboard up
 ```
+
+`hboard init --domain code` does not prompt. It fails unless `check` is passed with `--param check=COMMAND`, or the project has a `Cargo.toml`, `package.json`, `pyproject.toml`, or `go.mod` that supplies `cargo test`, `npm test`, `pytest`, or `go test ./...`.
 
 Open the URL `hboard up` prints (`/` redirects to `/app/`), or set `HBOARD_URL` to that address. `hboard init`, and `hboard up` when `~/.hboard/daemon.yaml` is missing, write a free loopback port into that file. Log in with `~/.hboard/ui-secret`.
 
@@ -184,7 +186,7 @@ hboard init
 hboard validate
 ```
 
-`hboard init` writes `.hboard/` from [`examples/hboard/`](examples/hboard/roles.yaml) (roles, teams, workflows, skills) and `~/.hboard/daemon.yaml`, without overwriting. `hboard validate` checks the project and the daemon configuration and exits non-zero on failure. Unknown keys in project files are rejected. Run it before a restart after an upgrade ([`docs/CONFIG_MIGRATION.md`](docs/CONFIG_MIGRATION.md)).
+`hboard init` writes a minimal `.hboard/` (no roles and no domain catalogue) and `~/.hboard/daemon.yaml`, without overwriting. `hboard init --domain code` activates the code template and its recommended roles in that project only. Add another template with `hboard domain add`. A project may activate one domain, several, or none. `hboard validate` checks the project and the daemon configuration and exits non-zero on failure. Unknown keys in project files are rejected. Run it before a restart after an upgrade ([`docs/CONFIG_MIGRATION.md`](docs/CONFIG_MIGRATION.md)). See [`docs/DOMAIN_TEMPLATES.md`](docs/DOMAIN_TEMPLATES.md).
 
 A change under `.hboard/` applies when the daemon restarts. Runs already in flight keep the workflow they started with.
 
@@ -335,7 +337,7 @@ hboard backup --project default --out before-upgrade.db
 | `~/.hboard/devices.db` | Paired devices |
 | `~/.hboard/env/<role>.env` | Mode 600 env for `hboard launch` |
 
-`hboard init` writes the [shipped roles](examples/hboard/roles.yaml). A planner in that shape:
+`hboard init --domain code` writes the code template's roles from the embedded catalogue (the same text as [`examples/hboard/roles.yaml`](examples/hboard/roles.yaml) for those roles). A planner in that shape:
 
 ```yaml
 roles:
@@ -502,7 +504,8 @@ crates/
   hboard-mcp/      stdio MCP shim and tool table (also a standalone binary)
   hboard/          hboard binary: CLI, grants, daemon, pairing, embedded app
 app/               web app, scripts, tests, app/docs/
-examples/hboard/   files hboard init copies
+examples/hboard/   example project used as the source of the domain templates
+templates/         domain templates embedded in the hboard binary
 docs/              architecture, conformance, decisions, gaps, backlog
 scripts/           verify, e2e, demo, release, install (fish and bash)
 packaging/         user service files

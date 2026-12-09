@@ -1,0 +1,7 @@
+class: manager
+description: "Drafts specifications and plans for implementation."
+skill: plan
+tools: [read, spec]
+reads: [spec_row, roadmap_phase, task, decision]
+writes: [spec_row, roadmap_phase, decision]
+check: "hboard validate"

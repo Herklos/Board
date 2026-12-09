@@ -2,7 +2,8 @@
 
 use hboard::api;
 use hboard::cli::{
-    Cli, Commands, DevicesAction, ExportAction, MirrorAction, TokenAction, TokensAction,
+    Cli, Commands, DevicesAction, DomainAction, ExportAction, MirrorAction, TokenAction,
+    TokensAction,
 };
 
 mod config_preflight;
@@ -167,9 +168,22 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
             let code = hboard::hook::run(action, &harness).await;
             std::process::exit(code);
         }
-        Commands::Init { port } => {
-            hboard::first_run::ensure_project_cwd();
-            cmd_init(port)?;
+        Commands::Domain { project, action } => {
+            if project.is_none() {
+                hboard::first_run::ensure_project_cwd();
+            }
+            cmd_domain(project.as_deref(), action)?;
+        }
+        Commands::Init {
+            port,
+            domain,
+            param,
+            project,
+        } => {
+            if project.is_none() {
+                hboard::first_run::ensure_project_cwd();
+            }
+            cmd_init(port, &domain, &param, project.as_deref())?;
         }
         Commands::Validate => {
             hboard::first_run::ensure_project_cwd();
@@ -521,6 +535,15 @@ fn hboard_dir() -> std::path::PathBuf {
     hboard::up::hboard_dir()
 }
 
+fn board_has_no_domain() -> bool {
+    let dir = hboard_dir();
+    if dir.join("domains.yaml").is_file() {
+        return false;
+    }
+    hboard_core::config::workflows::BoardConfig::load(&dir)
+        .is_ok_and(|cfg| cfg.roles.roles.is_empty())
+}
+
 fn home_dir() -> std::path::PathBuf {
     hboard::up::home_dir()
 }
@@ -533,6 +556,9 @@ fn home_dir() -> std::path::PathBuf {
 async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error::Error>> {
     let version = env!("CARGO_PKG_VERSION");
     hboard::up::init_missing()?;
+    if board_has_no_domain() {
+        eprintln!("no domain is activated; run hboard domain add");
+    }
     let home = home_dir();
     let cfg = hboard::up::load_probe_config(&home)?;
     config_preflight::check(&cfg, &daemon_projects(&cfg))?;
@@ -958,13 +984,102 @@ fn tail_file(path: &std::path::Path, n: usize) -> String {
     lines.get(from..).unwrap_or(&[]).join("\n")
 }
 
-fn cmd_init(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
-    // S2: the example tree is embedded in the binary (build.rs), so an
-    // installed hboard works with no source tree. Never overwrites.
-    let (created, daemon_exists) = hboard::up::init_with_port(port)?;
-    for created in created {
+fn cmd_init(
+    port: Option<u16>,
+    domains: &[String],
+    params: &[String],
+    project: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // The binary carries the template catalogue. A bare init writes a minimal
+    // project and never overwrites files that already exist. Named domains are
+    // checked before any project file is created, and a later failure restores
+    // the project tree from before this command.
+    let parsed = if domains.is_empty() {
+        std::collections::BTreeMap::new()
+    } else {
+        parse_params(params)?
+    };
+    let root = project_root(project)?;
+    let (board, library) = resolve_board(&root, project)?;
+    let (created, daemon_exists) = if !domains.is_empty() {
+        let lock = hboard::domain_templates::lock_for_restore(&root, &board)?;
+        let board = lock.board().to_path_buf();
+        let outcome = (|| {
+            for domain in domains {
+                hboard::domain_templates::preflight(
+                    &root,
+                    &board,
+                    library.as_deref(),
+                    &hboard::domain_templates::Activation {
+                        domain: domain.clone(),
+                        roles: hboard::domain_templates::RoleSelection::Recommended,
+                        params: parsed.clone(),
+                    },
+                )?;
+            }
+            let snapshot = snapshot_board(&board);
+            let requests: Vec<_> = domains
+                .iter()
+                .map(|domain| hboard::domain_templates::Activation {
+                    domain: domain.clone(),
+                    roles: hboard::domain_templates::RoleSelection::Recommended,
+                    params: parsed.clone(),
+                })
+                .collect();
+            let reports = hboard::domain_templates::activate_all_locked(
+                &lock,
+                &root,
+                library.as_deref(),
+                &requests,
+            )?;
+            let written = written_paths(&reports);
+            let (created, daemon_exists) = match hboard::up::init_daemon_only(port) {
+                Ok(created) => created,
+                Err(error) => {
+                    restore_board(&board, &snapshot, &written)?;
+                    return Err(error);
+                }
+            };
+            if let Err(error) = activation_matches_validate(&root, &board, library.as_deref()) {
+                restore_board(&board, &snapshot, &written)?;
+                if !daemon_exists {
+                    let _ = std::fs::remove_file(home_dir().join(".hboard/daemon.yaml"));
+                }
+                return Err(error.into());
+            }
+            for (domain, report) in domains.iter().zip(reports.iter()) {
+                print_activation(domain, report);
+            }
+            if lock.created_board() {
+                stdout_println(format_args!("Created {}", board.display()));
+            }
+            stdout_println(format_args!("restart required: hboard restart"));
+            Ok((created, daemon_exists))
+        })();
+        if outcome.is_ok() {
+            lock.disarm();
+        }
+        outcome?
+    } else if project.is_some() {
+        let created_board = !board.join("roles.yaml").is_file();
+        hboard::domain_templates::write_minimal_at(&root, &board)?;
+        if created_board {
+            stdout_println(format_args!("Created {}", board.display()));
+        }
+        hboard::up::init_daemon_only(port)?
+    } else {
+        hboard::up::init_with_port(port)?
+    };
+    if daemon_exists {
+        stdout_println(format_args!(
+            "daemon.yaml already exists, so --port was not applied. To change the port, edit the listen line in ~/.hboard/daemon.yaml, then run hboard restart."
+        ));
+    }
+    for created in &created {
         if created == ".hboard/" {
-            stdout_println(format_args!("Created .hboard/ from examples"));
+            stdout_println(format_args!(
+                "Created .hboard/ with no domain; run hboard domain add"
+            ));
         } else {
             stdout_println(format_args!("Created {created}"));
         }
@@ -982,26 +1097,615 @@ fn cmd_init(port: Option<u16>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = hboard_dir();
-    if !dir.try_exists()? {
-        return Err(".hboard/ not found; run hboard init".into());
+fn cmd_domain(
+    project: Option<&str>,
+    action: DomainAction,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = project_root(project)?;
+    match action {
+        DomainAction::List => {
+            let (board, library) = resolve_board(&root, project)?;
+            stdout_println(format_args!(
+                "{}",
+                hboard::domain_templates::list_text_at(&board, library.as_deref())?
+            ));
+        }
+        DomainAction::Add {
+            name,
+            roles,
+            all_roles,
+            no_roles,
+            param,
+        } => {
+            let (board, library) = resolve_board(&root, project)?;
+            let lock = hboard::domain_templates::lock_for_restore(&root, &board)?;
+            let board = lock.board().to_path_buf();
+            let selection = domain_role_selection(&name, roles, all_roles, no_roles);
+            let params = parse_params(&param);
+            let planned = match (selection, params) {
+                (Ok(selection), Ok(mut params)) => {
+                    if let Err(error) = fill_missing_params(&root, &name, &mut params) {
+                        Err(error)
+                    } else {
+                        Ok((selection, params))
+                    }
+                }
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            };
+            let (selection, params) = planned?;
+            let snapshot = snapshot_board(&board);
+            let report = hboard::domain_templates::activate_locked(
+                &lock,
+                &root,
+                library.as_deref(),
+                &hboard::domain_templates::Activation {
+                    domain: name.clone(),
+                    roles: selection,
+                    params,
+                },
+            )?;
+            if let Err(error) = activation_matches_validate(&root, &board, library.as_deref()) {
+                restore_board(&board, &snapshot, &report.written)?;
+                return Err(error.into());
+            }
+            lock.disarm();
+            print_activation(&name, &report);
+            stdout_println(format_args!("restart required: hboard restart"));
+        }
+        DomainAction::Remove { name } => {
+            let (board, _) = resolve_board(&root, project)?;
+            let lock = hboard::domain_templates::lock_for_restore(&root, &board)?;
+            let Some((db, project_name, count_only)) = project_db(&root, project)? else {
+                return Err("cannot read daemon.yaml".into());
+            };
+            let unused = hboard::domain_templates::remove_locked(
+                &lock,
+                &name,
+                &db,
+                &project_name,
+                count_only,
+            )?;
+            lock.disarm();
+            stdout_println(format_args!("removed domain {name}"));
+            if unused.is_empty() {
+                stdout_println(format_args!("no unused roles, skills, or workflows"));
+            } else {
+                stdout_println(format_args!("unused (kept): {}", unused.join(", ")));
+            }
+            stdout_println(format_args!("restart required: hboard restart"));
+        }
+    }
+    Ok(())
+}
+
+fn domain_role_selection(
+    domain: &str,
+    roles: Option<Vec<String>>,
+    all_roles: bool,
+    no_roles: bool,
+) -> Result<hboard::domain_templates::RoleSelection, Box<dyn std::error::Error>> {
+    let flags = [roles.is_some(), all_roles, no_roles]
+        .into_iter()
+        .filter(|on| *on)
+        .count();
+    if flags > 1 {
+        return Err("pass only one of --roles, --all-roles, or --no-roles".into());
+    }
+    if let Some(roles) = roles {
+        return Ok(hboard::domain_templates::RoleSelection::Named(roles));
+    }
+    if all_roles {
+        return Ok(hboard::domain_templates::RoleSelection::All);
+    }
+    if no_roles {
+        return Ok(hboard::domain_templates::RoleSelection::None);
+    }
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Err(
+            "non-interactive domain add requires --roles, --all-roles, or --no-roles".into(),
+        );
+    }
+    stdout_println(format_args!(
+        "{}",
+        hboard::domain_templates::role_prompt(domain)?
+    ));
+    let line = read_stdin_line()?;
+    Ok(hboard::domain_templates::selection_from_reply(
+        line.as_deref(),
+    )?)
+}
+
+fn fill_missing_params(
+    project: &std::path::Path,
+    domain: &str,
+    params: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let missing = hboard::domain_templates::missing_param_prompts(domain, params, project)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Ok(());
+    }
+    for (name, description, detected) in missing {
+        match &detected {
+            Some(value) => stdout_println(format_args!(
+                "parameter {name} ({description}); proposed {value}"
+            )),
+            None => stdout_println(format_args!("parameter {name} ({description})")),
+        }
+        let line = read_stdin_line()?.ok_or("confirmation required for parameter '{name}'")?;
+        let trimmed = line.trim();
+        let value = if trimmed.is_empty() {
+            detected.unwrap_or_default()
+        } else {
+            trimmed.to_owned()
+        };
+        if value.is_empty() {
+            return Err(format!("missing parameter '{name}'").into());
+        }
+        params.insert(name, value);
+    }
+    Ok(())
+}
+
+fn read_stdin_line() -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line)?;
+    if read == 0 {
+        return Ok(None);
+    }
+    Ok(Some(line))
+}
+
+fn parse_params(
+    params: &[String],
+) -> Result<std::collections::BTreeMap<String, String>, Box<dyn std::error::Error>> {
+    let mut map = std::collections::BTreeMap::new();
+    for item in params {
+        let Some((key, value)) = item.split_once('=') else {
+            return Err("--param must be key=value".into());
+        };
+        if key.is_empty() || value.is_empty() {
+            return Err("--param must be a non-empty key=value".into());
+        }
+        map.insert(key.to_owned(), value.to_owned());
+    }
+    Ok(map)
+}
+
+fn print_activation(domain: &str, report: &hboard::domain_templates::ActivationReport) {
+    stdout_println(format_args!("activated {domain}"));
+    for (workflow, reason) in &report.skipped {
+        stdout_println(format_args!("workflow not added: {workflow}: {reason}"));
+    }
+    for conflict in &report.conflicts {
+        stdout_println(format_args!("conflict: {conflict}"));
+    }
+}
+
+fn project_root(project: Option<&str>) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let Some(name) = project else {
+        return Ok(std::env::current_dir()?);
+    };
+    let daemon = home_dir().join(".hboard/daemon.yaml");
+    let cfg = config::DaemonConfig::load(&daemon)?;
+    let found = cfg
+        .projects
+        .iter()
+        .find(|item| item.name == name)
+        .ok_or_else(|| format!("no project '{name}' in {}", daemon.display()))?;
+    Ok(std::path::PathBuf::from(&found.repo_path))
+}
+
+fn relative_to(project: &std::path::Path, text: &str) -> String {
+    let prefix = project.display().to_string();
+    if let Some(rest) = text.strip_prefix(&prefix) {
+        return rest.trim_start_matches('/').to_string();
+    }
+    std::path::Path::new(text).file_name().map_or_else(
+        || text.to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+pub(crate) fn daemon_db_path(db: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(db);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        home_dir().join(".hboard").join(path)
+    }
+}
+
+type ProjectDatabase = (std::path::PathBuf, String, bool);
+
+fn project_db(
+    root: &std::path::Path,
+    project: Option<&str>,
+) -> Result<Option<ProjectDatabase>, Box<dyn std::error::Error>> {
+    let daemon = home_dir().join(".hboard/daemon.yaml");
+    if !daemon.is_file() {
+        return Err("cannot read daemon.yaml".into());
+    }
+    let cfg = config::DaemonConfig::load(&daemon)?;
+    if let Some(name) = project {
+        let found = cfg
+            .projects
+            .iter()
+            .find(|item| item.name == name)
+            .ok_or_else(|| format!("no project '{name}' in {}", daemon.display()))?;
+        let count_only = cfg.projects.is_empty();
+        return Ok(Some((
+            hboard::domain_templates::resolve_board_and_db(
+                std::path::Path::new(&found.repo_path),
+                found.config_dir.as_deref(),
+                &found.db_path,
+                &home_dir().join(".hboard"),
+            )?
+            .database,
+            found.name.clone(),
+            count_only,
+        )));
+    }
+    let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let count_only = cfg.projects.is_empty();
+    for item in &cfg.projects {
+        let repo = std::path::PathBuf::from(&item.repo_path);
+        let repo = repo.canonicalize().unwrap_or(repo);
+        if repo == root_canon {
+            return Ok(Some((
+                hboard::domain_templates::resolve_board_and_db(
+                    std::path::Path::new(&item.repo_path),
+                    item.config_dir.as_deref(),
+                    &item.db_path,
+                    &home_dir().join(".hboard"),
+                )?
+                .database,
+                item.name.clone(),
+                count_only,
+            )));
+        }
+    }
+    if cfg.projects.is_empty() {
+        return Ok(Some((
+            opened_database(&format!(
+                "{}/.hboard/default/board.db",
+                home_dir().display()
+            ))?,
+            "default".into(),
+            true,
+        )));
+    }
+    Err("this directory is not a project in daemon.yaml; pass --project".into())
+}
+
+fn opened_database(db: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::Path::new(db);
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    let resolved = daemon_db_path(db);
+    if let Ok(cwd) = std::env::current_dir() {
+        let local = cwd.join(path);
+        if local.is_file() && resolved.is_file() {
+            if std::fs::read(&local).ok() != std::fs::read(&resolved).ok() {
+                return Err(format!("database path '{db}' is ambiguous"));
+            }
+        } else if local.is_file() {
+            return Err(format!(
+                "database not found: {} (another file is at {})",
+                resolved.display(),
+                local.display()
+            ));
+        }
+    }
+    Ok(resolved)
+}
+
+fn resolve_board(
+    root: &std::path::Path,
+    project: Option<&str>,
+) -> Result<(std::path::PathBuf, Option<std::path::PathBuf>), Box<dyn std::error::Error>> {
+    let daemon = home_dir().join(".hboard/daemon.yaml");
+    let cfg = config::DaemonConfig::load(&daemon).ok();
+    let library = cfg.as_ref().and_then(|cfg| cfg.roles_library.clone());
+    if let Some(name) = project {
+        let found = cfg
+            .as_ref()
+            .and_then(|cfg| cfg.projects.iter().find(|item| item.name == name))
+            .ok_or_else(|| format!("no project '{name}' in {}", daemon.display()))?;
+        return Ok((
+            hboard::domain_templates::resolve_board_and_db(
+                std::path::Path::new(&found.repo_path),
+                found.config_dir.as_deref(),
+                &found.db_path,
+                &home_dir().join(".hboard"),
+            )?
+            .board,
+            library,
+        ));
+    }
+    if let Some(cfg) = &cfg {
+        let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        for item in &cfg.projects {
+            let repo = std::path::PathBuf::from(&item.repo_path);
+            let repo = repo.canonicalize().unwrap_or(repo);
+            if repo == root_canon {
+                return Ok((
+                    hboard::domain_templates::resolve_board_and_db(
+                        std::path::Path::new(&item.repo_path),
+                        item.config_dir.as_deref(),
+                        &item.db_path,
+                        &home_dir().join(".hboard"),
+                    )?
+                    .board,
+                    library,
+                ));
+            }
+        }
+    }
+    Ok((root.join(".hboard"), library))
+}
+
+enum Snap {
+    File(Vec<u8>),
+    Link(std::path::PathBuf),
+    Dir,
+}
+
+fn snapshot_board(board: &std::path::Path) -> Vec<(std::path::PathBuf, Snap)> {
+    let mut files = Vec::new();
+    snapshot_into(board, board, &mut files);
+    files
+}
+
+fn inside_board(board: &std::path::Path, path: &std::path::Path) -> bool {
+    path == board || path.starts_with(board)
+}
+
+fn snapshot_into(
+    board: &std::path::Path,
+    dir: &std::path::Path,
+    files: &mut Vec<(std::path::PathBuf, Snap)>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".editor.lock") {
+            continue;
+        }
+        if !inside_board(board, &path) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            if let Ok(target) = std::fs::read_link(&path) {
+                files.push((path, Snap::Link(target)));
+            }
+        } else if meta.is_dir() {
+            files.push((path.clone(), Snap::Dir));
+            snapshot_into(board, &path, files);
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            files.push((path, Snap::File(bytes)));
+        }
+    }
+}
+
+fn written_paths(
+    reports: &[hboard::domain_templates::ActivationReport],
+) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    reports
+        .iter()
+        .flat_map(|report| report.written.iter().cloned())
+        .collect()
+}
+
+fn restore_board(
+    board: &std::path::Path,
+    snapshot: &[(std::path::PathBuf, Snap)],
+    wrote: &[(std::path::PathBuf, Vec<u8>)],
+) -> Result<(), String> {
+    let mut problems: Vec<String> = Vec::new();
+    for (path, ours) in wrote {
+        if !inside_board(board, path) {
+            continue;
+        }
+        if !hboard::domain_templates::still_ours(path, ours) {
+            eprintln!("left peer bytes at {}", diagnostic_path(path));
+            continue;
+        }
+        if let Some((_, snap)) = snapshot.iter().find(|(saved, _)| saved == path) {
+            match snap {
+                Snap::Dir => {}
+                Snap::File(bytes) => {
+                    if let Err(error) =
+                        hboard::domain_templates::replace_regular(board, path, bytes)
+                    {
+                        problems.push(format!("{}: {error}", diagnostic_path(path)));
+                    }
+                }
+                Snap::Link(target) => {
+                    if !std::fs::symlink_metadata(path)
+                        .is_ok_and(|meta| meta.file_type().is_symlink())
+                    {
+                        let _ = std::fs::remove_file(path);
+                        #[cfg(unix)]
+                        {
+                            let _ = std::os::unix::fs::symlink(target, path);
+                        }
+                    }
+                }
+            }
+        } else if std::fs::symlink_metadata(path)
+            .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
+        {
+            if let Err(error) = hboard::domain_templates::remove_regular(board, path) {
+                problems.push(format!("{}: {error}", diagnostic_path(path)));
+            }
+        }
+    }
+    for (path, _) in wrote {
+        let mut cursor = path.parent();
+        while let Some(dir) = cursor {
+            if dir == board || snapshot.iter().any(|(saved, _)| saved == dir) {
+                break;
+            }
+            match std::fs::remove_dir(dir) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => break, // not empty: something else is in it
+            }
+            cursor = dir.parent();
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "rollback incomplete; check these files by hand: {}",
+            problems.join("; ")
+        ))
+    }
+}
+
+fn diagnostic_path(path: &std::path::Path) -> String {
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Ok(relative) = path.strip_prefix(&cwd) {
+            return relative.display().to_string();
+        }
+    }
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// The boards `hboard validate` and activation both check: the board being edited (or
+/// the current directory's) and each configured project's own board. One function, so
+/// the two cannot disagree. A project's default `.hboard` is never added when it
+/// names another board with `config_dir`, and a board that cannot be resolved is an
+/// error, never skipped.
+fn validation_boards(
+    current: Option<std::path::PathBuf>,
+    cfg: Option<&config::DaemonConfig>,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut boards: Vec<std::path::PathBuf> = current.into_iter().collect();
+    if let Some(cfg) = cfg {
+        for item in cfg
+            .projects
+            .iter()
+            .filter(|item| std::path::Path::new(&item.repo_path).is_dir())
+        {
+            let resolved = hboard::domain_templates::resolve_board_and_db(
+                std::path::Path::new(&item.repo_path),
+                item.config_dir.as_deref(),
+                &item.db_path,
+                &home_dir().join(".hboard"),
+            )
+            .map_err(|error| format!("project '{}': {error}", item.name))?;
+            boards.push(resolved.board);
+            if item.config_dir.is_some() {
+                // The repo's own `.hboard` is still what `hboard validate` finds from the
+                // project directory, so activation checks it too.
+                let default = hboard::domain_templates::resolve_board_and_db(
+                    std::path::Path::new(&item.repo_path),
+                    None,
+                    &item.db_path,
+                    &home_dir().join(".hboard"),
+                )
+                .map_err(|error| format!("project '{}': {error}", item.name))?;
+                boards.push(default.board);
+            }
+        }
+    }
+    Ok(boards)
+}
+
+fn activation_matches_validate(
+    project: &std::path::Path,
+    board: &std::path::Path,
+    library: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let daemon_path = home_dir().join(".hboard/daemon.yaml");
+    let cfg = config::DaemonConfig::load(&daemon_path)?;
+    let boards = validation_boards(Some(board.to_path_buf()), Some(&cfg))?;
+    let mut seen = std::collections::HashSet::new();
+    for dir in boards {
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        if !dir.try_exists().unwrap_or(false) {
+            continue;
+        }
+        let cfg = hboard_core::config::workflows::BoardConfig::load_with_library(&dir, library)?;
+        let problems = hboard_core::config::validator::validate(&cfg);
+        if !problems.is_empty() {
+            return Err(problems
+                .iter()
+                .map(|problem| {
+                    format!(
+                        "{}:{}: {}",
+                        relative_to(project, &problem.file),
+                        problem.line,
+                        problem.message
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
     }
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
+    {
+        let cfg = config::DaemonConfig::load(&daemon_path)?;
+        config_preflight::check(&cfg, &daemon_projects(&cfg))?;
+        let text = std::fs::read_to_string(&daemon_path).unwrap_or_default();
+        let routing = config::routing::validate_routing(
+            &daemon_path.display().to_string(),
+            &text,
+            &cfg,
+            &config::routing::AdapterCatalog::builtin(),
+        );
+        if !routing.is_empty() {
+            return Err(routing
+                .iter()
+                .map(|problem| format!("{}:{}: {}", problem.file, problem.line, problem.message))
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
+    }
+    Ok(())
+}
+
+fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
+    let daemon_path = home_dir().join(".hboard/daemon.yaml");
     let daemon = config::DaemonConfig::load(&daemon_path);
+    let daemon_err = match daemon.as_ref() {
+        Err(error) => Some(error.clone()),
+        Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg))
+            .err()
+            .map(|error| format!("{}: {error}", daemon_path.display())),
+    };
+    let dir = hboard_dir();
+    let configured = daemon.as_ref().is_ok_and(|cfg| !cfg.projects.is_empty());
+    if !dir.try_exists()? && !configured {
+        if let Some(error) = daemon_err
+            .as_ref()
+            .filter(|error| error.contains("E-CFG-081"))
+        {
+            return Err(error.clone().into());
+        }
+        return Err(".hboard/ not found; run hboard init".into());
+    }
     let library = daemon
         .as_ref()
         .ok()
         .and_then(|cfg| cfg.roles_library.as_deref());
-    let mut dirs = vec![dir];
-    if let Ok(cfg) = &daemon {
-        dirs.extend(
-            cfg.projects
-                .iter()
-                .filter(|project| std::path::Path::new(&project.repo_path).is_dir())
-                .map(hboard::config_dir_of),
-        );
-    }
+    let dirs = validation_boards(dir.try_exists()?.then_some(dir), daemon.as_ref().ok())?;
     let mut seen = std::collections::HashSet::new();
     let mut project_ok = true;
     for dir in dirs {
@@ -1010,13 +1714,6 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
             project_ok &= print_board_problems(&dir, library);
         }
     }
-    let daemon_err = match daemon.as_ref() {
-        // Loader diagnostics already name the file (and sometimes the line).
-        Err(error) => Some(error.clone()),
-        Ok(cfg) => config_preflight::check(cfg, &daemon_projects(cfg))
-            .err()
-            .map(|error| format!("{}: {error}", daemon_path.display())),
-    };
     let routing = daemon.as_ref().map_or_else(
         |_| Vec::new(),
         |cfg| {
@@ -1031,6 +1728,9 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
     );
     if project_ok && daemon_err.is_none() && routing.is_empty() {
         stdout_println(format_args!("OK"));
+        if board_has_no_domain() {
+            eprintln!("no domain is activated; run hboard domain add");
+        }
         stdout_println(format_args!(
             "Not checked here: address resolution and binding, database locks and SQLite startup, and runtime state."
         ));
@@ -2453,7 +3153,14 @@ async fn run_daemon(
     let mut stores: Vec<Arc<SqliteStore>> = vec![];
     let mut locks: Vec<std::fs::File> = vec![];
     for project_cfg in &projects {
-        if let Some(parent) = std::path::Path::new(&project_cfg.db_path).parent() {
+        let db_path = hboard::domain_templates::resolve_board_and_db(
+            std::path::Path::new(&project_cfg.repo_path),
+            project_cfg.config_dir.as_deref(),
+            &project_cfg.db_path,
+            &home_dir().join(".hboard"),
+        )?
+        .database;
+        if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 hboard::report::path_failure(
                     &parent.display().to_string(),
@@ -2462,7 +3169,7 @@ async fn run_daemon(
                 )
             })?;
         }
-        let lock_path = format!("{}.lock", project_cfg.db_path);
+        let lock_path = format!("{}.lock", db_path.display());
         let lock_file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -2481,11 +3188,14 @@ async fn run_daemon(
             let holder = holder.trim();
             eprintln!(
                 "database {} is locked by pid {} ({}); refusing to start a second daemon",
-                project_cfg.db_path, holder, lock_path
+                db_path.display(),
+                holder,
+                lock_path
             );
             std::process::exit(3);
         }
-        let store = match SqliteStore::open(&project_cfg.db_path) {
+        let db_string = db_path.to_string_lossy();
+        let store = match SqliteStore::open(&db_string) {
             Ok(store) => Arc::new(store),
             Err(error)
                 if projects.iter().any(|project| {

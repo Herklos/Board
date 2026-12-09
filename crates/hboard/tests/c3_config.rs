@@ -560,12 +560,20 @@ fn init_writes_block_roles_that_validate() {
             String::from_utf8_lossy(&output.stderr)
         );
     };
-    run("init");
-    let generated = std::fs::read_to_string(project.join(".hboard/roles.yaml")).unwrap();
-    assert_eq!(
-        generated,
-        include_str!("../../../examples/hboard/roles.yaml")
+    let output = Command::new(env!("CARGO_BIN_EXE_hboard"))
+        .args(["init", "--domain", "code", "--param", "check=cargo test"])
+        .env("HOME", &home)
+        .env_remove("HBOARD_TOKEN")
+        .env_remove("HBOARD_URL")
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "init --domain code: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
+    let generated = std::fs::read_to_string(project.join(".hboard/roles.yaml")).unwrap();
     assert!(generated.contains("\n  builder:\n    class: executor\n"));
     assert!(generated.lines().all(|line| line.len() <= 100));
     run("validate");

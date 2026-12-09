@@ -29,7 +29,7 @@ cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
 |---|---|
 | `hboard daemon` | Run the owner daemon (engine, sweeper, HTTP API, web UI) |
 | `hboard mcp` | The stdio MCP shim a harness starts (reads `HBOARD_TOKEN`) |
-| `hboard init` | Create `.hboard/` from examples and `~/.hboard/daemon.yaml` |
+| `hboard init` | Create a minimal `.hboard/` and `~/.hboard/daemon.yaml`. `--domain` activates a template |
 | `hboard validate` | Validate `.hboard/` configuration |
 | `hboard token create --role <r> --machine <m>` | Create a role token (printed once, stored hashed) |
 | `hboard token revoke --role <r> --machine <m>` | Revoke a token |
@@ -40,7 +40,7 @@ cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
 ## Wiring Claude Code
 
 ```fish
-hboard init
+hboard init --domain code --param check="cargo test"
 hboard mcp-config --harness claude-code > .mcp.json
 hboard grants builder --harness claude-code --out .hboard/grants/builder.claude.json
 set -x HBOARD_TOKEN (hboard token create --role builder --machine laptop)
@@ -48,7 +48,7 @@ claude --settings .hboard/grants/builder.claude.json
 ```
 
 ```bash
-hboard init
+hboard init --domain code --param check="cargo test"
 hboard mcp-config --harness claude-code > .mcp.json
 hboard grants builder --harness claude-code --out .hboard/grants/builder.claude.json
 export HBOARD_TOKEN=$(hboard token create --role builder --machine laptop)

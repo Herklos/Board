@@ -2530,3 +2530,30 @@ with no agent row and no device row keeps `wrong_credential`.
 A paired device, a missing session, and a foreign origin stay refused.
 The mark is not written to the device store. It disappears when the process stops, so a
 restart requires a new loopback login before the next port save.
+
+## DN-405 — Domain template writes harden only the last path component
+
+A domain activation or removal writes the target by creating a temporary file
+in the same directory, syncing it, and renaming it onto the last component.
+That component is opened with `O_NOFOLLOW`. A symlink that is already there
+is an error.
+
+A parent that is already a symlink is refused. A parent that becomes a
+symlink after the check, and a symlink placed on the target between the final
+check and the rename, stay known limits for 0.3.0. Those cases are not solved
+with `openat`. Rollback does not make a parent swap safe. Inside a project, every path component from the project directory through the
+board is checked with `symlink_metadata`, after a relative board path is joined to that project root. A board configured outside the
+project is trusted as written up to its deepest existing ancestor: only a
+link at the board, or a link below that ancestor, is refused. A swap after
+the check is a known limit. A new file is created mode `0666` and the kernel applies umask; a replacement uses `fchmod` to the previous mode before the descriptor is synced. An interruption after
+some files are renamed leaves those files; the domains file and the teams file
+are written last. There is no on-disk journal. An implicit `default` project with no configured projects reports only the count of open records on a refused removal, not their ids. An explicit project reports at most 20 ids. The open-record read is taken under the board lock after the temporary file is synced and before rename. A commit in that few-millisecond window can still be removed with the domain; that is accepted for a local owner. A SQL prepare failure on the open-record read is an error, except a missing table, which means no records.
+
+The editor lock file `.editor.lock` is removed with the board it created, and the lock is
+re-checked by inode after `flock`. A write or removal outside the board is refused, and a
+board spelled through an alias of the project root is still checked component by component.
+A failed directory sync after a rename restores the previous bytes and mode; a rollback that
+cannot undo a file says so and names it. Activation, `hboard validate` and startup choose
+their boards with one function. A relative `db_path` keeps using the file the previous
+release opened from the working directory when only that one exists, and is refused when
+both exist.

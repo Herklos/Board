@@ -1,0 +1,25 @@
+name: product
+domain:
+    title: Product
+    summary: Define and review the product experience.
+    icon: layers
+    workflows: [product-change]
+    ready: The problem and intended outcome are clear.
+    done: The approved document records the decision and evidence.
+    skills: {manager: strategize, executor: design, validator: critique}
+    grants: {tools: [read, write, test], reads: [vision, persona, design, experience, decision, goal, memory], writes: [vision, persona, design, experience, decision, goal, memory]}
+    mcp: [hboard]
+teams:
+  design:
+    roles: [strategist, designer, critic]
+    workflows: [product-change]
+roles:
+  - name: strategist
+    description: "Drafts vision, decisions, and personas."
+    recommended: true
+  - name: designer
+    description: "Drafts design tokens and experience documents."
+    recommended: true
+  - name: critic
+    description: "Checks product drafts independently of the strategist."
+    recommended: true

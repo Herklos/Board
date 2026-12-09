@@ -47,11 +47,28 @@ struct EnrollCtx<'a> {
     shell: hboard::first_run::Shell,
 }
 
-/// One command: token, harness files, grants file, and the caller's shell.
-///
-/// # Errors
-///
-/// Returns an error when config cannot be read or a file cannot be written.
+fn board_with_library(
+) -> Result<hboard_core::config::workflows::BoardConfig, Box<dyn std::error::Error>> {
+    let daemon = hboard::up::home_dir().join(".hboard/daemon.yaml");
+    let library = hboard_core::config::daemon::DaemonConfig::load(&daemon)
+        .ok()
+        .and_then(|cfg| cfg.roles_library);
+    hboard_core::config::workflows::BoardConfig::load_with_library(
+        &super::hboard_dir(),
+        library.as_deref(),
+    )
+    .map_err(Into::into)
+}
+
+fn project_has_no_roles() -> Result<bool, Box<dyn std::error::Error>> {
+    let board = board_with_library()?;
+    if board.roles.roles.is_empty() {
+        eprintln!("roles.yaml defines no roles; run hboard domain add");
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error::Error>> {
     if a.all && a.role.is_some() {
         eprintln!("pass a role or --all, not both");
@@ -89,21 +106,20 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
             return Ok(2);
         }
     };
+    if project_has_no_roles()? {
+        return Ok(2);
+    }
     let url = hboard::up::resolve_url(None)?;
     if !hboard::up::url_answers(&url) {
         super::exit_no_daemon(&url);
     }
-    let board = hboard_core::config::workflows::BoardConfig::load(&super::hboard_dir())?;
+    let board = board_with_library()?;
     let mut names: Vec<String> = if a.all {
         board.roles.roles.keys().cloned().collect()
     } else {
         vec![a.role.clone().unwrap_or_default()]
     };
     names.sort();
-    if names.is_empty() {
-        eprintln!("roles.yaml defines no roles");
-        return Ok(2);
-    }
     let roles_path = hboard::first_run::absolute_config_file(&super::hboard_dir(), "roles.yaml");
     for name in &names {
         if name != "runner" && !board.roles.roles.contains_key(name) {
