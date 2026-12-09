@@ -29,20 +29,20 @@ fn address_writer(
     headers: &HeaderMap,
     peer: std::net::IpAddr,
 ) -> Result<(), Box<Response>> {
-    // Authorization is never a local owner on this route. A marked login
-    // session counts only in the hboard_ui cookie. An agent bearer is the
-    // same refusal, so this route does not answer wrong_credential.
-    if headers.get(axum::http::header::AUTHORIZATION).is_some() {
-        return Err(Box::new(error(
-            StatusCode::FORBIDDEN,
-            "local_owner_required",
-        )));
-    }
+    // A marked login session counts only in the hboard_ui cookie. Authorization
+    // is resolved by the shared authenticator first: a bearer it rejects keeps
+    // that refusal (wrong_credential), and a bearer it accepts as a device
+    // still cannot write.
+    let from_authorization = headers.get(axum::http::header::AUTHORIZATION).is_some();
     match owner_auth(state, headers, peer) {
         Ok(Owner::FileSecret) => Ok(()),
-        Ok(Owner::Device(id)) if peer.is_loopback() && local_login_session(state, &id) => Ok(()),
+        Ok(Owner::Device(id))
+            if !from_authorization && peer.is_loopback() && local_login_session(state, &id) =>
+        {
+            Ok(())
+        }
         Err(response) if response.status() == StatusCode::FORBIDDEN => Err(response),
-        _ => Err(Box::new(error(
+        Ok(_) | Err(_) => Err(Box::new(error(
             StatusCode::FORBIDDEN,
             "local_owner_required",
         ))),

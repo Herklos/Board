@@ -229,7 +229,7 @@ async fn local_login_saves_the_port_and_other_callers_do_not() {
         .send()
         .await
         .unwrap();
-    code(agent, 403, "local_owner_required").await;
+    code(agent, 403, "wrong_credential").await;
     assert_eq!(std::fs::read_to_string(&daemon.config).unwrap(), original);
 
     let saved = patch(

@@ -72,8 +72,10 @@ of 1–128 bytes. Authenticate from loopback. The `hboard_ui` cookie may
 be the UI file secret, or the session minted by `POST /login` with that
 secret on loopback. That login session is the local owner until the
 daemon process stops, and only when the browser sends it as the
-`hboard_ui` cookie. The same token in `Authorization` is refused.
-A paired-device cookie, any `Authorization` header, and a login session
+`hboard_ui` cookie. The same token in `Authorization` is refused with
+`local_owner_required`. A bearer the shared authenticator rejects
+(an unknown token or an agent token) keeps that authenticator's
+`wrong_credential`. A paired-device cookie and a login session
 presented from somewhere other than loopback cannot change the listener.
 After a restart, sign in again on the daemon machine before saving a port.
 
@@ -100,8 +102,8 @@ daemon continues serving its current address until explicitly restarted.
 | HTTP status | Error code | Meaning |
 | --- | --- | --- |
 | 400 | `bad_idempotency_key` | Supply a nonblank key within the length limit. |
-| 403 | `local_owner_required` | Use the UI file secret, or the loopback login session in the `hboard_ui` cookie. Any `Authorization` header is this refusal. |
-| 403 | `source_not_allowed`, `device_expired`, `foreign_origin` | The peer, an expired device cookie, or the origin check rejected the request. |
+| 403 | `local_owner_required` | Use the UI file secret, or the loopback login session in the `hboard_ui` cookie. A bearer that is a valid device token is this refusal. |
+| 403 | `source_not_allowed`, `wrong_credential`, `device_expired`, `foreign_origin` | The peer, a bearer the shared authenticator rejects, an expired device cookie, or the origin check rejected the request. |
 | 409 | `idempotency_conflict` | The owner already used this key for a different body. |
 | 409 | `port_in_use` | Another listener occupies the requested address. |
 | 409 | `daemon_config_unavailable` | The daemon file is unavailable or cannot be edited in place. The error message identifies the file and the line to edit manually. |

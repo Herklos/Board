@@ -13,7 +13,19 @@ fi
 export HBOARD_BIN
 
 logs="$(mktemp -d)"
-trap 'rm -rf "$logs"' EXIT
+port_save_pid=""
+port_save_home=""
+cleanup_port_save() {
+    if [[ -n "${port_save_pid}" ]]; then
+        kill "$port_save_pid" 2>/dev/null || true
+        port_save_pid=""
+    fi
+    if [[ -n "${port_save_home}" ]]; then
+        rm -rf "$port_save_home"
+        port_save_home=""
+    fi
+}
+trap 'cleanup_port_save; rm -rf "$logs"' EXIT
 
 check_seed() {
     local mode="$1" label="$2" log="$logs/$2.log"
@@ -52,7 +64,10 @@ EOF
         "$HBOARD_BIN" daemon >"$log" 2>/dev/null &
     local pid=$!
     local rc=0
-    finish() { kill "$pid" 2>/dev/null || true; rm -rf "$home"; return "$rc"; }
+    port_save_pid=$pid
+    port_save_home=$home
+    trap 'cleanup_port_save; rm -rf "$logs"' EXIT
+    finish() { cleanup_port_save; return "$rc"; }
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         if grep -q '^listening on ' "$log" 2>/dev/null; then
             break
@@ -68,7 +83,7 @@ EOF
     fi
     secret="$(tr -d '\n' <"$home/.hboard/ui-secret")"
     cookie="$(
-        curl -sS -D - -o /dev/null \
+        curl -sS --max-time 10 -D - -o /dev/null \
             -H "Origin: http://$listen" \
             -H 'Content-Type: application/json' \
             --data "{\"secret\":\"$secret\"}" \
@@ -87,7 +102,7 @@ EOF
     fi
     port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
     status="$(
-        curl -sS -o "$logs/port-save.json" -w '%{http_code}' \
+        curl -sS --max-time 10 -o "$logs/port-save.json" -w '%{http_code}' \
             -X PATCH \
             -H "Origin: http://$listen" \
             -H "Cookie: $cookie" \
