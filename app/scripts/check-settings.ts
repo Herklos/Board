@@ -276,10 +276,11 @@ async function checkDaemonPort(world: { url: string; folder: string }, browser: 
   const ownerContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const owner = await ownerContext.newPage();
   try {
-    // POST /login mints a device cookie. The address endpoint accepts only the file secret.
-    await ownerContext.addCookies([{
-      name: 'hboard_ui', value: secret, url: world.url, httpOnly: true, sameSite: 'Strict',
-    }]);
+    const login = await ownerContext.request.post(world.url + '/login', {
+      data: { secret },
+      headers: { Origin: world.url },
+    });
+    assert.equal(login.status(), 200);
     if (name === 'solo-day') {
       const shots = '/tmp/l7b-port';
       await mkdir(shots, { recursive: true });

@@ -12,6 +12,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 - Reject role tag fields on submit after control characters are removed from the evidence text and from object keys, including a literal control byte, a JSON escape, and a retry of an already used key.
 - Refuse approval of a planning revision whose captured links reverse a published or pending `related_to`.
 - Give a plain task create the same idempotency fingerprint as any other task create, and still replay a grouped result stored with the 0.2.0 fingerprint.
+- Saving a daemon port from Settings works after the local login. The session created by that login on the daemon machine is accepted by `PATCH /v1/settings/address`. A paired device, an agent token, and a foreign origin are still refused. Sign in again after a restart before saving another port.
 
 ## [0.2.0] - 2026-12-08
 

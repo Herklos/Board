@@ -19,9 +19,59 @@ use hboard_sqlite::settings::PreparedAddressChange;
 use serde_json::{json, Value};
 
 use super::{
-    check_listen, foreign_origin, origin_ok, owner_auth, page_store_error, peer_allowed,
-    settings_request_key, source_not_allowed, ApiState, Owner,
+    check_listen, foreign_origin, local_login_session, origin_ok, owner_auth, page_store_error,
+    peer_allowed, settings_request_key, source_not_allowed, ApiState, Owner,
 };
+
+/// File-secret cookie, or a device session minted by loopback `/login`.
+fn address_writer(
+    state: &ApiState,
+    headers: &HeaderMap,
+    peer: std::net::IpAddr,
+) -> Result<(), Box<Response>> {
+    // A marked login session counts only in the hboard_ui cookie. A bearer
+    // that is a device token or an issued role token cannot write. A bearer
+    // the daemon does not know keeps wrong_credential.
+    let from_authorization = headers.get(axum::http::header::AUTHORIZATION).is_some();
+    match owner_auth(state, headers, peer) {
+        Ok(Owner::FileSecret) => Ok(()),
+        Ok(Owner::Device(id))
+            if !from_authorization && peer.is_loopback() && local_login_session(state, &id) =>
+        {
+            Ok(())
+        }
+        Err(response)
+            if response.status() == StatusCode::FORBIDDEN
+                && !(from_authorization && issued_role_bearer(state, headers)) =>
+        {
+            Err(response)
+        }
+        Ok(_) | Err(_) => Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            "local_owner_required",
+        ))),
+    }
+}
+
+fn issued_role_bearer(state: &ApiState, headers: &HeaderMap) -> bool {
+    let Some(raw) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let token = raw.strip_prefix("Bearer ").unwrap_or(raw);
+    if token.is_empty() {
+        return false;
+    }
+    let hash = crate::tokens::hash_token(token);
+    state.engines.iter().any(|engine| {
+        matches!(
+            hboard_core::store::Store::get_agent_by_token_hash(&*engine.store, &hash),
+            Ok(Some(_))
+        )
+    })
+}
 
 /// Saved listener, its URL, and the daemon config file name.
 #[must_use]
@@ -55,10 +105,8 @@ pub(super) async fn patch(
     if !peer_allowed(peer.ip()) {
         return source_not_allowed();
     }
-    match owner_auth(&state, &headers, peer.ip()) {
-        Ok(Owner::FileSecret) => {}
-        Err(response) if response.status() == StatusCode::FORBIDDEN => return *response,
-        _ => return error(StatusCode::FORBIDDEN, "local_owner_required"),
+    if let Err(response) = address_writer(&state, &headers, peer.ip()) {
+        return *response;
     }
     if !origin_ok(&state, &headers) {
         return foreign_origin();
