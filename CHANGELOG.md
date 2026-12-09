@@ -6,6 +6,7 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ### Changed
 
+- Domain activation resolves one canonical project root, keeps a single editor lock, and restores files when a directory sync fails after rename.
 - Move Domains next to Agents and Settings, and place the desktop domain filter below the project selector.
 - Keep the Settings tabs in place while switching sections or loading data, and move sign-out into the Account card.
 

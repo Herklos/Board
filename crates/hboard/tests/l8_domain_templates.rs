@@ -482,7 +482,10 @@ fn init_domain_restores_the_tree_when_the_port_is_busy() {
         "{}",
         text(&reply.stderr)
     );
-    assert_eq!(tree(&project), before);
+    let mut after = tree(&project);
+    assert!(after.iter().any(|(path, _)| path == ".hboard/.editor.lock"));
+    after.retain(|(path, _)| path != ".hboard/.editor.lock");
+    assert_eq!(after, before);
     assert!(before
         .iter()
         .all(|(path, _)| !path.ends_with(".editor.lock")));
@@ -673,7 +676,12 @@ fn refused_edits_leave_the_fresh_tree_unchanged() {
             .output()
             .unwrap();
         assert!(!reply.status.success(), "{name}: {}", text(&reply.stdout));
-        assert_eq!(tree(&project), before, "{name}: {}", text(&reply.stderr));
+        let mut after = tree(&project);
+        if before.iter().any(|(path, _)| path == ".hboard") {
+            assert!(after.iter().any(|(path, _)| path == ".hboard/.editor.lock"));
+            after.retain(|(path, _)| path != ".hboard/.editor.lock");
+        }
+        assert_eq!(after, before, "{name}: {}", text(&reply.stderr));
         assert!(
             before
                 .iter()

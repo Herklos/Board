@@ -1331,7 +1331,13 @@ fn project_db(
             .ok_or_else(|| format!("no project '{name}' in {}", daemon.display()))?;
         let count_only = cfg.projects.is_empty();
         return Ok(Some((
-            opened_database(&found.db_path)?,
+            hboard::domain_templates::resolve_board_and_db(
+                std::path::Path::new(&found.repo_path),
+                found.config_dir.as_deref(),
+                &found.db_path,
+                &home_dir().join(".hboard"),
+            )?
+            .database,
             found.name.clone(),
             count_only,
         )));
@@ -1343,7 +1349,13 @@ fn project_db(
         let repo = repo.canonicalize().unwrap_or(repo);
         if repo == root_canon {
             return Ok(Some((
-                opened_database(&item.db_path)?,
+                hboard::domain_templates::resolve_board_and_db(
+                    std::path::Path::new(&item.repo_path),
+                    item.config_dir.as_deref(),
+                    &item.db_path,
+                    &home_dir().join(".hboard"),
+                )?
+                .database,
                 item.name.clone(),
                 count_only,
             )));
@@ -1397,7 +1409,16 @@ fn resolve_board(
             .as_ref()
             .and_then(|cfg| cfg.projects.iter().find(|item| item.name == name))
             .ok_or_else(|| format!("no project '{name}' in {}", daemon.display()))?;
-        return Ok((located_board(root, found), library));
+        return Ok((
+            hboard::domain_templates::resolve_board_and_db(
+                std::path::Path::new(&found.repo_path),
+                found.config_dir.as_deref(),
+                &found.db_path,
+                &home_dir().join(".hboard"),
+            )?
+            .board,
+            library,
+        ));
     }
     if let Some(cfg) = &cfg {
         let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
@@ -1405,22 +1426,20 @@ fn resolve_board(
             let repo = std::path::PathBuf::from(&item.repo_path);
             let repo = repo.canonicalize().unwrap_or(repo);
             if repo == root_canon {
-                return Ok((located_board(root, item), library));
+                return Ok((
+                    hboard::domain_templates::resolve_board_and_db(
+                        std::path::Path::new(&item.repo_path),
+                        item.config_dir.as_deref(),
+                        &item.db_path,
+                        &home_dir().join(".hboard"),
+                    )?
+                    .board,
+                    library,
+                ));
             }
         }
     }
     Ok((root.join(".hboard"), library))
-}
-
-fn located_board(
-    root: &std::path::Path,
-    project: &config::daemon::ProjectConfig,
-) -> std::path::PathBuf {
-    match &project.config_dir {
-        Some(dir) if std::path::Path::new(dir).is_absolute() => std::path::PathBuf::from(dir),
-        Some(dir) => root.join(dir),
-        None => root.join(".hboard"),
-    }
 }
 
 enum Snap {
@@ -1557,9 +1576,21 @@ fn activation_matches_validate(
         .iter()
         .filter(|item| std::path::Path::new(&item.repo_path).is_dir())
     {
-        boards.push(hboard::config_dir_of(item));
+        let resolved = hboard::domain_templates::resolve_board_and_db(
+            std::path::Path::new(&item.repo_path),
+            item.config_dir.as_deref(),
+            &item.db_path,
+            &home_dir().join(".hboard"),
+        )?;
+        boards.push(resolved.board);
         if item.config_dir.is_some() {
-            boards.push(std::path::PathBuf::from(&item.repo_path).join(".hboard"));
+            let default = hboard::domain_templates::resolve_board_and_db(
+                std::path::Path::new(&item.repo_path),
+                None,
+                &item.db_path,
+                &home_dir().join(".hboard"),
+            )?;
+            boards.push(default.board);
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -1638,12 +1669,19 @@ fn cmd_validate() -> Result<(), Box<dyn std::error::Error>> {
         dirs.push(dir);
     }
     if let Ok(cfg) = &daemon {
-        dirs.extend(
-            cfg.projects
-                .iter()
-                .filter(|project| std::path::Path::new(&project.repo_path).is_dir())
-                .map(hboard::config_dir_of),
-        );
+        dirs.extend(cfg.projects.iter().filter_map(|project| {
+            if !std::path::Path::new(&project.repo_path).is_dir() {
+                return None;
+            }
+            hboard::domain_templates::resolve_board_and_db(
+                std::path::Path::new(&project.repo_path),
+                project.config_dir.as_deref(),
+                &project.db_path,
+                &home_dir().join(".hboard"),
+            )
+            .ok()
+            .map(|resolved| resolved.board)
+        }));
     }
     let mut seen = std::collections::HashSet::new();
     let mut project_ok = true;
@@ -3092,7 +3130,13 @@ async fn run_daemon(
     let mut stores: Vec<Arc<SqliteStore>> = vec![];
     let mut locks: Vec<std::fs::File> = vec![];
     for project_cfg in &projects {
-        let db_path = daemon_db_path(&project_cfg.db_path);
+        let db_path = hboard::domain_templates::resolve_board_and_db(
+            std::path::Path::new(&project_cfg.repo_path),
+            project_cfg.config_dir.as_deref(),
+            &project_cfg.db_path,
+            &home_dir().join(".hboard"),
+        )?
+        .database;
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 hboard::report::path_failure(

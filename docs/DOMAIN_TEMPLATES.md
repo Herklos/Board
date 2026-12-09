@@ -97,5 +97,12 @@ limit. A new file is created with mode `0666` so the kernel applies the
 process umask; a replaced file keeps its previous mode, set with `fchmod`
 before the file is synced and renamed. A crash during the edit can leave the
 files already renamed; catalog files are written after the workflows they
-name. There is no on-disk journal. Removing the implicit `default` project
-reports how many open records remain, not their ids.
+name. There is no on-disk journal. Removing the implicit `default` project,
+when no projects are configured, reports how many open records remain and not
+their ids. An explicit project reports at most 20 ids. The open-record read
+runs under the board lock, after the temporary file is synced and before the
+rename. A record that is committed in the few milliseconds between that read
+and the rename can still be removed with its domain. That window is accepted
+for a local owner. A SQL prepare failure inside the database helper is still
+returned as an empty list by that helper; the writer treats a returned error
+as a failed removal.
