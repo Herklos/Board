@@ -75,7 +75,7 @@ It does not delete roles, skills, or workflows. It lists the ones no remaining
 activated domain uses. It refuses while an open record belongs to the domain,
 and prints up to 20 record ids. The open-record read runs after the replacement
 is rendered and synced, and immediately before the rename that commits
-`domains.yaml`. A record that opens in that remaining instant can still be missed.
+the domains file. A record that opens in that remaining instant can still be missed.
 
 ## Known limits
 

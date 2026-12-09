@@ -2469,5 +2469,5 @@ board is checked with `symlink_metadata`, after a relative board path is joined 
 project is trusted as written up to its deepest existing ancestor: only a
 link at the board, or a link below that ancestor, is refused. A swap after
 the check is a known limit. A new file is created mode `0666` and the kernel applies umask; a replacement uses `fchmod` to the previous mode before the descriptor is synced. An interruption after
-some files are renamed leaves those files; `domains.yaml` and `teams.yaml`
+some files are renamed leaves those files; the domains file and the teams file
 are written last. There is no on-disk journal. An implicit `default` project with no configured projects reports only the count of open records on a refused removal, not their ids. An explicit project reports at most 20 ids. The open-record read is taken under the board lock after the temporary file is synced and before rename. A commit in that few-millisecond window can still be removed with the domain; that is accepted for a local owner. The database helper still turns a SQL prepare failure into an empty list; that behavior is outside this writer.
