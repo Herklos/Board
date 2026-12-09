@@ -7,7 +7,7 @@
 
 use hboard_core::store::{Record, Store as _};
 use hboard_sqlite::SqliteStore;
-use std::io::Write;
+use std::fmt::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;

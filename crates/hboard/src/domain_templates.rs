@@ -1794,25 +1794,7 @@ mod tests {
         let db = root.join("records.db");
         let store = hboard_sqlite::SqliteStore::open(db.to_str().unwrap()).unwrap();
         for n in 0..21 {
-            store
-                .create_record(&hboard_core::store::Record {
-                    id: format!("rec-{n:02}"),
-                    project: "proj".into(),
-                    kind: "task".into(),
-                    status: "open".into(),
-                    fields_json: r#"{"title":"t"}"#.into(),
-                    links_json: "[]".into(),
-                    team: None,
-                    workflow: None,
-                    run_id: None,
-                    frozen_digest: None,
-                    hold_json: None,
-                    version: 1,
-                    created_at: "2026-12-08T00:00:00Z".into(),
-                    updated_at: "2026-12-08T00:00:00Z".into(),
-                    domains: vec!["growth".into()],
-                })
-                .unwrap();
+            insert_open(&store, &format!("rec-{n:02}"));
         }
         let err = remove_domain(&project, "growth", &db, "proj").unwrap_err();
         assert!(err.contains("domain_in_use"), "{err}");
@@ -1828,25 +1810,7 @@ mod tests {
             let late = late.clone();
             move || {
                 let store = hboard_sqlite::SqliteStore::open(late.to_str().unwrap()).unwrap();
-                store
-                    .create_record(&hboard_core::store::Record {
-                        id: "rec-late".into(),
-                        project: "proj".into(),
-                        kind: "task".into(),
-                        status: "open".into(),
-                        fields_json: r#"{"title":"t"}"#.into(),
-                        links_json: "[]".into(),
-                        team: None,
-                        workflow: None,
-                        run_id: None,
-                        frozen_digest: None,
-                        hold_json: None,
-                        version: 1,
-                        created_at: "2026-12-08T00:00:00Z".into(),
-                        updated_at: "2026-12-08T00:00:00Z".into(),
-                        domains: vec!["growth".into()],
-                    })
-                    .unwrap();
+                insert_open(&store, "rec-late");
             }
         }));
         let err = remove_domain(&project, "growth", &late, "proj").unwrap_err();
@@ -1991,7 +1955,6 @@ mod tests {
         *AFTER_TEMP
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new({
-            let roles = roles.clone();
             let target = timed_board.join("elsewhere.yaml");
             move || {
                 std::fs::write(&target, "roles: {}\n").unwrap();
@@ -2015,6 +1978,28 @@ mod tests {
             temp_names(&timed_board)
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn insert_open(store: &hboard_sqlite::SqliteStore, id: &str) {
+        store
+            .create_record(&hboard_core::store::Record {
+                id: id.to_owned(),
+                project: "proj".into(),
+                kind: "task".into(),
+                status: "open".into(),
+                fields_json: r#"{"title":"t"}"#.into(),
+                links_json: "[]".into(),
+                team: None,
+                workflow: None,
+                run_id: None,
+                frozen_digest: None,
+                hold_json: None,
+                version: 1,
+                created_at: "2026-12-08T00:00:00Z".into(),
+                updated_at: "2026-12-08T00:00:00Z".into(),
+                domains: vec!["growth".into()],
+            })
+            .unwrap();
     }
 
     fn temp_names(dir: &Path) -> Vec<String> {

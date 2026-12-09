@@ -47,20 +47,21 @@ struct EnrollCtx<'a> {
     shell: hboard::first_run::Shell,
 }
 
-/// One command: token, harness files, grants file, and the caller's shell.
-///
-/// # Errors
-///
-/// Returns an error when config cannot be read or a file cannot be written.
-fn project_has_no_roles() -> Result<bool, Box<dyn std::error::Error>> {
+fn board_with_library(
+) -> Result<hboard_core::config::workflows::BoardConfig, Box<dyn std::error::Error>> {
     let daemon = hboard::up::home_dir().join(".hboard/daemon.yaml");
     let library = hboard_core::config::daemon::DaemonConfig::load(&daemon)
         .ok()
         .and_then(|cfg| cfg.roles_library);
-    let board = hboard_core::config::workflows::BoardConfig::load_with_library(
+    hboard_core::config::workflows::BoardConfig::load_with_library(
         &super::hboard_dir(),
         library.as_deref(),
-    )?;
+    )
+    .map_err(Into::into)
+}
+
+fn project_has_no_roles() -> Result<bool, Box<dyn std::error::Error>> {
+    let board = board_with_library()?;
     if board.roles.roles.is_empty() {
         eprintln!("roles.yaml defines no roles; run hboard domain add");
         return Ok(true);
@@ -112,14 +113,7 @@ pub(crate) async fn cmd_enroll(a: EnrollArgs) -> Result<i32, Box<dyn std::error:
     if !hboard::up::url_answers(&url) {
         super::exit_no_daemon(&url);
     }
-    let daemon = hboard::up::home_dir().join(".hboard/daemon.yaml");
-    let library = hboard_core::config::daemon::DaemonConfig::load(&daemon)
-        .ok()
-        .and_then(|cfg| cfg.roles_library);
-    let board = hboard_core::config::workflows::BoardConfig::load_with_library(
-        &super::hboard_dir(),
-        library.as_deref(),
-    )?;
+    let board = board_with_library()?;
     let mut names: Vec<String> = if a.all {
         board.roles.roles.keys().cloned().collect()
     } else {
