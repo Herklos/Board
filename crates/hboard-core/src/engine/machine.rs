@@ -4728,7 +4728,7 @@ impl Engine {
         let request = serde_json::json!([record_id, tags, links]);
         let request_hash = hex::encode(Sha256::digest(request.to_string().as_bytes()));
         self.run_tx(|store| {
-            if let Some(stored) = grouped_replay(store, key, Some(&request_hash))? {
+            if let Some(stored) = grouped_replay(store, key, Some(&request_hash), None)? {
                 return Ok(stored);
             }
             let mut record = store

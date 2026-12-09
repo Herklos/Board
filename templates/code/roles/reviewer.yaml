@@ -1,5 +1,5 @@
 class: validator
-description: "Re-runs the check in a clean checkout, reads the diff against each clause of the bar, and critiques spec rows before approval."
+description: "Re-runs the check in a clean checkout and critiques spec rows before approval."
 skill: verify
 tools: [read, test]
 reads: [spec_row, task, vision, decision, persona, design, experience]

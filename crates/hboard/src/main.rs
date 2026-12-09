@@ -1070,11 +1070,6 @@ fn cmd_init(
     } else {
         hboard::up::init_with_port(port)?
     };
-    if daemon_exists {
-        stdout_println(format_args!(
-            "daemon.yaml already exists, so --port was not applied. To change the port, edit the listen line in ~/.hboard/daemon.yaml, then run hboard restart."
-        ));
-    }
     for created in &created {
         if created == ".hboard/" {
             stdout_println(format_args!(

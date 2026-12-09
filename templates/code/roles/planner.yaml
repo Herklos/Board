@@ -1,5 +1,5 @@
 class: manager
-description: "Turns a request into one-line, testable spec rows and a short plan; never approves its own work."
+description: "Turns a request into testable spec rows and a short plan; never approves it."
 skill: plan
 tools: [read, spec]
 reads: [spec_row, roadmap_phase, task, decision]
