@@ -25,18 +25,28 @@ pub(super) fn check(
         check_directory(repo, false).map_err(|e| error("repo_path", &project.repo_path, e))?;
         let database = Path::new(&project.db_path);
         // Whether the path names a file does not depend on the directory it is opened from.
-        if database.file_name().is_none() || database.parent().is_none() {
-            return Err(error(
-                "db_path",
-                &project.db_path,
-                io::Error::other("expected a database file path"),
-            ));
+        if let Some(reason) = database_shape_problem(&project.db_path) {
+            return Err(error("db_path", &project.db_path, io::Error::other(reason)));
         }
         if from_daemon_dir || database.is_absolute() {
             check_database(database).map_err(|e| error("db_path", &project.db_path, e))?;
         }
     }
     Ok(())
+}
+
+/// A `db_path` that cannot name a database file from any directory: empty, a NUL, a trailing
+/// separator or a last component of `.` or `..`.
+fn database_shape_problem(raw: &str) -> Option<&'static str> {
+    let last = raw
+        .rsplit(['/', std::path::MAIN_SEPARATOR])
+        .next()
+        .unwrap_or("");
+    if raw.contains('\0') || matches!(last, "" | "." | "..") {
+        Some("expected a database file path")
+    } else {
+        None
+    }
 }
 
 fn check_directory(path: &Path, write: bool) -> io::Result<()> {

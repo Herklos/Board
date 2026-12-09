@@ -186,7 +186,10 @@ async fn cli_main() -> Result<(), Box<dyn std::error::Error>> {
             cmd_init(port, &domain, &param, project.as_deref())?;
         }
         Commands::Validate => {
-            hboard::first_run::ensure_project_cwd();
+            // With projects configured, validation never looks at the caller's directory.
+            if !daemon_has_projects() {
+                hboard::first_run::ensure_project_cwd();
+            }
             cmd_validate()?;
         }
         Commands::Token { action } => {
@@ -533,6 +536,12 @@ fn cmd_export(
 
 fn hboard_dir() -> std::path::PathBuf {
     hboard::up::hboard_dir()
+}
+
+/// True when `~/.hboard/daemon.yaml` loads and lists at least one project.
+fn daemon_has_projects() -> bool {
+    config::DaemonConfig::load(&home_dir().join(".hboard/daemon.yaml"))
+        .is_ok_and(|cfg| !cfg.projects.is_empty())
 }
 
 fn board_has_no_domain() -> bool {

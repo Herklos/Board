@@ -1035,3 +1035,78 @@ fn validate_rejects_an_empty_db_path_from_every_directory() {
     let validation = run_in(&home, &project, &["validate"]);
     assert!(!validation.status.success(), "{}", text(&validation.stdout));
 }
+
+#[test]
+fn validate_with_a_configured_project_ignores_a_daemon_looking_cwd() {
+    let scratch = Scratch::new("daemoncwd");
+    let home = scratch.project("home");
+    let project = scratch.project("project");
+    let other = scratch.project("other");
+    assert!(run_in(&home, &project, &["init"]).status.success());
+    std::fs::write(
+        home.join(".hboard/daemon.yaml"),
+        format!(
+            "listen: 127.0.0.1:9\nprojects:\n  - name: demo\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {}\n",
+            project.display(),
+            project.join("board.db").display()
+        ),
+    )
+    .unwrap();
+    // The dispatch guard would refuse a directory whose .hboard holds daemon files.
+    std::fs::create_dir_all(other.join(".hboard")).unwrap();
+    std::fs::write(other.join(".hboard/daemon.yaml"), "listen: 127.0.0.1:9\n").unwrap();
+    let validation = run_in(&home, &other, &["validate"]);
+    assert!(
+        validation.status.success(),
+        "{} {}",
+        text(&validation.stdout),
+        text(&validation.stderr)
+    );
+}
+
+#[test]
+fn a_db_path_that_cannot_name_a_file_is_refused_by_activation_and_validate() {
+    for bad in ["data/", "data/.", "data/..", "\"a\\u0000b\""] {
+        let scratch = Scratch::new("badshape");
+        let home = scratch.project("home");
+        let project = scratch.project("project");
+        std::fs::create_dir_all(project.join(".hboard")).unwrap();
+        std::fs::create_dir_all(home.join(".hboard")).unwrap();
+        let db = if bad.starts_with('"') {
+            bad.to_string()
+        } else {
+            format!("\"{bad}\"")
+        };
+        std::fs::write(
+            home.join(".hboard/daemon.yaml"),
+            format!(
+                "listen: 127.0.0.1:9\nprojects:\n  - name: demo\n    repo_path: {}\n    trunk: main\n    adapter: sqlite\n    db_path: {db}\n",
+                project.display()
+            ),
+        )
+        .unwrap();
+        let validation = run_in(&home, &project, &["validate"]);
+        assert!(
+            !validation.status.success(),
+            "{bad}: {}",
+            text(&validation.stdout)
+        );
+        let added = run_in(
+            &home,
+            &project,
+            &[
+                "domain",
+                "add",
+                "product",
+                "--all-roles",
+                "--project",
+                "demo",
+            ],
+        );
+        assert!(!added.status.success(), "{bad}: {}", text(&added.stdout));
+        assert!(
+            !project.join(".hboard/domains.yaml").exists(),
+            "{bad}: activation committed"
+        );
+    }
+}

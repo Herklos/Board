@@ -2559,12 +2559,16 @@ names it. A write that fails before its rename is not rolled back, so a file ano
 created meanwhile is left alone. Activation, `hboard validate` and startup choose a project's
 board with one function; a project that names `config_dir` is checked at that board only.
 Activation checks the board it edits and each configured project's board, never the caller's
-unused `.hboard`. With projects configured, `hboard validate` does not read the caller's `.hboard`, not even its
-existence, and does not print the no-domain warning from it; with none configured it validates the
-implicit default board in the caller's directory. A relative `db_path` is checked on the
-filesystem only by a command that is about to start a daemon from its own directory (`up`
-starting one, `daemon`, `daemon --check`); `validate`, activation, and `up` attaching to a running
-daemon check only that the path names a file.
+unused `.hboard`. With projects configured, `hboard validate` skips the check that refuses a directory standing in
+the daemon home, does not probe the caller's `.hboard`, and does not print the no-domain warning
+from it; it still reads `~/.hboard/daemon.yaml` and each project's own board. With none configured
+it validates the implicit default board in the caller's directory, after that check. A relative
+`db_path` is checked on the filesystem only by a command that is about to start a daemon from its
+own directory (`up` starting one, `daemon`, `daemon --check`). `validate`, activation, and `up`
+attaching to a running daemon check only the shape: the path is not empty, holds no NUL, and does
+not end in a separator, `.` or `..`. Whether the file exists, is a regular file, or is writable is
+not checked by them. `up` attaching still reads the `.lock` file beside the relative path from its
+own directory to display a pid.
 `hboard init --port` over an existing daemon.yaml is refused before anything is written.
 A relative `db_path` keeps its 0.2.1 meaning: it is opened from the working directory of
 whoever opens it. `hboard domain remove` therefore refuses a relative `db_path` and asks for an
