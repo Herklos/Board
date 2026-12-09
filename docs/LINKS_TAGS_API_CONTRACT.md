@@ -48,6 +48,10 @@ existing field:
 
 A reverse write for an existing `related_to` relation returns
 `duplicate_link`. The original relation is visible from both records.
+The check runs when the link is proposed and again when that proposal is
+approved. It sees published links and pending proposals on both records.
+A pending edit that drops a published link does not make the reverse
+publishable. The relation is stored once.
 
 ## Creating records inside `links`
 
@@ -65,7 +69,9 @@ A malformed element rejects the entire request and reports its zero-based index
 as `links[index]`. The resulting `depends_on` graph is checked for a cycle. More than 10 new records or more than 30 links returns `too_large`
 and writes nothing. The result includes `created`, the new ids in link order.
 The same `Idempotency-Key` and request return that result again. Reusing the
-key with different content returns `idempotency_conflict`. Grouped creation
+key with different content, or with the other create shape (a single record
+versus `links[].new`), returns `idempotency_conflict`. A result stored by an
+older version, with no request fingerprint, still replays. Grouped creation
 reserves the `grouped:` key prefix for internal calls.
 
 An owner may send fields and links when filing a `spec_row`, including

@@ -1332,6 +1332,25 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
         }),
     );
     add(
+        "file_record_observing",
+        std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
+        Box::new(|c| {
+            let domain = &c.engine.config.board.domains.default_domain;
+            c.engine.file_record_observing(
+                "task",
+                "coding-task",
+                "Keep drafts",
+                "Reopen offline",
+                &[],
+                "default#1",
+                &[],
+                "k",
+                Some(&serde_json::json!([domain])),
+                Some(&serde_json::json!([null, null])),
+            )
+        }),
+    );
+    add(
         "file_items",
         std::rc::Rc::<dyn for<'a> std::ops::Fn(&'a Ctx)>::clone(&no_prep),
         Box::new(|c| {

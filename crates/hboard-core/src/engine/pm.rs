@@ -495,10 +495,7 @@ pub fn reject_related_shape(
                 ))
             }
         };
-        if parse_links(&target_record.links_json).iter().any(|link| {
-            matches!(link, LinkItem::Typed { link_type, target }
-                if link_type == "related_to" && target == from_id)
-        }) {
+        if related_peer(store, &target_record, from_id)? {
             return Err(PmFailure::new(
                 "duplicate_link",
                 format!("'{target}' already has a related_to link to '{from_id}'."),
@@ -507,6 +504,51 @@ pub fn reject_related_shape(
         }
     }
     Ok(())
+}
+
+fn related_item(link: &LinkItem, from_id: &str) -> bool {
+    matches!(link, LinkItem::Typed { link_type, target }
+        if link_type == "related_to" && target == from_id)
+}
+
+fn links_name_peer(links_json: &str, from_id: &str) -> bool {
+    parse_links(links_json)
+        .iter()
+        .any(|link| related_item(link, from_id))
+}
+
+/// A reciprocal link counts on the published revision, the record as stored,
+/// and any proposal waiting on that record. A pending edit that drops the
+/// link does not hide the published one.
+fn related_peer(store: &dyn Store, peer: &Record, from_id: &str) -> Result<bool, PmFailure> {
+    if links_name_peer(&peer.links_json, from_id) {
+        return Ok(true);
+    }
+    let read = |error: StoreError| {
+        PmFailure::new("link_target_missing", error.to_string(), "Retry the write.")
+    };
+    if let Some(pointer) = store.document_pointer(&peer.id).map_err(read)? {
+        let revision = store
+            .read_approved_revision(&peer.id, &pointer.revision_id)
+            .map_err(read)?;
+        if links_name_peer(&revision.links.to_string(), from_id) {
+            return Ok(true);
+        }
+    }
+    for approval in store.list_pending_approvals(&peer.project).map_err(read)? {
+        let Ok(step) = store.get_step(&approval.step_id) else {
+            continue;
+        };
+        if step.record_id != peer.id {
+            continue;
+        }
+        if let Some(proposal) = store.staged_proposal(&approval.id).map_err(read)? {
+            if links_name_peer(&proposal.links.to_string(), from_id) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Count link elements and `new` records. Above the caps, nothing should be written.
