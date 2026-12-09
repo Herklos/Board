@@ -232,8 +232,15 @@ already used.
 | E-CLI-001 | The command stopped with an error that has no more specific code. The message is that error's text. |
 | E-CLI-003 | Status could not read the UI secret because the daemon has never been started. |
 | E-CLI-004 | A filesystem call failed. The line names the path. |
-| E-RUN-038 | The configured listen address is already in use. The daemon binds before it starts schedules or the sweeper. |
-| E-RUN-039 | The daemon could not bind its listen address for another reason. |
+| E-RUN-038 | The listen address is already in use, or a specific address refused connections and still could not be bound. The error reports once that the port is unavailable, likely reserved or blocked. Set another listen port in `~/.hboard/daemon.yaml`, then run `hboard up`. |
+| E-RUN-039 | The daemon could not bind its listen address. If binding port `0` reports that the address is in use, no free port could be allocated. Free some local connections or set a fixed listen port. |
+
+A daemon that encounters a held database lock exits with code 3.
+Background `hboard up` reports a held database lock at once only when the recorded holder PID is not running. When the holder is running or its PID record is still empty or unreadable, it waits up to 10 s to attach to that daemon. Only that attach path may use the shared log and `daemon.addr` in place of a start file, as before.
+`hboard up` and `hboard restart` read startup output from a per-spawn file and fall back to new log output when printing startup failures.
+There is no drain retry: the daemon does not wait for an old daemon to finish shutting down. `hboard up` right after `hboard stop` may need a rerun.
+
+`hboard init` prefers ports 20000 to 32000, below the usual ephemeral ranges, and falls back to an OS-assigned port after 64 attempts.
 
 ## Record links and tags
 

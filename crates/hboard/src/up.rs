@@ -115,7 +115,8 @@ fn init_with_port_inner(
     Ok((created, daemon_exists))
 }
 
-/// Bind `127.0.0.1:port`, or an ephemeral port when `port` is absent.
+/// Bind `127.0.0.1:port`. Without a requested port, prefer 20000 to 32000
+/// (below the usual ephemeral ranges), then fall back to an OS-assigned port after 64 tries.
 ///
 /// # Errors
 /// Returns an error when the requested port is outside 1024..=65535 or cannot be bound.
@@ -127,9 +128,26 @@ fn reserve_listen_port(
         Some(port) => std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|error| {
             format!("cannot reserve daemon port {port} on 127.0.0.1: {error}").into()
         }),
-        None => Ok(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?),
+        None => {
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.subsec_nanos())
+                ^ std::process::id();
+            for step in 0..64 {
+                let span = u32::from(FIXED_PORTS.end() - FIXED_PORTS.start()) + 1;
+                let offset = seed.wrapping_add(step * 7919) % span;
+                let port = FIXED_PORTS.start() + u16::try_from(offset).unwrap_or(0);
+                if let Ok(listener) = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+                    return Ok(listener);
+                }
+            }
+            Ok(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)
+        }
     }
 }
+
+/// Ports `hboard init` picks from when none is requested.
+const FIXED_PORTS: std::ops::RangeInclusive<u16> = 20000..=32000;
 
 /// Returns the path of the `daemon.addr` discovery file under `home`.
 #[must_use]
@@ -345,4 +363,14 @@ pub fn configured_url(cfg: &DaemonConfig) -> String {
         eprintln!("no daemon URL override: using the default {}", cfg.listen);
     }
     format!("http://{}", cfg.listen)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_port_is_outside_the_ephemeral_ranges() {
+        let listener = super::reserve_listen_port(None).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(super::FIXED_PORTS.contains(&port), "{port}");
+    }
 }

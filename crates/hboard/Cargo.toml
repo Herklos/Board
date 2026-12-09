@@ -52,3 +52,4 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 # H1/H4: the shared invariant checker lives behind hboard-core's testing feature.
 hboard-core = { path = "../hboard-core", features = ["testing"] }
 hboard-sqlite = { path = "../hboard-sqlite", features = ["testing"] }
+rustix = { version = "1.1.6", features = ["net"] }

@@ -21,6 +21,7 @@ use engine::lease::LeaseConfig;
 use hboard_core::store::Store;
 use hboard_sqlite::SqliteStore;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Missing object fields read as null, the same value `Value`'s index operator yields.
 const JSON_NULL: serde_json::Value = serde_json::Value::Null;
@@ -579,9 +580,10 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
             tokio::spawn(
                 async move { run_daemon(false, Some(tx)).await.map_err(|e| e.to_string()) },
             );
-        let addr = rx
-            .await
-            .map_err(|_err| "daemon exited before listening".to_string())?;
+        let Ok(addr) = rx.await else {
+            task.await.map_err(|e| e.to_string())??;
+            return Err("daemon exited before listening".into());
+        };
         let url = format!("http://{addr}");
         print_up_display(&UpView {
             url: &url,
@@ -655,7 +657,7 @@ async fn cmd_up(foreground: bool, json: bool) -> Result<i32, Box<dyn std::error:
             );
             return Ok(3);
         }
-        Err(e) if e.is_connect() => {} // connection refused: start below
+        Err(e) if e.is_connect() => {}
         Err(e) => {
             eprintln!("could not probe {url}: {e}; starting nothing");
             return Ok(3);
@@ -699,6 +701,52 @@ enum Started {
     Failed(i32),
 }
 
+struct StartFile(std::path::PathBuf);
+
+impl Drop for StartFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn with_start_file(
+    action: impl FnOnce(std::fs::File) -> std::io::Result<()>,
+) -> Result<(), String> {
+    if let Some(path) = std::env::var_os("HBOARD_START_FILE") {
+        let path = std::path::Path::new(&path);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(action)
+            .map_err(|error| {
+                hboard::report::path_failure(
+                    &path.display().to_string(),
+                    &error,
+                    "check the path and permissions",
+                )
+            })?;
+    }
+    Ok(())
+}
+
+fn note_start(text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    with_start_file(|mut file| writeln!(file, "{text}"))
+}
+
+fn note_start_error(text: &str) {
+    let _ = note_start(text);
+}
+
+fn start_record(bytes: &[u8]) -> Option<String> {
+    let addr = std::str::from_utf8(bytes)
+        .ok()?
+        .strip_suffix('\n')?
+        .strip_prefix("listening on ")?;
+    addr.parse::<std::net::SocketAddr>().ok()?;
+    Some(addr.to_owned())
+}
+
 /// Start `hboard daemon` the way `up` does: own process group, log mode 600.
 async fn start_background(home: &std::path::Path) -> Result<Started, Box<dyn std::error::Error>> {
     let log_path = home.join(".hboard/daemon.log");
@@ -717,10 +765,36 @@ async fn start_background(home: &std::path::Path) -> Result<Started, Box<dyn std
         .append(true)
         .open(&log_path)?;
     let log_len = std::fs::metadata(&log_path).map_or(0, |m| m.len());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let path = home.join(format!(
+        ".hboard/daemon.start.{}.{nanos}",
+        std::process::id()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(&path)?;
+    let start_file = StartFile(path);
+    let output = || {
+        std::fs::read_to_string(&start_file.0)
+            .ok()
+            .filter(|text| text.ends_with('\n'))
+            .map_or_else(
+                || new_log_lines(&log_path, log_len, 20),
+                |text| text.trim().to_owned(),
+            )
+    };
     let log_err = log_file.try_clone()?;
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
     cmd.arg("daemon")
         .env("HOME", home)
+        .env("HBOARD_START_FILE", &start_file.0)
         .current_dir(std::env::current_dir()?)
         .stdout(std::process::Stdio::from(log_file))
         .stderr(std::process::Stdio::from(log_err));
@@ -730,37 +804,36 @@ async fn start_background(home: &std::path::Path) -> Result<Started, Box<dyn std
         cmd.process_group(0); // Ctrl-C in the terminal must not stop the daemon
     }
     let mut child = cmd.spawn()?;
-    // 4. Poll the log every 50 ms, up to 10 s, for a new "listening on" line.
     let start = std::time::Instant::now();
     let addr = loop {
         if let Some(st) = child.try_wait()? {
             // The child lost the database lock after this process had already
             // spawned it. The winner may still be starting; attach to it
             // instead of reporting that child's exit as a failed `up`.
-            if st.code() == Some(3) {
+            if st.code() == Some(3) && lock_owner_maybe_alive(home) {
                 if let Some(attached) = wait_for_database_owner(home, &log_path, log_len).await {
                     return Ok(attached);
                 }
             }
             eprintln!(
-                "daemon exited with {:?} before listening; last log lines:\n{}",
+                "daemon exited with {:?} before listening; its output:\n{}",
                 st.code(),
-                tail_file(&log_path, 20)
+                output()
             );
             return Ok(Started::Failed(1));
         }
-        if let Some(a) = std::fs::read(&log_path)
+        if let Some(a) = std::fs::read(&start_file.0)
             .ok()
-            .and_then(|bytes| scan_new_listening(&bytes, log_len))
+            .and_then(|bytes| start_record(&bytes))
         {
             break a;
         }
-        if start.elapsed() > std::time::Duration::from_secs(10) {
+        if start.elapsed() > Duration::from_secs(10) {
             let _ = child.kill();
             let _ = child.wait();
             eprintln!(
-                "daemon did not print 'listening on' within 10 s; last log lines:\n{}",
-                tail_file(&log_path, 20)
+                "daemon did not print 'listening on' within 10 s; its output:\n{}",
+                output()
             );
             return Ok(Started::Failed(1));
         }
@@ -928,19 +1001,34 @@ fn bound_from_addr_file(home: &std::path::Path) -> Option<String> {
     }
 }
 
-/// The pid of the daemon holding the first project's database lock, if any.
-fn lock_pid(home: &std::path::Path) -> Option<u32> {
+fn database_lock_path(home: &std::path::Path) -> Option<String> {
     let cfg = config::DaemonConfig::load(&home.join(".hboard/daemon.yaml")).ok()?;
     let projects = daemon_projects(&cfg);
     let p = projects.first()?;
-    let lock = format!("{}.lock", p.db_path);
-    std::fs::read_to_string(lock)
+    Some(format!("{}.lock", p.db_path))
+}
+
+/// The pid of the daemon holding the first project's database lock, if any.
+fn lock_pid(home: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(database_lock_path(home)?)
         .ok()?
         .lines()
         .next()?
         .trim()
         .parse()
         .ok()
+}
+
+fn lock_owner_maybe_alive(home: &std::path::Path) -> bool {
+    database_lock_path(home)
+        .and_then(|path| std::fs::read(path).ok())
+        .is_some_and(|bytes| {
+            String::from_utf8_lossy(&bytes)
+                .lines()
+                .next()
+                .and_then(|line| line.trim().parse().ok())
+                .is_none_or(hboard::first_run::pid_alive)
+        })
 }
 
 /// The last valid readiness address whose marker starts at or after `from`.
@@ -988,12 +1076,19 @@ fn scan_new_listening(bytes: &[u8], from: u64) -> Option<String> {
     last
 }
 
-fn tail_file(path: &std::path::Path, n: usize) -> String {
+/// The last `n` lines the daemon wrote after offset `from`, so earlier
+/// attempts in the append-only log are not replayed.
+fn new_log_lines(path: &std::path::Path, from: u64, n: usize) -> String {
     let bytes = std::fs::read(path).unwrap_or_default();
-    let text = String::from_utf8_lossy(&bytes);
+    let tail = usize::try_from(from)
+        .ok()
+        .and_then(|start| bytes.get(start..));
+    let text = String::from_utf8_lossy(tail.unwrap_or(&bytes));
     let lines: Vec<&str> = text.lines().collect();
-    let from = lines.len().saturating_sub(n);
-    lines.get(from..).unwrap_or(&[]).join("\n")
+    lines
+        .get(lines.len().saturating_sub(n)..)
+        .unwrap_or(&[])
+        .join("\n")
 }
 
 fn port_not_applied(port: u16) -> String {
@@ -3086,6 +3181,52 @@ fn sweep_project_content(store: &SqliteStore, now: i64) {
     }
 }
 
+async fn bind_listener(
+    listen: &str,
+) -> Result<tokio::net::TcpListener, Box<dyn std::error::Error>> {
+    bind_with(listen, || tokio::net::TcpListener::bind(listen)).await
+}
+
+async fn bind_with<T, F, Fut>(listen: &str, bind: F) -> Result<T, Box<dyn std::error::Error>>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<T>>,
+{
+    use std::io::ErrorKind::AddrInUse;
+
+    let error = match bind().await {
+        Ok(listener) => return Ok(listener),
+        Err(error) => error,
+    };
+    if error.kind() != AddrInUse || hboard::report::is_port_zero(listen) {
+        return Err(hboard::report::listen_failure(listen, &error).into());
+    }
+    let error = match bind().await {
+        Ok(listener) => return Ok(listener),
+        Err(error) => error,
+    };
+    if error.kind() == AddrInUse
+        && probe_listener(listen, Duration::from_millis(500)).await == Some(false)
+    {
+        return Err(hboard::report::listen_unavailable(listen).into());
+    }
+    Err(hboard::report::listen_failure(listen, &error).into())
+}
+
+fn probe_target(listen: &str) -> Option<std::net::SocketAddr> {
+    let addr = listen.parse::<std::net::SocketAddr>().ok()?;
+    (!addr.ip().to_canonical().is_unspecified()).then_some(addr)
+}
+
+async fn probe_listener(listen: &str, limit: Duration) -> Option<bool> {
+    let addr = probe_target(listen)?;
+    match tokio::time::timeout(limit, tokio::net::TcpStream::connect(addr)).await {
+        Ok(Ok(_)) => Some(true),
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => Some(false),
+        _ => None,
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "startup, the sweeper, and shutdown share the daemon's process state"
@@ -3149,10 +3290,10 @@ async fn run_daemon(
         stdout_println(format_args!("ok"));
         return Ok(());
     }
-    let listener = match tokio::net::TcpListener::bind(&cfg.listen).await {
-        Ok(listener) => listener,
-        Err(error) => return Err(hboard::report::listen_failure(&cfg.listen, &error).into()),
-    };
+    with_start_file(|_| Ok(()))?;
+    let listener = bind_listener(&cfg.listen)
+        .await
+        .inspect_err(|error| note_start_error(&error.to_string()))?;
     let clock = real_clock();
     // C8: one store + one engine per project. H3: one lock file per database,
     // held for the daemon's lifetime; a second daemon on the same database
@@ -3193,12 +3334,14 @@ async fn run_daemon(
         } else {
             let holder = std::fs::read_to_string(&lock_path).unwrap_or_default();
             let holder = holder.trim();
-            eprintln!(
+            let message = format!(
                 "database {} is locked by pid {} ({}); refusing to start a second daemon",
                 db_path.display(),
                 holder,
                 lock_path
             );
+            note_start_error(&message);
+            eprintln!("{message}");
             std::process::exit(3);
         }
         let db_string = db_path.to_string_lossy();
@@ -3467,10 +3610,10 @@ async fn run_daemon(
     if let Some(tx) = announce {
         let _ = tx.send(addr.to_string());
     } else {
-        // First stdout line for daemon mode, also read by background up.
         use std::io::Write as _;
         stdout_println(format_args!("listening on {addr}"));
         std::io::stdout().flush()?;
+        note_start(&format!("listening on {addr}"))?;
     }
     hlog!(
         Info,
@@ -3571,6 +3714,87 @@ fn load_or_create_ui_secret() -> Result<String, Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod readiness_tests {
     use super::scan_new_listening;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn new_log_lines_returns_the_tail_when_the_log_is_shorter_than_the_offset() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("hboard-short-log-{}-{nanos}", std::process::id()));
+        std::fs::write(&path, "first\nsecond\nthird\n").unwrap();
+        let lines = super::new_log_lines(&path, 100, 2);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(lines, "second\nthird");
+    }
+
+    fn bind_script(listen: &'static str, script: Vec<std::io::Result<u8>>) -> Result<u8, String> {
+        let script = std::sync::Mutex::new(script.into_iter());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(super::bind_with(listen, || {
+                let next = script.lock().unwrap().next().unwrap();
+                async move { next }
+            }))
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn an_immediate_rebind_can_succeed() {
+        let in_use = Error::from(ErrorKind::AddrInUse);
+        assert_eq!(bind_script("127.0.0.1:1", vec![Err(in_use), Ok(7)]), Ok(7));
+    }
+
+    #[test]
+    fn another_error_on_rebind_is_reported_as_itself() {
+        let in_use = Error::from(ErrorKind::AddrInUse);
+        let denied = Error::from(ErrorKind::PermissionDenied);
+        let text = bind_script("127.0.0.1:1", vec![Err(in_use), Err(denied)]).unwrap_err();
+        assert!(text.contains("E-RUN-039"), "{text}");
+        assert!(!text.contains("already in use"), "{text}");
+    }
+
+    #[test]
+    fn a_mapped_wildcard_is_never_probed() {
+        for listen in ["[::ffff:0.0.0.0]:1", "0.0.0.0:1", "[::]:1", "localhost:1"] {
+            assert_eq!(super::probe_target(listen), None, "{listen}");
+        }
+        assert!(super::probe_target("[::1]:1").is_some());
+        assert!(super::probe_target("127.0.0.1:1").is_some());
+        let in_use = || Err(Error::from(ErrorKind::AddrInUse));
+        let text = bind_script("[::ffff:0.0.0.0]:1", vec![in_use(), in_use()]).unwrap_err();
+        assert!(text.contains("already in use"), "{text}");
+    }
+
+    #[test]
+    fn readiness_needs_one_complete_record() {
+        assert_eq!(
+            super::start_record(b"listening on 127.0.0.1:12345\n").as_deref(),
+            Some("127.0.0.1:12345")
+        );
+        assert_eq!(super::start_record(b"listening on 127.0.0.1:123"), None);
+        assert_eq!(super::start_record(b"E-RUN-038 something\n"), None);
+    }
+
+    #[test]
+    fn readiness_payload_is_a_socket_address() {
+        for (record, expected) in [
+            ("listening on invalid\n", None),
+            ("listening on 127.0.0.1:1\n", Some("127.0.0.1:1")),
+            ("listening on [::1]:1\n", Some("[::1]:1")),
+            ("listening on 127.0.0.1:1 x\n", None),
+        ] {
+            assert_eq!(
+                super::start_record(record.as_bytes()).as_deref(),
+                expected,
+                "{record:?}"
+            );
+        }
+    }
 
     #[test]
     fn reads_clean_readiness_line() {

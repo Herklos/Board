@@ -52,10 +52,26 @@ pub fn render(err: &(dyn std::error::Error + 'static)) -> String {
     line("-", "E-CLI-001", &text, "see hboard explain E-CLI-001")
 }
 
+/// Whether the listen address asks the OS to assign a port.
+#[must_use]
+pub fn is_port_zero(listen: &str) -> bool {
+    listen
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>() == Ok(0))
+}
+
 /// Bind failure, named with the listen address, before any background work.
 #[must_use]
 pub fn listen_failure(listen: &str, error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::AddrInUse {
+        if is_port_zero(listen) {
+            return line(
+                listen,
+                "E-RUN-039",
+                &format!("no free port for {listen}"),
+                "free some local connections, or set a fixed listen port in ~/.hboard/daemon.yaml",
+            );
+        }
         line(
             listen,
             "E-RUN-038",
@@ -70,6 +86,19 @@ pub fn listen_failure(listen: &str, error: &std::io::Error) -> String {
             "check listen in daemon.yaml",
         )
     }
+}
+
+/// Bind failure on a specific address that also refuses connections.
+#[must_use]
+pub fn listen_unavailable(listen: &str) -> String {
+    line(
+        listen,
+        "E-RUN-038",
+        &format!(
+            "{listen} cannot be bound and refuses connections; the port is unavailable, likely reserved or blocked"
+        ),
+        "set another listen port in ~/.hboard/daemon.yaml, then run hboard up",
+    )
 }
 
 /// Filesystem failure that names the path it touched.
@@ -151,6 +180,27 @@ mod tests {
             text,
             "127.0.0.1:9: E-RUN-038: 127.0.0.1:9 is already in use -> run hboard status or change listen"
         );
+    }
+
+    #[test]
+    fn unavailable_port_names_the_address_and_the_next_step() {
+        let text = listen_unavailable("127.0.0.1:55555");
+        assert!(text.starts_with("127.0.0.1:55555: E-RUN-038: "), "{text}");
+        assert!(text.contains("refuses connections"), "{text}");
+        assert!(text.contains("is unavailable"), "{text}");
+        assert!(!text.contains("nothing is listening"), "{text}");
+        assert!(text.contains("daemon.yaml, then run hboard up"), "{text}");
+        assert!(!text.contains("7878"), "{text}");
+        assert!(is_rendered(&text));
+    }
+
+    #[test]
+    fn port_zero_in_use_is_an_allocation_failure() {
+        let error = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        let text = listen_failure("127.0.0.1:0", &error);
+        assert!(text.contains("E-RUN-039"), "{text}");
+        assert!(text.contains("no free port"), "{text}");
+        assert!(!text.contains("already in use"), "{text}");
     }
 
     #[test]
