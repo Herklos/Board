@@ -2225,16 +2225,17 @@ impl Engine {
         evidence: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
+        let cleaned = sanitize_text(evidence);
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&cleaned) {
+            let value = documents::sanitize_value(&value);
+            super::pm::reject_role_tags(&value).map_err(|failure| pm_err(&failure))?;
+        }
         if let Some(r) = Self::check_idem(store, key)? {
             return Ok(r);
         }
         // H2: evidence size limit; sanitize before storing.
         Self::limit_bytes(evidence, self.config.limits.max_text_bytes, "evidence")?;
         let evidence = sanitize_text(evidence);
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&evidence) {
-            let value = documents::sanitize_value(&value);
-            super::pm::reject_role_tags(&value).map_err(|failure| pm_err(&failure))?;
-        }
         let sess = self.session(store, session_id)?;
         self.renew_leases(store, session_id)?;
         let mut step = store
@@ -3846,6 +3847,7 @@ impl Engine {
             None,
             &[],
             Some(&domains),
+            None,
         )?;
         let id = result
             .get("record_id")
@@ -4412,6 +4414,7 @@ impl Engine {
                 None,
                 &[],
                 item.get("domains"),
+                None,
             )?;
             let Some(task_id) = filed.get("record_id").and_then(serde_json::Value::as_str) else {
                 continue;
@@ -4565,6 +4568,52 @@ impl Engine {
                 None,
                 &[],
                 domains,
+                None,
+            )
+        })
+    }
+
+    /// File a record and bind the idempotency key to inputs this path does not apply.
+    ///
+    /// `observed` is request data the caller accepted and this path does not
+    /// write, such as `[fields, links]`. A later call with different observed
+    /// data is `idempotency_conflict`.
+    ///
+    /// # Errors
+    /// Returns an error when the requested domains or record are invalid.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "extends file_record_with_domains with the ignored request inputs"
+    )]
+    pub fn file_record_observing(
+        &self,
+        kind: &str,
+        into: &str,
+        title: &str,
+        criterion: &str,
+        cited: &[String],
+        source_record: &str,
+        after: &[String],
+        key: &str,
+        domains: Option<&serde_json::Value>,
+        observed: Option<&serde_json::Value>,
+    ) -> Result<CallResult, EngineError> {
+        validate_client_key(key)?;
+        self.run_tx(|store| {
+            self.file_record_inner(
+                store,
+                kind,
+                into,
+                title,
+                criterion,
+                cited,
+                source_record,
+                after,
+                key,
+                None,
+                &[],
+                domains,
+                observed,
             )
         })
     }
@@ -4644,6 +4693,7 @@ impl Engine {
                 None,
                 &[],
                 file.domains.as_ref(),
+                None,
             )?;
             let id = result
                 .get("record_id")
@@ -4839,6 +4889,7 @@ impl Engine {
                     Some(pre_id.clone()),
                     &batch,
                     item.get("domains"),
+                    None,
                 )?;
                 filed.push(
                     r.get("record_id")
@@ -4985,6 +5036,7 @@ impl Engine {
         pre_id: Option<String>,
         batch: &[(String, Vec<String>)],
         domains: Option<&serde_json::Value>,
+        observed: Option<&serde_json::Value>,
     ) -> Result<CallResult, EngineError> {
         if key.starts_with(GROUPED_KEY_PREFIX) {
             if let Some(r) = Self::check_idem(store, key)? {
@@ -5015,6 +5067,8 @@ impl Engine {
                 domains,
                 cited,
                 source_record,
+                after,
+                observed,
             ]));
             if let Some(stored) = grouped_replay(store, key, Some(&hash), None)? {
                 return Ok(stored);
@@ -5113,6 +5167,8 @@ impl Engine {
             domains,
             cited,
             source_record,
+            after,
+            observed,
         ]));
         let run_key = unused_group_key(store, &hash, "file")?;
         let result = self.start_run_inner(store, &id, &workflow_name, &run_key)?;

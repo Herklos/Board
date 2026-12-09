@@ -495,6 +495,127 @@ fn role_submit_refuses_a_literal_control_character_in_a_tag_key() {
     );
 }
 
+#[test]
+fn submit_replay_still_refuses_a_tag_key() {
+    let f = fixture();
+    let filed = task_file(&f, "Replay tags", None, &key("task")).unwrap();
+    let id = filed.json_field("record_id").as_str().unwrap();
+    let step = filed.json_field("step_id").as_str().unwrap();
+    let builder = join(&f, "b-tok", "claude-sonnet", "builder", "implementation");
+    f.engine
+        .claim_next(&builder, Some(id), &key("claim"))
+        .unwrap();
+    let idem = key("submit");
+    f.engine
+        .submit(&builder, step, "abc123", EV_OK, &idem)
+        .unwrap();
+    let tagged = EV_OK.replace('}', ",\"tags\":[\"offline\"]}");
+    let refused = f
+        .engine
+        .submit(&builder, step, "abc123", &tagged, &idem)
+        .unwrap_err();
+    assert_eq!(
+        code_of(refused),
+        "tags_owner_only",
+        "a cached submit must not skip the tag check"
+    );
+}
+
+#[test]
+fn plain_create_key_conflicts_when_after_changes() {
+    let f = fixture();
+    let predecessor = f
+        .engine
+        .file_record(
+            "task",
+            "coding-task",
+            "Predecessor",
+            "[test] Predecessor",
+            &[],
+            "",
+            &key("pred"),
+        )
+        .unwrap()
+        .json_field("record_id")
+        .as_str()
+        .unwrap()
+        .to_string();
+    let idem = key("after");
+    f.engine
+        .file_record_with_after(
+            "task",
+            "coding-task",
+            "Dependent",
+            "[test] Dependent",
+            &[],
+            "",
+            &[],
+            &idem,
+        )
+        .unwrap();
+    let before = record_count(&f);
+    let changed = f.engine.file_record_with_after(
+        "task",
+        "coding-task",
+        "Dependent",
+        "[test] Dependent",
+        &[],
+        "",
+        std::slice::from_ref(&predecessor),
+        &idem,
+    );
+    assert_eq!(code_of(changed.unwrap_err()), "idempotency_conflict");
+    assert_eq!(
+        record_count(&f),
+        before,
+        "a conflicting after writes nothing"
+    );
+
+    let f = fixture();
+    let predecessor = f
+        .engine
+        .file_record(
+            "task",
+            "coding-task",
+            "Predecessor",
+            "[test] Predecessor",
+            &[],
+            "",
+            &key("pred"),
+        )
+        .unwrap()
+        .json_field("record_id")
+        .as_str()
+        .unwrap()
+        .to_string();
+    let idem = key("after");
+    f.engine
+        .file_record_with_after(
+            "task",
+            "coding-task",
+            "Dependent",
+            "[test] Dependent",
+            &[],
+            "",
+            std::slice::from_ref(&predecessor),
+            &idem,
+        )
+        .unwrap();
+    let before = record_count(&f);
+    let changed = f.engine.file_record_with_after(
+        "task",
+        "coding-task",
+        "Dependent",
+        "[test] Dependent",
+        &[],
+        "",
+        &[],
+        &idem,
+    );
+    assert_eq!(code_of(changed.unwrap_err()), "idempotency_conflict");
+    assert_eq!(record_count(&f), before, "dropping after writes nothing");
+}
+
 fn clear_links(f: &F, id: &str) {
     let mut record = f.store.get_record(id).unwrap();
     record.links_json = "[]".into();
@@ -769,6 +890,48 @@ async fn http_idempotency_key_does_not_cross_plain_vision_and_grouped_task() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
+    let (status, body) = post_record(&addr.to_string(), &idem, &plain).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body.json_field("error").json_field("code"),
+        "idempotency_conflict"
+    );
+}
+
+#[tokio::test]
+async fn http_vision_key_conflicts_when_links_change() {
+    let links = json!([{"type": "related_to", "new": {"title": "Child"}}]);
+    let plain = json!({
+        "kind": "vision",
+        "workflow": "product-change",
+        "title": "Same vision",
+        "criterion": "A statement",
+    });
+    let mut grouped = plain.clone();
+    grouped
+        .as_object_mut()
+        .unwrap()
+        .insert("links".into(), links);
+
+    let idem = key("vision-links");
+    let addr = serve(fixture()).await;
+    let (status, body) = post_record(&addr.to_string(), &idem, &plain).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = post_record(&addr.to_string(), &idem, &grouped).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body.json_field("error").json_field("code"),
+        "idempotency_conflict"
+    );
+
+    let idem = key("vision-links");
+    let addr = serve(fixture()).await;
+    let (status, body) = post_record(&addr.to_string(), &idem, &grouped).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.json_field("result").get("created").is_none(),
+        "a generic create does not apply links[].new, {body}"
+    );
     let (status, body) = post_record(&addr.to_string(), &idem, &plain).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
