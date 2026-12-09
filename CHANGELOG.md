@@ -4,10 +4,6 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ## Unreleased
 
-### Changed
-
-- A relative `db_path` in `daemon.yaml` is now relative to `~/.hboard`, not to the directory the daemon was started from. `hboard up` refuses to start when a database exists at the old location; move it or set an absolute `db_path`.
-
 ### Added
 
 - Show tags, dependency blocks, and related links on the board, roadmap, and record, and let the owner filter by tag and file those links with a new item.

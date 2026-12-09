@@ -2531,7 +2531,7 @@ A paired device, a missing session, and a foreign origin stay refused.
 The mark is not written to the device store. It disappears when the process stops, so a
 restart requires a new loopback login before the next port save.
 
-## DN-405 — Domain template writes harden only the last path component
+## DN-407 — Domain template writes harden only the last path component
 
 A domain activation or removal writes the target by creating a temporary file
 in the same directory, syncing it, and renaming it onto the last component.
@@ -2549,7 +2549,7 @@ the check is a known limit. A new file is created mode `0666` and the kernel app
 some files are renamed leaves those files; the domains file and the teams file
 are written last. There is no on-disk journal. An implicit `default` project with no configured projects reports only the count of open records on a refused removal, not their ids. An explicit project reports at most 20 ids. The open-record read is taken under the board lock after the temporary file is synced and before rename. A commit in that few-millisecond window can still be removed with the domain; that is accepted for a local owner. A SQL prepare failure on the open-record read is an error, except a missing table, which means no records.
 
-The editor lock file `.editor.lock` is removed with the board it created, and the lock is
+The editor lock file `.editor.lock` is removed when the call that created it undoes its edit, and the lock is
 re-checked by inode after `flock`; a failure to open it removes the directories this call made.
 A write or removal is refused unless its path is the board plus plain components, so `..` never
 reaches outside, and a board spelled through an alias of the project root is walked from the
@@ -2558,7 +2558,9 @@ rename restores the previous bytes and mode; a rollback that cannot undo a file 
 names it. A write that fails before its rename is not rolled back, so a file another process
 created meanwhile is left alone. Activation, `hboard validate` and startup choose a project's
 board with one function; a project that names `config_dir` is checked at that board only.
-`hboard init --port` over an existing `daemon.yaml` is refused before anything is written.
-A relative `db_path` is relative to `~/.hboard` on every command, not to the working
-directory. The daemon refuses to start when a file exists at the old working-directory
-location, so no command has to guess which database the daemon would open.
+Activation checks the board it edits and each configured project's board, never the caller's
+unused `.hboard`; `hboard validate` still checks the directory it runs in.
+`hboard init --port` over an existing daemon.yaml is refused before anything is written.
+A relative `db_path` keeps its 0.2.1 meaning: it is opened from the working directory of
+whoever opens it. `hboard domain remove` therefore refuses a relative `db_path` and asks for an
+absolute one, because it cannot know where the daemon was started.

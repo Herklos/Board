@@ -1635,6 +1635,46 @@ fn table() -> Vec<(&'static str, Prep, Call)> {
                 })
         }),
     );
+    add(
+        "replace_links_and_tags",
+        std::rc::Rc::new(|c: &Ctx| {
+            c.sqlite
+                .create_record(&Record {
+                    id: "default#epic".into(),
+                    project: "default".into(),
+                    kind: "epic".into(),
+                    status: "open".into(),
+                    fields_json: serde_json::json!({
+                        "goal": "Plan",
+                        "scope_in": "Plan",
+                        "scope_out": "",
+                        "acceptance": "Listed",
+                        "size": "M",
+                        "phase": ""
+                    })
+                    .to_string(),
+                    links_json: "[]".into(),
+                    team: None,
+                    workflow: None,
+                    run_id: None,
+                    frozen_digest: None,
+                    hold_json: None,
+                    version: 1,
+                    created_at: "2026-11-30T00:00:00Z".into(),
+                    updated_at: "2026-11-30T00:00:00Z".into(),
+                    domains: Vec::new(),
+                })
+                .unwrap();
+        }),
+        Box::new(|c| {
+            c.engine.replace_links_and_tags(
+                "default#epic",
+                Some(&serde_json::json!(["offline"])),
+                None,
+                "k",
+            )
+        }),
+    );
     v
 }
 
