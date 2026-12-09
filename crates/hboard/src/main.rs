@@ -1121,13 +1121,13 @@ fn cmd_domain(
         }
         DomainAction::Remove { name } => {
             let (board, _) = resolve_board(&root, project)?;
-            let open = match project_db(&root, project)? {
-                Some((db, project_name)) => {
-                    hboard::domain_templates::open_record_ids(&db, &project_name, &name)?
-                }
-                None => Vec::new(),
-            };
-            let unused = hboard::domain_templates::remove_at(&board, &name, &open)?;
+            let (db, project_name) = project_db(&root, project)?.unwrap_or_else(|| {
+                (
+                    std::path::PathBuf::from("hboard-no-project.db"),
+                    String::new(),
+                )
+            });
+            let unused = hboard::domain_templates::remove_at(&board, &name, &db, &project_name)?;
             stdout_println(format_args!("removed domain {name}"));
             if unused.is_empty() {
                 stdout_println(format_args!("no unused roles, skills, or workflows"));

@@ -410,9 +410,10 @@ enum Prior {
 pub fn remove_domain(
     project: &Path,
     domain: &str,
-    open_ids: &[String],
+    db: &Path,
+    project_name: &str,
 ) -> Result<Vec<String>, String> {
-    remove_at(&project.join(".hboard"), domain, open_ids)
+    remove_at(&project.join(".hboard"), domain, db, project_name)
 }
 
 /// Remove a domain entry from an explicit board directory.
@@ -420,14 +421,12 @@ pub fn remove_domain(
 /// # Errors
 /// Returns an error when an open record still belongs to the domain, or the
 /// catalog cannot be written.
-pub fn remove_at(board: &Path, domain: &str, open_ids: &[String]) -> Result<Vec<String>, String> {
-    if !open_ids.is_empty() {
-        let shown: Vec<&str> = open_ids.iter().take(20).map(String::as_str).collect();
-        return Err(format!(
-            "domain '{domain}' still has open records: {}",
-            shown.join(", ")
-        ));
-    }
+pub fn remove_at(
+    board: &Path,
+    domain: &str,
+    db: &Path,
+    project_name: &str,
+) -> Result<Vec<String>, String> {
     let path = board.join("domains.yaml");
     let text = std::fs::read_to_string(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -461,6 +460,15 @@ pub fn remove_at(board: &Path, domain: &str, open_ids: &[String]) -> Result<Vec<
         .map(str::to_owned)
         .collect();
     let unused = unused_assets(board, domain, &remaining, domains)?;
+    before_open_records();
+    let open_ids = open_record_ids(db, project_name, domain)?;
+    if !open_ids.is_empty() {
+        let shown: Vec<&str> = open_ids.iter().take(20).map(String::as_str).collect();
+        return Err(format!(
+            "domain_in_use: domain '{domain}' still has open records: {}",
+            shown.join(", ")
+        ));
+    }
     if remaining.is_empty() {
         std::fs::remove_file(&path).map_err(|error| error.to_string())?;
         return Ok(unused);
@@ -479,6 +487,24 @@ pub fn remove_at(board: &Path, domain: &str, open_ids: &[String]) -> Result<Vec<
     atomic_write(&path, rendered.as_bytes()).map_err(|error| error.to_string())?;
     Ok(unused)
 }
+
+#[cfg(test)]
+fn before_open_records() {
+    let hook = BEFORE_OPEN_RECORDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(not(test))]
+fn before_open_records() {}
+
+#[cfg(test)]
+static BEFORE_OPEN_RECORDS: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> =
+    std::sync::Mutex::new(None);
 
 /// Open record ids for `domain` in `db_path`, at most a caller's later cap.
 ///
@@ -1543,6 +1569,7 @@ fn join_or_dash(items: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hboard_core::store::Store as _;
 
     #[test]
     fn missing_parameter_is_an_error_and_a_failed_validate_rolls_back() {
@@ -1652,7 +1679,8 @@ mod tests {
         let teams = std::fs::read_to_string(project.join(".hboard/teams.yaml")).unwrap();
         assert!(teams.contains("release-prepare"), "{teams}");
         assert!(teams.contains("roadmap-change"), "{teams}");
-        let unused = remove_domain(&project, "ops", &[]).unwrap();
+        let missing = root.join("missing.db");
+        let unused = remove_domain(&project, "ops", &missing, "proj").unwrap();
         assert!(unused.iter().any(|item| item.contains("releaser")));
         let roles = std::fs::read_to_string(project.join(".hboard/roles.yaml")).unwrap();
         assert!(roles.contains("releaser"), "{roles}");
@@ -1663,16 +1691,71 @@ mod tests {
             "default_domain: custom\ndomains:\n  custom:\n    title: Custom\n    summary: s\n    icon: box\n",
         )
         .unwrap();
-        let unused = remove_domain(&bare, "custom", &[]).unwrap();
+        let unused = remove_domain(&bare, "custom", &missing, "proj").unwrap();
         assert!(unused.is_empty(), "{unused:?}");
         assert!(!bare.join(".hboard/domains.yaml").exists());
-        let mut ids: Vec<String> = (0..21).map(|n| format!("rec-{n}")).collect();
-        let err = remove_domain(&project, "growth", &ids).unwrap_err();
+        let db = root.join("records.db");
+        let store = hboard_sqlite::SqliteStore::open(db.to_str().unwrap()).unwrap();
+        for n in 0..21 {
+            store
+                .create_record(&hboard_core::store::Record {
+                    id: format!("rec-{n}"),
+                    project: "proj".into(),
+                    kind: "task".into(),
+                    status: "open".into(),
+                    fields_json: r#"{"title":"t"}"#.into(),
+                    links_json: "[]".into(),
+                    team: None,
+                    workflow: None,
+                    run_id: None,
+                    frozen_digest: None,
+                    hold_json: None,
+                    version: 1,
+                    created_at: "2026-12-08T00:00:00Z".into(),
+                    updated_at: "2026-12-08T00:00:00Z".into(),
+                    domains: vec!["growth".into()],
+                })
+                .unwrap();
+        }
+        let err = remove_domain(&project, "growth", &db, "proj").unwrap_err();
+        assert!(err.contains("domain_in_use"), "{err}");
+        assert!(err.contains("still has open records"), "{err}");
         assert!(!err.contains("rec-20"), "{err}");
         assert!(err.contains("rec-0"), "{err}");
-        ids.pop();
-        let err = remove_domain(&project, "growth", &ids).unwrap_err();
-        assert!(err.contains("rec-19"), "{err}");
+        assert!(project.join(".hboard/domains.yaml").is_file());
+        drop(store);
+        let late = root.join("late.db");
+        *BEFORE_OPEN_RECORDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new({
+            let late = late.clone();
+            move || {
+                let store = hboard_sqlite::SqliteStore::open(late.to_str().unwrap()).unwrap();
+                store
+                    .create_record(&hboard_core::store::Record {
+                        id: "rec-late".into(),
+                        project: "proj".into(),
+                        kind: "task".into(),
+                        status: "open".into(),
+                        fields_json: r#"{"title":"t"}"#.into(),
+                        links_json: "[]".into(),
+                        team: None,
+                        workflow: None,
+                        run_id: None,
+                        frozen_digest: None,
+                        hold_json: None,
+                        version: 1,
+                        created_at: "2026-12-08T00:00:00Z".into(),
+                        updated_at: "2026-12-08T00:00:00Z".into(),
+                        domains: vec!["growth".into()],
+                    })
+                    .unwrap();
+            }
+        }));
+        let err = remove_domain(&project, "growth", &late, "proj").unwrap_err();
+        assert!(err.contains("rec-late"), "{err}");
+        assert!(err.contains("domain_in_use"), "{err}");
+        assert!(project.join(".hboard/domains.yaml").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 
