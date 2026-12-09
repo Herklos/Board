@@ -165,12 +165,14 @@ fn grouped_request_hash(
     file: &super::pm::OwnerFile,
     cited: &[String],
     source: &str,
-) -> Option<String> {
-    let links = file.links.as_ref()?.as_array()?;
-    if links.iter().all(|link| link.get("new").is_none()) {
-        return None;
-    }
+) -> String {
+    let grouped = file.links.as_ref().is_some_and(|links| {
+        links
+            .as_array()
+            .is_some_and(|items| items.iter().any(|link| link.get("new").is_some()))
+    });
     let request = serde_json::json!([
+        if grouped { "grouped" } else { "single" },
         project,
         file.key,
         super::pm::normalize_kind(&file.kind),
@@ -183,7 +185,7 @@ fn grouped_request_hash(
         cited,
         source,
     ]);
-    Some(hex::encode(Sha256::digest(request.to_string().as_bytes())))
+    hex::encode(Sha256::digest(request.to_string().as_bytes()))
 }
 
 fn idempotency_conflict() -> EngineError {
@@ -1399,6 +1401,7 @@ impl Engine {
             // Independence: verifier must not be same family as the actual
             // submitter (D5; checked at claim for reviewer steps).
             if self.claim_same_family(store, &step, &sess.role, &sess.model_family)? {
+                store.delete_resource_leases_for_step(&step.id)?;
                 if dependency_wait.is_none() {
                     return Err(err(
                         "same_family",
@@ -2184,7 +2187,8 @@ impl Engine {
         evidence: &str,
         key: &str,
     ) -> Result<CallResult, EngineError> {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(evidence) {
+        let cleaned = sanitize_text(evidence);
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&cleaned) {
             super::pm::reject_role_tags(&value).map_err(|failure| pm_err(&failure))?;
         }
         if let Some(r) = Self::check_idem(store, key)? {
@@ -3849,7 +3853,7 @@ impl Engine {
         file: &super::pm::OwnerFile,
     ) -> Result<CallResult, EngineError> {
         let request_hash = grouped_request_hash(&self.config.project, file, &[], "");
-        if let Some(stored) = grouped_replay(store, &file.key, request_hash.as_deref())? {
+        if let Some(stored) = grouped_replay(store, &file.key, Some(&request_hash))? {
             return Ok(stored);
         }
         let kind = super::pm::normalize_kind(&file.kind);
@@ -3889,7 +3893,7 @@ impl Engine {
             &domains,
             &team,
             file.links.as_ref(),
-            request_hash.as_deref(),
+            Some(&request_hash),
         )?;
         let links_json = links_value.to_string();
         let links = super::pm::parse_links(&links_json);
@@ -3917,11 +3921,7 @@ impl Engine {
         };
         store.create_record(&rec)?;
         Self::refuse_dependency_cycle(store, &links)?;
-        let start_key = if let Some(hash) = request_hash.as_deref() {
-            unused_group_key(store, hash, "start")?
-        } else {
-            format!("{}:start", file.key)
-        };
+        let start_key = unused_group_key(store, &request_hash, "start")?;
         let started = self.start_run_inner(store, &id, &workflow, &start_key)?;
         let mut result = self.enter_after_draft(store, &id, &started)?;
         if !created.is_empty() {
@@ -3937,7 +3937,7 @@ impl Engine {
             None,
             "file",
             Some(&file.key),
-            Some(&grouped_result(&result, request_hash.as_deref())),
+            Some(&grouped_result(&result, Some(&request_hash))),
         )?;
         Ok(result)
     }
@@ -4294,6 +4294,9 @@ impl Engine {
         if !super::pm::is_pm_content_kind(&rec.kind) {
             return Ok(());
         }
+        let links = super::pm::parse_links(&rec.links_json);
+        super::pm::reject_related_shape(store, &rec.id, &links)
+            .map_err(|failure| pm_err(&failure))?;
         let revision = if let Some(captured) = store.staged_proposal(approval_id)? {
             captured
         } else {
@@ -4559,7 +4562,7 @@ impl Engine {
     ) -> Result<CallResult, EngineError> {
         self.run_tx(|store| {
             let request_hash = grouped_request_hash(&self.config.project, file, cited, source);
-            if let Some(result) = grouped_replay(store, &file.key, request_hash.as_deref())? {
+            if let Some(result) = grouped_replay(store, &file.key, Some(&request_hash))? {
                 return Ok(result);
             }
             let domains = self.record_domains(file.domains.as_ref())?;
@@ -4575,13 +4578,9 @@ impl Engine {
                 &domains,
                 &team,
                 file.links.as_ref(),
-                request_hash.as_deref(),
+                Some(&request_hash),
             )?;
-            let file_key = if let Some(hash) = request_hash.as_deref() {
-                unused_group_key(store, hash, "record")?
-            } else {
-                file.key.clone()
-            };
+            let file_key = unused_group_key(store, &request_hash, "record")?;
             let mut result = self.file_record_inner(
                 store,
                 kind,
@@ -4628,17 +4627,17 @@ impl Engine {
                 if let Some(map) = result.as_object_mut() {
                     map.insert("created".into(), serde_json::json!(created));
                 }
-                self.log_event(
-                    store,
-                    &self.config.project,
-                    Some(&id),
-                    None,
-                    None,
-                    "file",
-                    Some(&file.key),
-                    Some(&grouped_result(&result, request_hash.as_deref())),
-                )?;
             }
+            self.log_event(
+                store,
+                &self.config.project,
+                Some(&id),
+                None,
+                None,
+                "file",
+                Some(&file.key),
+                Some(&grouped_result(&result, Some(&request_hash))),
+            )?;
             Ok(result)
         })
     }
