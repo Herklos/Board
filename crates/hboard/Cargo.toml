@@ -1,7 +1,7 @@
 [package]
 name = "hboard"
 default-run = "hboard"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "HBoard v0: a self-hosted work board for AI agent sessions"
 license = "MIT"

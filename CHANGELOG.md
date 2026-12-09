@@ -4,6 +4,8 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 
 ## Unreleased
 
+## [0.2.1] - 2026-12-09
+
 ### Fixed
 
 - Refuse a reverse `related_to` when the forward link is still published or still proposed, including while a pending edit has cleared it from the live record.
@@ -13,6 +15,14 @@ Keep a changelog layout. Versions before 1.0 may change behavior between release
 - Refuse approval of a planning revision whose captured links reverse a published or pending `related_to`.
 - Give a plain task create the same idempotency fingerprint as any other task create, and still replay a grouped result stored with the 0.2.0 fingerprint.
 - Saving a daemon port from Settings works after the local login. The session created by that login on the daemon machine is accepted by `PATCH /v1/settings/address`. A paired device, an agent token, and a foreign origin are still refused. Sign in again after a restart before saving another port.
+
+### Known limitations
+
+- A client idempotency key that starts with `file:` or `decompose:` is treated as an internal key, so a grouped create can replay the result of a plain create made with the same key. Use other key prefixes.
+- A planning create does not include its cited records and source in the idempotency fingerprint, so a retry with the same key and other citations replays the first result.
+- A plain create can replay a grouped result stored by 0.2.0 without a request fingerprint.
+- A reviewer of the same model family can claim a verifying step. The accept step still refuses it with `same_family`.
+- The duplicate-key check for JSON objects does not decode `\u` escapes.
 
 ## [0.2.0] - 2026-12-08
 
