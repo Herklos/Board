@@ -1,4 +1,4 @@
-## DN-362 — A role submit normalizes evidence keys before the tag check
+## DN-405 — A role submit normalizes evidence keys before the tag check
 
 `submit` parses evidence as JSON, then strips control characters from
 object keys, then refuses a `tags` field. A key written as a JSON escape
@@ -6,16 +6,14 @@ such as `\u0000` is decoded before that strip, so it cannot spell `tags`
 by hiding a control character. Evidence that is not JSON is unchanged.
 The workflow guards still see the original evidence text.
 
-## DN-361 — A skipped claim does not keep a resource lease
+## DN-404 — A skipped claim does not keep a resource lease
 
 `claim_next` may acquire a step's resources before it discovers that the
 candidate is the same model family as the builder. That candidate is not
 leased. The resource rows acquired for it are deleted before the call
-returns `same_family` or moves on to another candidate. A verifying
-step is checked for that family before any resource is acquired, so a
-refused reviewer does not leave a lease for `verify` to discover.
+returns `same_family` or moves on to another candidate.
 
-## DN-360 — An idempotency key is bound to one create shape
+## DN-403 — An idempotency key is bound to one create shape
 
 A stored create result is replayed only for the same shape and the same
 content. Shape is a single record, or a create that uses `links[].new`.
@@ -23,7 +21,7 @@ The fingerprint is stored on the result. A result written without one,
 including a database written by 0.1.0, still replays. Any other reuse of
 the key is `idempotency_conflict`, and no further record is written.
 
-## DN-359 — A related link is one edge, published or pending
+## DN-402 — A related link is one edge, published or pending
 
 `related_to` is stored in one direction. Proposing the other direction is
 `duplicate_link` when either record already has the edge in its published

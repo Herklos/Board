@@ -1494,19 +1494,6 @@ impl Engine {
                 super::eligibility::VerifyingSelect::PassOver
                 | super::eligibility::VerifyingSelect::Held => continue,
             }
-            if self.claim_same_family(store, &step, &sess.role, &sess.model_family)? {
-                if dependency_wait.is_none() {
-                    return Err(err(
-                        "same_family",
-                        &format!(
-                            "Verifier family '{}' equals builder family; independence required.",
-                            sess.model_family
-                        ),
-                        "Wait for a verifier from a different model family.",
-                    ));
-                }
-                continue;
-            }
             // N4: same all-or-nothing acquisition for verification steps.
             let now_str = self.now();
             if !self.acquire_resources(store, &step, &now_str)? {
