@@ -1032,12 +1032,12 @@ fn cmd_init(
         let (created, daemon_exists) = match hboard::up::init_daemon_only(port) {
             Ok(created) => created,
             Err(error) => {
-                restore_board(&board, board_existed, &snapshot, &written);
+                restore_board(&board, board_existed, &snapshot, &written)?;
                 return Err(error);
             }
         };
         if let Err(error) = activation_matches_validate(&root, &board, library.as_deref()) {
-            restore_board(&board, board_existed, &snapshot, &written);
+            restore_board(&board, board_existed, &snapshot, &written)?;
             if !daemon_exists {
                 let _ = std::fs::remove_file(home_dir().join(".hboard/daemon.yaml"));
             }
@@ -1053,7 +1053,7 @@ fn cmd_init(
         (created, daemon_exists)
     } else if project.is_some() {
         let created_board = !board.join("roles.yaml").is_file();
-        hboard::domain_templates::write_minimal(&board)?;
+        hboard::domain_templates::write_minimal_at(&root, &board)?;
         if created_board {
             stdout_println(format_args!("Created {}", board.display()));
         }
@@ -1119,7 +1119,7 @@ fn cmd_domain(
                 },
             )?;
             if let Err(error) = activation_matches_validate(&root, &board, library.as_deref()) {
-                restore_board(&board, board_existed, &snapshot, &report.written);
+                restore_board(&board, board_existed, &snapshot, &report.written)?;
                 return Err(error.into());
             }
             print_activation(&name, &report);
@@ -1274,7 +1274,7 @@ fn relative_to(project: &std::path::Path, text: &str) -> String {
     )
 }
 
-fn daemon_db_path(db: &str) -> std::path::PathBuf {
+pub(crate) fn daemon_db_path(db: &str) -> std::path::PathBuf {
     let path = std::path::Path::new(db);
     if path.is_absolute() {
         path.to_path_buf()
@@ -1394,7 +1394,7 @@ fn snapshot_into(
 
 fn written_paths(
     reports: &[hboard::domain_templates::ActivationReport],
-) -> Vec<std::path::PathBuf> {
+) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     reports
         .iter()
         .flat_map(|report| report.written.iter().cloned())
@@ -1405,27 +1405,30 @@ fn restore_board(
     board: &std::path::Path,
     existed: bool,
     snapshot: &[(std::path::PathBuf, Snap)],
-    wrote: &[std::path::PathBuf],
-) {
-    let _lock = hboard::domain_templates::lock_for_restore(board);
+    wrote: &[(std::path::PathBuf, Vec<u8>)],
+) -> Result<(), String> {
+    let _lock = hboard::domain_templates::lock_for_restore(board)?;
     if !existed && board_only_ours(board, wrote) {
         let _ = std::fs::remove_dir_all(board);
-        return;
+        return Ok(());
     }
-    for path in wrote {
+    for (path, ours) in wrote {
         if !inside_board(board, path) {
+            continue;
+        }
+        if std::fs::read(path).ok().as_ref() != Some(ours) {
+            eprintln!("left peer bytes at {}", path.display());
             continue;
         }
         if let Some((_, snap)) = snapshot.iter().find(|(saved, _)| saved == path) {
             match snap {
                 Snap::Dir => {}
                 Snap::File(bytes) => {
-                    let _ = hboard::domain_templates::replace_regular(board, path, bytes);
+                    hboard::domain_templates::replace_regular(board, path, bytes)?;
                 }
                 Snap::Link(target) => {
-                    if std::fs::read_link(path).ok().as_ref() != Some(target)
-                        && !std::fs::symlink_metadata(path)
-                            .is_ok_and(|meta| meta.file_type().is_symlink())
+                    if !std::fs::symlink_metadata(path)
+                        .is_ok_and(|meta| meta.file_type().is_symlink())
                     {
                         let _ = std::fs::remove_file(path);
                         #[cfg(unix)]
@@ -1441,7 +1444,7 @@ fn restore_board(
             let _ = std::fs::remove_file(path);
         }
     }
-    for path in wrote {
+    for (path, _) in wrote {
         let mut cursor = path.parent();
         while let Some(dir) = cursor {
             if dir == board || snapshot.iter().any(|(saved, _)| saved == dir) {
@@ -1453,14 +1456,15 @@ fn restore_board(
             cursor = dir.parent();
         }
     }
+    Ok(())
 }
 
-fn board_only_ours(board: &std::path::Path, wrote: &[std::path::PathBuf]) -> bool {
+fn board_only_ours(board: &std::path::Path, wrote: &[(std::path::PathBuf, Vec<u8>)]) -> bool {
     let mut present = Vec::new();
     snapshot_into(board, board, &mut present);
     present.iter().all(|(path, snap)| {
         matches!(snap, Snap::Dir)
-            || wrote.iter().any(|written| written == path)
+            || wrote.iter().any(|(written, _)| written == path)
             || path.file_name().is_some_and(|name| name == ".editor.lock")
     })
 }
@@ -1473,12 +1477,19 @@ fn activation_matches_validate(
     let mut boards = vec![board.to_path_buf()];
     let daemon_path = home_dir().join(".hboard/daemon.yaml");
     if let Ok(cfg) = config::DaemonConfig::load(&daemon_path) {
-        boards.extend(
-            cfg.projects
-                .iter()
-                .filter(|item| std::path::Path::new(&item.repo_path).is_dir())
-                .map(hboard::config_dir_of),
-        );
+        for item in cfg
+            .projects
+            .iter()
+            .filter(|item| std::path::Path::new(&item.repo_path).is_dir())
+        {
+            boards.push(hboard::config_dir_of(item));
+            if item.config_dir.is_some() {
+                boards.push(std::path::PathBuf::from(&item.repo_path).join(".hboard"));
+            }
+        }
+        if daemon_path.is_dir() {
+            return Err(format!("{} is a directory", daemon_path.display()));
+        }
     }
     let mut seen = std::collections::HashSet::new();
     for dir in boards {
@@ -3010,7 +3021,8 @@ async fn run_daemon(
     let mut stores: Vec<Arc<SqliteStore>> = vec![];
     let mut locks: Vec<std::fs::File> = vec![];
     for project_cfg in &projects {
-        if let Some(parent) = std::path::Path::new(&project_cfg.db_path).parent() {
+        let db_path = daemon_db_path(&project_cfg.db_path);
+        if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 hboard::report::path_failure(
                     &parent.display().to_string(),
@@ -3019,7 +3031,7 @@ async fn run_daemon(
                 )
             })?;
         }
-        let lock_path = format!("{}.lock", project_cfg.db_path);
+        let lock_path = format!("{}.lock", db_path.display());
         let lock_file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -3038,11 +3050,14 @@ async fn run_daemon(
             let holder = holder.trim();
             eprintln!(
                 "database {} is locked by pid {} ({}); refusing to start a second daemon",
-                project_cfg.db_path, holder, lock_path
+                db_path.display(),
+                holder,
+                lock_path
             );
             std::process::exit(3);
         }
-        let store = match SqliteStore::open(&project_cfg.db_path) {
+        let db_string = db_path.to_string_lossy();
+        let store = match SqliteStore::open(&db_string) {
             Ok(store) => Arc::new(store),
             Err(error)
                 if projects.iter().any(|project| {

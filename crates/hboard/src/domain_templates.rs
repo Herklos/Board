@@ -44,8 +44,8 @@ pub struct ActivationReport {
     pub skipped: Vec<(String, String)>,
     /// True when at least one file changed.
     pub wrote: bool,
-    /// Paths this call wrote on the live board.
-    pub written: Vec<PathBuf>,
+    /// Paths and bytes this call wrote on the live board.
+    pub written: Vec<(PathBuf, Vec<u8>)>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -90,7 +90,7 @@ struct Catalogue {
 /// # Errors
 /// Returns an error when the path is a symlink or cannot be replaced.
 pub fn replace_regular(board: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
-    atomic_write(board, path, bytes, None).map_err(|error| error.to_string())
+    atomic_write(board, path, bytes, None, None).map_err(|error| error.to_string())
 }
 
 /// Write `roles.yaml` and `teams.yaml` when those files are absent.
@@ -98,14 +98,24 @@ pub fn replace_regular(board: &Path, path: &Path, bytes: &[u8]) -> Result<(), St
 /// # Errors
 /// Returns an I/O error when a directory or file cannot be created.
 pub fn write_minimal(dir: &Path) -> std::io::Result<()> {
+    let project = dir.parent().unwrap_or(dir);
+    write_minimal_at(project, dir)
+}
+
+/// Write the minimal files after checking `dir` against `project`.
+///
+/// # Errors
+/// Returns an error when a path component is a symlink or a file cannot be created.
+pub fn write_minimal_at(project: &Path, dir: &Path) -> std::io::Result<()> {
+    guard_board(project, dir)?;
     std::fs::create_dir_all(dir)?;
     let roles = dir.join("roles.yaml");
     if !roles.exists() {
-        atomic_write(dir, &roles, b"roles: {}\n", None)?;
+        atomic_write(dir, &roles, b"roles: {}\n", None, None)?;
     }
     let teams = dir.join("teams.yaml");
     if !teams.exists() {
-        atomic_write(dir, &teams, b"teams: {}\n", None)?;
+        atomic_write(dir, &teams, b"teams: {}\n", None, None)?;
     }
     Ok(())
 }
@@ -314,7 +324,7 @@ fn activate_inner(
     }
     apply_writes(board, library, &plan.writes)?;
     report.wrote = true;
-    report.written = plan.writes.iter().map(|(path, _)| path.clone()).collect();
+    report.written.clone_from(&plan.writes);
     Ok(report)
 }
 
@@ -328,7 +338,8 @@ pub fn activate_all(
     library: Option<&Path>,
     requests: &[Activation],
 ) -> Result<Vec<ActivationReport>, String> {
-    refuse_board_chain(board).map_err(|error| error.to_string())?;
+    guard_board(project, board).map_err(|error| error.to_string())?;
+    let created = std::fs::symlink_metadata(board).is_err();
     let _lock = lock_board(board).map_err(|error| error.to_string())?;
     sweep_stages(board);
     let stage = board.join(format!(
@@ -338,7 +349,7 @@ pub fn activate_all(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos())
     ));
-    (|| {
+    let outcome = (|| {
         let _stage = StageDir::create(&stage)?;
         copy_tree(board, &stage)?;
         let mut reports = Vec::new();
@@ -352,10 +363,14 @@ pub fn activate_all(
         before_apply(board);
         apply_writes_locked(board, library, &writes)?;
         if let Some(report) = reports.first_mut() {
-            report.written = writes.iter().map(|(path, _)| path.clone()).collect();
+            report.written.clone_from(&writes);
         }
         Ok(reports)
-    })()
+    })();
+    if outcome.is_err() && created {
+        let _ = std::fs::remove_dir_all(board);
+    }
+    outcome
 }
 
 struct StageDir(PathBuf);
@@ -404,13 +419,14 @@ fn sweep_stages(board: &Path) {
 fn exact_stage_pid(name: &str) -> Option<i32> {
     let rest = name.strip_prefix(".activate-")?;
     let (pid, nanos) = rest.split_once('-')?;
-    if nanos.is_empty() || !nanos.bytes().all(|byte| byte.is_ascii_digit()) {
+    if nanos.is_empty() || nanos.len() > 20 || !nanos.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     if pid.is_empty() || !pid.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    pid.parse().ok()
+    let pid = pid.parse::<i32>().ok()?;
+    (pid > 0).then_some(pid)
 }
 
 fn stage_pid_alive(pid: i32) -> bool {
@@ -489,6 +505,9 @@ fn collect_changes(
         let rel = path
             .strip_prefix(stage)
             .map_err(|error| error.to_string())?;
+        if !plan_config_file(rel) {
+            continue;
+        }
         let target = board.join(rel);
         let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
         let same = std::fs::read(&target).is_ok_and(|current| current == bytes);
@@ -530,8 +549,11 @@ pub fn remove_at(
     db: &Path,
     project_name: &str,
 ) -> Result<Vec<String>, String> {
-    refuse_board_chain(board).map_err(|error| error.to_string())?;
-    let _lock = lock_board(board).map_err(|error| error.to_string())?;
+    let project = board.parent().unwrap_or(board);
+    guard_board(project, board).map_err(|error| error.to_string())?;
+    if !board.join("domains.yaml").is_file() {
+        return Err(format!("domain '{domain}' is not activated"));
+    }
     let path = board.join("domains.yaml");
     let text = std::fs::read_to_string(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -559,6 +581,7 @@ pub fn remove_at(
     if domains.remove(&key).is_none() {
         return Err(format!("domain '{domain}' is not activated"));
     }
+    let _lock = lock_board(board).map_err(|error| error.to_string())?;
     let remaining: Vec<String> = domains
         .keys()
         .filter_map(serde_yaml::Value::as_str)
@@ -583,7 +606,7 @@ pub fn remove_at(
         }
     }
     let rendered = render_yaml(&value)?;
-    atomic_write(board, &path, rendered.as_bytes(), Some(&gate))
+    atomic_write(board, &path, rendered.as_bytes(), Some(&gate), None)
         .map_err(|error| error.to_string())?;
     Ok(unused)
 }
@@ -991,13 +1014,19 @@ fn placeholders(text: &str) -> BTreeSet<String> {
     let mut index = 0;
     while index + 4 < bytes.len() {
         if bytes.get(index) == Some(&b'{') && bytes.get(index + 1) == Some(&b'{') {
-            if let Some(end) = text[index + 2..].find("}}") {
-                let name = text[index + 2..index + 2 + end].trim();
-                if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                    names.insert(name.to_owned());
+            if let Some(after) = text.get(index + 2..) {
+                if let Some(end) = after.find("}}") {
+                    if let Some(name) = after.get(..end) {
+                        let name = name.trim();
+                        if !name.is_empty()
+                            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        {
+                            names.insert(name.to_owned());
+                        }
+                    }
+                    index += 2 + end + 2;
+                    continue;
                 }
-                index += 2 + end + 2;
-                continue;
             }
         }
         index += 1;
@@ -1009,12 +1038,20 @@ fn substitute(text: &str, params: &BTreeMap<String, String>) -> Result<String, S
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
+        let Some(head) = rest.get(..start) else {
+            break;
+        };
+        out.push_str(head);
+        let Some(after) = rest.get(start + 2..) else {
+            return Err("unclosed '{{' in a template".into());
+        };
         let Some(end) = after.find("}}") else {
             return Err("unclosed '{{' in a template".into());
         };
-        let name = after[..end].trim();
+        let Some(name) = after.get(..end) else {
+            return Err("unclosed '{{' in a template".into());
+        };
+        let name = name.trim();
         let value = params
             .get(name)
             .ok_or_else(|| format!("missing parameter '{name}'"))?;
@@ -1022,7 +1059,7 @@ fn substitute(text: &str, params: &BTreeMap<String, String>) -> Result<String, S
             return Err(format!("parameter '{name}' is empty"));
         }
         out.push_str(value);
-        rest = &after[end + 2..];
+        rest = after.get(end + 2..).unwrap_or("");
     }
     out.push_str(rest);
     Ok(out)
@@ -1556,11 +1593,14 @@ fn apply_writes_locked(
     writes: &[(PathBuf, Vec<u8>)],
 ) -> Result<(), String> {
     let mut ordered = writes.to_vec();
-    ordered.sort_by_key(|(path, _)| {
-        matches!(
-            path.file_name().and_then(|name| name.to_str()),
-            Some("domains.yaml" | "teams.yaml")
-        )
+    ordered.sort_by(|(left, _), (right, _)| {
+        let rank = |path: &Path| {
+            u8::from(matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("domains.yaml" | "teams.yaml")
+            ))
+        };
+        rank(left).cmp(&rank(right)).then(left.cmp(right))
     });
     let writes = ordered.as_slice();
     let mut backups: Vec<(PathBuf, Prior, Vec<u8>, u32)> = Vec::new();
@@ -1598,7 +1638,7 @@ fn apply_writes_locked(
                 Err(error) => return Err(error.to_string()),
             };
             let old_mode = file_mode(path);
-            if let Err(error) = atomic_write(board, path, bytes, None) {
+            if let Err(error) = atomic_write(board, path, bytes, None, None) {
                 if backups.is_empty() {
                     if let Err(problem) = validate_board(board, library) {
                         return Err(format!("{error}\n{problem}"));
@@ -1607,6 +1647,7 @@ fn apply_writes_locked(
                 return Err(error.to_string());
             }
             backups.push((path.clone(), previous, bytes.clone(), old_mode));
+            sync_parent(path)?;
         }
         validate_board(board, library)
     })();
@@ -1616,8 +1657,7 @@ fn apply_writes_locked(
             match previous {
                 Prior::Bytes(bytes) => {
                     if std::fs::read(path).ok().as_ref() == Some(wrote) {
-                        let _ = atomic_write(board, path, bytes, None);
-                        let _ = set_mode(path, *old_mode);
+                        let _ = atomic_write(board, path, bytes, None, Some(*old_mode));
                     }
                 }
                 Prior::Link | Prior::Missing => {
@@ -1731,17 +1771,17 @@ fn refuse_symlink(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+fn fresh_mode() -> u32 {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+        let previous = rustix::process::umask(rustix::fs::Mode::empty());
+        let _ = rustix::process::umask(previous);
+        0o666 & !u32::from(previous.as_raw_mode())
     }
     #[cfg(not(unix))]
     {
-        let _ = (path, mode);
+        0o644
     }
-    Ok(())
 }
 
 fn file_mode(path: &Path) -> u32 {
@@ -1776,7 +1816,7 @@ fn unlink_nofollow(path: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     std::fs::remove_file(path)?;
-    let _ = sync_parent(path);
+    sync_parent(path).map_err(std::io::Error::other)?;
     Ok(())
 }
 
@@ -1826,31 +1866,59 @@ impl Drop for BoardLock {
     }
 }
 
-fn refuse_board_chain(board: &Path) -> std::io::Result<()> {
-    let mut cursor = board.to_path_buf();
-    let mut first = true;
-    loop {
-        match std::fs::symlink_metadata(&cursor) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(std::io::Error::other(format!(
-                    "refusing to follow symlink {}",
-                    cursor.display()
-                )));
-            }
-            Ok(_) if !first => return Ok(()),
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        first = false;
-        let Some(parent) = cursor.parent() else {
+fn symlink_error(path: &Path) -> std::io::Error {
+    std::io::Error::other(format!("refusing to follow symlink {}", path.display()))
+}
+
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// Refuse symlink escapes. Inside `project`, every component from the project
+/// root through `board` is checked. Outside, the configured path is trusted up
+/// to its deepest existing ancestor: only `board` itself and links below that
+/// ancestor are refused.
+///
+/// # Errors
+/// Returns an error when a checked component is a symlink.
+pub fn guard_board(project: &Path, board: &Path) -> std::io::Result<()> {
+    if is_link(board) {
+        return Err(symlink_error(board));
+    }
+    if board.starts_with(project) {
+        let mut cursor = project.to_path_buf();
+        let Ok(relative) = board.strip_prefix(project) else {
             return Ok(());
         };
-        if parent.as_os_str().is_empty() {
-            return Ok(());
+        for component in relative.components() {
+            cursor.push(component);
+            if is_link(&cursor) {
+                return Err(symlink_error(&cursor));
+            }
         }
+        return Ok(());
+    }
+    let mut ancestor = board.to_path_buf();
+    while std::fs::symlink_metadata(&ancestor).is_err() {
+        let Some(parent) = ancestor.parent() else {
+            break;
+        };
+        if parent == ancestor {
+            break;
+        }
+        ancestor = parent.to_path_buf();
+    }
+    let mut cursor = board.to_path_buf();
+    while cursor != ancestor {
+        if is_link(&cursor) {
+            return Err(symlink_error(&cursor));
+        }
+        let Some(parent) = cursor.parent() else {
+            break;
+        };
         cursor = parent.to_path_buf();
     }
+    Ok(())
 }
 
 /// Lock the board for a restore in the CLI.
@@ -1861,8 +1929,32 @@ pub fn lock_for_restore(board: &Path) -> Result<BoardLock, String> {
     lock_board(board).map_err(|error| error.to_string())
 }
 
+fn plan_config_file(rel: &Path) -> bool {
+    let Some(name) = rel.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if rel
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
+        || name.ends_with("-wal")
+        || name.ends_with("-shm")
+    {
+        return false;
+    }
+    let mut parts = rel.components();
+    let Some(std::path::Component::Normal(first)) = parts.next() else {
+        return false;
+    };
+    let Some(first) = first.to_str() else {
+        return false;
+    };
+    if parts.next().is_none() {
+        return matches!(name, "domains.yaml" | "teams.yaml" | "roles.yaml");
+    }
+    matches!(first, "workflows" | "skills" | "roles")
+}
+
 fn lock_board(board: &Path) -> std::io::Result<BoardLock> {
-    refuse_board_chain(board)?;
     if std::fs::symlink_metadata(board).is_err() {
         std::fs::create_dir_all(board)?;
     }
@@ -1908,6 +2000,7 @@ fn atomic_write(
     path: &Path,
     bytes: &[u8],
     gate: Option<&dyn Fn() -> Result<(), String>>,
+    mode_override: Option<u32>,
 ) -> std::io::Result<()> {
     #[cfg(test)]
     {
@@ -1927,7 +2020,13 @@ fn atomic_write(
     refuse_symlink(path)?;
     before_replace(path);
     refuse_symlink(path)?;
-    let mode = file_mode(path);
+    let mode = mode_override.unwrap_or_else(|| {
+        if std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_symlink()) {
+            file_mode(path)
+        } else {
+            fresh_mode()
+        }
+    });
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -1962,9 +2061,10 @@ fn atomic_write(
         if let Some(gate) = gate {
             gate().map_err(std::io::Error::other)?;
         }
+        #[cfg(unix)]
+        let raw = u16::try_from(mode & 0o777).unwrap_or(0o644);
+        rustix::fs::fchmod(&file, rustix::fs::Mode::from_raw_mode(raw))?;
         std::fs::rename(&tmp, path)?;
-        set_mode(path, mode)?;
-        sync_parent(path).map_err(std::io::Error::other)?;
         Ok(())
     })();
     if result.is_err() && created {
@@ -2334,7 +2434,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let project = root.join("proj");
         std::fs::create_dir_all(&project).unwrap();
-        let err = activate_all(
+        activate_all(
             &project,
             &link.join("board"),
             None,
@@ -2344,9 +2444,8 @@ mod tests {
                 params: BTreeMap::new(),
             }],
         )
-        .unwrap_err();
-        assert!(err.contains("refusing to follow symlink"), "{err}");
-        assert_eq!(stage_names(&real.join("board")), Vec::<String>::new());
+        .unwrap();
+        assert!(real.join("board/domains.yaml").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2425,6 +2524,69 @@ flow:
         let domains = std::fs::read_to_string(board.join("domains.yaml")).unwrap();
         assert!(domains.contains("ship"), "{domains}");
         assert!(!domains.contains("{{flow}}"), "{domains}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn symlink_between_repo_and_board_is_refused() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let outside = root.join("outside");
+        std::fs::create_dir_all(outside.join("b")).unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join("a")).unwrap();
+        let board = repo.join("a/b/.hboard");
+        let err = activate_all(
+            &repo,
+            &board,
+            None,
+            &[Activation {
+                domain: "product".into(),
+                roles: RoleSelection::Recommended,
+                params: BTreeMap::new(),
+            }],
+        )
+        .unwrap_err();
+        assert!(err.contains("refusing to follow symlink"), "{err}");
+        let removed = remove_at(&board, "product", &root.join("none.db"), "p");
+        assert!(removed.is_err(), "{removed:?}");
+        assert!(write_minimal_at(&repo, &board).is_err());
+        assert!(!outside.join("b/.hboard").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn live_database_is_not_replaced_by_staging() {
+        let root = std::env::temp_dir().join(format!("hboard-l8-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("proj");
+        let board = project.join(".hboard");
+        std::fs::create_dir_all(&board).unwrap();
+        std::fs::write(board.join("board.db"), b"old").unwrap();
+        *BEFORE_APPLY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ArmedHook {
+            path: board.clone(),
+            hook: Box::new({
+                let db = board.join("board.db");
+                move || {
+                    std::fs::write(&db, b"new").unwrap();
+                }
+            }),
+        });
+        activate_all(
+            &project,
+            &board,
+            None,
+            &[Activation {
+                domain: "product".into(),
+                roles: RoleSelection::Recommended,
+                params: BTreeMap::new(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(board.join("board.db")).unwrap(), b"new");
         let _ = std::fs::remove_dir_all(&root);
     }
 
