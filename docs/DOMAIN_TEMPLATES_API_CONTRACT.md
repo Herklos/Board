@@ -1,6 +1,6 @@
 # Domain template API
 
-These routes expose the embedded domain-template catalogue. The template module is the only writer of a project's config directory. Preview does not write. Activate and deactivate answer `restart_required: true` and `restart_command: "hboard restart"` because a running daemon keeps the configuration it loaded.
+These routes expose the embedded domain-template catalogue. The template module is the only writer of a project's config directory. Preview does not write. Activate answers `restart_required: true` and `restart_command: "hboard restart"`. Deactivate answers `restart_required: true` and does not include `restart_command`. A running daemon keeps the configuration it loaded.
 
 Reading the catalogue accepts any owner session. Preview, activate, and deactivate accept only the local owner file secret from loopback, with the same refusals as `PATCH /v1/settings/address`: `403 local_owner_required`, `403 source_not_allowed`, and `403 foreign_origin`. A role token receives `403 wrong_credential`.
 

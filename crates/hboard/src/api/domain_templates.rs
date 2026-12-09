@@ -201,9 +201,6 @@ fn mutate(
         }
         Err(rejection) => return error(rejection.status(), "invalid_json"),
     };
-    if let Err(response) = precheck(state, project, id, &body, activating) {
-        return *response;
-    }
     let Some(dir) = state.settings_paths.data_dir() else {
         return page_store_error();
     };
@@ -216,7 +213,15 @@ fn mutate(
     let request_hash = crate::tokens::hash_token(&format!("domain-template\n{key}"));
     let board = board_of(project);
     let _guard = lock_board(&board);
-    let before_files = snapshot(&board);
+    let settings = Path::new(dir).join("settings.db");
+    if !settings.is_file() {
+        if let Err(response) = precheck(state, project, id, &body, activating) {
+            return *response;
+        }
+        if !activating && !domain_activated(&board, id) {
+            return error(StatusCode::NOT_FOUND, "not_activated");
+        }
+    }
     let result = hboard_sqlite::settings::apply_address_change(
         &Path::new(dir).join("settings.db"),
         state.clock.now_epoch(),
@@ -226,9 +231,6 @@ fn mutate(
     // The replay row is committed inside `apply_address_change` after the
     // filesystem callback returns. A crash here is after that commit and
     // before the response is written.
-    if result.is_err() {
-        restore_board(&board, &before_files);
-    }
     if result.is_ok() {
         hboard_core::failpoint!("domain_template_replay_committed");
     }
@@ -262,6 +264,12 @@ fn prepare_mutation(
     activating: bool,
 ) -> Result<hboard_sqlite::settings::PreparedAddressChange<impl FnOnce() -> Result<(), Fail>>, Fail>
 {
+    if config_is_linked(&board_of(project)) {
+        return Err(Fail::Http(stop(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "template_failed",
+        )));
+    }
     let (text, job) = if activating {
         let request = request_of(id, body).map_err(Fail::Http)?;
         let payload = activation_payload(state, project, &request)?;
@@ -321,8 +329,7 @@ impl Edit {
             } => {
                 crate::domain_templates::activate_with(&repo, &board, library.as_deref(), &request)
                     .map(|_| ())
-                    .map_err(|err| Fail::Http(stop_mapped(&err)))?;
-                fail_after_write()
+                    .map_err(|err| Fail::Http(stop_mapped(&err)))
             }
             Self::Remove {
                 board,
@@ -342,8 +349,7 @@ impl Edit {
                 }
                 crate::domain_templates::remove_at(&board, &name, &open)
                     .map(|_| ())
-                    .map_err(|err| Fail::Http(stop_mapped(&err)))?;
-                fail_after_write()
+                    .map_err(|err| Fail::Http(stop_mapped(&err)))
             }
         }
     }
@@ -414,7 +420,7 @@ fn precheck(
     activating: bool,
 ) -> Result<(), Box<Response>> {
     let board = board_of(project);
-    if config_is_linked(&repo_of(project), &board) {
+    if config_is_linked(&board) {
         return Err(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"));
     }
     if activating {
@@ -433,14 +439,15 @@ fn known_template(id: &str) -> bool {
     crate::domain_templates::template_names().is_ok_and(|names| names.iter().any(|name| name == id))
 }
 
-fn config_is_linked(repo: &Path, board: &Path) -> bool {
+fn config_is_linked(board: &Path) -> bool {
+    let temp = std::env::temp_dir();
     let mut path = board.to_path_buf();
     loop {
+        if path != board && temp.starts_with(&path) {
+            break;
+        }
         if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
             return true;
-        }
-        if path == repo || !path.starts_with(repo) {
-            break;
         }
         let Some(parent) = path.parent() else {
             break;
@@ -451,6 +458,19 @@ fn config_is_linked(repo: &Path, board: &Path) -> bool {
         path = parent.to_path_buf();
     }
     directory_has_symlink(board)
+}
+
+fn domain_activated(board: &Path, id: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(board.join("domains.yaml")) else {
+        return false;
+    };
+    let Ok(value) = serde_yaml::from_str::<Value>(&text) else {
+        return false;
+    };
+    value
+        .get("domains")
+        .and_then(|domains| domains.get(id))
+        .is_some()
 }
 
 fn directory_has_symlink(dir: &Path) -> bool {
@@ -467,18 +487,6 @@ fn directory_has_symlink(dir: &Path) -> bool {
         }
     }
     false
-}
-
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the failpoints build returns a store error after a config write"
-)]
-fn fail_after_write() -> Result<(), Fail> {
-    #[cfg(feature = "failpoints")]
-    if std::env::var("HBOARD_TEMPLATE_AFTER_WRITE").is_ok() {
-        return Err(Fail::Store);
-    }
-    Ok(())
 }
 
 fn domain_in_use(open: &[String]) -> Response {
@@ -700,7 +708,7 @@ fn plan_on_copy(
     let request = request_of(id, body)?;
     let repo = repo_of(project);
     let board = board_of(project);
-    if config_is_linked(&repo, &board) {
+    if config_is_linked(&board) {
         return Err(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"));
     }
     let before = snapshot(&board);
@@ -709,14 +717,9 @@ fn plan_on_copy(
     if snapshot(&board) != before {
         return Err(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"));
     }
-    let scratch_dir = std::env::temp_dir().join(format!(
-        "hboard-preview-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos())
-    ));
-    let _ = std::fs::remove_dir_all(&scratch_dir);
+    let scratch = PrivateDir::create("preview")
+        .map_err(|_redacted| stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))?;
+    let scratch_dir = scratch.0.clone();
     if board.is_dir() {
         copy_tree(&board, &scratch_dir)
             .map_err(|_redacted| stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))?;
@@ -739,14 +742,10 @@ fn activation_payload(
     let repo = repo_of(project);
     let board = board_of(project);
     let before = snapshot(&board);
-    let scratch_dir = std::env::temp_dir().join(format!(
-        "hboard-activate-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos())
-    ));
-    let _ = std::fs::remove_dir_all(&scratch_dir);
+    let scratch = PrivateDir::create("activate").map_err(|_redacted| {
+        Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
+    })?;
+    let scratch_dir = scratch.0.clone();
     if board.is_dir() {
         copy_tree(&board, &scratch_dir).map_err(|_redacted| {
             Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
@@ -792,14 +791,10 @@ fn removal_payload(project: &ProjectConfig, id: &str) -> Result<Value, Fail> {
         return Err(Fail::Http(Box::new(domain_in_use(&open))));
     }
     let before = snapshot(&board);
-    let scratch_dir = std::env::temp_dir().join(format!(
-        "hboard-remove-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos())
-    ));
-    let _ = std::fs::remove_dir_all(&scratch_dir);
+    let scratch = PrivateDir::create("remove").map_err(|_redacted| {
+        Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
+    })?;
+    let scratch_dir = scratch.0.clone();
     if board.is_dir() {
         copy_tree(&board, &scratch_dir).map_err(|_redacted| {
             Fail::Http(stop(StatusCode::UNPROCESSABLE_ENTITY, "template_failed"))
@@ -943,7 +938,7 @@ fn kept_paths(repo: &Path, board: &Path, unused: &[String]) -> Vec<Value> {
     }
     paths
         .into_iter()
-        .map(|path| json!({"path": path, "reason": "left on disk for another domain"}))
+        .map(|path| json!({"path": path, "reason": "unused by remaining domains"}))
         .collect()
 }
 
@@ -999,43 +994,44 @@ fn rebase_conflicts(
     }
 }
 
-fn restore_board(board: &Path, before: &BTreeMap<String, Snap>) {
-    let _ = std::fs::remove_dir_all(board);
-    if before.is_empty() {
-        return;
+struct PrivateDir(PathBuf);
+
+impl PrivateDir {
+    fn create(label: &str) -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!(
+            "hboard-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_nanos())
+        ));
+        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
+        restrict(&path);
+        Ok(Self(path))
     }
-    let _ = std::fs::create_dir_all(board);
-    for (rel, snap) in before {
-        let path = board.join(rel);
-        match snap {
-            Snap::Dir => {
-                let _ = std::fs::create_dir_all(&path);
-            }
-            Snap::File(bytes) => {
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(&path, bytes);
-            }
-            Snap::Link(target) => {
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                #[cfg(unix)]
-                {
-                    let _ = std::os::unix::fs::symlink(target, &path);
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = target;
-                }
-            }
-        }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn restrict(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
     }
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
+    restrict(to);
     let entries = std::fs::read_dir(from).map_err(|error| error.to_string())?;
     for entry in entries {
         let entry = entry.map_err(|error| error.to_string())?;
@@ -1043,11 +1039,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
         let dest = to.join(entry.file_name());
         let meta = std::fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
         if meta.file_type().is_symlink() {
-            let target = std::fs::read_link(&path).map_err(|error| error.to_string())?;
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&target, &dest).map_err(|error| error.to_string())?;
-            #[cfg(not(unix))]
-            std::fs::copy(&path, &dest).map_err(|error| error.to_string())?;
+            return Err("symlink".into());
         } else if meta.is_dir() {
             copy_tree(&path, &dest)?;
         } else {
@@ -1102,17 +1094,32 @@ fn describe_plan(
             }));
         }
     }
-    let not_playable: Vec<Value> = report
+    let playable = domain_workflows(file_bytes(after_files, "domains.yaml"), template);
+    let mut not_playable: Vec<Value> = report
         .skipped
         .iter()
-        .map(|(id, reason)| {
+        .map(|(id, _reason)| {
             json!({
                 "id": id,
-                "missing": missing_roles(reason),
+                "missing": absent_roles(template, id, &after_roles),
             })
         })
         .collect();
-    let playable = domain_workflows(file_bytes(after_files, "domains.yaml"), template);
+    for (owner, id, _) in WORKFLOW_DOCS {
+        if *owner != template || playable.iter().any(|name| name == id) {
+            continue;
+        }
+        if not_playable
+            .iter()
+            .any(|item| item.get("id").and_then(Value::as_str) == Some(*id))
+        {
+            continue;
+        }
+        not_playable.push(json!({
+            "id": id,
+            "missing": absent_roles(template, id, &after_roles),
+        }));
+    }
     let default_domain = yaml_string(file_bytes(after_files, "domains.yaml"), "default_domain");
     let previous_default = yaml_string(file_bytes(before_files, "domains.yaml"), "default_domain");
     let becomes = default_domain.filter(|value| previous_default.as_ref() != Some(value));
@@ -1177,23 +1184,20 @@ fn yaml_string(bytes: Option<&[u8]>, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn missing_roles(reason: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    for part in reason.split("role '").skip(1) {
-        if let Some((name, _)) = part.split_once('\'') {
-            if !names.iter().any(|known| known == name) {
-                names.push(name.to_owned());
-            }
-        }
-    }
-    names
+fn absent_roles(template: &str, workflow: &str, present: &BTreeSet<String>) -> Vec<String> {
+    WORKFLOW_DOCS
+        .iter()
+        .find(|(owner, id, _)| *owner == template && *id == workflow)
+        .map_or_default(|(_, _, text)| step_roles(text))
+        .into_iter()
+        .filter(|role| !present.contains(role))
+        .collect()
 }
 
 fn conflict_path(repo: &Path, board: &Path, text: &str) -> String {
     let Some(inside) = text
-        .split_once('(')
-        .and_then(|(_, rest)| rest.split_once(')'))
-        .map(|(path, _)| path)
+        .rsplit_once(" already present (")
+        .and_then(|(_, rest)| rest.strip_suffix(')'))
     else {
         return "config".to_owned();
     };
